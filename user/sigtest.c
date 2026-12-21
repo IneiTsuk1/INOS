@@ -42,7 +42,7 @@ int main(void) {
     }
     if (strcmp(arguments, "catch") == 0) {
         signal(SIGINT, handler);
-        printf("Press Ctrl+C three times.\n");
+        printf("Press Ctrl+C three times (a fourth would kill me).\n");
         while (caught < 3) sleep(10);
         printf("Caught SIGINT %d times.\n", caught);
         return 0;

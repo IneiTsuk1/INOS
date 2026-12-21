@@ -289,15 +289,17 @@ static void run_program(int argc, char **argv, bool wait) {
        The program may be reading the keyboard itself, so the shell must
        not take keys: keyboard_interrupted only looks at a flag. */
     /* Ctrl+C sends SIGINT to it and everything it started: that ends
-       them, unless a program has a handler for it. A second Ctrl+C sends
-       SIGKILL, which no handler can stop. Either way wait until it is
-       gone: on another CPU it may still run for a moment (until its next
-       interrupt), and it could still write exit_code. */
+       them, unless a program has a handler for it. The shell has no other
+       way to get control back, so the fourth Ctrl+C sends SIGKILL, which
+       no handler can stop. Either way wait until it is gone: on another
+       CPU it may still run for a moment (until its next interrupt), and
+       it could still write exit_code. */
     int interrupts = 0;
     while (thread_exists(id)) {
         if (keyboard_interrupted()) {
-            kprintf_error("^C\n");
-            thread_signal_group(id, interrupts++ == 0 ? SIGINT : SIGKILL);
+            interrupts++;
+            kprintf_error(interrupts == 3 ? "^C (once more to kill it)\n" : "^C\n");
+            thread_signal_group(id, interrupts < 4 ? SIGINT : SIGKILL);
             while (keyboard_poll() >= 0) { }     /* drop the ^C from the key buffer */
         }
         thread_sleep(20);
