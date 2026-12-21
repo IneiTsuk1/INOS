@@ -16,6 +16,7 @@
 #include "profile.h"
 #include "process.h"
 #include "mmap.h"
+#include "nmi.h"
 
 #define STACK_SIZE KSTACK_SIZE        /* 16 KiB, with a guard page below (step 40) */
 #define TIME_SLICE 5            /* ticks: 50 ms at 100 Hz */
@@ -642,7 +643,7 @@ static void idle_main(void *arg) {
            profiler wants idle samples, so the timer runs while it does. */
         __asm__ volatile ("cli");
         if (cpu_current()->queue.length == 0) {
-            if (profile_running()) lapic_timer_resume();
+            if (profile_running() || watchdog_needs_tick(cpu_current()->index)) lapic_timer_resume();
             else lapic_timer_stop();
         }
         /* A thread made ready on a busy CPU just now, before it could

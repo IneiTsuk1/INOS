@@ -64,6 +64,10 @@ struct cpu {
     uint8_t debug_stack[4096] __attribute__((aligned(16)));   /* debug exceptions: IST 3 */
     uint8_t mce_stack[4096] __attribute__((aligned(16)));     /* machine checks: IST 4   */
     uint64_t nmis;              /* NMIs it has received (step 45)              */
+    /* The lockup watchdog (nmi.c): when its timer last got through, and
+       how often it was found with interrupts off for too long. */
+    volatile uint64_t heartbeat_tsc;
+    uint64_t lockups;
 };
 
 extern struct cpu cpus[MAX_CPUS];

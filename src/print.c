@@ -184,3 +184,7 @@ static void kvprint(enum stream stream, const char *format, va_list args) {
     printing_to = TO_OUTPUT;
     lock_release(&print_lock);
 }
+
+bool print_busy(void) {
+    return __atomic_load_n(&print_lock.locked, __ATOMIC_ACQUIRE) != 0;
+}

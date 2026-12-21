@@ -594,6 +594,28 @@ static void cmd_aslr(int argc, char **argv) {
                                        : "off, every program gets the same stack");
 }
 
+/* watchdog [on|off|test]: the lockup detector (nmi.c). */
+static void cmd_watchdog(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "test") == 0) {
+        if (cpu_count < 2) {
+            shell_error("watchdog: the test needs a second CPU\n");
+            return;
+        }
+        kprintf("A thread spins with interrupts off for 1.5 seconds...\n");
+        if (watchdog_test()) kprintf("The watchdog reported it.\n");
+        else shell_error("watchdog: it was not reported\n");
+        return;
+    }
+    if (argc == 2 && (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "off") == 0)) {
+        watchdog_enable(strcmp(argv[1], "on") == 0);
+    } else if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    kprintf("Lockup watchdog: %s\n", watchdog_enabled()
+            ? "on, reports a CPU with interrupts off for over a second" : "off");
+}
+
 /* ulimit [-v KiB|unlimited]: the address-space limit (RLIMIT_AS) of
    programs started from now on. mmap and brk past it fail with ENOMEM. */
 static void cmd_ulimit(int argc, char **argv) {
@@ -735,6 +757,7 @@ const struct command system_commands[] = {
     { "smash",  "smash NAME",        "overflow a buffer on a kernel stack",      NEEDS_NOTHING, cmd_smash },
     { "canary", "canary",            "show each thread's stack canary",          NEEDS_NOTHING, cmd_canary },
     { "aslr",   "aslr [on|off]",     "show or switch stack randomisation",       NEEDS_NOTHING, cmd_aslr },
+    { "watchdog", "watchdog [on|off|test]", "the lockup detector: CPUs with interrupts off too long", NEEDS_NOTHING, cmd_watchdog },
     { "ulimit", "ulimit [-v KiB|unlimited]", "limit the memory of programs started from now on", NEEDS_NOTHING, cmd_ulimit },
     { "msi",    "msi [CPU]",         "raise the edu card's MSI on each CPU",     NEEDS_NOTHING, cmd_msi },
     { "queues", "queues [QUEUE CPU]", "raise the network card's MSI-X interrupts", NEEDS_NOTHING, cmd_queues },

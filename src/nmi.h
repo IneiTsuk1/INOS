@@ -24,5 +24,21 @@ void nmi_nested_test(bool safe);
    error-reporting bank. */
 void mce_init_cpu(void);
 
+/* The lockup watchdog. Every timer interrupt notes that interrupts got
+   through to its CPU; watchdog_poll (from the timers, every 100 ms at
+   most) looks for a CPU whose timer is running but has not got through
+   for over a second: interrupts have been off there all that time. It
+   asks that CPU what it is doing with an NMI, which gets through anyway,
+   and prints where it was, named through ksyms. It needs some other CPU
+   whose timer runs (or that takes the PIT's interrupt) to notice. */
+void watchdog_poll(void);
+/* The watchdog keeps the timers of CPUs 0 and 1 running even when they
+   are idle, so one of them is always there to notice the other. */
+bool watchdog_needs_tick(int cpu);
+void watchdog_enable(bool on);
+bool watchdog_enabled(void);
+/* Make a CPU spin with interrupts off for 1.5 s; true if it was reported. */
+bool watchdog_test(void);
+
 /* Print each CPU's NMI, debug exception and machine check counts. */
 void traps_report(void);

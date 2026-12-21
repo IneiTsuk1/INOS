@@ -106,6 +106,9 @@ ps
 sleep 1
 cpus | grep "(stopped)"
 
+# The lockup watchdog: a CPU with interrupts off for 1.5 s is reported
+watchdog test
+
 # tar
 tar -cf /selftest.tar /home
 tar -tf /selftest.tar | grep welcome.txt

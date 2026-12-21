@@ -7,6 +7,8 @@
 #include "print.h"
 #include "thread.h"
 #include "tsc.h"
+#include "lock.h"
+#include "nmi.h"
 
 /* Local APIC registers: offsets from its base address. Each is 32 bits,
    on a 16-byte boundary. Every CPU sees ITS OWN local APIC at the same address. */
@@ -122,6 +124,7 @@ void lapic_timer_resume(void) {
     struct cpu *c = cpu_current();
     if (!c->timer_stopped) return;
     c->timer_stopped = false;
+    c->heartbeat_tsc = tsc_now();               /* the watchdog counts from now */
     c->timer_speedup = profile_running() ? PROFILE_SPEEDUP : 1;
     c->timer_subtick = 0;
     lapic_write(LAPIC_TIMER_INITIAL, counts_per_tick / c->timer_speedup);
@@ -130,6 +133,8 @@ void lapic_timer_resume(void) {
 void lapic_timer_tick(void) {
     struct cpu *c = cpu_current();
     c->timer_interrupts++;
+    c->heartbeat_tsc = tsc_now();               /* interrupts reach this CPU */
+    watchdog_poll();
     /* The profiler wants samples more often than 100 Hz: each CPU speeds
        its own timer up (or back down) at its next interrupt, and passes
        only every PROFILE_SPEEDUP-th one on to the scheduler. */
@@ -147,19 +152,26 @@ void lapic_timer_tick(void) {
     lapic_eoi();
 }
 
+/* The ICR is written in two halves: an interrupt in between that sends an
+   IPI of its own (the lockup watchdog does, from the timer) would change
+   the destination under us. So interrupts are off while we write it. */
 void lapic_send_ipi(uint32_t lapic_id, uint8_t vector) {
+    uint64_t flags = interrupts_off();
     /* Wait for the last IPI from this CPU to go out. */
     while (lapic_read(LAPIC_ICR_LOW) & ICR_PENDING) __asm__ volatile ("pause");
     lapic_write(LAPIC_ICR_HIGH, lapic_id << 24);         /* destination: bits 24-31 */
     lapic_write(LAPIC_ICR_LOW, vector | ICR_ASSERT);     /* writing the low half sends it */
+    interrupts_restore(flags);
 }
 
 void lapic_send_nmi(uint32_t lapic_id) {
+    uint64_t flags = interrupts_off();
     while (lapic_read(LAPIC_ICR_LOW) & ICR_PENDING) __asm__ volatile ("pause");
     lapic_write(LAPIC_ICR_HIGH, lapic_id << 24);
     /* Delivery mode 4 (bits 8-10) is NMI: the vector is ignored, and
        the CPU runs IDT entry 2 even with interrupts off. */
     lapic_write(LAPIC_ICR_LOW, (4u << 8) | ICR_ASSERT);
+    interrupts_restore(flags);
 }
 
 void ipi_received(void) {
