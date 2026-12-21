@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "idt.h"
+#include "profile.h"
 #include "gdt.h"
 #include "print.h"
 #include "irq.h"
@@ -122,6 +123,7 @@ void interrupt_dispatch(struct interrupt_frame *frame) {
     /* The local APIC's own interrupts (step 33). A spurious interrupt must
        NOT get an EOI: the APIC did not count it as in service. */
     if (frame->vector == LAPIC_TIMER_VECTOR) {
+        profile_tick(frame);    /* where was this CPU? (prof) */
         lapic_timer_tick();
         thread_preempt();       /* this CPU's time slice used up? */
         return;

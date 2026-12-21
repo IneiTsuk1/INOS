@@ -18,6 +18,7 @@
 #include "timer.h"
 #include "keyboard.h"
 #include "shell.h"
+#include "ksyms.h"
 #include "syscall.h"
 #include "pci.h"
 #include "ata.h"
@@ -89,6 +90,14 @@ static bool cmdline_has(const char *word) {
     }
     return false;
 }
+
+/* Ask for the kernel's ELF file itself: its symbol table names the
+   functions the profiler finds (ksyms.c). */
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_executable_file_request executable_file_request = {
+    .id = LIMINE_EXECUTABLE_FILE_REQUEST_ID,
+    .revision = 0,
+};
 
 /* Ask where in physical memory Limine loaded the kernel. */
 __attribute__((used, section(".limine_requests")))
@@ -210,6 +219,10 @@ __attribute__((no_stack_protector)) void kmain(void) {
             tlb_have_pcid() ? "on" : "not supported by this CPU");
 
     heap_init();
+    if (executable_file_request.response && executable_file_request.response->executable_file) {
+        struct limine_file *f = executable_file_request.response->executable_file;
+        kprintf("ksyms: %d kernel functions named\n", ksyms_init(f->address, f->size));
+    }
 
     irq_init();
     timer_init(100);                        /* 100 ticks per second */

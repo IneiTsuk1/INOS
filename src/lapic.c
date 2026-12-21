@@ -1,4 +1,5 @@
 #include "lapic.h"
+#include "profile.h"
 #include "memory.h"
 #include "vmm.h"
 #include "cpu.h"
@@ -95,8 +96,21 @@ void lapic_timer_start(void) {
 }
 
 void lapic_timer_tick(void) {
-    cpu_current()->timer_ticks++;
-    scheduler_tick_cpu();       /* this CPU's time slice (thread.c) */
+    struct cpu *c = cpu_current();
+    /* The profiler wants samples more often than 100 Hz: each CPU speeds
+       its own timer up (or back down) at its next interrupt, and passes
+       only every PROFILE_SPEEDUP-th one on to the scheduler. */
+    uint32_t want = profile_running() ? PROFILE_SPEEDUP : 1;
+    if (c->timer_speedup != want) {
+        c->timer_speedup = want;
+        c->timer_subtick = 0;
+        lapic_write(LAPIC_TIMER_INITIAL, counts_per_tick / want);
+    }
+    if (++c->timer_subtick >= c->timer_speedup) {
+        c->timer_subtick = 0;
+        c->timer_ticks++;
+        scheduler_tick_cpu();   /* this CPU's time slice (thread.c) */
+    }
     lapic_eoi();
 }
 
