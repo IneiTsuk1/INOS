@@ -368,6 +368,30 @@ static void cmd_loader(int argc, char **argv) {
             : "eagerly: every page is read when the program starts");
 }
 
+/* hugepages [never|madvise|always]: when programs' anonymous memory may
+   use 2 MiB pages (madvise: only where they ask, the default). */
+static void cmd_hugepages(int argc, char **argv) {
+    static const char *names[] = { "never", "madvise", "always" };
+    if (argc == 2) {
+        int mode = -1;
+        for (int i = 0; i < 3; i++) if (strcmp(argv[1], names[i]) == 0) mode = i;
+        if (mode < 0) {
+            shell_usage(argv[0]);
+            return;
+        }
+        vm_set_huge_mode((enum huge_mode)mode);
+    } else if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    static const char *what[] = {
+        "never: programs get 4 KiB pages only",
+        "madvise: 2 MiB pages where a program asks (MAP_HUGETLB, MADV_HUGEPAGE)",
+        "always: 2 MiB pages wherever a whole 2 MiB of anonymous memory is touched",
+    };
+    kprintf("Huge pages: %s\n", what[vm_huge_mode()]);
+}
+
 /* syscalls [reset]: how often programs made each system call, how often
    it failed, and what it cost on average (the dispatcher counts these). */
 static void cmd_syscalls(int argc, char **argv) {
@@ -708,6 +732,7 @@ static void cmd_killall(int argc, char **argv) {
 
 const struct command perf_commands[] = {
     { "bench", "bench [mem|disk|alloc|pages|check]", "measure memory copies, disk reads and allocators", NEEDS_NOTHING, cmd_bench },
+    { "hugepages", "hugepages [never|madvise|always]", "when programs get 2 MiB pages", NEEDS_NOTHING, cmd_hugepages },
     { "loader", "loader [lazy|eager]", "load programs page by page as they run, or all at once", NEEDS_NOTHING, cmd_loader },
     { "pmm",   "pmm",                "the page allocator's free blocks by size", NEEDS_NOTHING, cmd_pmm },
     { "syscalls", "syscalls [reset]", "how often programs made each system call, and its cost", NEEDS_NOTHING, cmd_syscalls },

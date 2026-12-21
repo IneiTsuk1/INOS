@@ -41,7 +41,15 @@ int64_t vm_mprotect(uint64_t address, uint64_t length, int prot);
 int64_t vm_brk(uint64_t end);
 
 /* mlock, munlock, msync and madvise: one call over a page range. */
-enum { VM_MLOCK, VM_MUNLOCK, VM_MSYNC, VM_WILLNEED, VM_DONTNEED };
+enum { VM_MLOCK, VM_MUNLOCK, VM_MSYNC, VM_WILLNEED, VM_DONTNEED, VM_HUGEPAGE, VM_NOHUGEPAGE };
+
+/* 2 MiB pages for anonymous memory (like Linux's transparent huge pages):
+   never; only where the program asked (MAP_HUGETLB, MADV_HUGEPAGE: the
+   default); or always. A 2 MiB page is used for a fault only if the whole
+   aligned 2 MiB is in one region and nothing there is mapped yet. */
+enum huge_mode { HUGE_NEVER, HUGE_MADVISE, HUGE_ALWAYS };
+void vm_set_huge_mode(enum huge_mode mode);
+enum huge_mode vm_huge_mode(void);
 int64_t vm_range_call(uint64_t address, uint64_t length, int what);
 
 /* fork (process.c): map every page of MAP_SHARED regions, so both

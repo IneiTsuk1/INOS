@@ -875,14 +875,29 @@ void thread_list(void) {
     static const char *names[] = { "ready on CPU ", "running on CPU ", "sleeping        ",
                                    "blocked         ", "dead            ", "new             " };
     lock_acquire(&threads_lock);        /* keep the list still while we walk it */
+    kprintf("  id  state                 CPU time  priority    memory  name\n");
     struct thread *t = first;
     do {
         uint64_t ms = tsc_to_us(t->run_tsc + running_for(t)) / 1000;
+        /* Memory: the pages mapped in a program's address space now (pages
+           fork shares count for each). Kernel threads have none of their own. */
+        char mem[16] = "        -";
+        if (t->address_space) {
+            uint64_t kib = t->resident_pages * 4;
+            char digits[20];
+            int n = 0;
+            do digits[n++] = (char)('0' + kib % 10); while ((kib /= 10) && n < 12);
+            int at = 0;
+            for (int pad = 5 - n; pad > 0; pad--) mem[at++] = ' ';
+            while (n > 0) mem[at++] = digits[--n];
+            memcpy(mem + at, " KiB", 5);
+        }
         if (t->state == THREAD_RUNNING || t->state == THREAD_READY) {
-            kprintf("  %2d  %s%d%s  %6lu ms  nice %3d  %s\n", t->id, names[t->state], t->cpu,
-                    t->state == THREAD_READY ? "  " : "", ms, t->nice, t->name);
+            kprintf("  %2d  %s%d%s  %6lu ms  nice %3d  %s  %s\n", t->id, names[t->state], t->cpu,
+                    t->state == THREAD_READY ? "  " : "", ms, t->nice, mem, t->name);
         } else {
-            kprintf("  %2d  %s  %6lu ms  nice %3d  %s\n", t->id, names[t->state], ms, t->nice, t->name);
+            kprintf("  %2d  %s  %6lu ms  nice %3d  %s  %s\n", t->id, names[t->state], ms, t->nice,
+                    mem, t->name);
         }
         t = t->next;
     } while (t != first);

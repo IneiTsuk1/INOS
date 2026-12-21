@@ -20,45 +20,89 @@ static void halt_forever(void) {
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
-/* Return the table that entry `index` of `table` points to, creating it if needed. */
-static uint64_t *next_table(uint64_t *table, uint64_t index) {
-    if (!(table[index] & PTE_PRESENT)) {
+#define HUGE_SIZE (512ull * PAGE_SIZE)     /* 2 MiB: one page directory entry */
+
+/* Turn a 2 MiB entry into a page table of 512 4 KiB entries with the same
+   frames and rights, so one of them can change. The translation stays the
+   same, so no TLB flush is needed yet. False if out of memory. */
+static bool split_huge(uint64_t *entry) {
+    uint64_t frame = pmm_alloc_page();
+    if (frame == 0) return false;
+    uint64_t *pt = phys_to_virt(frame);
+    uint64_t base = *entry & PTE_ADDRESS_MASK & ~(HUGE_SIZE - 1);
+    uint64_t flags = *entry & ~(PTE_ADDRESS_MASK | PTE_HUGE);
+    for (int i = 0; i < 512; i++) pt[i] = (base + (uint64_t)i * PAGE_SIZE) | flags;
+    /* Upper levels are permissive; the last level decides the real rights. */
+    __atomic_store_n(entry, frame | PTE_PRESENT | PTE_WRITABLE | PTE_USER, __ATOMIC_RELEASE);
+    return true;
+}
+
+/* The table that entry `index` of `table` points to. With `create`, a
+   missing table is made, and a 2 MiB page in the way is split; NULL then
+   means out of memory. Without, NULL means there is no table there (or a
+   2 MiB page is). */
+static uint64_t *next_table(uint64_t *table, uint64_t index, bool create) {
+    uint64_t entry = table[index];
+    if (entry & PTE_PRESENT && entry & PTE_HUGE) {
+        if (!create || !split_huge(&table[index])) return NULL;
+        entry = table[index];
+    }
+    if (!(entry & PTE_PRESENT)) {
+        if (!create) return NULL;
         uint64_t frame = pmm_alloc_page();
-        if (frame == 0) {
-            kprintf("VMM: out of memory for page tables\n");
-            halt_forever();
-        }
+        if (frame == 0) return NULL;
         memset(phys_to_virt(frame), 0, PAGE_SIZE);
         /* Upper levels are permissive; the last level decides the real rights. */
         table[index] = frame | PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+        entry = table[index];
     }
-    return phys_to_virt(table[index] & PTE_ADDRESS_MASK);
+    return phys_to_virt(entry & PTE_ADDRESS_MASK);
 }
 
-/* Map one page in the address space whose top-level table is `top`. */
-static void map_in(uint64_t *top, uint64_t virt, uint64_t phys, uint64_t flags) {
-    uint64_t *pdpt = next_table(top, (virt >> 39) & 511);
-    uint64_t *pd   = next_table(pdpt, (virt >> 30) & 511);
-    uint64_t *pt   = next_table(pd,   (virt >> 21) & 511);
+static uint64_t leaf_flags(uint64_t virt, uint64_t flags) {
     /* Kernel pages (the upper half) are the same in every address space,
        so mark them global (step 44): a CR3 load does not drop them from
        the TLB. Only invlpg, or switching CR4.PGE off and on, does. */
     if (virt >> 63) flags |= PTE_GLOBAL;
-    if (!(flags & PTE_NO_EXECUTE) || nx_flag) {
-        pt[(virt >> 12) & 511] = (phys & PTE_ADDRESS_MASK) | flags | PTE_PRESENT;
-    } else {
-        /* The CPU has no NX bit: setting it would be an error, so leave it out. */
-        pt[(virt >> 12) & 511] = (phys & PTE_ADDRESS_MASK) | (flags & ~PTE_NO_EXECUTE) | PTE_PRESENT;
-    }
+    /* A CPU without the NX bit faults on it: leave it out there. */
+    if (!nx_flag) flags &= ~PTE_NO_EXECUTE;
+    return flags | PTE_PRESENT;
+}
+
+/* Map one page in the address space whose top-level table is `top`.
+   False if a page table could not be made (out of memory). */
+static bool map_in(uint64_t *top, uint64_t virt, uint64_t phys, uint64_t flags) {
+    uint64_t *pdpt = next_table(top, (virt >> 39) & 511, true);
+    uint64_t *pd   = pdpt ? next_table(pdpt, (virt >> 30) & 511, true) : NULL;
+    uint64_t *pt   = pd ? next_table(pd, (virt >> 21) & 511, true) : NULL;
+    if (pt == NULL) return false;
+    pt[(virt >> 12) & 511] = (phys & PTE_ADDRESS_MASK) | leaf_flags(virt, flags);
     __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
+    return true;
 }
 
-void vmm_map(uint64_t virt, uint64_t phys, uint64_t flags) {
-    map_in(pml4, virt, phys, flags);
+/* Map 2 MiB at once: one page directory entry. Both addresses must be
+   2 MiB aligned, and nothing may be mapped there yet in 4 KiB pages. */
+static bool map_huge_in(uint64_t *top, uint64_t virt, uint64_t phys, uint64_t flags) {
+    uint64_t *pdpt = next_table(top, (virt >> 39) & 511, true);
+    uint64_t *pd   = pdpt ? next_table(pdpt, (virt >> 30) & 511, true) : NULL;
+    if (pd == NULL || (pd[(virt >> 21) & 511] & PTE_PRESENT)) return false;
+    pd[(virt >> 21) & 511] = (phys & PTE_ADDRESS_MASK) | leaf_flags(virt, flags) | PTE_HUGE;
+    __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
+    return true;
 }
 
-void vmm_map_user(uint64_t space, uint64_t virt, uint64_t phys, uint64_t flags) {
-    map_in(phys_to_virt(space), virt, phys, flags);
+bool vmm_map(uint64_t virt, uint64_t phys, uint64_t flags) {
+    return map_in(pml4, virt, phys, flags);
+}
+
+bool vmm_map_user(uint64_t space, uint64_t virt, uint64_t phys, uint64_t flags) {
+    return map_in(phys_to_virt(space), virt, phys, flags);
+}
+
+bool vmm_map_user_huge(uint64_t space, uint64_t virt, uint64_t phys, uint64_t flags) {
+    if ((virt | phys) & (HUGE_SIZE - 1)) return false;
+    return map_huge_in(phys_to_virt(space), virt, phys, flags);
 }
 
 /* Look up `virt` in the address space whose top-level table is `top`. */
@@ -67,6 +111,9 @@ static uint64_t translate_in(uint64_t *top, uint64_t virt) {
     for (int shift = 39; shift >= 12; shift -= 9) {
         uint64_t entry = table[(virt >> shift) & 511];
         if (!(entry & PTE_PRESENT)) return 0;
+        if (shift == 21 && (entry & PTE_HUGE)) {
+            return (entry & PTE_ADDRESS_MASK & ~(HUGE_SIZE - 1)) | (virt & (HUGE_SIZE - 1));
+        }
         if (shift == 12) return (entry & PTE_ADDRESS_MASK) | (virt & 0xFFF);
         table = phys_to_virt(entry & PTE_ADDRESS_MASK);
     }
@@ -94,7 +141,7 @@ bool vmm_is_user_page(uint64_t virt, bool writable) {
         uint64_t entry = table[(virt >> shift) & 511];
         if (!(entry & PTE_PRESENT) || !(entry & PTE_USER)) return false;
         if (writable && !(entry & PTE_WRITABLE)) return false;   /* every level must allow it */
-        if (shift == 12) return true;
+        if (shift == 12 || (shift == 21 && (entry & PTE_HUGE))) return true;
         table = phys_to_virt(entry & PTE_ADDRESS_MASK);
     }
     return false;
@@ -107,8 +154,16 @@ static void free_table(uint64_t table_phys, int level) {
     for (int i = 0; i < 512; i++) {
         if (!(table[i] & PTE_PRESENT)) continue;
         uint64_t next = table[i] & PTE_ADDRESS_MASK;
-        if (level > 1) free_table(next, level - 1);
-        else pmm_page_put(next);                    /* a user page: maybe shared (fork) */
+        if (level == 2 && (table[i] & PTE_HUGE)) {
+            /* A 2 MiB page: 512 frames, each its own to free (never shared:
+               fork splits these first). */
+            next &= ~(HUGE_SIZE - 1);
+            for (uint64_t k = 0; k < 512; k++) pmm_page_put(next + k * PAGE_SIZE);
+        } else if (level > 1) {
+            free_table(next, level - 1);
+        } else {
+            pmm_page_put(next);                     /* a user page: maybe shared (fork) */
+        }
     }
     pmm_free_page(table_phys);
 }
@@ -136,15 +191,46 @@ void vmm_free_address_space(uint64_t space) {
     pmm_free_page(space);
 }
 
+/* Walk to the page table for `virt` in a user address space without
+   making tables, splitting a 2 MiB page on the way. NULL if there is no
+   table (or no memory to split one). */
+static uint64_t *user_pt(uint64_t space, uint64_t virt) {
+    uint64_t *pdpt = next_table(phys_to_virt(space), (virt >> 39) & 511, false);
+    uint64_t *pd = pdpt ? next_table(pdpt, (virt >> 30) & 511, false) : NULL;
+    if (pd == NULL) return NULL;
+    uint64_t *entry = &pd[(virt >> 21) & 511];
+    if ((*entry & PTE_PRESENT) && (*entry & PTE_HUGE) && !split_huge(entry)) return NULL;
+    return next_table(pd, (virt >> 21) & 511, false);
+}
+
 uint64_t *vmm_user_pte(uint64_t space, uint64_t virt) {
-    uint64_t *table = phys_to_virt(space);
-    for (int shift = 39; shift > 12; shift -= 9) {          /* walk, but never create */
-        uint64_t entry = table[(virt >> shift) & 511];
-        if (!(entry & PTE_PRESENT)) return NULL;
-        table = phys_to_virt(entry & PTE_ADDRESS_MASK);
-    }
-    uint64_t *pte = &table[(virt >> 12) & 511];
+    uint64_t *pt = user_pt(space, virt);
+    if (pt == NULL) return NULL;
+    uint64_t *pte = &pt[(virt >> 12) & 511];
     return (*pte & PTE_PRESENT) ? pte : NULL;
+}
+
+uint64_t vmm_unmap_user_huge(uint64_t space, uint64_t virt) {
+    uint64_t *pdpt = next_table(phys_to_virt(space), (virt >> 39) & 511, false);
+    uint64_t *pd = pdpt ? next_table(pdpt, (virt >> 30) & 511, false) : NULL;
+    if (pd == NULL) return 0;
+    uint64_t *entry = &pd[(virt >> 21) & 511];
+    if (!(*entry & PTE_PRESENT) || !(*entry & PTE_HUGE)) return 0;
+    uint64_t phys = *entry & PTE_ADDRESS_MASK & ~(HUGE_SIZE - 1);
+    *entry = 0;
+    return phys;
+}
+
+bool vmm_split_user_range(uint64_t space, uint64_t start, uint64_t end) {
+    start &= ~(HUGE_SIZE - 1);
+    for (uint64_t virt = start; virt < end && virt >= start; virt += HUGE_SIZE) {
+        uint64_t *pdpt = next_table(phys_to_virt(space), (virt >> 39) & 511, false);
+        uint64_t *pd = pdpt ? next_table(pdpt, (virt >> 30) & 511, false) : NULL;
+        if (pd == NULL) continue;
+        uint64_t *entry = &pd[(virt >> 21) & 511];
+        if ((*entry & PTE_PRESENT) && (*entry & PTE_HUGE) && !split_huge(entry)) return false;
+    }
+    return true;
 }
 
 /* Copy one level of a program's page tables for fork. `level` is 3 for a
@@ -152,6 +238,11 @@ uint64_t *vmm_user_pte(uint64_t space, uint64_t virt) {
    memory (what was copied so far is in `to`, and frees with it). */
 static bool fork_table(uint64_t *from, uint64_t *to, int level) {
     for (int i = 0; i < 512; i++) {
+        if ((from[i] & PTE_PRESENT) && level == 2 && (from[i] & PTE_HUGE)) {
+            /* A 2 MiB page: copy-on-write works page by page, so split it
+               (the parent keeps the same frames, now in 4 KiB entries). */
+            if (!split_huge(&from[i])) return false;
+        }
         uint64_t entry = from[i];
         if (!(entry & PTE_PRESENT)) continue;
         if (level == 1) {
@@ -200,24 +291,21 @@ uint64_t vmm_fork_address_space(uint64_t space) {
 }
 
 uint64_t vmm_unmap(uint64_t virt) {
-    uint64_t *pdpt = next_table(pml4, (virt >> 39) & 511);
-    uint64_t *pd   = next_table(pdpt, (virt >> 30) & 511);
-    uint64_t *pt   = next_table(pd,   (virt >> 21) & 511);
+    uint64_t *pdpt = next_table(pml4, (virt >> 39) & 511, false);
+    uint64_t *pd   = pdpt ? next_table(pdpt, (virt >> 30) & 511, false) : NULL;
+    uint64_t *pt   = pd ? next_table(pd, (virt >> 21) & 511, false) : NULL;
+    if (pt == NULL) return 0;
     uint64_t old = pt[(virt >> 12) & 511];
     pt[(virt >> 12) & 511] = 0;
     __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
-    return old & PTE_ADDRESS_MASK;
+    return (old & PTE_PRESENT) ? (old & PTE_ADDRESS_MASK) : 0;
 }
 
 uint64_t vmm_unmap_user(uint64_t space, uint64_t virt) {
-    uint64_t *table = phys_to_virt(space);
-    for (int shift = 39; shift > 12; shift -= 9) {          /* walk, but never create */
-        uint64_t entry = table[(virt >> shift) & 511];
-        if (!(entry & PTE_PRESENT)) return 0;
-        table = phys_to_virt(entry & PTE_ADDRESS_MASK);
-    }
-    uint64_t old = table[(virt >> 12) & 511];
-    table[(virt >> 12) & 511] = 0;
+    uint64_t *pt = user_pt(space, virt);
+    if (pt == NULL) return 0;
+    uint64_t old = pt[(virt >> 12) & 511];
+    pt[(virt >> 12) & 511] = 0;
     return (old & PTE_PRESENT) ? (old & PTE_ADDRESS_MASK) : 0;
 }
 
@@ -226,9 +314,14 @@ static void map_kernel_range(char *start, char *end, uint64_t flags,
                              struct limine_executable_address_response *ka) {
     for (uint64_t virt = (uint64_t)start; virt < (uint64_t)end; virt += PAGE_SIZE) {
         uint64_t phys = virt - ka->virtual_base + ka->physical_base;
-        vmm_map(virt, phys, flags);
+        if (!vmm_map(virt, phys, flags)) {
+            kprintf("VMM: out of memory for the kernel's page tables\n");
+            halt_forever();
+        }
     }
 }
+
+static uint64_t huge_mapped, small_mapped;      /* direct map: how it was built */
 
 static uint64_t read_msr(uint32_t msr) {
     uint32_t low, high;
@@ -259,17 +352,41 @@ void vmm_init(struct limine_memmap_response *memmap,
         }
         uint64_t start = align_down(e->base);
         uint64_t end = align_up(e->base + e->length);
-        for (uint64_t phys = start; phys < end; phys += PAGE_SIZE) {
-            vmm_map(phys + hhdm_offset, phys, PTE_WRITABLE | PTE_NO_EXECUTE);
+        /* (Long mode always has 2 MiB pages: bit 7 of a directory entry.)
+           2 MiB pages wherever a whole aligned 2 MiB lies in the region
+           (most of RAM): 512 times fewer entries, one TLB entry each. Only
+           inside one region, so device memory next to RAM never ends up
+           inside a big page with the wrong caching. Pieces at the edges
+           take 4 KiB pages. */
+        for (uint64_t phys = start; phys < end;) {
+            bool ok;
+            if ((phys & (HUGE_SIZE - 1)) == 0 && end - phys >= HUGE_SIZE) {
+                ok = map_huge_in(pml4, phys + hhdm_offset, phys, PTE_WRITABLE | PTE_NO_EXECUTE);
+                if (ok) {
+                    phys += HUGE_SIZE;
+                    huge_mapped++;
+                    continue;
+                }
+            }
+            ok = vmm_map(phys + hhdm_offset, phys, PTE_WRITABLE | PTE_NO_EXECUTE);
+            if (!ok) {
+                kprintf("VMM: out of memory for the direct map\n");
+                halt_forever();
+            }
+            phys += PAGE_SIZE;
+            small_mapped++;
         }
     }
 
     /* 3. Create every upper-half PDPT now. Each process copies these 256
        entries, so a kernel mapping added later (heap growth, a device)
        lands in a table that every address space already shares. */
-    for (int i = 256; i < 512; i++) next_table(pml4, i);
+    for (int i = 256; i < 512; i++) {
+        if (next_table(pml4, i, true) == NULL) halt_forever();
+    }
 
     /* 4. Switch: from the next instruction on, the CPU uses our tables. */
     __asm__ volatile ("mov %0, %%cr3" : : "r"(pml4_phys) : "memory");
-    kprintf("VMM: now using our own page tables (PML4 at %p)\n", (void *)pml4_phys);
+    kprintf("VMM: now using our own page tables (PML4 at %p); direct map in %lu 2 MiB and "
+            "%lu 4 KiB pages\n", (void *)pml4_phys, huge_mapped, small_mapped);
 }

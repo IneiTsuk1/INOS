@@ -594,6 +594,28 @@ static void cmd_aslr(int argc, char **argv) {
                                        : "off, every program gets the same stack");
 }
 
+/* ulimit [-v KiB|unlimited]: the address-space limit (RLIMIT_AS) of
+   programs started from now on. mmap and brk past it fail with ENOMEM. */
+static void cmd_ulimit(int argc, char **argv) {
+    if (argc == 3 && strcmp(argv[1], "-v") == 0) {
+        uint32_t kib;
+        if (strcmp(argv[2], "unlimited") == 0) {
+            user_set_memory_limit(RLIM_INFINITY);
+        } else if (parse_number(argv[2], &kib) && kib > 0) {
+            user_set_memory_limit((uint64_t)kib * 1024);
+        } else {
+            shell_usage(argv[0]);
+            return;
+        }
+    } else if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    uint64_t limit = user_memory_limit();
+    if (limit == RLIM_INFINITY) kprintf("Programs' memory: unlimited\n");
+    else kprintf("Programs' memory: at most %lu KiB of address space each\n", limit / 1024);
+}
+
 /* protect [on|off]: show SMEP and SMAP, or switch them on every CPU (step 39). */
 static void cmd_protect(int argc, char **argv) {
     if (argc == 2 && (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "off") == 0)) {
@@ -713,6 +735,7 @@ const struct command system_commands[] = {
     { "smash",  "smash NAME",        "overflow a buffer on a kernel stack",      NEEDS_NOTHING, cmd_smash },
     { "canary", "canary",            "show each thread's stack canary",          NEEDS_NOTHING, cmd_canary },
     { "aslr",   "aslr [on|off]",     "show or switch stack randomisation",       NEEDS_NOTHING, cmd_aslr },
+    { "ulimit", "ulimit [-v KiB|unlimited]", "limit the memory of programs started from now on", NEEDS_NOTHING, cmd_ulimit },
     { "msi",    "msi [CPU]",         "raise the edu card's MSI on each CPU",     NEEDS_NOTHING, cmd_msi },
     { "queues", "queues [QUEUE CPU]", "raise the network card's MSI-X interrupts", NEEDS_NOTHING, cmd_queues },
     { "irqbalance", "irqbalance [on|off]", "spread interrupts over the CPUs",    NEEDS_NOTHING, cmd_irqbalance },

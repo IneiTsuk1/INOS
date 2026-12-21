@@ -43,7 +43,10 @@ static bool grow_one_page(void) {
     if (heap_end + PAGE_SIZE > HEAP_START + HEAP_MAX) return false;
     uint64_t frame = pmm_alloc_page();
     if (frame == 0) return false;
-    vmm_map(heap_end, frame, PTE_WRITABLE | PTE_NO_EXECUTE);
+    if (!vmm_map(heap_end, frame, PTE_WRITABLE | PTE_NO_EXECUTE)) {
+        pmm_free_page(frame);
+        return false;
+    }
     heap_end += PAGE_SIZE;
     return true;
 }
@@ -426,7 +429,13 @@ void *vmalloc(size_t size) {
     uint64_t start = VMALLOC_START + first * PAGE_SIZE;
     for (uint64_t i = 0; i < pages; i++) {
         uint64_t frame = pmm_alloc_page();
-        if (frame == 0) {
+        /* vmm_map may add a page table; the region's PDPT entries are
+           shared by every CPU, so two adding at once would race: lock. */
+        lock_acquire(&vmalloc_lock);
+        bool mapped = frame && vmm_map(start + i * PAGE_SIZE, frame, PTE_WRITABLE | PTE_NO_EXECUTE);
+        lock_release(&vmalloc_lock);
+        if (!mapped) {
+            if (frame) pmm_free_page(frame);
             /* Undo: nobody has seen these addresses, but this CPU mapped them. */
             for (uint64_t k = 0; k < i; k++) pmm_free_page(vmm_unmap(start + k * PAGE_SIZE));
             lock_acquire(&vmalloc_lock);
@@ -434,11 +443,6 @@ void *vmalloc(size_t size) {
             lock_release(&vmalloc_lock);
             return NULL;
         }
-        /* vmm_map may add a page table; the region's PDPT entries are
-           shared by every CPU, so two adding at once would race: lock. */
-        lock_acquire(&vmalloc_lock);
-        vmm_map(start + i * PAGE_SIZE, frame, PTE_WRITABLE | PTE_NO_EXECUTE);
-        lock_release(&vmalloc_lock);
     }
     __atomic_add_fetch(&vm_areas, 1, __ATOMIC_RELAXED);
     __atomic_add_fetch(&vm_pages, pages, __ATOMIC_RELAXED);

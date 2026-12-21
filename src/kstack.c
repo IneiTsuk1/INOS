@@ -59,7 +59,10 @@ void *kstack_alloc(void) {
         for (; mapped < KSTACK_SIZE / PAGE_SIZE; mapped++) {
             uint64_t frame = pmm_alloc_page();
             if (frame == 0) break;              /* out of memory */
-            vmm_map(stack + mapped * PAGE_SIZE, frame, PTE_WRITABLE | PTE_NO_EXECUTE);
+            if (!vmm_map(stack + mapped * PAGE_SIZE, frame, PTE_WRITABLE | PTE_NO_EXECUTE)) {
+                pmm_free_page(frame);
+                break;
+            }
         }
     }
     lock_release(&kstack_lock);

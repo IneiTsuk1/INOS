@@ -82,6 +82,12 @@ void user_exec_reset(struct thread *t);
    program could not be loaded. */
 /* Switch stack randomisation on or off for programs started from now on. */
 void user_set_aslr(bool on);
+
+/* The memory limit (RLIMIT_AS, bytes) programs started from the shell get
+   (ulimit -v); RLIM_INFINITY for none. Programs pass theirs on to their
+   children (fork and spawn). */
+void user_set_memory_limit(uint64_t bytes);
+uint64_t user_memory_limit(void);
 bool user_aslr(void);
 
 /* Its pages are read from `file` as it runs (demand loading, mmap.c). */

@@ -20,6 +20,7 @@ struct vm_area {
     uint64_t start, end;
     int prot;                       /* PROT_READ | PROT_WRITE | PROT_EXEC, or PROT_NONE */
     bool shared;                    /* MAP_SHARED: fork shares its pages, writable */
+    bool huge;                      /* MAP_HUGETLB / MADV_HUGEPAGE: 2 MiB pages where they fit */
     bool has_file;
     bool image;
     struct vfs_node file;
@@ -30,6 +31,10 @@ struct vm_area {
 
 /* Load programs page by page as they run (true), or every page at start. */
 static bool lazy_loading = true;
+
+static enum huge_mode huge_mode = HUGE_MADVISE;
+
+#define HUGE_SIZE  (512ull * PAGE_SIZE)          /* 2 MiB */
 
 /* mmap regions go here, upward, when the program names no address. */
 #define MMAP_BASE 0x0000100000000000ull           /* 16 TiB */
@@ -87,14 +92,43 @@ static bool make_page(uint64_t space, struct vm_area *list, uint64_t page, uint6
         uint64_t at = a->offset + (page - a->start);
         if (at < a->file.size) vfs_read(&a->file, at, data, PAGE_SIZE);   /* the rest stays 0 */
     }
-    vmm_map_user(space, page, frame, flags);
+    if (!vmm_map_user(space, page, frame, flags)) {
+        pmm_free_page(frame);
+        return false;
+    }
     return true;
 }
 
 static bool map_page(struct thread *t, uint64_t page, uint64_t flags, struct vm_area *a) {
-    if (!make_page(t->address_space, t->areas, page, flags, a)) return false;
+    if (!make_page(t->address_space, t->areas, page, flags, a)) {
+        t->out_of_memory = true;
+        return false;
+    }
     if (a && a->image) t->image_pages++;
     else t->page_faults++;
+    t->resident_pages++;
+    return true;
+}
+
+/* A fault in anonymous memory that may use 2 MiB pages: map the whole
+   aligned 2 MiB around `page` at once, if it lies in region `a` and
+   nothing in it is mapped yet. False if not (then a 4 KiB page is used:
+   also when no 2 MiB block of RAM is free). */
+static bool try_huge_page(struct thread *t, uint64_t page, uint64_t flags, struct vm_area *a) {
+    if (a == NULL || a->image || a->has_file || huge_mode == HUGE_NEVER) return false;
+    if (huge_mode == HUGE_MADVISE && !a->huge) return false;
+    uint64_t start = page & ~(HUGE_SIZE - 1);
+    if (start < a->start || start + HUGE_SIZE > a->end) return false;
+    uint64_t phys = pmm_alloc_pages(9);
+    if (phys == 0) return false;
+    memset(phys_to_virt(phys), 0, HUGE_SIZE);
+    if (!vmm_map_user_huge(t->address_space, start, phys, flags)) {
+        pmm_free_pages(phys, 9);                 /* something is mapped there in 4 KiB pages */
+        return false;
+    }
+    t->page_faults++;
+    t->huge_faults++;
+    t->resident_pages += 512;
     return true;
 }
 
@@ -137,6 +171,14 @@ void vm_free_list(struct vm_area *list) {
         kfree(list);
         list = next;
     }
+}
+
+void vm_set_huge_mode(enum huge_mode mode) {
+    huge_mode = mode;
+}
+
+enum huge_mode vm_huge_mode(void) {
+    return huge_mode;
 }
 
 void vm_set_lazy_loading(bool on) {
@@ -188,6 +230,7 @@ static bool copy_on_write(struct thread *t, uint64_t page, uint64_t *pte) {
 
 bool vm_fault(uint64_t address, bool write) {
     struct thread *t = thread_current();
+    t->out_of_memory = false;
     if (t->address_space == 0 || address >= USER_SPACE_END) return false;
     uint64_t page = address & ~(uint64_t)(PAGE_SIZE - 1);
     struct vm_area *a;
@@ -197,9 +240,14 @@ bool vm_fault(uint64_t address, bool write) {
     if (pte) {
         /* There already: only a write to a copy-on-write page is ours to
            fix. Anything else is a real fault. */
-        if (write && (*pte & PTE_COW)) return copy_on_write(t, page, pte);
+        if (write && (*pte & PTE_COW)) {
+            if (copy_on_write(t, page, pte)) return true;
+            t->out_of_memory = true;
+            return false;
+        }
         return false;
     }
+    if (try_huge_page(t, page, flags, a)) return true;
     return map_page(t, page, flags, a);
 }
 
@@ -225,15 +273,42 @@ static bool overlaps(struct thread *t, uint64_t start, uint64_t end) {
 static void unmap_range(struct thread *t, uint64_t start, uint64_t end) {
     uint64_t frames[64];
     while (start < end) {
+        /* A whole 2 MiB page in the range goes in one step. */
+        uint64_t huge;
+        if ((start & (HUGE_SIZE - 1)) == 0 && end - start >= HUGE_SIZE &&
+            (huge = vmm_unmap_user_huge(t->address_space, start)) != 0) {
+            tlb_user_flush(t, start, start + HUGE_SIZE);
+            for (uint64_t k = 0; k < 512; k++) pmm_page_put(huge + k * PAGE_SIZE);
+            t->resident_pages -= 512;
+            start += HUGE_SIZE;
+            continue;
+        }
         uint64_t batch_start = start;
         int count = 0;
+        /* (vmm_unmap_user splits a 2 MiB page the range only partly covers.) */
         for (; start < end && count < 64; start += PAGE_SIZE) {
+            if ((start & (HUGE_SIZE - 1)) == 0 && start != batch_start) break;   /* maybe a 2 MiB page next */
             uint64_t frame = vmm_unmap_user(t->address_space, start);
             if (frame) frames[count++] = frame;
         }
         tlb_user_flush(t, batch_start, start);
         for (int i = 0; i < count; i++) pmm_page_put(frames[i]);
+        t->resident_pages -= (uint64_t)count;
     }
+}
+
+/* What the program's address space holds, in bytes: its regions, heap
+   and stack (RLIMIT_AS limits this). */
+static uint64_t vm_size(const struct thread *t) {
+    uint64_t total = USER_STACK_SIZE;
+    if (t->brk > USER_HEAP_START) total += page_up(t->brk) - USER_HEAP_START;
+    for (struct vm_area *a = t->areas; a; a = a->next) total += a->end - a->start;
+    return total;
+}
+
+static bool over_limit(const struct thread *t, uint64_t more) {
+    uint64_t limit = t->limits[RLIMIT_AS].rlim_cur;
+    return limit != RLIM_INFINITY && vm_size(t) + more > limit;
 }
 
 /* Make sure no region crosses `at`: split the one that does in two. */
@@ -286,8 +361,9 @@ int64_t vm_mmap(uint64_t address, uint64_t length, int prot, int flags, int fd, 
     int sharing = flags & (MAP_SHARED | MAP_PRIVATE);
     if (length == 0 || length > (1ull << 40) || (offset & (PAGE_SIZE - 1)) ||
         (prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) ||
-        (flags & ~(MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | MAP_POPULATE)) ||
-        (sharing != MAP_SHARED && sharing != MAP_PRIVATE)) {
+        (flags & ~(MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | MAP_POPULATE | MAP_HUGETLB)) ||
+        (sharing != MAP_SHARED && sharing != MAP_PRIVATE) ||
+        ((flags & MAP_HUGETLB) && !(flags & MAP_ANONYMOUS))) {
         return -EINVAL;
     }
     if ((flags & MAP_FIXED) && (address & (PAGE_SIZE - 1))) return -EINVAL;
@@ -317,11 +393,20 @@ int64_t vm_mmap(uint64_t address, uint64_t length, int prot, int flags, int fd, 
             return -ENOMEM;
         }
         vm_munmap(address, length);                   /* replaces what was there */
+    }
+    if (over_limit(t, length)) {                      /* RLIMIT_AS: refuse cleanly */
+        kfree(a);
+        return -ENOMEM;
+    }
+    if (flags & MAP_FIXED) {
+        /* the address is decided */
     } else if ((address & (PAGE_SIZE - 1)) || !fits || overlaps(t, address, address + length)) {
         /* No address, or the hint does not fit: the next free place above
            MMAP_BASE (never reused below the high-water mark: simple, and
-           there is room). */
+           there is room). Regions of 2 MiB or more start on a 2 MiB
+           boundary, so 2 MiB pages can fit in them. */
         if (t->mmap_next < MMAP_BASE) t->mmap_next = MMAP_BASE;
+        if (length >= HUGE_SIZE) t->mmap_next = (t->mmap_next + HUGE_SIZE - 1) & ~(HUGE_SIZE - 1);
         address = t->mmap_next;
         if (address + length > MMAP_END) {
             kfree(a);
@@ -333,12 +418,18 @@ int64_t vm_mmap(uint64_t address, uint64_t length, int prot, int flags, int fd, 
     a->end = address + length;
     a->prot = prot;
     a->shared = sharing == MAP_SHARED && !a->has_file;
+    a->huge = (flags & MAP_HUGETLB) != 0;
     a->next = t->areas;
     t->areas = a;
     if ((flags & MAP_POPULATE) && prot != PROT_NONE) {
-        for (uint64_t page = a->start; page < a->end; page += PAGE_SIZE) {
-            if (!map_page(t, page, pte_for(prot, a->shared), a)) break;   /* the rest come on demand */
+        for (uint64_t page = a->start; page < a->end;) {
+            uint64_t before = t->resident_pages;
+            if (!try_huge_page(t, page, pte_for(prot, a->shared), a) &&
+                !map_page(t, page, pte_for(prot, a->shared), a)) {
+                break;                                /* the rest come on demand */
+            }
             t->page_faults--;                         /* not a fault: asked for */
+            page += (t->resident_pages - before) * PAGE_SIZE;
         }
     }
     return (int64_t)address;
@@ -378,7 +469,8 @@ int64_t vm_brk(uint64_t new_end) {
     struct thread *t = thread_current();
     if (t->brk < USER_HEAP_START) t->brk = USER_HEAP_START;
     if (new_end == 0) return (int64_t)t->brk;       /* where is it? */
-    if (new_end < USER_HEAP_START || new_end > USER_HEAP_START + t->heap_limit) {
+    if (new_end < USER_HEAP_START || new_end > USER_HEAP_START + t->heap_limit ||
+        (page_up(new_end) > page_up(t->brk) && over_limit(t, page_up(new_end) - page_up(t->brk)))) {
         return (int64_t)t->brk;                     /* refused: Linux says so by not moving */
     }
     if (page_up(new_end) < page_up(t->brk)) unmap_range(t, page_up(new_end), page_up(t->brk));
@@ -401,6 +493,16 @@ int64_t vm_range_call(uint64_t address, uint64_t length, int what) {
             struct vm_area *a;
             if (promised(t, page, &a) == 0) return -ENOMEM;
             if (!vmm_user_pte(t->address_space, page) && !vm_fault(page, false)) return -ENOMEM;
+        }
+        return 0;
+    }
+    if (what == VM_HUGEPAGE || what == VM_NOHUGEPAGE) {
+        /* Mark the anonymous regions in the range; later faults there may
+           take 2 MiB pages. Pages already mapped stay as they are. */
+        if (!covered(t, address, end)) return -ENOMEM;
+        if (!split_at(t, address) || !split_at(t, end)) return -ENOMEM;
+        for (struct vm_area *a = t->areas; a; a = a->next) {
+            if (a->start >= address && a->end <= end && !a->has_file) a->huge = what == VM_HUGEPAGE;
         }
         return 0;
     }
@@ -447,6 +549,7 @@ bool vm_copy_areas(const struct thread *from, struct thread *to) {
     to->brk = from->brk;
     to->heap_limit = from->heap_limit;
     to->user_stack_top = from->user_stack_top;
+    to->resident_pages = from->resident_pages;     /* every page is shared with it now */
     return true;
 }
 
@@ -462,7 +565,8 @@ void vm_forget(struct thread *t) {
 void user_exec_reset(struct thread *t) {
     vm_forget(t);                   /* the old address space, pages and all, is gone */
     t->brk = USER_HEAP_START;
-    t->page_faults = t->cow_copies = t->cow_reused = 0;
+    t->page_faults = t->cow_copies = t->cow_reused = t->huge_faults = 0;
+    t->resident_pages = 0;
 }
 
 void vm_stats(struct vm_stats *out) {
@@ -472,6 +576,8 @@ void vm_stats(struct vm_stats *out) {
     out->image_pages = t->image_pages;
     out->cow_copies = t->cow_copies;
     out->cow_reused = t->cow_reused;
+    out->huge_pages = t->huge_faults;
+    out->resident_pages = t->resident_pages;
     for (struct vm_area *a = t->areas; a; a = a->next) {
         if (a->image) continue;                     /* the program's own pages: image_pages */
         for (uint64_t page = a->start; page < a->end; page += PAGE_SIZE) {

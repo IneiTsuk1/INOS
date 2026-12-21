@@ -83,6 +83,7 @@ struct inos_dirent {
 #define MAP_FIXED     0x10      /* exactly at `address`, replacing what was there   */
 #define MAP_ANONYMOUS 0x20      /* zeroed memory, not a file                        */
 #define MAP_POPULATE  0x8000    /* map every page now, not when touched             */
+#define MAP_HUGETLB   0x40000   /* anonymous: use 2 MiB pages where they fit        */
 
 #define MS_ASYNC      1
 #define MS_INVALIDATE 2
@@ -93,6 +94,8 @@ struct inos_dirent {
 #define MADV_SEQUENTIAL 2
 #define MADV_WILLNEED   3       /* map the pages now                                */
 #define MADV_DONTNEED   4       /* drop the pages: private ones read back as zero, or from the file */
+#define MADV_HUGEPAGE   14      /* anonymous memory: use 2 MiB pages where they fit */
+#define MADV_NOHUGEPAGE 15      /* only 4 KiB pages from now on                     */
 
 /* ---- Processes ------------------------------------------------------------ */
 #define WNOHANG    1            /* waitpid: don't wait; 0 if no child has ended */
@@ -242,6 +245,8 @@ struct vm_stats {
     uint64_t image_pages;       /* its program's pages loaded from the file so far     */
     uint64_t cow_copies;        /* pages it copied on write after fork                 */
     uint64_t cow_reused;        /* pages it wrote after fork that nobody shared anymore */
+    uint64_t huge_pages;        /* 2 MiB pages it got by touching memory               */
+    uint64_t resident_pages;    /* 4 KiB pages it has mapped now, in all (2 MiB = 512)  */
 };
 
 /* syscall_stats: one of these per call number, SYS_COUNT of them. */

@@ -48,7 +48,10 @@ static uint64_t read_msr(uint32_t msr) {
 void lapic_init_bsp(void) {
     uint64_t lapic_phys = read_msr(0x1B) & 0xFFFFF000;   /* IA32_APIC_BASE */
     uint64_t lapic_virt = lapic_phys + hhdm_offset;
-    vmm_map(lapic_virt, lapic_phys, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE);
+    if (!vmm_map(lapic_virt, lapic_phys, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE)) {
+        kprintf("LAPIC: out of memory for page tables\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     lapic = (volatile uint32_t *)lapic_virt;
 
     lapic_enable();

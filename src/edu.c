@@ -75,7 +75,7 @@ bool edu_init(void) {
     if (bar == 0 || msi == 0) return false;
 
     /* Map the first page of its registers, uncached: they are a device. */
-    vmm_map(bar + hhdm_offset, bar, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE);
+    if (!vmm_map(bar + hhdm_offset, bar, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE)) return false;
     regs = (volatile uint32_t *)(bar + hhdm_offset);
 
     uint32_t command = config_read(0x04);

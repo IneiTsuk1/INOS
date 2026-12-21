@@ -8,6 +8,7 @@
 #define PTE_WRITABLE   (1ull << 1)   /* writes are allowed               */
 #define PTE_USER       (1ull << 2)   /* user programs may use it         */
 #define PTE_NO_CACHE   (1ull << 4)   /* for device memory                */
+#define PTE_HUGE       (1ull << 7)   /* in a directory entry: a 2 MiB page */
 #define PTE_GLOBAL     (1ull << 8)   /* in every address space: kept in the TLB across CR3 loads (step 44) */
 /* Bits 9-11 are the kernel's own: the CPU ignores them. */
 #define PTE_COW        (1ull << 9)   /* read-only until written: then copied (fork) */
@@ -18,8 +19,10 @@
 void vmm_init(struct limine_memmap_response *memmap,
               struct limine_executable_address_response *kernel_address);
 
-/* Map one 4 KiB page: virtual address virt -> physical address phys. */
-void vmm_map(uint64_t virt, uint64_t phys, uint64_t flags);
+/* Map one 4 KiB page: virtual address virt -> physical address phys.
+   False if a page table could not be made (out of memory). A 2 MiB page
+   of the direct map in the way is split into 4 KiB ones first. */
+bool vmm_map(uint64_t virt, uint64_t phys, uint64_t flags);
 
 /* The physical address that `virt` is mapped to, or 0 if it is not mapped. */
 uint64_t vmm_translate(uint64_t virt);
@@ -42,7 +45,20 @@ uint64_t vmm_create_address_space(void);
 void vmm_free_address_space(uint64_t space);
 
 /* vmm_map and vmm_translate for a user address space. */
-void vmm_map_user(uint64_t space, uint64_t virt, uint64_t phys, uint64_t flags);
+bool vmm_map_user(uint64_t space, uint64_t virt, uint64_t phys, uint64_t flags);
+
+/* Map a 2 MiB page (both addresses 2 MiB aligned) in a user address
+   space, where nothing is mapped yet. False if it cannot be. */
+bool vmm_map_user_huge(uint64_t space, uint64_t virt, uint64_t phys, uint64_t flags);
+
+/* If a 2 MiB page is mapped at `virt` (2 MiB aligned), remove it and
+   return its first frame (it has 512); else 0. No TLB flush. */
+uint64_t vmm_unmap_user_huge(uint64_t space, uint64_t virt);
+
+/* Split every 2 MiB page that overlaps [start, end) into 4 KiB pages, so
+   they can be changed one by one (mprotect, munmap). False if out of
+   memory. vmm_user_pte and vmm_unmap_user also split as they go. */
+bool vmm_split_user_range(uint64_t space, uint64_t start, uint64_t end);
 uint64_t vmm_translate_user(uint64_t space, uint64_t virt);
 
 /* Remove the mapping for one page, and return the physical address it
@@ -56,7 +72,8 @@ uint64_t vmm_unmap(uint64_t virt);
 uint64_t vmm_unmap_user(uint64_t space, uint64_t virt);
 
 /* The page table entry for `virt` in a program's address space, if the
-   page is mapped; NULL if not. Change it, then flush the TLB yourself. */
+   page is mapped; NULL if not (or if a 2 MiB page there could not be
+   split for lack of memory). Change it, then flush the TLB yourself. */
 uint64_t *vmm_user_pte(uint64_t space, uint64_t virt);
 
 /* fork: a new address space with the same user pages as `space`. Pages

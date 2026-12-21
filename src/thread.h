@@ -110,6 +110,9 @@ struct thread {
     uint64_t image_pages;       /* pages of its program loaded on demand */
     uint64_t cow_copies;        /* pages it copied on write after fork */
     uint64_t cow_reused;        /* pages it wrote after fork that were its own by then */
+    uint64_t huge_faults;       /* 2 MiB pages it got by touching memory */
+    uint64_t resident_pages;    /* 4 KiB pages mapped in its address space now (ps) */
+    bool out_of_memory;         /* its last page fault failed for lack of memory */
     struct thread *next;        /* all threads form a ring */
 };
 

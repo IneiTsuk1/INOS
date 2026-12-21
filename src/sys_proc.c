@@ -228,6 +228,10 @@ int64_t sys_madvise(struct interrupt_frame *f) {
         return vm_range_call(ARG1, ARG2, VM_WILLNEED);
     case MADV_DONTNEED:
         return vm_range_call(ARG1, ARG2, VM_DONTNEED);
+    case MADV_HUGEPAGE:
+        return vm_range_call(ARG1, ARG2, VM_HUGEPAGE);
+    case MADV_NOHUGEPAGE:
+        return vm_range_call(ARG1, ARG2, VM_NOHUGEPAGE);
     }
     return -EINVAL;
 }
