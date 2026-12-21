@@ -252,6 +252,20 @@ struct vm_stats {
     uint64_t swap_ins;          /* pages it read back from swap                        */
 };
 
+/* poll: what to wait for on each descriptor, and what happened. */
+struct pollfd {
+    int fd;                     /* negative: ignored (revents 0) */
+    short events;
+    short revents;
+};
+#define POLLIN    0x001         /* there is something to read (or end of file) */
+#define POLLPRI   0x002
+#define POLLOUT   0x004         /* a write would not wait                       */
+#define POLLERR   0x008         /* the other end is gone: a write fails         */
+#define POLLHUP   0x010         /* hung up: no more will come                   */
+#define POLLNVAL  0x020         /* not an open descriptor                       */
+typedef unsigned long nfds_t;
+
 /* syscall_stats: one of these per call number, SYS_COUNT of them. */
 struct syscall_stat {
     uint64_t calls;

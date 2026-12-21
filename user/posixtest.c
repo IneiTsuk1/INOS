@@ -577,6 +577,63 @@ static void test_affinity(void) {
 
 /* ---- Shared memory and shared file mappings ---- */
 
+/* poll: pipes say when they are ready, the time limit holds, a signal
+   ends the wait. */
+static long ms_between(const struct timespec *a, const struct timespec *b) {
+    return (b->tv_sec - a->tv_sec) * 1000 + (b->tv_nsec - a->tv_nsec) / 1000000;
+}
+
+static void test_poll(void) {
+    printf("poll:\n");
+    int fds[2];
+    pipe(fds);
+    struct pollfd p[3] = { { fds[0], POLLIN, 0 }, { fds[1], POLLOUT, 0 }, { -1, POLLIN, 0 } };
+    check(poll(p, 3, 0) == 1 && p[0].revents == 0 && p[1].revents == POLLOUT && p[2].revents == 0,
+          "an empty pipe: writable, not readable");
+
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    int n = poll(p, 1, 50);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    check(n == 0 && ms_between(&a, &b) >= 40, "nothing comes: 0 after the time limit");
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        usleep(30000);
+        write(fds[1], "x", 1);
+        _exit(0);
+    }
+    check(poll(p, 1, -1) == 1 && p[0].revents == POLLIN, "a write wakes a poll that waits for ever");
+    char c;
+    read(fds[0], &c, 1);
+    int status;
+    waitpid(pid, &status, 0);
+
+    close(fds[1]);
+    check(poll(p, 1, 1000) == 1 && (p[0].revents & POLLHUP), "the writer closed: POLLHUP");
+    close(fds[0]);
+    struct pollfd bad = { 50, POLLIN, 0 };
+    check(poll(&bad, 1, 0) == 1 && bad.revents == POLLNVAL, "a closed descriptor: POLLNVAL");
+
+    /* A signal ends the wait. */
+    pipe(fds);
+    got = 0;
+    signal(SIGUSR1, count_signal);
+    pid = fork();
+    if (pid == 0) {
+        usleep(30000);
+        kill(getppid(), SIGUSR1);
+        _exit(0);
+    }
+    struct pollfd in = { fds[0], POLLIN, 0 };
+    n = poll(&in, 1, 5000);
+    check(n < 0 && errno == EINTR && got == 1, "a signal: EINTR, and the handler ran");
+    waitpid(pid, &status, 0);
+    signal(SIGUSR1, SIG_DFL);
+    close(fds[0]);
+    close(fds[1]);
+}
+
 static void test_shared(void) {
     printf("Shared memory:\n");
     shm_unlink("/posixtest");                   /* left over from an earlier run? */
@@ -682,6 +739,7 @@ int main(int argc, char **argv) {
     test_memory();
     test_signals();
     test_files();
+    test_poll();
     test_shared();
     test_aslr();
     test_affinity();

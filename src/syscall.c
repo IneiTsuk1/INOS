@@ -26,6 +26,8 @@
 #include "shm.h"
 #include "process.h"
 #include "lock.h"
+#include "poll.h"
+#include "keyboard.h"
 
 /* The system call layer. A program puts a call number in rax and its
    arguments in rdi, rsi, rdx, r10, r8 and r9, and runs syscall (or int
@@ -663,6 +665,79 @@ static int64_t make_pipe(uint64_t fds_address, int flags) {
     return 0;
 }
 
+/* ---- poll ------------------------------------------------------------------- */
+
+#define POLL_MAX 64                         /* descriptors in one call: 512 bytes on the stack */
+#define POLL_RECHECK_NS 10000000ull         /* sockets and keys have no wake-up: look every 10 ms */
+#define POLL_FOREVER_NS 1000000000ull       /* -1: wait in 1-second rounds, for ever */
+
+/* What `f` would do now, as POLL bits. Sets *recheck for kinds that have
+   no poll_notify hook. */
+static int file_poll(struct open_file *f, bool *recheck) {
+    switch (f->kind) {
+    case FILE_PIPE_READ:  return pipe_poll(f->pipe, false);
+    case FILE_PIPE_WRITE: return pipe_poll(f->pipe, true);
+    case FILE_SOCKET:
+        *recheck = true;
+        return socket_poll(f->socket);
+    case FILE_INPUT: {
+        struct thread *t = thread_current();
+        /* A pipe or file given at start, or no input at all: read never
+           waits (0 is end of file, which counts as readable). */
+        if (t->input || !t->keyboard_input) return POLLIN;
+        if (typed_offset < typed_length || keyboard_has_key()) return POLLIN;
+        *recheck = true;
+        return 0;
+    }
+    case FILE_OUTPUT:
+    case FILE_ERRORS:     return POLLOUT;
+    case FILE_WINDOW:     return 0;          /* events come with event(), not read */
+    case FILE_DISK:
+    case FILE_DIR:
+    case FILE_SHM:        break;
+    }
+    return (can_read(f) ? POLLIN : 0) | (can_write(f) ? POLLOUT : 0);   /* never wait */
+}
+
+static int64_t sys_poll(struct interrupt_frame *f) {
+    uint64_t address = ARG1, count = ARG2;
+    int timeout = (int)ARG3;                /* ms; -1 (any negative): no limit */
+    if (count > POLL_MAX) return -EINVAL;
+    struct pollfd fds[POLL_MAX];
+    if (count > 0 && !copy_from_user(fds, address, count * sizeof(struct pollfd))) return -EFAULT;
+    uint64_t give_up = timeout > 0 ? tsc_now() + ns_to_tsc((uint64_t)timeout * 1000000ull) : 0;
+    int ready;
+    for (;;) {
+        uint64_t generation = poll_generation();   /* before looking: no notify is missed */
+        bool recheck = false;
+        ready = 0;
+        for (uint64_t i = 0; i < count; i++) {
+            fds[i].revents = 0;
+            if (fds[i].fd < 0) continue;            /* ignored, as POSIX says */
+            struct open_file *file = get_file((uint64_t)fds[i].fd);
+            if (file == NULL) {
+                fds[i].revents = POLLNVAL;
+            } else {
+                /* Errors and hang-ups are reported whether asked for or not. */
+                int events = file_poll(file, &recheck);
+                fds[i].revents = (short)(events & (fds[i].events | POLLERR | POLLHUP));
+            }
+            if (fds[i].revents) ready++;
+        }
+        if (ready > 0 || timeout == 0) break;
+        uint64_t wait = POLL_FOREVER_NS;
+        if (timeout > 0) {
+            uint64_t now = tsc_now();
+            if (now >= give_up) break;
+            wait = tsc_to_us(give_up - now) * 1000ull + 1;
+        }
+        if (recheck && wait > POLL_RECHECK_NS) wait = POLL_RECHECK_NS;
+        if (!poll_wait(generation, wait)) return -EINTR;
+    }
+    if (count > 0 && !copy_to_user(address, fds, count * sizeof(struct pollfd))) return -EFAULT;
+    return ready;
+}
+
 static int64_t sys_pipe(struct interrupt_frame *f) {
     return make_pipe(ARG1, 0);
 }
@@ -1144,6 +1219,7 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_SYNC, sys_sync, "sync"),
     CALL(SYS_FCNTL, sys_fcntl, "fcntl"),
     CALL(SYS_FTRUNCATE, sys_ftruncate, "ftruncate"),
+    CALL(SYS_POLL, sys_poll, "poll"),
     /* Processes */
     CALL(SYS_EXIT, sys_exit, "exit"),
     CALL(SYS_FORK, sys_fork, "fork"),

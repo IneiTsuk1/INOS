@@ -4,6 +4,7 @@
 #include "libc.h"
 #include "sys/syscall.h"
 #include "sched.h"
+#include "poll.h"
 
 #define CALL0(n)          __syscall_ret(__syscall0(n))
 #define CALL1(n, a)       __syscall_ret(__syscall1(n, a))
@@ -16,6 +17,9 @@ ssize_t write(int fd, const void *data, size_t count) { return CALL3(SYS_WRITE, 
 ssize_t write_file(int fd, const void *data, size_t count) { return write(fd, data, count); }
 int close(int fd) { return (int)CALL1(SYS_CLOSE, fd); }
 off_t lseek(int fd, off_t offset, int whence) { return CALL3(SYS_LSEEK, fd, offset, whence); }
+int poll(struct pollfd *fds, nfds_t count, int timeout) {
+    return (int)CALL3(SYS_POLL, fds, count, timeout);
+}
 int dup(int fd) { return (int)CALL1(SYS_DUP, fd); }
 int dup2(int fd, int to) { return (int)CALL2(SYS_DUP2, fd, to); }
 int pipe(int fds[2]) { return (int)CALL1(SYS_PIPE, fds); }

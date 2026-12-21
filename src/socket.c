@@ -7,6 +7,7 @@
 #include "string.h"
 #include "thread.h"
 #include "timer.h"
+#include <inos/abi.h>
 
 #define QUEUE_LENGTH 8              /* UDP datagrams kept until a program reads them */
 
@@ -162,6 +163,22 @@ int64_t socket_receive(struct socket *s, void *buffer, size_t size,
            udp_arrived wakes. We look again every 10 ms. */
         thread_sleep(10);
     }
+}
+
+int socket_poll(struct socket *s) {
+    if (s->type == SOCKET_UDP) {
+        lock_acquire(&s->lock);
+        bool waiting = s->queue_count > 0;
+        lock_release(&s->lock);
+        return (waiting ? POLLIN : 0) | POLLOUT;    /* sending never waits */
+    }
+    if (s->listening) return tcp_accept_ready(s->port) ? POLLIN : 0;
+    if (s->connection == NULL) return 0;            /* not connected yet */
+    bool readable, writable, broken;
+    tcp_ready(s->connection, &readable, &writable, &broken);
+    int events = (readable ? POLLIN : 0) | (writable ? POLLOUT : 0);
+    if (broken) events |= POLLERR | POLLHUP;
+    return events;
 }
 
 void socket_set_timeout(struct socket *s, uint64_t ms) {

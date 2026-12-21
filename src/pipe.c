@@ -4,6 +4,8 @@
 #include "lock.h"
 #include "string.h"
 #include "thread.h"
+#include "poll.h"
+#include "inos/abi.h"
 
 /* 64 KiB, as Linux: a writer can put a whole IO_MAX write in at once, and
    reader and writer take turns far less often. A power of two, so the
@@ -49,6 +51,7 @@ void pipe_close(struct pipe *p, bool writer) {
     wait_queue_wake_all(writer ? &p->wait_read : &p->wait_write);
     bool unused = p->readers == 0 && p->writers == 0;
     lock_release(&p->lock);
+    poll_notify();                                  /* a hang-up, for poll */
     if (unused) {
         kfree(p->buffer);
         kfree(p);
@@ -92,6 +95,7 @@ int64_t pipe_read(struct pipe *p, void *buffer, uint64_t length, bool nonblock) 
     p->count -= (uint32_t)n;
     wait_queue_wake_all(&p->wait_write);           /* there is room now */
     lock_release(&p->lock);
+    poll_notify();
     return (int64_t)n;
 }
 
@@ -127,5 +131,20 @@ int64_t pipe_write(struct pipe *p, const void *data, uint64_t length, bool nonbl
         wait_queue_wake_all(&p->wait_read);        /* there are bytes now */
     }
     lock_release(&p->lock);
+    if (done > 0) poll_notify();
     return done > 0 ? (int64_t)done : error;
+}
+
+int pipe_poll(struct pipe *p, bool writer) {
+    lock_acquire(&p->lock);
+    int r = 0;
+    if (writer) {
+        if (p->readers == 0) r |= POLLERR;
+        else if (p->count < PIPE_SIZE) r |= POLLOUT;
+    } else {
+        if (p->count > 0) r |= POLLIN;
+        if (p->writers == 0) r |= POLLHUP | (p->count == 0 ? POLLIN : 0);   /* read gives 0: EOF */
+    }
+    lock_release(&p->lock);
+    return r;
 }

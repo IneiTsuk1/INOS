@@ -46,6 +46,7 @@ enum syscall_number {
     SYS_SYNC        = 28,
     SYS_FCNTL       = 29,
     SYS_FTRUNCATE   = 30,
+    SYS_POLL        = 31,
 
     /* Processes (40-69) */
     SYS_EXIT        = 40,

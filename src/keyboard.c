@@ -175,6 +175,10 @@ int keyboard_getchar(void) {
     return c;
 }
 
+bool keyboard_has_key(void) {
+    return __atomic_load_n(&head, __ATOMIC_ACQUIRE) != __atomic_load_n(&tail, __ATOMIC_ACQUIRE);
+}
+
 int keyboard_poll(void) {
     lock_acquire(&keyboard_lock);
     int c = -1;

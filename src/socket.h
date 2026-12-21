@@ -48,6 +48,10 @@ int64_t socket_receive(struct socket *s, void *buffer, size_t size,
 /* How long socket_receive waits, in milliseconds; 0 means for ever. */
 void socket_set_timeout(struct socket *s, uint64_t ms);
 
+/* What poll would see now: POLLIN, POLLOUT, POLLHUP, POLLERR bits
+   (include/inos/abi.h). Never waits. */
+int socket_poll(struct socket *s);
+
 /* Close the socket and free it. Never waits, so the idle thread can call
    it for a program that ended with sockets still open. */
 void socket_close(struct socket *s);

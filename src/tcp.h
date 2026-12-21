@@ -41,6 +41,13 @@ void tcp_unlisten(uint16_t port);
 /* Wait for the next connection to `port`. */
 struct tcp_connection *tcp_accept(uint16_t port);
 
+/* Would tcp_accept(port) return at once? Never waits. For poll. */
+bool tcp_accept_ready(uint16_t port);
+
+/* How `c` stands now, for poll: data (or the end) to read, room to
+   write, or reset. Never waits. */
+void tcp_ready(struct tcp_connection *c, bool *readable, bool *writable, bool *broken);
+
 /* Open a connection to `to`:`port`, waiting up to `ms` for the handshake.
    NULL if they refused (RST) or did not answer. Step 50. */
 struct tcp_connection *tcp_connect(ip_addr to, uint16_t port, uint64_t ms);

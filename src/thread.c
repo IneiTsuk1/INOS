@@ -81,6 +81,7 @@ static void idle_main(void *arg);
 static uint64_t running_for(const struct thread *t);
 static void finish_move(void);
 static void add_times(struct thread *t, uint64_t run);
+static void sleepers_remove(struct run_queue *q, struct thread *t);
 
 #define ALL_CPUS (~(uint64_t)0)
 
@@ -225,6 +226,9 @@ static int least_busy_cpu(uint64_t allowed);
    CPU doing the same the other way round). If not, it waits where it is,
    and steal_a_thread or thread_balance soon moves it. */
 static void make_ready(struct thread *t) {
+    /* Woken before its time (thread_block_timeout): out of the sleepers.
+       Their list is its CPU's, whose lock the caller holds. */
+    if (t->on_sleepers) sleepers_remove(&cpus[t->cpu].queue, t);
     t->state = THREAD_READY;
     int to = t->cpu;
     if (!allowed_on(t, to)) {
@@ -568,6 +572,7 @@ void scheduler_tick(uint64_t now) {
 
 /* With q's lock held: put t in q's sleepers, soonest first. */
 static void sleepers_add(struct run_queue *q, struct thread *t) {
+    t->on_sleepers = true;
     struct thread **link = &q->sleepers;
     while (*link && (*link)->wake_tsc <= t->wake_tsc) link = &(*link)->sleep_next;
     t->sleep_next = *link;
@@ -577,6 +582,8 @@ static void sleepers_add(struct run_queue *q, struct thread *t) {
 
 /* With q's lock held: take t out of q's sleepers, if it is there. */
 static void sleepers_remove(struct run_queue *q, struct thread *t) {
+    if (!t->on_sleepers) return;
+    t->on_sleepers = false;
     for (struct thread **link = &q->sleepers; *link; link = &(*link)->sleep_next) {
         if (*link == t) {
             *link = t->sleep_next;
@@ -596,9 +603,13 @@ void thread_wake_sleepers(uint64_t now) {
         struct thread *t = c->queue.sleepers;
         c->queue.sleepers = t->sleep_next;
         t->sleep_next = NULL;
+        t->on_sleepers = false;
         if (t->state == THREAD_SLEEPING) {
             make_ready(t);
             c->sleep_wakes++;
+        } else if (t->state == THREAD_BLOCKED) {    /* thread_block_timeout: time is up */
+            t->timed_out = true;
+            make_ready(t);
         }
     }
     c->queue.next_wake_tsc = c->queue.sleepers ? c->queue.sleepers->wake_tsc : 0;
@@ -640,6 +651,26 @@ void thread_sleep_ns(uint64_t ns) {
 
 void thread_sleep(uint64_t ms) {
     thread_sleep_ns(ms * 1000000);
+}
+
+bool thread_block_timeout(uint64_t ns) {
+    if (tsc_per_ms == 0) return false;
+    uint64_t flags;
+    lock_my_queue(&flags);
+    struct cpu *c = cpu_current();
+    struct thread *t = c->current;
+    t->timed_out = false;
+    if (t->wakeup_pending) {
+        t->wakeup_pending = false;              /* the wake-up already came */
+    } else {
+        t->wake_tsc = tsc_now() + ns_to_tsc(ns);
+        t->state = THREAD_BLOCKED;
+        sleepers_add(&c->queue, t);
+        lapic_timer_arm();
+        schedule();
+    }
+    unlock_my_queue(flags);
+    return !t->timed_out;
 }
 
 void thread_block(void) {
@@ -1166,7 +1197,7 @@ bool thread_kill_signal(int id, int sig) {
             killed = true;
         } else if (t->state != THREAD_DEAD) {
             if (t->state == THREAD_READY) queue_remove(q, t);
-            if (t->state == THREAD_SLEEPING) sleepers_remove(q, t);
+            sleepers_remove(q, t);           /* asleep, or in a timed block */
             t->state = THREAD_DEAD;          /* the idle thread frees it */
             add_times(t, t->run_tsc);
             if (t->exit_code) *t->exit_code = 128 + sig;   /* 130 for SIGINT */

@@ -736,6 +736,28 @@ struct tcp_connection *tcp_accept(uint16_t port) {
     }
 }
 
+bool tcp_accept_ready(uint16_t port) {
+    bool ready = false;
+    lock_acquire(&tcp_lock);
+    for (int i = 0; i < MAX_CONNECTIONS && !ready; i++) {      /* as tcp_accept */
+        struct tcp_connection *c = &connections[i];
+        ready = c->local_port == port && !c->accepted && !c->owned &&
+                (c->state == TCP_ESTABLISHED || c->state == TCP_CLOSE_WAIT);
+    }
+    lock_release(&tcp_lock);
+    return ready;
+}
+
+void tcp_ready(struct tcp_connection *c, bool *readable, bool *writable, bool *broken) {
+    lock_acquire(&tcp_lock);
+    bool over = c->reset || c->peer_closed || c->state == TCP_CLOSED;   /* as tcp_read */
+    bool open = !c->reset && (c->state == TCP_ESTABLISHED || c->state == TCP_CLOSE_WAIT);
+    *readable = c->in_count > 0 || over;
+    *writable = open && c->out_count < SEND_BUFFER;                     /* as tcp_write */
+    *broken = c->reset;
+    lock_release(&tcp_lock);
+}
+
 struct tcp_connection *tcp_open(ip_addr to, uint16_t port) {
     lock_acquire(&tcp_lock);
     struct tcp_connection *c = new_connection();

@@ -64,6 +64,8 @@ struct thread {
     struct thread *wait_next;   /* the next waiter for the same mutex (step 36) */
     uint64_t wake_tsc;          /* when a sleeping thread wakes up (TSC) */
     struct thread *sleep_next;  /* the next sleeper on its CPU (sorted by wake_tsc) */
+    bool on_sleepers;           /* in its CPU's sleepers (a sleep, or a timed block) */
+    bool timed_out;             /* thread_block_timeout: the time ran out           */
     uint64_t address_space;     /* its CR3 value; 0 means the kernel's */
     uint64_t stack_canary;      /* its own stack canary (step 40) */
     uint64_t user_stack_top;    /* a program's random stack top (step 41) */
@@ -162,6 +164,10 @@ struct thread *thread_current(void);
 
 /* Let other threads run for at least `ms` milliseconds. */
 void thread_sleep(uint64_t ms);
+/* thread_block, but for at most `ns` nanoseconds: false if the time ran
+   out, true if thread_unblock (or a signal, when interruptible) came. */
+bool thread_block_timeout(uint64_t ns);
+
 /* Sleep at least `ns` nanoseconds, woken by this CPU's timer on time. */
 void thread_sleep_ns(uint64_t ns);
 /* From a CPU's timer interrupt: wake its sleepers that are due. */
