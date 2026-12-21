@@ -1,0 +1,54 @@
+# The kernel's self-test. Booting with "selftest" on the kernel command
+# line (make test, and the CI job) runs each line below in the shell,
+# instead of waiting for the keyboard. A line passes if its exit status
+# is 0; then QEMU ends with exit code 1 for a pass, 3 for a failure.
+
+# The basics
+echo The self-test is running
+uptime
+mem
+cpus
+ps
+
+# memset, memcpy and memmove must give the same bytes as a byte loop
+bench check
+
+# ext2: read, write, rename, remove
+cat /home/welcome.txt | grep "home directory"
+mkdir /tmp-selftest
+save /tmp-selftest/a.txt first line
+append /tmp-selftest/a.txt second line
+cat /tmp-selftest/a.txt | grep second
+mv /tmp-selftest/a.txt /tmp-selftest/b.txt
+wc -l /tmp-selftest/b.txt | grep 2
+rm -r /tmp-selftest
+
+# FAT32
+cat /fat/HELLO.TXT | grep FAT32
+
+# The block cache: what was written must read back the same, from the
+# cache, from the disk after the cache is emptied, and with it off
+save /cache-test.txt written through the cache
+cat /cache-test.txt | grep "written through"
+cache drop
+cat /cache-test.txt | grep "written through"
+cache off
+cat /cache-test.txt | grep "written through"
+cache on
+rm /cache-test.txt
+cache
+
+# User programs
+run hello | grep Goodbye
+run upper < /home/welcome.txt | grep "HOME DIRECTORY"
+
+# tar
+tar -cf /selftest.tar /home
+tar -tf /selftest.tar | grep welcome.txt
+rm /selftest.tar
+
+# Network (QEMU's user network answers on 10.0.2.2)
+ping 10.0.2.2 2
+
+# Speed: memory copies and disk reads, cold and warm cache
+bench

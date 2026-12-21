@@ -60,6 +60,33 @@ At the `root:/home>` prompt:
 - `ls`, `cat`, `edit`, `tar` and friends work on the ext2 disk at `/` and the
   FAT32 disk at `/fat`.
 
+## Self-test
+
+```bash
+make test
+```
+
+builds `test.iso`, which boots the same kernel with `selftest` on its
+command line. Instead of waiting for the keyboard, the shell runs each line
+of [`root/tests/selftest.sh`](root/tests/selftest.sh) (files, FAT32, user
+programs, tar, the network, the block cache and a benchmark), prints
+`selftest: PASS` or `FAIL` on the serial port, and ends QEMU through its
+`isa-debug-exit` device. It runs on copies of the disks, takes a few seconds,
+and needs no window. The log is kept in `build/test.log`. GitHub Actions runs
+it on every push and pull request (`.github/workflows/selftest.yml`).
+
+To test something new, add a command to `selftest.sh`: a line passes when
+its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
+
+## Performance
+
+- `bench` measures memory copies and reading every program in `/bin` three
+  times (the first time with an empty cache). `bench check` checks that
+  `memset`, `memcpy` and `memmove` give the right bytes.
+- `cache` shows the disk block cache: 4 KiB blocks, up to 4 MiB, least
+  recently used first out. Writes go straight to the disk as well
+  (write-through). `cache drop` empties it, `cache off` and `cache on` switch it.
+
 ## Layout
 
 | Path | What |
@@ -69,6 +96,7 @@ At the `root:/home>` prompt:
 | `root/` | Files copied onto the ext2 disk (`root.img`, disk 0) |
 | `disk/` | Files copied onto the FAT32 disk (`disk.img`, disk 1) |
 | `tools/make_pictures.py` | Makes the BMP pictures in `root/pictures` |
+| `tests/` | The self-test's boot menu and the script that runs it (`make test`) |
 | `limine.conf`, `linker.ld` | Boot menu and kernel link script |
 
 ## Credits
