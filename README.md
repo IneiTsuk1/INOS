@@ -103,7 +103,7 @@ of [`root/tests/selftest.sh`](root/tests/selftest.sh) (files, FAT32 reading
 and writing, user programs, processes, signals, the C library, demand
 paging, tar, the network, the block cache and benchmarks), prints
 `selftest: PASS` or `FAIL` on the serial port, and ends QEMU through its
-`isa-debug-exit` device. It runs on copies of the disks, takes a few seconds,
+`isa-debug-exit` device. It runs on copies of the disks, takes about a minute,
 and needs no window. The log is kept in `build/test.log`. GitHub Actions runs
 it on every push and pull request (`.github/workflows/selftest.yml`).
 Afterwards `make test` checks the FAT32 disk the test wrote to with
