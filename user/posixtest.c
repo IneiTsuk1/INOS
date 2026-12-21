@@ -66,6 +66,26 @@ static void test_fork(void) {
     check(waitpid(pid, &status, WNOHANG) == 0, "WNOHANG gives 0 while it runs");
     check(waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 1, "then it is collected");
     check(WEXITSTATUS(in_child(child_exits_7)) == 7, "a forked function's result is its exit code");
+
+    /* System calls run with interrupts on, and a kill that comes during
+       one waits for its end: a child that does nothing but make calls
+       (getppid, and stat, which takes the file system's mutex) dies
+       cleanly, holding nothing. */
+    for (int sig = SIGTERM, round = 0; round < 2; round++, sig = SIGKILL) {
+        pid = fork();
+        if (pid == 0) {
+            for (;;) {
+                getppid();
+                struct stat st;
+                stat("/bin/posixtest", &st);
+            }
+        }
+        usleep(30000);
+        kill(pid, sig);
+        check(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == sig,
+              sig == SIGTERM ? "SIGTERM ends a child busy in system calls" :
+                               "SIGKILL ends a child busy in system calls");
+    }
 }
 
 /* Copy-on-write: after fork both see the same values; a write is private. */

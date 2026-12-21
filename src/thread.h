@@ -44,6 +44,7 @@ struct thread {
     bool wakeup_pending;        /* unblocked before it got to block (step 34) */
     bool kill_pending;          /* killed while running on another CPU (step 34) */
     int mutexes_held;           /* sleeping locks it holds now (step 36) */
+    int in_syscall;             /* inside a system call: a kill waits for its end */
     bool waiting_for_mutex;     /* asleep in mutex_lock (step 36) */
     struct thread *wait_next;   /* the next waiter for the same mutex (step 36) */
     uint64_t wake_tsc;          /* when a sleeping thread wakes up (TSC) */

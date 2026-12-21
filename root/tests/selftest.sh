@@ -110,6 +110,7 @@ cpus | grep "(stopped)"
 watchdog test
 locks | grep "pmm zone"
 balance | grep "balancer is on"
+syscalls | grep "interrupts on"
 
 # tar
 tar -cf /selftest.tar /home

@@ -1248,17 +1248,48 @@ static int64_t sys_syscall_stats(struct interrupt_frame *f) {
     return ok ? (int64_t)count : -EFAULT;
 }
 
+/* Interrupts on while a system call runs (see syscall_dispatch). */
+static bool irqs_in_syscalls = true;
+
+void syscall_set_irqs(bool on) {
+    irqs_in_syscalls = on;
+}
+
+bool syscall_irqs(void) {
+    return irqs_in_syscalls;
+}
+
+/* Both ways in (int 0x80's interrupt gate, and the syscall instruction
+   with IF in SFMASK) arrive here with interrupts off, the registers
+   saved in `frame`. The call itself runs with interrupts ON: a long one
+   (exec, a big read from the cache, fork) no longer holds off the timer,
+   IPIs and devices on this CPU, and can be preempted like user code.
+   That is safe because per-CPU data in the kernel is only touched with
+   interrupts off (the PMM's and slabs' caches, thread_current), locks
+   switch them off themselves, and a kill waits for the call's end
+   (in_syscall). The parts here that use per-CPU state, the counters and
+   the way back (syscall_iretq), run with interrupts off again. */
 void syscall_dispatch(struct interrupt_frame *frame) {
     uint64_t number = frame->rax;
     if (number == SYS_SIGRETURN) {
         signal_return(frame);       /* every register as before the handler */
         signal_deliver(frame);      /* and the next signal, if one waits */
+        /* After signal_deliver, which may have stopped us and let us go
+           on another CPU: RCX and R11 came back too, so not sysret. */
+        cpu_current()->syscall_iretq = 1;
         return;
     }
     int64_t result = -ENOSYS;
     uint64_t start = tsc_now();
     if (number < SYS_COUNT) stats[cpu_current()->index][number].calls++;
-    if (number < SYS_COUNT && table[number].fn) result = table[number].fn(frame);
+    struct thread *me = thread_current();
+    if (number < SYS_COUNT && table[number].fn) {
+        me->in_syscall++;
+        if (irqs_in_syscalls) __asm__ volatile ("sti" ::: "memory");
+        result = table[number].fn(frame);
+        __asm__ volatile ("cli" ::: "memory");
+        me->in_syscall--;
+    }
     if (number < SYS_COUNT) {       /* perhaps on another CPU now: count it there */
         struct syscall_stat *s = &stats[cpu_current()->index][number];
         s->tsc += tsc_now() - start;
@@ -1267,7 +1298,6 @@ void syscall_dispatch(struct interrupt_frame *frame) {
     frame->rax = (uint64_t)result;  /* the stub's pops put this in the user's rax */
     /* Killed while it slept in here (a pipe, a wait)? End it now, on the
        way out, holding nothing. */
-    struct thread *me = thread_current();
     if (me->kill_pending && me->mutexes_held == 0) {
         exit_program_signal(me->kill_signal ? me->kill_signal : SIGKILL);
     }

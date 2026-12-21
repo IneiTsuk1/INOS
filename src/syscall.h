@@ -57,6 +57,11 @@ __attribute__((noreturn)) void exit_program_signal(int sig);
 /* How often each call has run (SYS_COUNT entries), and its name. */
 void syscall_get_stats(struct syscall_stat *out);
 void syscall_reset_stats(void);
+
+/* Whether system calls run with interrupts on (the default), for the
+   syscalls command: off brings back the old way, to compare. */
+void syscall_set_irqs(bool on);
+bool syscall_irqs(void);
 const char *syscall_name(int number);
 
 /* For mmap (mmap.c): the disk file open as `fd` in the running program.

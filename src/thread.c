@@ -1036,8 +1036,11 @@ void thread_preempt(void) {
     struct cpu *c = cpu_current();
     if (c->current == NULL) return;
     /* Killed while it could not stop (step 36): end it now, unless it
-       holds a mutex, which nobody could ever unlock again. */
-    if (c->current->kill_pending && c->current->mutexes_held == 0) thread_exit();
+       holds a mutex, which nobody could ever unlock again, or is inside a
+       system call (interrupts are on there): it may be halfway through
+       changing something, so syscall_dispatch ends it on its way out. */
+    struct thread *t = c->current;
+    if (t->kill_pending && t->mutexes_held == 0 && t->in_syscall == 0) thread_exit();
     if (c->need_switch) thread_yield();
 }
 

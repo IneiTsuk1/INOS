@@ -422,6 +422,12 @@ static void cmd_syscalls(int argc, char **argv) {
         kprintf("System call counts reset.\n");
         return;
     }
+    if (argc == 3 && strcmp(argv[1], "irqs") == 0 &&
+        (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
+        syscall_set_irqs(argv[2][1] == 'n');
+        kprintf("System calls now run with interrupts %s.\n", argv[2]);
+        return;
+    }
     if (argc != 1) {
         shell_usage(argv[0]);
         return;
@@ -444,7 +450,7 @@ static void cmd_syscalls(int argc, char **argv) {
                 all[n].errors, all[n].tsc / all[n].calls);
         total += all[n].calls;
     }
-    kprintf("%lu calls in all\n", total);
+    kprintf("%lu calls in all; they run with interrupts %s\n", total, syscall_irqs() ? "on" : "off");
 }
 
 /* pmm: the page allocator's free blocks, by size. */
@@ -847,7 +853,7 @@ const struct command perf_commands[] = {
     { "hugepages", "hugepages [never|madvise|always]", "when programs get 2 MiB pages", NEEDS_NOTHING, cmd_hugepages },
     { "loader", "loader [lazy|eager]", "load programs page by page as they run, or all at once", NEEDS_NOTHING, cmd_loader },
     { "pmm",   "pmm",                "the page allocator's free blocks by size", NEEDS_NOTHING, cmd_pmm },
-    { "syscalls", "syscalls [reset]", "how often programs made each system call, and its cost", NEEDS_NOTHING, cmd_syscalls },
+    { "syscalls", "syscalls [reset|irqs on|irqs off]", "how often programs made each system call, and its cost", NEEDS_NOTHING, cmd_syscalls },
     { "cache", "cache [drop|on|off]", "show, empty or switch the disk block cache", NEEDS_NOTHING, cmd_cache },
     { "top",   "top [SECONDS]",    "which threads used the CPUs, over 1 second or SECONDS", NEEDS_NOTHING, cmd_top },
     { "nice",  "nice VALUE ID|NAME", "set a thread's priority: -10 first, 0 normal, 10 last", NEEDS_NOTHING, cmd_nice },
