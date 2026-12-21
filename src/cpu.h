@@ -11,6 +11,10 @@ struct run_queue {
     struct lock lock;           /* guards the list, and the state of every thread whose cpu is this one */
     struct thread *head, *tail; /* run from the head, add at the tail */
     int length;
+    /* Threads asleep on this CPU, soonest first (thread_sleep_ns), and
+       when the first one is due (TSC; 0: nobody sleeps here). */
+    struct thread *sleepers;
+    volatile uint64_t next_wake_tsc;
 };
 
 #define MAX_CPUS       16
@@ -38,6 +42,8 @@ struct cpu {
     bool timer_stopped;         /* tickless idle: its timer is off until it has work */
     uint64_t timer_interrupts;  /* every local APIC timer interrupt, at any speed */
     uint64_t tickless_sleeps;   /* times its idle thread stopped the timer     */
+    uint64_t next_tick_tsc;     /* when its next time-slice tick is due (TSC)  */
+    uint64_t sleep_wakes;       /* timer interrupts that woke a sleeper on time */
     uint64_t ipis;              /* IPIs it has received (step 33)              */
     /* The scheduler's per-CPU part (step 34). Only this CPU changes them;
        current changes in schedule(), under this CPU's queue lock (step 35). */

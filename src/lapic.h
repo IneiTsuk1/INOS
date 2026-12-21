@@ -30,6 +30,8 @@ void lapic_timer_start(void);
 
 /* Tickless idle: stop this CPU's timer, or start it again (interrupts off). */
 void lapic_timer_stop(void);
+/* Arm this CPU's timer for its next tick or sleeper (interrupts off). */
+void lapic_timer_arm(void);
 void lapic_timer_resume(void);
 
 /* Called for LAPIC_TIMER_VECTOR. */

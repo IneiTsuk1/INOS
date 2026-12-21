@@ -409,6 +409,20 @@ static void test_system(void) {
     clock_gettime(CLOCK_MONOTONIC, &b);
     int64_t ns = (b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec);
     check(ns >= 29000000 && ns < 500000000, "CLOCK_MONOTONIC: about 30 ms went by");
+    /* Short sleeps wake on time, not at the next 10 ms tick (best of 5:
+       QEMU on a busy host can be late now and then). */
+    int64_t best = -1;
+    for (int i = 0; i < 5; i++) {
+        struct timespec short_nap = { 0, 2 * 1000000 };
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        nanosleep(&short_nap, NULL);
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        int64_t took = (b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec);
+        if (took < 2000000) { best = -1; break; }   /* short: wrong */
+        if (best < 0 || took < best) best = took;
+    }
+    printf("  (2 ms sleep took %d us at best)\n", (int)(best / 1000));
+    check(best >= 2000000 && best < 6000000, "nanosleep 2 ms: at least 2 ms, and not to the next tick");
     check(clock_getres(CLOCK_MONOTONIC, &res) == 0 && res.tv_nsec > 0, "clock_getres");
     struct timeval tv;
     check(gettimeofday(&tv, NULL) == 0 && tv.tv_sec > 1700000000, "gettimeofday: after 2023");

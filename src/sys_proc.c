@@ -327,7 +327,7 @@ int64_t sys_alarm(struct interrupt_frame *f) {
     struct thread *t = thread_current();
     uint64_t now = timer_ticks();
     uint64_t left = t->alarm_tick > now ? (t->alarm_tick - now + 99) / 100 : 0;   /* seconds */
-    t->alarm_tick = ARG1 ? now + ARG1 * 100 : 0;    /* 100 ticks a second */
+    thread_set_alarm(t, ARG1 ? now + ARG1 * 100 : 0);   /* 100 ticks a second */
     return (int64_t)left;
 }
 

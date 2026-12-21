@@ -18,6 +18,7 @@
 #include "mmap.h"
 #include "nmi.h"
 #include "inos/errno.h"
+#include "timer.h"
 
 #define STACK_SIZE KSTACK_SIZE        /* 16 KiB, with a guard page below (step 40) */
 #define TIME_SLICE 5            /* ticks: 50 ms at 100 Hz */
@@ -512,19 +513,31 @@ void thread_yield(void) {
     unlock_my_queue(flags);
 }
 
+/* The earliest alarm() of any thread, in PIT ticks (0: none), so the
+   PIT's tick only walks the threads when one is due. Guarded by
+   threads_lock. */
+static uint64_t next_alarm_tick;
+
+void thread_set_alarm(struct thread *t, uint64_t tick) {
+    lock_acquire(&threads_lock);
+    t->alarm_tick = tick;
+    if (tick && (next_alarm_tick == 0 || tick < next_alarm_tick)) next_alarm_tick = tick;
+    lock_release(&threads_lock);
+}
+
 void scheduler_tick(uint64_t now) {
     if (cpu_current()->current == NULL) return;    /* threads_init has not run yet */
     now_tick = now;
-    /* Wake every sleeping thread whose time has come. The state check
-       outside the lock only skips threads; it is checked again inside. */
+    /* Sleeping threads are woken by their own CPU's timer, on time
+       (thread_wake_sleepers). Here only alarms remain. */
     spin_lock(&threads_lock);                       /* interrupts are already off */
+    if (next_alarm_tick == 0 || now < next_alarm_tick) {
+        spin_unlock(&threads_lock);
+        return;
+    }
+    next_alarm_tick = 0;
     struct thread *t = first;
     do {
-        if (t->state == THREAD_SLEEPING && now >= t->wake_tick) {
-            struct run_queue *q = lock_home(t);
-            if (t->state == THREAD_SLEEPING && now >= t->wake_tick) make_ready(t);
-            lock_release(&q->lock);
-        }
         /* alarm(): SIGALRM is due. Only a handled (or blocked) SIGALRM
            waits in signals_pending; the default action ends the program
            on its way back to user mode (signal_deliver), so it is pending
@@ -541,9 +554,54 @@ void scheduler_tick(uint64_t now) {
             }
             lock_release(&q->lock);
         }
+        if (t->alarm_tick && t->state != THREAD_DEAD &&
+            (next_alarm_tick == 0 || t->alarm_tick < next_alarm_tick)) {
+            next_alarm_tick = t->alarm_tick;        /* still to come */
+        }
         t = t->next;
     } while (t != first);
     spin_unlock(&threads_lock);
+}
+
+/* ---- Sleeping ------------------------------------------------------------ */
+
+/* With q's lock held: put t in q's sleepers, soonest first. */
+static void sleepers_add(struct run_queue *q, struct thread *t) {
+    struct thread **link = &q->sleepers;
+    while (*link && (*link)->wake_tsc <= t->wake_tsc) link = &(*link)->sleep_next;
+    t->sleep_next = *link;
+    *link = t;
+    q->next_wake_tsc = q->sleepers->wake_tsc;
+}
+
+/* With q's lock held: take t out of q's sleepers, if it is there. */
+static void sleepers_remove(struct run_queue *q, struct thread *t) {
+    for (struct thread **link = &q->sleepers; *link; link = &(*link)->sleep_next) {
+        if (*link == t) {
+            *link = t->sleep_next;
+            t->sleep_next = NULL;
+            break;
+        }
+    }
+    q->next_wake_tsc = q->sleepers ? q->sleepers->wake_tsc : 0;
+}
+
+/* From this CPU's timer interrupt: wake every sleeper here that is due. */
+void thread_wake_sleepers(uint64_t now) {
+    struct cpu *c = cpu_current();
+    if (c->current == NULL) return;
+    spin_lock(&c->queue.lock);                      /* interrupts are already off */
+    while (c->queue.sleepers && c->queue.sleepers->wake_tsc <= now) {
+        struct thread *t = c->queue.sleepers;
+        c->queue.sleepers = t->sleep_next;
+        t->sleep_next = NULL;
+        if (t->state == THREAD_SLEEPING) {
+            make_ready(t);
+            c->sleep_wakes++;
+        }
+    }
+    c->queue.next_wake_tsc = c->queue.sleepers ? c->queue.sleepers->wake_tsc : 0;
+    spin_unlock(&c->queue.lock);
 }
 
 void scheduler_tick_cpu(void) {
@@ -559,14 +617,28 @@ void scheduler_tick_cpu(void) {
     if (--c->slice_left <= 0) c->need_switch = true;
 }
 
-void thread_sleep(uint64_t ms) {
+/* Sleep at least `ns` nanoseconds. The thread goes in its CPU's list of
+   sleepers, and that CPU's timer is armed for the first of them, so it
+   wakes when its time comes, not at the next 10 ms tick after. */
+void thread_sleep_ns(uint64_t ns) {
+    if (tsc_per_ms == 0) {                      /* too early in boot: no TSC rate yet */
+        timer_sleep((ns + 999999) / 1000000);
+        return;
+    }
     uint64_t flags;
     lock_my_queue(&flags);
-    struct thread *t = cpu_current()->current;
-    t->wake_tick = now_tick + (ms + 9) / 10;    /* 10 ms per tick, rounded up */
+    struct cpu *c = cpu_current();
+    struct thread *t = c->current;
+    t->wake_tsc = tsc_now() + ns_to_tsc(ns);
     t->state = THREAD_SLEEPING;
+    sleepers_add(&c->queue, t);
+    lapic_timer_arm();                          /* perhaps sooner than it was */
     schedule();
     unlock_my_queue(flags);
+}
+
+void thread_sleep(uint64_t ms) {
+    thread_sleep_ns(ms * 1000000);
 }
 
 void thread_block(void) {
@@ -1031,6 +1103,7 @@ bool thread_kill_signal(int id, int sig) {
             killed = true;
         } else if (t->state != THREAD_DEAD) {
             if (t->state == THREAD_READY) queue_remove(q, t);
+            if (t->state == THREAD_SLEEPING) sleepers_remove(q, t);
             t->state = THREAD_DEAD;          /* the idle thread frees it */
             if (t->exit_code) *t->exit_code = 128 + sig;   /* 130 for SIGINT */
             ended = t->status;               /* tell its parent, below */
