@@ -1,6 +1,7 @@
 /* Commands about the machine, threads and programs. */
 #include <stdint.h>
 #include "shell.h"
+#include "acpi.h"
 #include "keyboard.h"
 #include "print.h"
 #include "string.h"
@@ -673,6 +674,13 @@ static void cmd_reboot(int argc, char **argv) {
     for (;;) __asm__ volatile ("hlt");
 }
 
+static void cmd_shutdown(int argc, char **argv) {
+    (void)argc; (void)argv;
+    kprintf("Switching off.\n");
+    acpi_power_off();
+    shell_error("shutdown: ACPI did not switch the machine off\n");
+}
+
 const struct command system_commands[] = {
     { "echo",   "echo TEXT...",      "print TEXT (echo TEXT > FILE saves it)", NEEDS_NOTHING, cmd_echo },
     { "date",   "date",              "show the date and time (from the CMOS clock)", NEEDS_NOTHING, cmd_date },
@@ -709,5 +717,6 @@ const struct command system_commands[] = {
     { "fsgsbase", "fsgsbase [on|off]", "show or switch the FSGSBASE instructions", NEEDS_NOTHING, cmd_fsgsbase },
     { "protect", "protect [on|off]", "show or switch SMEP and SMAP",             NEEDS_NOTHING, cmd_protect },
     { "reboot", "reboot",            "restart the computer",                     NEEDS_NOTHING, cmd_reboot },
+    { "shutdown", "shutdown",        "switch the computer off (ACPI)",           NEEDS_NOTHING, cmd_shutdown },
     { NULL, NULL, NULL, NEEDS_NOTHING, NULL },
 };
