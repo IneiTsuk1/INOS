@@ -1,6 +1,7 @@
 /* Commands about the machine, threads and programs. */
 #include <stdint.h>
 #include "shell.h"
+#include "acpi.h"
 #include "keyboard.h"
 #include "print.h"
 #include "string.h"
@@ -268,7 +269,7 @@ static void run_program(int argc, char **argv, bool wait) {
     /* If the program crashes, exit() never runs and the code stays 139:
        Unix shells report a crash as 128 + 11, the number of SIGSEGV. */
     int exit_code = 139;
-    struct program_io io = { NULL, NULL, 0, false, environment(), wait ? &exit_code : NULL };
+    struct program_io io = { NULL, NULL, 0, false, environment(), wait ? &exit_code : NULL, NULL, NULL };
     if (wait) {
         io.prints_for = thread_current();
         io.keyboard = !shell_piped_input(&io.input, &io.input_length);
@@ -287,16 +288,19 @@ static void run_program(int argc, char **argv, bool wait) {
     /* Wait for it without using the CPU, checking for Ctrl+C every 20 ms.
        The program may be reading the keyboard itself, so the shell must
        not take keys: keyboard_interrupted only looks at a flag. */
+    /* Ctrl+C sends SIGINT to it and everything it started: that ends
+       them, unless a program has a handler for it. The shell has no other
+       way to get control back, so the fourth Ctrl+C sends SIGKILL, which
+       no handler can stop. Either way wait until it is gone: on another
+       CPU it may still run for a moment (until its next interrupt), and
+       it could still write exit_code. */
+    int interrupts = 0;
     while (thread_exists(id)) {
-        if (keyboard_interrupted() && thread_kill(id)) {
-            kprintf_error("^C\n");
-            /* On another CPU it may still be running for a moment (until
-               its next interrupt), and it could still write exit_code:
-               wait until it is gone. */
-            while (thread_exists(id)) thread_sleep(10);
-            exit_code = 130;                     /* what Unix shells report for Ctrl+C */
+        if (keyboard_interrupted()) {
+            interrupts++;
+            kprintf_error(interrupts == 3 ? "^C (once more to kill it)\n" : "^C\n");
+            thread_signal_group(id, interrupts < 4 ? SIGINT : SIGKILL);
             while (keyboard_poll() >= 0) { }     /* drop the ^C from the key buffer */
-            break;
         }
         thread_sleep(20);
     }
@@ -311,13 +315,17 @@ static void cmd_start(int argc, char **argv) {
     run_program(argc, argv, false);
 }
 
+/* kill ID, or kill -SIGNAL ID: SIGKILL (9) by default, as before. */
 static void cmd_kill(int argc, char **argv) {
-    uint32_t id;
-    if (argc != 2 || !parse_number(argv[1], &id)) {
+    uint32_t id, sig = SIGKILL;
+    bool numbered = argc == 3 && argv[1][0] == '-' && parse_number(argv[1] + 1, &sig);
+    if ((argc != 2 && !numbered) || !parse_number(argv[argc - 1], &id) || sig == 0 || sig >= 32) {
         shell_usage(argv[0]);
         return;
     }
-    if (!thread_kill(id)) shell_error("kill: no user program is running as thread %u\n", id);
+    if (!thread_signal((int)id, (int)sig)) {
+        shell_error("kill: no user program is running as thread %u\n", id);
+    }
 }
 
 static void cmd_cpus(int argc, char **argv) {
@@ -673,6 +681,13 @@ static void cmd_reboot(int argc, char **argv) {
     for (;;) __asm__ volatile ("hlt");
 }
 
+static void cmd_shutdown(int argc, char **argv) {
+    (void)argc; (void)argv;
+    kprintf("Switching off.\n");
+    acpi_power_off();
+    shell_error("shutdown: ACPI did not switch the machine off\n");
+}
+
 const struct command system_commands[] = {
     { "echo",   "echo TEXT...",      "print TEXT (echo TEXT > FILE saves it)", NEEDS_NOTHING, cmd_echo },
     { "date",   "date",              "show the date and time (from the CMOS clock)", NEEDS_NOTHING, cmd_date },
@@ -689,7 +704,7 @@ const struct command system_commands[] = {
     { "race",   "race [lock]",       "show a race between two threads",          NEEDS_NOTHING, cmd_race },
     { "run",    "run PROGRAM [ARGS]", "run a program and wait (Ctrl+C stops it)", NEEDS_FILES,  cmd_run },
     { "start",  "start PROGRAM [ARGS]", "run a program in the background",       NEEDS_FILES,   cmd_start },
-    { "kill",   "kill ID",           "stop the program running as thread ID",    NEEDS_NOTHING, cmd_kill },
+    { "kill",   "kill [-SIGNAL] ID", "send a signal (9: stop) to the program running as thread ID", NEEDS_NOTHING, cmd_kill },
     { "cpus",   "cpus",              "list the processors",                      NEEDS_NOTHING, cmd_cpus },
     { "readers", "readers",          "four threads read a file at once",         NEEDS_FILES,   cmd_readers },
     { "locks",  "locks",             "how busy the file system mutex is",        NEEDS_NOTHING, cmd_locks },
@@ -709,5 +724,6 @@ const struct command system_commands[] = {
     { "fsgsbase", "fsgsbase [on|off]", "show or switch the FSGSBASE instructions", NEEDS_NOTHING, cmd_fsgsbase },
     { "protect", "protect [on|off]", "show or switch SMEP and SMAP",             NEEDS_NOTHING, cmd_protect },
     { "reboot", "reboot",            "restart the computer",                     NEEDS_NOTHING, cmd_reboot },
+    { "shutdown", "shutdown",        "switch the computer off (ACPI)",           NEEDS_NOTHING, cmd_shutdown },
     { NULL, NULL, NULL, NEEDS_NOTHING, NULL },
 };

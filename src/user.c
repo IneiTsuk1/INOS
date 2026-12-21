@@ -52,6 +52,75 @@ static uint64_t pick_stack_top(void) {
     return USER_STACK_TOP - (random_u64() & (pages - 1)) * PAGE_SIZE;
 }
 
+/* Load an ELF program into a new address space, with a stack and a PCID.
+   False (and nothing kept) if it cannot be loaded. */
+static bool load_image(const uint8_t *elf, size_t size, uint64_t *space_out, int *pcid_out,
+                       uint64_t *entry, uint64_t *stack_top_out) {
+    /* Every program gets an address space of its own. */
+    uint64_t space = vmm_create_address_space();
+    if (space == 0) return false;
+
+    /* And a PCID, to tag its TLB entries (step 44). */
+    int pcid = 0;
+    if (tlb_have_pcid() && (pcid = pcid_alloc()) < 0) {
+        vmm_free_address_space(space);
+        return false;
+    }
+
+    uint64_t stack_top = pick_stack_top();
+    if (!elf_load(space, elf, size, entry) ||
+        !map_user_memory(space, stack_top - PAGE_SIZE, PAGE_SIZE,
+                         PTE_WRITABLE | PTE_NO_EXECUTE)) {
+        vmm_free_address_space(space);
+        if (pcid) pcid_free(pcid);
+        return false;
+    }
+    *space_out = space;
+    *pcid_out = pcid;
+    *stack_top_out = stack_top;
+    return true;
+}
+
+void user_exec(struct thread *t, uint8_t *elf, size_t size, const char *args, const char *name) {
+    uint64_t space, entry, stack_top;
+    int pcid;
+    if (!load_image(elf, size, &space, &pcid, &entry, &stack_top)) return;
+    kfree(elf);                                 /* copied into place: ours to free now */
+    memcpy(t->name, name, sizeof(t->name) - 1);
+    t->name[sizeof(t->name) - 1] = '\0';
+
+    /* Switch this thread to the new address space, with interrupts off so
+       no switch comes in between; then the old one can go. */
+    uint64_t old_space = t->address_space;
+    int old_pcid = t->pcid;
+    uint64_t flags = interrupts_off();
+    t->address_space = space;
+    t->pcid = pcid;
+    t->tlb_cpus = 0;
+    tlb_switch_to(t);
+    interrupts_restore(flags);
+    vmm_free_address_space(old_space);
+    if (old_pcid) pcid_free(old_pcid);
+
+    /* What belonged to the old program's memory is gone with it. */
+    t->user_stack_top = stack_top;
+    t->heap_pages = 0;
+    t->fs_base = t->gs_base = 0;
+    memset(t->signal_handlers, 0, sizeof(t->signal_handlers));
+    t->in_signal_handler = false;
+    user_exec_reset(t);
+    size_t length = strlen(args);
+    if (length > ARGS_MAX - 1) length = ARGS_MAX - 1;
+    memset(t->args, 0, ARGS_MAX);
+    memcpy(t->args, args, length);
+    /* The program's FS and GS bases start at 0, as for a new program. */
+    flags = interrupts_off();
+    __asm__ volatile ("wrmsr" : : "c"(0xC0000100), "a"(0), "d"(0));   /* FS base */
+    __asm__ volatile ("wrmsr" : : "c"(0xC0000102), "a"(0), "d"(0));   /* the program's GS base */
+    enter_user_mode(entry, stack_top);          /* interrupts go back on with its RFLAGS */
+    (void)flags;
+}
+
 int user_run_program(const char *name, const uint8_t *elf, size_t size, const char *args,
                      const char *cwd, const struct program_io *io) {
     /* The program gets its own copy of the piped input: the shell frees
@@ -62,29 +131,10 @@ int user_run_program(const char *name, const uint8_t *elf, size_t size, const ch
         if (input == NULL) return -1;
         memcpy(input, io->input, io->input_length);
     }
-    /* Every program gets an address space of its own. */
-    uint64_t space = vmm_create_address_space();
-    if (space == 0) {
+    uint64_t space, entry, stack_top;
+    int pcid;
+    if (!load_image(elf, size, &space, &pcid, &entry, &stack_top)) {
         kfree(input);
-        return -1;
-    }
-
-    /* And a PCID, to tag its TLB entries (step 44). */
-    int pcid = 0;
-    if (tlb_have_pcid() && (pcid = pcid_alloc()) < 0) {
-        kfree(input);
-        vmm_free_address_space(space);
-        return -1;
-    }
-
-    uint64_t entry;
-    uint64_t stack_top = pick_stack_top();
-    if (!elf_load(space, elf, size, &entry) ||
-        !map_user_memory(space, stack_top - USER_STACK_SIZE, USER_STACK_SIZE,
-                         PTE_WRITABLE | PTE_NO_EXECUTE)) {
-        kfree(input);
-        vmm_free_address_space(space);
-        if (pcid) pcid_free(pcid);
         return -1;
     }
 
@@ -117,7 +167,15 @@ int user_run_program(const char *name, const uint8_t *elf, size_t size, const ch
         return -1;
     }
     int id = t->id;             /* once it runs, it may end and be freed at any time */
-    if (syscall_open_standard(t)) thread_resume(t);
-    else thread_discard(t);     /* out of memory: the idle thread frees it all */
-    return id;
+    t->group = id;              /* a group of its own, unless spawn changes it */
+    bool ok = syscall_open_standard(t) && (io->setup == NULL || io->setup(t, io->setup_arg));
+    if (ok) {
+        thread_resume(t);
+        return id;
+    }
+    thread_discard(t);          /* out of memory: the idle thread frees it all */
+    return -1;
 }
+
+/* A new program image: forget the old one's mappings (none yet beyond the heap). */
+__attribute__((weak)) void user_exec_reset(struct thread *t) { (void)t; }

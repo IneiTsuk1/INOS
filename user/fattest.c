@@ -1,0 +1,159 @@
+/* fattest DIR: checks writing files in DIR, on any disk: "fattest /fat"
+   for FAT32, "fattest /home" for ext2. It makes DIR/ftest with 40 small
+   files (more than one directory cluster holds), a 100000-byte file
+   written in odd pieces, a file with a hole, renames and deletes, and
+   leaves ftest/big.dat and ftest/sub/moved.txt behind.
+   "fattest verify DIR" checks those again (after "cache drop", they come
+   from the disk itself). Exits with the number of failures. */
+#include "libc.h"
+
+static int failures;
+static char path[128], path2[128];
+
+static void check(bool ok, const char *what) {
+    printf("  %-48s %s\n", what, ok ? "ok" : "FAILED");
+    if (!ok) failures++;
+}
+
+static const char *at(const char *dir, const char *name) {
+    snprintf(path, sizeof(path), "%s/ftest/%s", dir, name);
+    return path;
+}
+
+static unsigned char pattern(uint64_t i) {
+    return (unsigned char)(i * 7 + (i >> 9));
+}
+
+static bool verify_big(const char *dir) {
+    int f = open(at(dir, "big.dat"), OPEN_READ);
+    if (f < 0) return false;
+    static unsigned char buffer[4096];
+    uint64_t total = 0;
+    int64_t n;
+    bool ok = true;
+    while ((n = read(f, buffer, sizeof(buffer))) > 0) {
+        for (int64_t i = 0; i < n; i++) if (buffer[i] != pattern(total + i)) ok = false;
+        total += n;
+    }
+    close(f);
+    return ok && total == 100000;
+}
+
+static bool file_is(const char *p, const char *text) {
+    char buffer[64] = {0};
+    int f = open(p, OPEN_READ);
+    if (f < 0) return false;
+    int64_t n = read(f, buffer, sizeof(buffer) - 1);
+    close(f);
+    return n == (int64_t)strlen(text) && memcmp(buffer, text, n) == 0;
+}
+
+static int verify(const char *dir) {
+    printf("Checking %s/ftest again:\n", dir);
+    check(verify_big(dir), "big.dat still holds its 100000 bytes");
+    check(file_is(at(dir, "sub/moved.txt"), "file 07\n"), "sub/moved.txt still holds its text");
+    return failures;
+}
+
+int main(void) {
+    char arguments[64];
+    args(arguments, sizeof(arguments));
+    if (strncmp(arguments, "verify ", 7) == 0) return verify(arguments + 7);
+    const char *dir = arguments[0] ? arguments : "/fat";
+    bool fat = strncmp(dir, "/fat", 4) == 0;
+    printf("Writing in %s:\n", dir);
+
+    snprintf(path2, sizeof(path2), "%s/ftest", dir);
+    check(mkdir(path2) == 0, "mkdir ftest");
+
+    /* 40 files: a 512-byte cluster holds 16 entries, so the directory grows. */
+    bool made = true;
+    for (int i = 0; i < 40; i++) {
+        char name[16], text[16];
+        snprintf(name, sizeof(name), "f%02d.txt", i);
+        snprintf(text, sizeof(text), "file %02d\n", i);
+        int f = open(at(dir, name), OPEN_WRITE);
+        if (f < 0 || write_file(f, text, strlen(text)) != (int64_t)strlen(text)) made = false;
+        close(f);
+    }
+    check(made, "create 40 files");
+    struct dir_entry e;
+    int count = 0;
+    snprintf(path2, sizeof(path2), "%s/ftest", dir);
+    for (int i = 0; readdir(path2, i, &e) == 1; i++) count++;
+    check(count == 40, "readdir finds all 40");
+    check(file_is(at(dir, "f39.txt"), "file 39\n"), "the last one reads back");
+
+    /* A big file, in pieces that never line up with clusters. */
+    static unsigned char big[100000];
+    for (int i = 0; i < (int)sizeof(big); i++) big[i] = pattern(i);
+    int f = open(at(dir, "big.dat"), OPEN_WRITE);
+    bool written = f >= 0;
+    for (int done = 0; written && done < (int)sizeof(big); done += 777) {
+        int piece = sizeof(big) - done < 777 ? sizeof(big) - done : 777;
+        if (write_file(f, big + done, piece) != piece) written = false;
+    }
+    close(f);
+    struct file_stat st;
+    check(written && stat(at(dir, "big.dat"), &st) == 0 && st.size == 100000,
+          "write 100000 bytes in 777-byte pieces");
+    check(verify_big(dir), "they read back right");
+
+    /* Overwrite in the middle, through seek; the size stays. */
+    f = open(at(dir, "big.dat"), OPEN_APPEND);
+    seek(f, 50000, SEEK_SET);
+    unsigned char same_bytes[600];
+    for (int i = 0; i < 600; i++) same_bytes[i] = pattern(50000 + i);
+    check(write_file(f, same_bytes, 600) == 600, "overwrite 600 bytes in the middle");
+    close(f);
+    check(stat(at(dir, "big.dat"), &st) == 0 && st.size == 100000 && verify_big(dir),
+          "same size, same bytes");
+
+    /* A hole: writing past the end leaves zeroes in between. */
+    f = open(at(dir, "hole.dat"), OPEN_APPEND);
+    seek(f, 3000, SEEK_SET);
+    write_file(f, "end", 3);
+    close(f);
+    f = open(at(dir, "hole.dat"), OPEN_READ);
+    static char back[3003];
+    int64_t n = read(f, back, sizeof(back));
+    close(f);
+    bool zeros = n == 3003 && memcmp(back + 3000, "end", 3) == 0;
+    for (int i = 0; i < 3000 && zeros; i++) if (back[i] != 0) zeros = false;
+    check(zeros, "a hole reads as zeroes");
+
+    /* Opening for writing empties the file. */
+    f = open(at(dir, "hole.dat"), OPEN_WRITE);
+    write_file(f, "short", 5);
+    close(f);
+    check(stat(at(dir, "hole.dat"), &st) == 0 && st.size == 5, "rewrite: 3003 bytes become 5");
+
+    /* Rename, and move into a new directory. */
+    snprintf(path2, sizeof(path2), "%s/ftest/sub", dir);
+    check(mkdir(path2) == 0, "mkdir ftest/sub");
+    snprintf(path2, sizeof(path2), "%s/ftest/sub/moved.txt", dir);
+    check(rename(at(dir, "f07.txt"), path2) == 0, "move f07.txt into sub as moved.txt");
+    check(stat(at(dir, "f07.txt"), &st) < 0 && file_is(path2, "file 07\n"), "it is there, not here");
+
+    /* Delete the rest. */
+    bool removed = true;
+    for (int i = 0; i < 40; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "f%02d.txt", i);
+        if (i != 7 && unlink(at(dir, name)) != 0) removed = false;
+    }
+    check(removed && unlink(at(dir, "hole.dat")) == 0, "delete 40 files");
+    snprintf(path2, sizeof(path2), "%s/ftest/sub", dir);
+    check(unlink(path2) < 0, "a directory with files cannot be removed");
+    count = 0;
+    snprintf(path2, sizeof(path2), "%s/ftest", dir);
+    for (int i = 0; readdir(path2, i, &e) == 1; i++) count++;
+    check(count == 2, "big.dat and sub are left");
+
+    if (fat) {
+        /* FAT32 keeps 8.3 names only. */
+        check(open(at(dir, "much-too-long.name"), OPEN_WRITE) < 0, "a name longer than 8.3 is refused");
+    }
+    printf("fattest: %d failure%s\n", failures, failures == 1 ? "" : "s");
+    return failures;
+}

@@ -70,3 +70,85 @@ const struct acpi_header *acpi_find_table(const char *signature) {
     }
     return NULL;
 }
+
+/* ---- Power off (S5) ------------------------------------------------------- *
+
+   The FADT ("FACP") says where the PM1 control registers are. Writing a
+   "sleep type" with the SLP_EN bit set to them puts the machine to sleep;
+   sleep state S5 is "soft off". The S5 sleep type is not in the FADT but
+   in the DSDT, as AML bytecode for a package called \_S5:
+
+       08 5F 53 35 5F 12 ...    Name (_S5, Package (...) { a, b, ... })
+
+   A full AML interpreter is a big job; like most hobby kernels we just
+   find those bytes and read the first two numbers of the package. */
+
+#define FADT_DSDT        40         /* 32-bit physical address */
+#define FADT_SMI_CMD     48
+#define FADT_ACPI_ENABLE 52
+#define FADT_PM1A_CNT    64
+#define FADT_PM1B_CNT    68
+#define FADT_X_DSDT      140        /* 64-bit, ACPI 2.0+ */
+#define SLP_EN           (1u << 13)
+#define SCI_EN           1u
+
+#include "io.h"
+
+static uint32_t read32(const void *table, size_t offset) {
+    uint32_t value;
+    memcpy(&value, (const uint8_t *)table + offset, 4);
+    return value;
+}
+
+/* One AML integer: ZeroOp 0, OneOp 1, or BytePrefix 0x0A and a byte. */
+static const uint8_t *aml_byte(const uint8_t *p, uint8_t *out) {
+    if (*p == 0x0A) { *out = p[1]; return p + 2; }
+    if (*p == 0x00 || *p == 0x01) { *out = *p; return p + 1; }
+    if (*p == 0xFF) { *out = 0xFF; return p + 1; }     /* OnesOp */
+    return NULL;
+}
+
+/* Find \_S5 in the DSDT: its first two values are SLP_TYPa and SLP_TYPb. */
+static bool find_s5(const struct acpi_header *dsdt, uint8_t *a, uint8_t *b) {
+    const uint8_t *bytes = (const uint8_t *)dsdt;
+    for (uint32_t i = sizeof(*dsdt); i + 8 < dsdt->length; i++) {
+        if (memcmp(bytes + i, "_S5_", 4) != 0) continue;
+        /* NameOp (0x08) before it, maybe with a root '\' in between. */
+        bool named = bytes[i - 1] == 0x08 || (bytes[i - 1] == '\\' && bytes[i - 2] == 0x08);
+        const uint8_t *p = bytes + i + 4;
+        if (!named || *p != 0x12) continue;              /* PackageOp */
+        p++;
+        p += ((*p & 0xC0) >> 6) + 1;                     /* PkgLength: 1 to 4 bytes */
+        p++;                                             /* NumElements */
+        if ((p = aml_byte(p, a)) == NULL) continue;
+        if (aml_byte(p, b) == NULL) *b = 0;
+        return true;
+    }
+    return false;
+}
+
+bool acpi_power_off(void) {
+    const struct acpi_header *fadt = acpi_find_table("FACP");
+    if (fadt == NULL) return false;
+    uint64_t dsdt_phys = 0;
+    if (fadt->length >= FADT_X_DSDT + 8) memcpy(&dsdt_phys, (const uint8_t *)fadt + FADT_X_DSDT, 8);
+    if (dsdt_phys == 0) dsdt_phys = read32(fadt, FADT_DSDT);
+    uint16_t pm1a = (uint16_t)read32(fadt, FADT_PM1A_CNT);
+    uint16_t pm1b = (uint16_t)read32(fadt, FADT_PM1B_CNT);
+    if (dsdt_phys == 0 || pm1a == 0) return false;
+    uint8_t typ_a, typ_b;
+    if (!find_s5(map_table(dsdt_phys), &typ_a, &typ_b)) return false;
+
+    /* Still in legacy mode? Ask the firmware to switch ACPI on first. */
+    uint32_t smi_cmd = read32(fadt, FADT_SMI_CMD);
+    uint8_t enable = ((const uint8_t *)fadt)[FADT_ACPI_ENABLE];
+    if (!(inw(pm1a) & SCI_EN) && smi_cmd && enable) {
+        outb((uint16_t)smi_cmd, enable);
+        for (int i = 0; i < 1000000 && !(inw(pm1a) & SCI_EN); i++) __asm__ volatile ("pause");
+    }
+    __asm__ volatile ("cli");
+    outw(pm1a, (uint16_t)((typ_a << 10) | SLP_EN));
+    if (pm1b) outw(pm1b, (uint16_t)((typ_b << 10) | SLP_EN));
+    for (int i = 0; i < 10000000; i++) __asm__ volatile ("pause");   /* it takes a moment */
+    return false;                                                   /* still here: it did not work */
+}

@@ -1,0 +1,119 @@
+/* mmaptest: checks demand paging and mmap. Memory that is mapped but not
+   touched costs no pages; touching a page maps it (one page fault);
+   munmap gives pages back; a file can be mapped; the stack grows.
+   Exits with the number of failures. Its children: "mmaptest after-unmap"
+   and "mmaptest write-readonly" must crash, "mmaptest deep" recurses. */
+#include "libc.h"
+
+static int failures;
+
+static void check(bool ok, const char *what) {
+    printf("  %-50s %s\n", what, ok ? "ok" : "FAILED");
+    if (!ok) failures++;
+}
+
+static inline uint64_t rdtsc(void) {
+    uint32_t low, high;
+    __asm__ volatile ("rdtsc" : "=a"(low), "=d"(high));
+    return ((uint64_t)high << 32) | low;
+}
+
+static int child(const char *arguments) {
+    int id = spawn_simple("mmaptest", arguments);
+    int code = -1;
+    if (id < 0 || wait(id, &code) != id) return -1;
+    return code;
+}
+
+/* Use about 400 KiB of stack: far more than the 16 KiB stacks had. */
+static __attribute__((noinline)) uint64_t deep(int n) {
+    volatile char frame[4000];
+    frame[0] = (char)n;
+    frame[3999] = (char)n;
+    if (n == 0) return 0;
+    return deep(n - 1) + frame[0] + frame[3999];
+}
+
+int main(void) {
+    char arguments[32];
+    args(arguments, sizeof(arguments));
+    if (strcmp(arguments, "after-unmap") == 0) {
+        char *p = mmap(0, 8192, MMAP_WRITE, -1);
+        p[0] = 1;
+        munmap(p, 8192);
+        p[0] = 2;                               /* must crash */
+        return 0;
+    }
+    if (strcmp(arguments, "write-readonly") == 0) {
+        char *p = mmap(0, 4096, 0, -1);
+        if (p[0] != 0) return 1;                /* reading is fine */
+        p[0] = 1;                               /* writing must crash */
+        return 0;
+    }
+    if (strcmp(arguments, "deep") == 0) return deep(100) > 0 ? 0 : 1;
+
+    printf("Demand paging:\n");
+    struct vm_stats before, after;
+    vmstat(&before);
+    uint64_t size = 64ull << 20;                /* 64 MiB */
+    char *p = mmap(0, size, MMAP_WRITE, -1);
+    vmstat(&after);
+    check(p != (char *)-1, "mmap 64 MiB");
+    check(before.free_pages - after.free_pages < 16, "it took (almost) no memory yet");
+    for (uint64_t i = 0; i < size; i += 1 << 20) p[i] = (char)(i >> 20);
+    vmstat(&after);
+    check(after.faults - before.faults == 64 && after.mapped_pages == 64,
+          "touching 64 pages: 64 faults, 64 pages mapped");
+    bool zero_and_kept = true;
+    for (uint64_t i = 0; i < size; i += 1 << 20) {
+        if (p[i] != (char)(i >> 20) || p[i + 1] != 0) zero_and_kept = false;
+    }
+    check(zero_and_kept, "the pages start zeroed and keep what was written");
+
+    uint64_t free_before = after.free_pages;
+    check(munmap(p + (8 << 20), 8 << 20) == 0, "munmap 8 MiB from the middle");
+    vmstat(&after);
+    check(after.mapped_pages == 56 && after.free_pages >= free_before + 8, "its 8 pages went back");
+    check(munmap(p, size) == 0, "munmap the rest");
+    check(child("after-unmap") == 139, "touching an unmapped page crashes");
+    check(child("write-readonly") == 139, "writing to a read-only mapping crashes");
+
+    /* A file. */
+    int f = open("/home/welcome.txt", OPEN_READ);
+    char direct[64] = {0};
+    read(f, direct, 63);
+    char *mapped = mmap(0, 4096, 0, f);
+    check(mapped != (char *)-1 && memcmp(mapped, direct, 63) == 0, "mmap a file shows its bytes");
+    close(f);
+    munmap(mapped, 4096);
+
+    /* The heap (SYS_MEMORY) is lazy too: 32 MiB at once, used sparsely. */
+    vmstat(&before);
+    char *heap = memory(8192);
+    vmstat(&after);
+    check(heap != (char *)-1 && before.free_pages - after.free_pages < 16, "a 32 MiB heap costs nothing until used");
+    heap[0] = 1;
+    heap[(32 << 20) - 1] = 1;
+    vmstat(&after);
+    check(after.faults - before.faults == 2, "two pages used: two faults");
+    memory(0);
+
+    check(child("deep") == 0, "the stack grows to 400 KiB on demand");
+
+    /* What a fault costs, against mapping every page up front. */
+    enum { PAGES = 2048 };
+    uint64_t t0 = rdtsc();
+    char *lazy = mmap(0, PAGES * 4096ull, MMAP_WRITE, -1);
+    for (int i = 0; i < PAGES; i++) lazy[i * 4096] = 1;
+    uint64_t t1 = rdtsc();
+    char *eager = mmap(0, PAGES * 4096ull, MMAP_WRITE | MMAP_POPULATE, -1);
+    for (int i = 0; i < PAGES; i++) eager[i * 4096] = 1;
+    uint64_t t2 = rdtsc();
+    munmap(lazy, PAGES * 4096ull);
+    munmap(eager, PAGES * 4096ull);
+    printf("  8 MiB touched: on demand %lu cycles a page, populated up front %lu\n",
+           (t1 - t0) / PAGES, (t2 - t1) / PAGES);
+
+    printf("mmaptest: %d failure%s\n", failures, failures == 1 ? "" : "s");
+    return failures;
+}

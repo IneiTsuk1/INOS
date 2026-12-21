@@ -27,6 +27,8 @@ struct cpu {
        (syscall_entry.asm). */
     uint64_t syscall_stack;     /* gs:32: the running thread's kernel stack top */
     uint64_t syscall_user_rsp;  /* gs:40: the program's stack pointer, for a moment */
+    uint64_t syscall_iretq;     /* gs:48: go back with iretq, every register as */
+                                /* the frame says (sigreturn) */
     uint32_t lapic_id;          /* its local APIC's ID: how hardware names it  */
     volatile bool online;       /* has it started running our code?           */
     uint64_t interrupts;        /* interrupts handled on this CPU (step 32)    */

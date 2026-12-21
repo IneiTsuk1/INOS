@@ -16,12 +16,13 @@ part of it is explained step by step there.
 | Area | What is in it |
 | --- | --- |
 | Boot and CPU | Limine boot (BIOS and UEFI), GDT/TSS, IDT, exceptions, NMIs, SMP on all CPUs |
-| Memory | Physical page allocator, its own 4-level page tables, kernel heap, guarded kernel stacks, SMEP/SMAP, PCIDs, TLB shootdowns |
+| Memory | Physical page allocator, its own 4-level page tables, kernel heap with slab caches, guarded kernel stacks, SMEP/SMAP, PCIDs, TLB shootdowns, demand paging and `mmap` for programs |
 | Interrupts and time | Local APIC timer on each CPU, I/O APIC routing, MSI and MSI-X, interrupt balancing, RTC clock |
 | Tasks | Kernel threads, preemptive scheduling with a run queue per CPU, sleep, spinlocks and mutexes |
-| Programs | User mode, system calls, ELF programs loaded from disk, each with its own address space |
-| Storage | PCI, ATA PIO disks, read-only FAT32, read/write ext2, a virtual file system, file descriptors, tar |
+| Programs | User mode, system calls, ELF programs loaded from disk, each with its own address space; `spawn`, `exec`, `wait`, pipes, `dup2`, signals with handlers, and a small C library (`printf`, `malloc`, strings) |
+| Storage | PCI, ATA disks (DMA), a block cache, read/write FAT32 (8.3 names) and ext2, a virtual file system, file descriptors, tar |
 | Shell | Line editing and history, pipes, redirection, variables, `man`, a full-screen text editor |
+| Power | `shutdown` switches the machine off through ACPI (S5) |
 | Network | e1000e driver, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP with sliding window and congestion control, a web server, sockets for programs |
 | Graphics | Back-buffered drawing, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a window manager with a desktop, and window system calls |
 
@@ -58,7 +59,30 @@ At the `root:/home>` prompt:
 - `ping 10.0.2.2`, `fetch`, `nslookup` and `get` use the network. The web
   server on port 80 is reachable from your PC at <http://localhost:8080>.
 - `ls`, `cat`, `edit`, `tar` and friends work on the ext2 disk at `/` and the
-  FAT32 disk at `/fat`.
+  FAT32 disk at `/fat` (new FAT32 names must fit 8.3, such as `notes.txt`).
+- `run spin` and Ctrl+C: Ctrl+C sends SIGINT to the program and everything
+  it started. `run sigtest catch` catches it; the fourth Ctrl+C sends
+  SIGKILL. `kill -15 ID` sends a signal by number.
+- `shutdown` turns the machine (and QEMU) off.
+
+## Writing programs
+
+Each `user/NAME.c` becomes `/bin/NAME`. Include `libc.h` (in `user/lib`) for
+the C library: `printf`, `snprintf`, `malloc`, `free`, `realloc`, `strcmp`,
+`strtol`, `qsort`, `signal` and more; only what a program uses is linked
+into it. The system calls are in `user/syscall.h`:
+
+| Calls | What they do |
+| --- | --- |
+| `open`, `read`, `write_file`, `close`, `seek`, `stat`, `fstat`, `readdir` | Files and directories |
+| `mkdir`, `unlink`, `rename`, `chdir`, `getcwd` | Change the tree |
+| `pipe`, `dup`, `dup2` | Pipes and file numbers |
+| `spawn`, `exec`, `wait` | Start another program (with its standard input and output chosen), become one, wait for one; a crash is exit code 139, a kill 130 |
+| `signal`, `kill` | Signal handlers (run on the program's stack, back through `sigreturn`) |
+| `memory`, `mmap`, `munmap`, `vmstat` | The heap, and mappings of zeroed memory or of a file; pages are only mapped when first touched |
+
+`proctest`, `sigtest`, `libctest`, `mmaptest` and `fattest` show them in use
+(the self-test runs them all).
 
 ## Self-test
 
@@ -68,12 +92,15 @@ make test
 
 builds `test.iso`, which boots the same kernel with `selftest` on its
 command line. Instead of waiting for the keyboard, the shell runs each line
-of [`root/tests/selftest.sh`](root/tests/selftest.sh) (files, FAT32, user
-programs, tar, the network, the block cache and a benchmark), prints
+of [`root/tests/selftest.sh`](root/tests/selftest.sh) (files, FAT32 reading
+and writing, user programs, processes, signals, the C library, demand
+paging, tar, the network, the block cache and benchmarks), prints
 `selftest: PASS` or `FAIL` on the serial port, and ends QEMU through its
 `isa-debug-exit` device. It runs on copies of the disks, takes a few seconds,
 and needs no window. The log is kept in `build/test.log`. GitHub Actions runs
 it on every push and pull request (`.github/workflows/selftest.yml`).
+Afterwards `make test` checks the FAT32 disk the test wrote to with
+`fsck.fat`.
 
 To test something new, add a command to `selftest.sh`: a line passes when
 its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
@@ -103,13 +130,19 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 - `kmalloc` serves sizes up to 1 KiB from slab caches: one free list per
   power-of-two size, and in front of it a small stack of free objects on
   each CPU, used without a lock. Bigger sizes still come from the heap.
-  `slabs` lists the caches; `bench alloc` times both ways.
+  `slabs` lists the caches; `bench alloc` times both ways. A slab page whose
+  objects are all free goes back to the page allocator (one empty page per
+  size is kept); `slabs flush` empties the per-CPU stacks first.
 - The scheduler has priorities: `nice VALUE ID|NAME` (-10 runs first, 10
   last; `spin 10` starts at 10, and programs can call `nice()`). A thread
   that is passed over ages one step each time, so even nice 10 gets a turn.
 - CPU time is measured exactly, with the TSC at every thread switch: `ps`
   shows it in ms, `top [SECONDS]` shows which threads used the CPUs, and
   `killall NAME` stops programs by name.
+- Programs' memory is mapped on demand: the heap (`memory()`, up to
+  256 MiB), the stack (up to 1 MiB) and `mmap` regions cost nothing until
+  touched. `run mmaptest` shows a page fault's cost against mapping up
+  front, and `run libctest bench` times `malloc`/`free`.
 - Tickless idle: an idle CPU stops its local APIC timer instead of waking
   100 times a second for nothing. `cpus` shows each CPU's timer interrupts
   and whether its timer is stopped.

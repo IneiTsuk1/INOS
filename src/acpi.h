@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stdbool.h>
 
 /* Every ACPI table starts with this header (step 37). */
 struct __attribute__((packed)) acpi_header {
@@ -17,3 +18,6 @@ struct __attribute__((packed)) acpi_header {
 /* Find the ACPI table with this 4-letter signature, or NULL. The table
    is mapped, so it can be read through the returned pointer. */
 const struct acpi_header *acpi_find_table(const char *signature);
+
+/* Switch the machine off (ACPI sleep state S5). Returns only if it failed. */
+bool acpi_power_off(void);

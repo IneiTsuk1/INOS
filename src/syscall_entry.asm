@@ -22,6 +22,7 @@ USER_CODE        equ 0x20 | 3
 KERNEL_DATA      equ 0x10
 CPU_SYSCALL_STACK equ 32         ; offsetof(struct cpu, syscall_stack), checked in cpu.c
 CPU_USER_RSP     equ 40          ; offsetof(struct cpu, syscall_user_rsp)
+CPU_IRETQ        equ 48          ; offsetof(struct cpu, syscall_iretq)
 
 syscall_entry:
     swapgs                         ; GS: this CPU's struct cpu
@@ -72,8 +73,15 @@ syscall_entry:
     pop rbx
     pop rax
     add rsp, 16                    ; the vector and error code
-    ; Now RSP points at RIP, CS, RFLAGS, RSP, SS. RCX and R11 are ours to
-    ; use: syscall overwrites them anyway, and programs know it.
+    ; Now RSP points at RIP, CS, RFLAGS, RSP, SS.
+
+    ; sigreturn put back a whole interrupted context, RCX and R11 too:
+    ; sysret would lose them, so go back with iretq.
+    cmp qword [gs:CPU_IRETQ], 0
+    jne .full_context
+
+    ; Otherwise RCX and R11 are ours to use: syscall overwrites them
+    ; anyway, and programs know it.
 
     ; sysret takes the return address from RCX without checking it. A
     ; non-canonical address (bit 47 or above set) would fault in ring 0
@@ -92,6 +100,8 @@ syscall_entry:
     swapgs                         ; the program's GS back
     o64 sysret                     ; RIP = RCX, RFLAGS = R11, CS/SS from STAR
 
+.full_context:
+    mov qword [gs:CPU_IRETQ], 0
 .with_iretq:
     swapgs
     iretq

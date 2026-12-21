@@ -90,21 +90,4 @@ static inline void text(struct picture *p, int x, int y, const char *s, uint32_t
 }
 
 /* clang may turn our loops into calls to memset and memcpy, even with
-   -ffreestanding. User programs have no C library, so here they are. */
-void *memset(void *to, int value, unsigned long count) {
-    /* 8 bytes per step, then the last 0-7 (like the kernel's, in string.c). */
-    void *t = to;
-    unsigned long pattern = 0x0101010101010101ul * (unsigned char)value;
-    unsigned long words = count / 8, bytes = count % 8;
-    __asm__ volatile ("rep stosq" : "+D"(t), "+c"(words) : "a"(pattern) : "memory");
-    __asm__ volatile ("rep stosb" : "+D"(t), "+c"(bytes) : "a"(pattern) : "memory");
-    return to;
-}
-
-void *memcpy(void *to, const void *from, unsigned long count) {
-    void *t = to;
-    unsigned long words = count / 8, bytes = count % 8;
-    __asm__ volatile ("rep movsq" : "+D"(t), "+S"(from), "+c"(words) : : "memory");
-    __asm__ volatile ("rep movsb" : "+D"(t), "+S"(from), "+c"(bytes) : : "memory");
-    return to;
-}
+   -ffreestanding: the C library (user/lib) has them. */

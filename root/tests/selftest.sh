@@ -25,6 +25,13 @@ rm -r /tmp-selftest
 
 # FAT32
 cat /fat/HELLO.TXT | grep FAT32
+# FAT32 writing (the Makefile runs fsck.fat on the disk afterwards)
+echo "written on FAT32" > /fat/new.txt
+cat /fat/new.txt | grep "written on FAT32"
+run fattest /fat
+run fattest /home
+cache drop
+run fattest verify /fat
 
 # The block cache: what was written must read back the same, from the
 # cache, from the disk after the cache is emptied, and with it off
@@ -58,13 +65,21 @@ run hello | grep Goodbye
 run upper < /home/welcome.txt | grep "HOME DIRECTORY"
 run sysbench | grep "times as fast"
 
+# Processes, pipes and file calls; the C library; signals
+run proctest
+run libctest
+run libctest bench
+run sigtest
+run mmaptest
+
 # The profiler: sample while a program and the disk are busy
 prof start; run sysbench; bench disk; prof stop
 prof | grep "samples at"
 
 # kmalloc's slab caches: churn, then check memory still copies right
 bench alloc
-slabs | grep "1024"
+slabs flush
+slabs | grep "returned"
 bench check
 
 # The scheduler: priorities, top, and stopping programs by name
