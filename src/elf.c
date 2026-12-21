@@ -5,6 +5,8 @@
 #include "user.h"
 #include "string.h"
 #include "print.h"
+#include "mmap.h"
+#include "vfs.h"
 
 /* Is the ELF header something we can run? */
 static bool header_ok(const struct elf_header *h, size_t size) {
@@ -44,46 +46,28 @@ static const char *layout_problem(const struct elf_header *h,
     return NULL;
 }
 
-/* Map fresh, zeroed user pages for [start, end) if they are not mapped yet. */
-static bool map_segment(uint64_t space, uint64_t start, uint64_t end, uint64_t flags) {
-    for (uint64_t page = align_down(start); page < end; page += PAGE_SIZE) {
-        if (vmm_translate_user(space, page)) continue;   /* shared with the previous segment */
-        uint64_t frame = pmm_alloc();
-        if (frame == 0) return false;
-        memset(phys_to_virt(frame), 0, PAGE_SIZE);
-        vmm_map_user(space, page, frame, flags | PTE_USER);
-    }
-    return true;
-}
+/* The most program headers we read: plenty for our programs. */
+#define MAX_PHNUM 16
 
-/* Copy bytes into user pages through the HHDM, one page at a time.
-   (The address space is not loaded, and the pages may be read-only,
-   so we cannot simply write to `virt`.) */
-static void copy_to_user(uint64_t space, uint64_t virt, const uint8_t *source, uint64_t length) {
-    while (length > 0) {
-        uint64_t in_page = PAGE_SIZE - (virt % PAGE_SIZE);
-        uint64_t chunk = length < in_page ? length : in_page;
-        memcpy(phys_to_virt(vmm_translate_user(space, virt)), source, chunk);
-        virt += chunk;
-        source += chunk;
-        length -= chunk;
-    }
-}
-
-bool elf_load(uint64_t space, const uint8_t *file, size_t size, uint64_t *entry) {
-    const struct elf_header *h = (const struct elf_header *)file;
-    if (!header_ok(h, size)) {
+bool elf_load(uint64_t space, const struct vfs_node *file, uint64_t *entry,
+              struct vm_area **areas, uint64_t *loaded) {
+    /* Only the headers are read now. */
+    struct elf_header h;
+    struct elf_program_header ph[MAX_PHNUM];
+    uint64_t size = file->size;
+    if (vfs_read(file, 0, &h, sizeof(h)) != (int64_t)sizeof(h) || !header_ok(&h, size) ||
+        h.phnum > MAX_PHNUM ||
+        vfs_read(file, h.phoff, ph, h.phnum * sizeof(ph[0])) != (int64_t)(h.phnum * sizeof(ph[0]))) {
         kprintf("ELF: not an x86-64 executable\n");
         return false;
     }
-
-    const struct elf_program_header *ph = (const struct elf_program_header *)(file + h->phoff);
-    const char *problem = layout_problem(h, ph);
+    const char *problem = layout_problem(&h, ph);
     if (problem) {
         kprintf("ELF: %s\n", problem);
         return false;
     }
-    for (int i = 0; i < h->phnum; i++) {
+    struct vm_area *list = NULL;
+    for (int i = 0; i < h.phnum; i++) {
         const struct elf_program_header *p = &ph[i];
         if (p->type != PT_LOAD) continue;
 
@@ -92,19 +76,26 @@ bool elf_load(uint64_t space, const uint8_t *file, size_t size, uint64_t *entry)
             p->vaddr < USER_CODE_START || p->vaddr + p->memsz < p->vaddr ||
             p->vaddr + p->memsz > USER_STACK_LOWEST) {        /* step 41 */
             kprintf("ELF: segment %d is invalid\n", i);
+            vm_free_list(list);
             return false;
         }
-
         uint64_t flags = 0;
         if (p->flags & PF_W) flags |= PTE_WRITABLE;
         if (!(p->flags & PF_X)) flags |= PTE_NO_EXECUTE;
-        if (!map_segment(space, p->vaddr, p->vaddr + p->memsz, flags)) {
+        /* Its pages are read from the file when the program first touches
+           them (mmap.c); the part after filesz (.bss) comes zeroed. */
+        if (!vm_add_image_segment(&list, file, p->vaddr, p->memsz, p->offset, p->filesz, flags)) {
+            vm_free_list(list);
             kprintf("ELF: out of memory\n");
             return false;
         }
-        /* The pages start zeroed, so the part after filesz (.bss) is already 0. */
-        copy_to_user(space, p->vaddr, file + p->offset, p->filesz);
     }
-    *entry = h->entry;
+    if (!vm_load_image_now(space, list, loaded)) {      /* "loader eager": all now */
+        vm_free_list(list);
+        kprintf("ELF: out of memory\n");
+        return false;
+    }
+    *entry = h.entry;
+    *areas = list;
     return true;
 }

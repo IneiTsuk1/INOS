@@ -258,11 +258,6 @@ static void run_program(int argc, char **argv, bool wait) {
         shell_error("No such program: %s\n", path);
         return;
     }
-    uint8_t *data = vfs_read_file(&file);
-    if (data == NULL) {
-        shell_error("Could not read %s\n", path);
-        return;
-    }
     /* Where its standard input and output go. A program run with "run"
        prints as the shell does, so pipes and "> file" catch it; one run
        with "start" prints on the screen and reads nothing. */
@@ -275,8 +270,7 @@ static void run_program(int argc, char **argv, bool wait) {
         io.keyboard = !shell_piped_input(&io.input, &io.input_length);
     }
     keyboard_interrupted();                      /* forget an old Ctrl+C */
-    int id = user_run_program(file.name, data, file.size, args, shell_cwd(), &io);
-    kfree(data);                    /* the program has been copied into place */
+    int id = user_run_program(file.name, &file, args, shell_cwd(), &io);
     if (id < 0) {
         shell_error("Could not start %s\n", path);
         return;

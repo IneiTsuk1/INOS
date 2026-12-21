@@ -35,11 +35,11 @@ struct program_io {
     void *setup_arg;
 };
 
-/* exec: replace the running program `t` with another, in a new address
-   space, and jump to its start. It frees `elf` (kmalloc'd) once loaded.
-   Returns only if it could not be loaded: then the old program goes on,
-   and `elf` is still the caller's. */
-void user_exec(struct thread *t, uint8_t *elf, size_t size, const char *args, const char *name);
+/* exec: replace the running program `t` with the program in `file`, in
+   a new address space, and jump to its start. Returns only if it could
+   not be loaded: then the old program goes on. */
+struct vfs_node;
+void user_exec(struct thread *t, const struct vfs_node *file, const char *args, const char *name);
 
 /* Forget a program's memory regions on exec (mmap.c). */
 void user_exec_reset(struct thread *t);
@@ -53,5 +53,6 @@ void user_exec_reset(struct thread *t);
 void user_set_aslr(bool on);
 bool user_aslr(void);
 
-int user_run_program(const char *name, const uint8_t *elf, size_t size, const char *args,
+/* Its pages are read from `file` as it runs (demand loading, mmap.c). */
+int user_run_program(const char *name, const struct vfs_node *file, const char *args,
                      const char *cwd, const struct program_io *io);

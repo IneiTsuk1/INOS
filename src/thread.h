@@ -87,6 +87,7 @@ struct thread {
     struct vm_area *areas;
     uint64_t mmap_next;
     uint64_t page_faults;
+    uint64_t image_pages;       /* pages of its program loaded on demand */
     struct thread *next;        /* all threads form a ring */
 };
 

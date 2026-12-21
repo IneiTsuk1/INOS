@@ -37,6 +37,12 @@ struct elf_program_header {
 #define PF_X    1
 #define PF_W    2
 
-/* Check an ELF file and load its segments into the user half of the
-   address space `space`. Sets *entry to the program's start. False if invalid. */
-bool elf_load(uint64_t space, const uint8_t *file, size_t size, uint64_t *entry);
+/* Check the ELF program `file` and set up its segments in the user half
+   of the address space `space`, as regions of *areas (mmap.c) whose pages
+   are read from the file when first touched. Only the headers are read
+   here ("loader eager" reads every page now, and *loaded counts them).
+   Sets *entry to the program's start. False if invalid. */
+struct vfs_node;
+struct vm_area;
+bool elf_load(uint64_t space, const struct vfs_node *file, uint64_t *entry,
+              struct vm_area **areas, uint64_t *loaded);

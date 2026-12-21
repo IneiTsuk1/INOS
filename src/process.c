@@ -17,25 +17,18 @@ static void status_put(struct child_status *st) {
     if (st && __atomic_sub_fetch(&st->refs, 1, __ATOMIC_ACQ_REL) == 0) kfree(st);
 }
 
-uint8_t *process_load_file(const char *cwd, const char *given, uint64_t *size, char *name) {
+bool process_find_program(const char *cwd, const char *given, struct vfs_node *file) {
     char path[PATH_MAX];
-    struct vfs_node file;
     bool found = false;
     bool bare = true;
     for (const char *c = given; *c; c++) if (*c == '/') bare = false;
     if (bare && strlen(given) + 6 < sizeof(path)) {
         memcpy(path, "/bin/", 5);                /* a bare name: a program in /bin */
         memcpy(path + 5, given, strlen(given) + 1);
-        found = vfs_find(path, &file);
+        found = vfs_find(path, file);
     }
-    if (!found) found = path_resolve(cwd, given, path) && vfs_find(path, &file);
-    if (!found || file.is_directory) return NULL;
-    uint8_t *data = vfs_read_file(&file);
-    if (data == NULL) return NULL;
-    *size = file.size;
-    memcpy(name, file.name, 16);
-    name[15] = '\0';
-    return data;
+    if (!found) found = path_resolve(cwd, given, path) && vfs_find(path, file);
+    return found && !file->is_directory;
 }
 
 struct spawn_setup {
@@ -58,27 +51,21 @@ static bool setup_child(struct thread *child, void *arg) {
 
 int64_t process_spawn(const char *path, const char *args, const int fds[3], int nice) {
     struct thread *me = thread_current();
-    uint64_t size;
-    char name[16];
-    uint8_t *elf = process_load_file(me->cwd, path, &size, name);
-    if (elf == NULL) return -1;
+    struct vfs_node file;
+    if (!process_find_program(me->cwd, path, &file)) return -1;
 
     /* A free slot for the child, and its status record: one reference
        for us (the parent), one for the child. */
     int slot = -1;
     for (int i = 0; i < 16; i++) if (me->children[i] == NULL) { slot = i; break; }
     struct child_status *st = slot >= 0 ? kmalloc(sizeof(*st)) : NULL;
-    if (st == NULL) {
-        kfree(elf);
-        return -1;
-    }
+    if (st == NULL) return -1;
     *st = (struct child_status){ -1, 139, false, 2 };   /* 139 until it says otherwise */
 
     struct spawn_setup setup = { me, fds, nice, st };
     struct program_io io = { me->prints_for, NULL, 0, me->keyboard_input, me->env, NULL,
                              setup_child, &setup };
-    int id = user_run_program(name, elf, size, args, me->cwd, &io);
-    kfree(elf);
+    int id = user_run_program(file.name, &file, args, me->cwd, &io);
     if (id < 0) {
         kfree(st);
         return -1;
@@ -141,12 +128,7 @@ void process_forget_children(struct thread *t) {
 
 void process_exec(const char *path, const char *args) {
     struct thread *me = thread_current();
-    uint64_t size;
-    char name[16];
-    uint8_t *elf = process_load_file(me->cwd, path, &size, name);
-    if (elf == NULL) return;
-    /* user_exec copies the program into the new address space and frees
-       the file before it jumps there. It only returns on failure. */
-    user_exec(me, elf, size, args, name);
-    kfree(elf);
+    struct vfs_node file;
+    if (!process_find_program(me->cwd, path, &file)) return;
+    user_exec(me, &file, args, file.name);      /* returns only on failure */
 }

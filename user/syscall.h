@@ -289,6 +289,7 @@ struct vm_stats {
     uint64_t faults;                /* pages this program got by touching them */
     uint64_t mapped_pages;          /* pages its mmap regions have now         */
     uint64_t free_pages;            /* free physical pages in the machine      */
+    uint64_t image_pages;           /* pages of this program read from its file so far */
 };
 
 static inline int vmstat(struct vm_stats *out) {

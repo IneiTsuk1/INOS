@@ -34,6 +34,6 @@ void process_ended(struct child_status *status);
 /* A parent has ended: let go of its children's records (the reaper). */
 void process_forget_children(struct thread *t);
 
-/* Read a whole program file into memory (kmalloc'd), finding a bare name
-   in /bin. NULL if there is none. */
-uint8_t *process_load_file(const char *cwd, const char *path, uint64_t *size, char *name);
+/* Find a program file, looking for a bare name in /bin first. */
+struct vfs_node;
+bool process_find_program(const char *cwd, const char *path, struct vfs_node *file);
