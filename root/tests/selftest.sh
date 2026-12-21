@@ -58,6 +58,13 @@ run hello | grep Goodbye
 run upper < /home/welcome.txt | grep "HOME DIRECTORY"
 run sysbench | grep "times as fast"
 
+# Processes, pipes and file calls; the C library; signals
+run proctest
+run libctest
+run libctest bench
+run sigtest
+run mmaptest
+
 # The profiler: sample while a program and the disk are busy
 prof start; run sysbench; bench disk; prof stop
 prof | grep "samples at"

@@ -74,18 +74,33 @@ QEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -device edu
 
 # ---- User programs ----------------------------------------------------------
 # Each user/NAME.c becomes a separate program, user/build/NAME.elf, linked
-# with start.c. They go on the ext2 disk as /bin/NAME.
+# with start.c and the C library in user/lib (libc.h). Each function is in
+# its own section, and --gc-sections drops the ones a program never calls.
+# They go on the ext2 disk as /bin/NAME.
 USER_CFLAGS := --target=x86_64-unknown-none-elf -std=gnu11 -O2 -Wall -Wextra \
                -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
-               -mno-80387 -mno-mmx -mno-sse -mno-sse2
+               -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
+               -ffunction-sections -fdata-sections -Iuser -Iuser/lib
 USER_PROGRAMS := $(filter-out start,$(basename $(notdir $(wildcard user/*.c))))
 USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
+USER_HEADERS := $(wildcard user/*.h) $(wildcard user/lib/*.h)
+LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*.c))
 
-user/build/%.elf: user/%.c user/start.c $(wildcard user/*.h) user/linker.ld
+user/build/start.o: user/start.c $(USER_HEADERS)
 	@mkdir -p user/build
-	$(CC) $(USER_CFLAGS) -c $< -o user/build/$*.o
-	$(CC) $(USER_CFLAGS) -c user/start.c -o user/build/start.o
-	$(LD) -nostdlib -static -T user/linker.ld user/build/start.o user/build/$*.o -o $@
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+user/build/lib/%.o: user/lib/%.c $(USER_HEADERS)
+	@mkdir -p user/build/lib
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+user/build/%.o: user/%.c $(USER_HEADERS)
+	@mkdir -p user/build
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+user/build/%.elf: user/build/%.o user/build/start.o $(LIBC_OBJECTS) user/linker.ld
+	$(LD) -nostdlib -static --gc-sections -T user/linker.ld \
+	      user/build/start.o $< $(LIBC_OBJECTS) -o $@
 
 DISK_FILES := $(shell find disk -type f)
 ROOT_FILES := $(shell find root -type f)

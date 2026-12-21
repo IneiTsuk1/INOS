@@ -18,6 +18,15 @@ enum thread_state {
     THREAD_NEW,         /* created, but not allowed to run yet (step 34) */
 };
 
+/* Signal numbers, as on Linux. */
+#define SIGINT   2                  /* Ctrl+C */
+#define SIGKILL  9                  /* cannot be caught */
+#define SIGUSR1 10
+#define SIGUSR2 12
+#define SIGTERM 15
+#define SIG_DFL  0                  /* a handler of 0: the default, which ends it */
+#define SIG_IGN  1                  /* 1: ignore the signal */
+
 struct thread {
     uint64_t rsp;               /* saved stack pointer while not running */
     int id;
@@ -56,6 +65,28 @@ struct thread {
     bool reading_keyboard;      /* inside a keyboard read now: let it end itself */
     int *exit_code;             /* where exit() puts its code, or NULL */
     char env[ENV_MAX];          /* exported variables: "NAME=value\n" lines */
+    /* Waiting in the kernel for something that may never come (a pipe, a
+       child): such a wait ends early when the thread is killed or sent a
+       signal (thread_block_interruptible). */
+    volatile bool interruptible;
+    /* Signals (signal.c): which are waiting to be delivered, and where
+       the program's handlers are (0: the default action). */
+    volatile uint32_t signals_pending;
+    uint64_t signal_handlers[32];
+    uint64_t signal_trampoline; /* the library's code that calls sigreturn */
+    bool in_signal_handler;     /* running a handler: hold further signals */
+    int group;                  /* the program the shell ran, for Ctrl+C: its */
+                                /* id, shared by everything it spawned */
+    /* A program started by another one (spawn): where its exit code and
+       end are reported, for the parent's wait. And that parent's children. */
+    struct child_status *status;
+    struct child_status *children[16];
+    struct thread *wait_queue_next;   /* in a wait_queue, while waiting */
+    /* Demand paging (mmap.c): its mmap regions, where the next one goes,
+       and how many pages it got by touching them. */
+    struct vm_area *areas;
+    uint64_t mmap_next;
+    uint64_t page_faults;
     struct thread *next;        /* all threads form a ring */
 };
 
@@ -78,6 +109,34 @@ void thread_sleep(uint64_t ms);
    CPU) since then, return at once. It can also return early, so call it in
    a loop that checks what you are waiting for. */
 void thread_block(void);
+
+/* Like thread_block, but it also ends when the thread is killed (or gets
+   a signal). Returns false then: give up what you were waiting for. */
+bool thread_block_interruptible(void);
+
+/* Is a signal waiting for this thread? */
+static inline bool thread_signal_pending(const struct thread *t) {
+    return t->signals_pending != 0 && !t->in_signal_handler;
+}
+
+/* Send signal `sig` to program `id`: run its handler, or end it (the
+   default, and always for SIGKILL). False if there is no such program. */
+bool thread_signal(int id, int sig);
+
+/* The same for every program in a group (Ctrl+C). Returns how many got it. */
+int thread_signal_group(int group, int sig);
+
+/* Should a wait end now, because the thread was killed or signalled? */
+bool thread_interrupted(void);
+
+/* Threads waiting for the same thing. The caller guards it with its own
+   spinlock, held around add, remove and wake_all. */
+struct wait_queue {
+    struct thread *first;
+};
+void wait_queue_add(struct wait_queue *q, struct thread *t);
+void wait_queue_remove(struct wait_queue *q, struct thread *t);
+void wait_queue_wake_all(struct wait_queue *q);
 
 /* Make a blocked thread ready to run again. Safe to call from interrupts. */
 void thread_unblock(struct thread *t);

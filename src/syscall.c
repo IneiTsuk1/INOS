@@ -17,6 +17,10 @@
 #include "tlb.h"
 #include "socket.h"
 #include "wm.h"
+#include "pipe.h"
+#include "signal.h"
+#include "mmap.h"
+#include "process.h"
 
 #define WRITE_MAX 4096              /* the most one write may print      */
 #define IO_MAX    65536             /* the most one read or write may move */
@@ -29,6 +33,8 @@ enum file_kind {
     FILE_ERRORS,                    /* standard error                   */
     FILE_SOCKET,                    /* a socket, from socket or accept (step 51) */
     FILE_WINDOW,                    /* a window on the desktop (step 56) */
+    FILE_PIPE_READ,                 /* the reading end of a pipe        */
+    FILE_PIPE_WRITE,                /* the writing end                  */
 };
 
 /* A file a program has opened. Its number is its slot in thread->files. */
@@ -37,18 +43,28 @@ struct open_file {
     struct vfs_node node;           /* FILE_DISK only                    */
     struct socket *socket;          /* FILE_SOCKET only                  */
     struct window *window;          /* FILE_WINDOW only                  */
+    struct pipe *pipe;              /* FILE_PIPE_READ and _WRITE only    */
     uint64_t offset;                /* where the next read or write goes */
     int mode;                       /* OPEN_READ, OPEN_WRITE or OPEN_APPEND */
+    int refs;                       /* descriptors that share it (dup, spawn) */
 };
+
+/* A zeroed open file of this kind, with one user. */
+static struct open_file *new_file(enum file_kind kind, int mode) {
+    struct open_file *f = kmalloc(sizeof(*f));
+    if (f == NULL) return NULL;
+    memset(f, 0, sizeof(*f));
+    f->kind = kind;
+    f->mode = mode;
+    f->refs = 1;
+    return f;
+}
 
 bool syscall_open_standard(struct thread *t) {
     static const enum file_kind kinds[3] = { FILE_INPUT, FILE_OUTPUT, FILE_ERRORS };
     for (int fd = 0; fd < 3; fd++) {
-        struct open_file *f = kmalloc(sizeof(*f));
+        struct open_file *f = new_file(kinds[fd], fd == STDIN ? OPEN_READ : OPEN_WRITE);
         if (f == NULL) return false;             /* the reaper frees the others */
-        memset(f, 0, sizeof(*f));
-        f->kind = kinds[fd];
-        f->mode = fd == STDIN ? OPEN_READ : OPEN_WRITE;
         t->files[fd] = f;
     }
     return true;
@@ -62,7 +78,8 @@ static bool user_buffer_ok(uint64_t address, uint64_t length, bool writable) {
     if (address + length < address) return false;            /* wraps around */
     if (address + length > USER_SPACE_END) return false;     /* kernel half  */
     for (uint64_t page = address & ~0xFFFull; page < address + length; page += 0x1000) {
-        if (!vmm_is_user_page(page, writable)) return false;
+        /* Not there yet, but promised (demand paging)? Then map it now. */
+        if (!vmm_is_user_page(page, writable) && !vm_populate(page, writable)) return false;
     }
     return true;
 }
@@ -70,7 +87,7 @@ static bool user_buffer_ok(uint64_t address, uint64_t length, bool writable) {
 /* The only ways the kernel touches user memory (step 39). Each checks the
    pointer, then opens the SMAP window just for the copy. Anywhere else, a
    kernel bug that follows a user pointer faults at once. */
-static bool copy_from_user(void *to, uint64_t from, uint64_t length) {
+bool copy_from_user(void *to, uint64_t from, uint64_t length) {
     if (!user_buffer_ok(from, length, false)) return false;
     user_access_begin();
     memcpy(to, (const void *)from, length);
@@ -78,7 +95,7 @@ static bool copy_from_user(void *to, uint64_t from, uint64_t length) {
     return true;
 }
 
-static bool copy_to_user(uint64_t to, const void *from, uint64_t length) {
+bool copy_to_user(uint64_t to, const void *from, uint64_t length) {
     if (!user_buffer_ok(to, length, true)) return false;
     user_access_begin();
     memcpy((void *)to, from, length);
@@ -125,9 +142,14 @@ static int free_fd(struct thread *t) {
     return -1;
 }
 
-/* The old print call: the same as writing to standard output. */
+static int64_t sys_write_file(uint64_t fd, uint64_t data, uint64_t length);
+
+/* The old print call: the same as writing to standard output (which a
+   spawned program may have as a pipe or a file). */
 static int64_t sys_write(uint64_t text, uint64_t length) {
     if (length > WRITE_MAX) return -1;
+    struct open_file *out = thread_current()->files[STDOUT];
+    if (out && out->kind != FILE_OUTPUT) return sys_write_file(STDOUT, text, length);
     char *copy = copy_in(text, length);
     if (copy == NULL) return -1;
     print_bytes(copy, length, false);
@@ -140,7 +162,7 @@ static char typed[LINE_MAX + 1];
 static size_t typed_length, typed_offset;
 
 /* End the running program with `code`, telling whoever waits for it. */
-static __attribute__((noreturn)) void exit_program(int64_t code) {
+__attribute__((noreturn)) void exit_program(int64_t code) {
     struct thread *t = thread_current();
     if (t->exit_code) *t->exit_code = code;
     if (t->prints_for == NULL) {                 /* started with "start": say so */
@@ -190,9 +212,8 @@ static int64_t sys_open(uint64_t path_address, uint64_t mode) {
     int fd = free_fd(t);
     if (fd < 0) return -1;                                   /* too many open */
 
-    struct open_file *f = kmalloc(sizeof(*f));
+    struct open_file *f = new_file(FILE_DISK, (int)mode);
     if (f == NULL) return -1;
-    f->kind = FILE_DISK;
     bool exists = vfs_find(path, &f->node);
     bool ok;
     if (mode == OPEN_READ) {
@@ -224,6 +245,13 @@ static int64_t sys_read(uint64_t fd, uint64_t buffer, uint64_t length) {
     if (f == NULL || f->mode != OPEN_READ) return -1;
     if (length > IO_MAX) length = IO_MAX;
     if (!user_buffer_ok(buffer, length, true)) return -1;
+    if (f->kind == FILE_PIPE_READ) {
+        char chunk[512];                        /* on the stack, as for keys */
+        if (length > sizeof(chunk)) length = sizeof(chunk);
+        int64_t n = pipe_read(f->pipe, chunk, length);
+        if (n > 0 && !copy_to_user(buffer, chunk, n)) return -1;
+        return n;
+    }
     if (f->kind == FILE_INPUT) {
         /* On the stack, not kmalloc: Ctrl+C ends the program inside
            read_input, and a kmalloc'd buffer would never be freed. */
@@ -255,6 +283,8 @@ static int64_t sys_write_file(uint64_t fd, uint64_t data, uint64_t length) {
         n = socket_send(f->socket, copy, length, 0, 0);     /* TCP only (step 51) */
     } else if (f->kind == FILE_OUTPUT || f->kind == FILE_ERRORS) {
         print_bytes(copy, length, f->kind == FILE_ERRORS);
+    } else if (f->kind == FILE_PIPE_WRITE) {
+        n = pipe_write(f->pipe, copy, length);
     } else {
         n = vfs_write(&f->node, f->offset, copy, length);
         if (n > 0) f->offset += n;
@@ -263,11 +293,213 @@ static int64_t sys_write_file(uint64_t fd, uint64_t data, uint64_t length) {
     return n;
 }
 
-/* Free one open file, and close it first if it is a socket. */
+/* Let go of one open file: when its last descriptor goes, close it (a
+   socket, window or pipe end) and free it. */
 static void free_file(struct open_file *f) {
-    if (f != NULL && f->kind == FILE_SOCKET) socket_close(f->socket);
-    if (f != NULL && f->kind == FILE_WINDOW) wm_close(f->window);  /* never waits */
+    if (f == NULL || __atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
+    if (f->kind == FILE_SOCKET) socket_close(f->socket);
+    if (f->kind == FILE_WINDOW) wm_close(f->window);       /* never waits */
+    if (f->kind == FILE_PIPE_READ || f->kind == FILE_PIPE_WRITE) {
+        pipe_close(f->pipe, f->kind == FILE_PIPE_WRITE);
+    }
     kfree(f);
+}
+
+/* ---- More file calls: seek, stat, directories, dup, pipe -------------------- */
+
+/* seek(fd, offset, whence): move where the next read or write goes.
+   whence 0: from the start, 1: from here, 2: from the end. */
+static int64_t sys_seek(uint64_t fd, int64_t offset, uint64_t whence) {
+    struct open_file *f = get_file(fd);
+    if (f == NULL || f->kind != FILE_DISK || whence > 2) return -1;
+    int64_t base = whence == 0 ? 0 : whence == 1 ? (int64_t)f->offset : (int64_t)f->node.size;
+    if (base + offset < 0) return -1;
+    f->offset = (uint64_t)(base + offset);
+    return (int64_t)f->offset;
+}
+
+static void fill_stat(struct file_stat *st, const struct vfs_node *n) {
+    memset(st, 0, sizeof(*st));
+    st->size = n->size;
+    st->mode = n->mode;
+    st->links = n->links;
+    st->mtime = n->mtime;
+    st->is_directory = n->is_directory;
+}
+
+/* stat(path, info): facts about a file, without opening it. */
+static int64_t sys_stat(uint64_t path_address, uint64_t info) {
+    char given[PATH_MAX], path[PATH_MAX];
+    struct thread *t = thread_current();
+    struct vfs_node n;
+    if (!copy_string_from_user(given, path_address, sizeof(given)) ||
+        !path_resolve(t->cwd, given, path) || !vfs_find(path, &n)) {
+        return -1;
+    }
+    struct file_stat st;
+    fill_stat(&st, &n);
+    return copy_to_user(info, &st, sizeof(st)) ? 0 : -1;
+}
+
+/* fstat(fd, info): the same for an open file. */
+static int64_t sys_fstat(uint64_t fd, uint64_t info) {
+    struct open_file *f = get_file(fd);
+    if (f == NULL) return -1;
+    struct file_stat st;
+    if (f->kind == FILE_DISK) {
+        fill_stat(&st, &f->node);
+    } else {
+        memset(&st, 0, sizeof(st));
+        st.is_pipe = f->kind == FILE_PIPE_READ || f->kind == FILE_PIPE_WRITE;
+        st.is_terminal = f->kind == FILE_INPUT || f->kind == FILE_OUTPUT || f->kind == FILE_ERRORS;
+    }
+    return copy_to_user(info, &st, sizeof(st)) ? 0 : -1;
+}
+
+struct nth_entry {
+    uint64_t wanted, seen;
+    struct dir_entry *out;
+    bool found;
+};
+
+static bool find_nth(const struct vfs_node *entry, void *context) {
+    struct nth_entry *n = context;
+    if (n->seen++ != n->wanted) return true;
+    memset(n->out, 0, sizeof(*n->out));
+    memcpy(n->out->name, entry->name, sizeof(n->out->name) - 1);
+    n->out->is_directory = entry->is_directory;
+    n->out->size = entry->size;
+    n->found = true;
+    return false;                               /* stop: we have it */
+}
+
+/* readdir(path, index, entry): the index-th entry of a directory. 1 if
+   there is one, 0 after the last, -1 on error. */
+static int64_t sys_readdir(uint64_t path_address, uint64_t index, uint64_t entry) {
+    char given[PATH_MAX], path[PATH_MAX];
+    struct thread *t = thread_current();
+    struct vfs_node dir;
+    if (!copy_string_from_user(given, path_address, sizeof(given)) ||
+        !path_resolve(t->cwd, given, path) || !vfs_find(path, &dir) || !dir.is_directory) {
+        return -1;
+    }
+    struct dir_entry e;
+    struct nth_entry n = { index, 0, &e, false };
+    vfs_list(path, find_nth, &n);
+    if (!n.found) return 0;
+    return copy_to_user(entry, &e, sizeof(e)) ? 1 : -1;
+}
+
+/* Put open file f in slot fd too: one more user of it. */
+static void share_file(struct open_file *f, struct thread *t, int fd) {
+    __atomic_add_fetch(&f->refs, 1, __ATOMIC_RELAXED);
+    t->files[fd] = f;
+}
+
+/* dup(fd): another number for the same open file (the same offset). */
+static int64_t sys_dup(uint64_t fd) {
+    struct thread *t = thread_current();
+    struct open_file *f = get_file(fd);
+    int to = free_fd(t);
+    if (f == NULL || to < 0) return -1;
+    share_file(f, t, to);
+    return to;
+}
+
+/* dup2(fd, to): make `to` the same open file as `fd`, closing what was there. */
+static int64_t sys_dup2(uint64_t fd, uint64_t to) {
+    struct thread *t = thread_current();
+    struct open_file *f = get_file(fd);
+    if (f == NULL || to >= MAX_FILES) return -1;
+    if (fd == to) return (int64_t)to;
+    struct open_file *old = t->files[to];
+    share_file(f, t, (int)to);
+    free_file(old);
+    return (int64_t)to;
+}
+
+/* pipe(fds): fds[0] reads what fds[1] writes. */
+static int64_t sys_pipe(uint64_t fds_address) {
+    struct thread *t = thread_current();
+    int r = free_fd(t);
+    if (r < 0) return -1;
+    t->files[r] = (struct open_file *)1;        /* hold the slot while we find another */
+    int w = free_fd(t);
+    t->files[r] = NULL;
+    if (w < 0) return -1;
+    struct pipe *p = pipe_create();
+    struct open_file *fr = new_file(FILE_PIPE_READ, OPEN_READ);
+    struct open_file *fw = new_file(FILE_PIPE_WRITE, OPEN_WRITE);
+    int fds[2] = { r, w };
+    if (p == NULL || fr == NULL || fw == NULL || !copy_to_user(fds_address, fds, sizeof(fds))) {
+        kfree(fr);
+        kfree(fw);
+        kfree(p);
+        return -1;
+    }
+    fr->pipe = fw->pipe = p;
+    t->files[r] = fr;
+    t->files[w] = fw;
+    return 0;
+}
+
+/* Copy a path from a program and make it whole, from its working directory. */
+static bool user_path(uint64_t address, char *path) {
+    char given[PATH_MAX];
+    return copy_string_from_user(given, address, sizeof(given)) &&
+           path_resolve(thread_current()->cwd, given, path);
+}
+
+static int64_t sys_unlink(uint64_t path_address) {
+    char path[PATH_MAX];
+    return user_path(path_address, path) && vfs_remove(path) ? 0 : -1;
+}
+
+static int64_t sys_mkdir(uint64_t path_address) {
+    char path[PATH_MAX];
+    struct vfs_node n;
+    return user_path(path_address, path) && vfs_create(path, true, &n) ? 0 : -1;
+}
+
+static int64_t sys_chdir(uint64_t path_address) {
+    char path[PATH_MAX];
+    struct vfs_node n;
+    if (!user_path(path_address, path) || !vfs_find(path, &n) || !n.is_directory) return -1;
+    memcpy(thread_current()->cwd, path, strlen(path) + 1);
+    return 0;
+}
+
+static int64_t sys_getcwd(uint64_t buffer, uint64_t size) {
+    const char *cwd = thread_current()->cwd;
+    uint64_t length = strlen(cwd) + 1;
+    if (length > size) return -1;
+    return copy_to_user(buffer, cwd, length) ? (int64_t)length - 1 : -1;
+}
+
+/* For spawn (process.c): give the child descriptors 0-2. fds[i] is the
+   parent's descriptor to pass on as the child's i; -1: the parent's own i.
+   The child shares the parent's open file (and its offset), except for a
+   pipe end: that gets an open file of its own, so the pipe counts one
+   more end, and a reader sees end of file only when every writer, in
+   every program, has closed it. */
+bool syscall_inherit_files(struct thread *parent, struct thread *child, const int fds[3]) {
+    for (int i = 0; i < 3; i++) {
+        int from = fds[i] < 0 ? i : fds[i];
+        struct open_file *f = from < MAX_FILES ? parent->files[from] : NULL;
+        if (f == NULL) return false;
+        free_file(child->files[i]);
+        child->files[i] = NULL;
+        if (f->kind == FILE_PIPE_READ || f->kind == FILE_PIPE_WRITE) {
+            struct open_file *own = new_file(f->kind, f->mode);
+            if (own == NULL) return false;
+            own->pipe = f->pipe;
+            pipe_add_end(f->pipe, f->kind == FILE_PIPE_WRITE);
+            child->files[i] = own;
+        } else {
+            share_file(f, child, i);
+        }
+    }
+    return true;
 }
 
 static int64_t sys_close(uint64_t fd) {
@@ -292,12 +524,11 @@ void syscall_close_all(struct thread *t) {
 static int64_t socket_fd(struct socket *s) {
     struct thread *t = thread_current();
     int fd = free_fd(t);
-    struct open_file *f = fd >= 0 ? kmalloc(sizeof(*f)) : NULL;
+    struct open_file *f = fd >= 0 ? new_file(FILE_SOCKET, OPEN_WRITE) : NULL;
     if (f == NULL) {
         socket_close(s);
         return -1;
     }
-    memset(f, 0, sizeof(*f));
     f->kind = FILE_SOCKET;
     f->socket = s;
     t->files[fd] = f;
@@ -412,15 +643,13 @@ static int64_t sys_window(uint64_t width, uint64_t height, uint64_t title_addres
     struct thread *t = thread_current();
     int fd = free_fd(t);
     if (fd < 0) return -1;
-    struct open_file *f = kmalloc(sizeof(*f));
+    struct open_file *f = new_file(FILE_WINDOW, OPEN_WRITE);
     if (f == NULL) return -1;
     struct window *w = wm_open(title, -1, -1, (int)width, (int)height);
     if (w == NULL) {                /* no desktop, or no memory */
         kfree(f);
         return -1;
     }
-    memset(f, 0, sizeof(*f));
-    f->kind = FILE_WINDOW;
     f->window = w;
     t->files[fd] = f;
     return fd;
@@ -508,40 +737,63 @@ static int64_t sys_buggy_call(uint64_t address) {
 }
 
 /* memory(pages): grow or shrink the program's heap (step 44). */
-#define USER_HEAP_START 0x10000000ull       /* below the stack, above the code */
-#define USER_HEAP_MAX   256                 /* pages: 1 MiB */
 
+/* The heap: pages come as the program touches them (mmap.c). */
 static int64_t sys_memory(uint64_t pages) {
-    struct thread *t = thread_current();
-    if (pages > USER_HEAP_MAX) return -1;
-    while (t->heap_pages < pages) {                         /* grow */
-        uint64_t frame = pmm_alloc();
-        if (frame == 0) return -1;
-        memset(phys_to_virt(frame), 0, PAGE_SIZE);          /* never leak old data */
-        vmm_map_user(t->address_space, USER_HEAP_START + t->heap_pages * PAGE_SIZE, frame,
-                     PTE_WRITABLE | PTE_USER | PTE_NO_EXECUTE);
-        t->heap_pages++;
-    }
-    if (t->heap_pages > pages) {                            /* shrink */
-        uint64_t frames[USER_HEAP_MAX];
-        uint64_t count = 0;
-        uint64_t start = USER_HEAP_START + pages * PAGE_SIZE;
-        uint64_t end = USER_HEAP_START + t->heap_pages * PAGE_SIZE;
-        for (uint64_t page = start; page < end; page += PAGE_SIZE) {
-            uint64_t frame = vmm_unmap_user(t->address_space, page);
-            if (frame) frames[count++] = frame;
-        }
-        /* One flush for all the pages, and only then reuse the frames:
-           until it, a TLB could still reach them. */
-        tlb_user_flush(t, start, end);
-        for (uint64_t i = 0; i < count; i++) pmm_free(frames[i]);
-        t->heap_pages = pages;
-    }
-    return USER_HEAP_START;
+    return vm_set_heap(pages);
+}
+
+/* For mmap of a file: the disk file behind descriptor fd. */
+bool syscall_file_node(int fd, struct vfs_node *node) {
+    struct open_file *f = get_file((uint64_t)fd);
+    if (f == NULL || f->kind != FILE_DISK) return false;
+    *node = f->node;
+    return true;
+}
+
+static int64_t sys_vmstat(uint64_t address) {
+    struct vm_stats st;
+    vm_stats(&st);
+    return copy_to_user(address, &st, sizeof(st)) ? 0 : -1;
+}
+
+/* ---- Processes (spawn, wait, exec) -------------------------------------- */
+
+static int64_t sys_spawn(uint64_t request_address) {
+    struct spawn_request r;
+    char path[PATH_MAX], args[ARGS_MAX];
+    if (!copy_from_user(&r, request_address, sizeof(r))) return -1;
+    if (!copy_string_from_user(path, r.path, sizeof(path))) return -1;
+    if (r.args == 0) args[0] = '\0';
+    else if (!copy_string_from_user(args, r.args, sizeof(args))) return -1;
+    if (r.nice < -10 || r.nice > 10) return -1;
+    return process_spawn(path, args, r.fds, r.nice);
+}
+
+static int64_t sys_wait(uint64_t id, uint64_t code_address) {
+    int code = 0;
+    if (code_address && !user_buffer_ok(code_address, sizeof(int), true)) return -1;
+    int64_t found = process_wait((int64_t)id, &code);
+    if (found >= 0 && code_address) copy_to_user(code_address, &code, sizeof(int));
+    return found;
+}
+
+static int64_t sys_exec(uint64_t path_address, uint64_t args_address) {
+    char path[PATH_MAX], args[ARGS_MAX];
+    if (!copy_string_from_user(path, path_address, sizeof(path))) return -1;
+    if (args_address == 0) args[0] = '\0';
+    else if (!copy_string_from_user(args, args_address, sizeof(args))) return -1;
+    process_exec(path, args);       /* returns only if it could not */
+    return -1;
 }
 
 void syscall_dispatch(struct interrupt_frame *frame) {
     int64_t result = -1;            /* -1: unknown call or bad arguments */
+    if (frame->rax == SYS_SIGRETURN) {
+        signal_return(frame);       /* every register as before the handler */
+        signal_deliver(frame);      /* and the next signal, if one waits */
+        return;
+    }
     switch (frame->rax) {
     case SYS_EXIT:
         exit_program((int64_t)frame->rdi);
@@ -623,8 +875,74 @@ void syscall_dispatch(struct interrupt_frame *frame) {
     case SYS_EVENT:
         result = sys_event(frame->rdi, frame->rsi, frame->rdx);
         break;
+    /* Files and directories. */
+    case SYS_SEEK:
+        result = sys_seek(frame->rdi, (int64_t)frame->rsi, frame->rdx);
+        break;
+    case SYS_STAT:
+        result = sys_stat(frame->rdi, frame->rsi);
+        break;
+    case SYS_FSTAT:
+        result = sys_fstat(frame->rdi, frame->rsi);
+        break;
+    case SYS_READDIR:
+        result = sys_readdir(frame->rdi, frame->rsi, frame->rdx);
+        break;
+    case SYS_DUP:
+        result = sys_dup(frame->rdi);
+        break;
+    case SYS_DUP2:
+        result = sys_dup2(frame->rdi, frame->rsi);
+        break;
+    case SYS_PIPE:
+        result = sys_pipe(frame->rdi);
+        break;
+    case SYS_UNLINK:
+        result = sys_unlink(frame->rdi);
+        break;
+    case SYS_MKDIR:
+        result = sys_mkdir(frame->rdi);
+        break;
+    case SYS_CHDIR:
+        result = sys_chdir(frame->rdi);
+        break;
+    case SYS_GETCWD:
+        result = sys_getcwd(frame->rdi, frame->rsi);
+        break;
+    /* Processes. */
+    case SYS_SPAWN:
+        result = sys_spawn(frame->rdi);
+        break;
+    case SYS_WAIT:
+        result = sys_wait(frame->rdi, frame->rsi);
+        break;
+    case SYS_EXEC:
+        result = sys_exec(frame->rdi, frame->rsi);
+        break;
+    /* Memory mappings. */
+    case SYS_MMAP:
+        result = vm_mmap(frame->rdi, frame->rsi, frame->rdx, (int64_t)frame->r10);
+        break;
+    case SYS_MUNMAP:
+        result = vm_munmap(frame->rdi, frame->rsi);
+        break;
+    case SYS_VMSTAT:
+        result = sys_vmstat(frame->rdi);
+        break;
+    /* Signals. */
+    case SYS_KILL:
+        result = signal_kill(frame->rdi, frame->rsi);
+        break;
+    case SYS_SIGNAL:
+        result = signal_set_handler(frame->rdi, frame->rsi, frame->rdx);
+        break;
     }
-    frame->rax = result;            /* the stub's pops put this in the user's rax */
+    frame->rax = result;
+    /* Killed while it slept in here (a pipe, a wait)? End it now, on the
+       way out, holding nothing. */
+    struct thread *me = thread_current();
+    if (me->kill_pending && me->mutexes_held == 0) exit_program(130);
+    signal_deliver(frame);          /* a handler to run first? */            /* the stub's pops put this in the user's rax */
 }
 
 /* ---- The syscall instruction ------------------------------------------- */

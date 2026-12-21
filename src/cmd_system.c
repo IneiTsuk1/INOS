@@ -269,7 +269,7 @@ static void run_program(int argc, char **argv, bool wait) {
     /* If the program crashes, exit() never runs and the code stays 139:
        Unix shells report a crash as 128 + 11, the number of SIGSEGV. */
     int exit_code = 139;
-    struct program_io io = { NULL, NULL, 0, false, environment(), wait ? &exit_code : NULL };
+    struct program_io io = { NULL, NULL, 0, false, environment(), wait ? &exit_code : NULL, NULL, NULL };
     if (wait) {
         io.prints_for = thread_current();
         io.keyboard = !shell_piped_input(&io.input, &io.input_length);
@@ -288,16 +288,17 @@ static void run_program(int argc, char **argv, bool wait) {
     /* Wait for it without using the CPU, checking for Ctrl+C every 20 ms.
        The program may be reading the keyboard itself, so the shell must
        not take keys: keyboard_interrupted only looks at a flag. */
+    /* Ctrl+C sends SIGINT to it and everything it started: that ends
+       them, unless a program has a handler for it. A second Ctrl+C sends
+       SIGKILL, which no handler can stop. Either way wait until it is
+       gone: on another CPU it may still run for a moment (until its next
+       interrupt), and it could still write exit_code. */
+    int interrupts = 0;
     while (thread_exists(id)) {
-        if (keyboard_interrupted() && thread_kill(id)) {
+        if (keyboard_interrupted()) {
             kprintf_error("^C\n");
-            /* On another CPU it may still be running for a moment (until
-               its next interrupt), and it could still write exit_code:
-               wait until it is gone. */
-            while (thread_exists(id)) thread_sleep(10);
-            exit_code = 130;                     /* what Unix shells report for Ctrl+C */
+            thread_signal_group(id, interrupts++ == 0 ? SIGINT : SIGKILL);
             while (keyboard_poll() >= 0) { }     /* drop the ^C from the key buffer */
-            break;
         }
         thread_sleep(20);
     }
@@ -312,13 +313,17 @@ static void cmd_start(int argc, char **argv) {
     run_program(argc, argv, false);
 }
 
+/* kill ID, or kill -SIGNAL ID: SIGKILL (9) by default, as before. */
 static void cmd_kill(int argc, char **argv) {
-    uint32_t id;
-    if (argc != 2 || !parse_number(argv[1], &id)) {
+    uint32_t id, sig = SIGKILL;
+    bool numbered = argc == 3 && argv[1][0] == '-' && parse_number(argv[1] + 1, &sig);
+    if ((argc != 2 && !numbered) || !parse_number(argv[argc - 1], &id) || sig == 0 || sig >= 32) {
         shell_usage(argv[0]);
         return;
     }
-    if (!thread_kill(id)) shell_error("kill: no user program is running as thread %u\n", id);
+    if (!thread_signal((int)id, (int)sig)) {
+        shell_error("kill: no user program is running as thread %u\n", id);
+    }
 }
 
 static void cmd_cpus(int argc, char **argv) {
@@ -697,7 +702,7 @@ const struct command system_commands[] = {
     { "race",   "race [lock]",       "show a race between two threads",          NEEDS_NOTHING, cmd_race },
     { "run",    "run PROGRAM [ARGS]", "run a program and wait (Ctrl+C stops it)", NEEDS_FILES,  cmd_run },
     { "start",  "start PROGRAM [ARGS]", "run a program in the background",       NEEDS_FILES,   cmd_start },
-    { "kill",   "kill ID",           "stop the program running as thread ID",    NEEDS_NOTHING, cmd_kill },
+    { "kill",   "kill [-SIGNAL] ID", "send a signal (9: stop) to the program running as thread ID", NEEDS_NOTHING, cmd_kill },
     { "cpus",   "cpus",              "list the processors",                      NEEDS_NOTHING, cmd_cpus },
     { "readers", "readers",          "four threads read a file at once",         NEEDS_FILES,   cmd_readers },
     { "locks",  "locks",             "how busy the file system mutex is",        NEEDS_NOTHING, cmd_locks },

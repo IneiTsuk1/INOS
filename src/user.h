@@ -8,7 +8,12 @@ struct thread;
 /* Where user programs live in the address space. */
 #define USER_CODE_START 0x0000000000400000ull   /* 4 MiB                    */
 #define USER_STACK_TOP  0x00007FFFFFFFF000ull   /* near the top of the lower half */
-#define USER_STACK_SIZE (16 * 1024)
+/* The stack may grow to 1 MiB, a page at a time as the program touches
+   it (demand paging, mmap.c); only its top page is there at the start. */
+#define USER_STACK_SIZE (1024 * 1024)
+/* The heap (SYS_MEMORY): up to 256 MiB, also mapped as it is touched. */
+#define USER_HEAP_START 0x10000000ull
+#define USER_HEAP_MAX   65536ull                 /* pages */
 /* ASLR (step 41): each program's stack ends up to this far below
    USER_STACK_TOP, at a random page: 65536 places, 16 bits of chance. */
 #define USER_STACK_RANDOM (256ull * 1024 * 1024)
@@ -24,7 +29,20 @@ struct program_io {
     bool keyboard;                  /* no input: read standard input from the keyboard */
     const char *env;                /* exported variables, "NAME=value\n" lines    */
     int *exit_code;                 /* where exit() puts its code, or NULL        */
+    /* Called with the new thread before it first runs (spawn uses it to
+       pass on files): false stops it from running at all. Optional. */
+    bool (*setup)(struct thread *t, void *arg);
+    void *setup_arg;
 };
+
+/* exec: replace the running program `t` with another, in a new address
+   space, and jump to its start. It frees `elf` (kmalloc'd) once loaded.
+   Returns only if it could not be loaded: then the old program goes on,
+   and `elf` is still the caller's. */
+void user_exec(struct thread *t, uint8_t *elf, size_t size, const char *args, const char *name);
+
+/* Forget a program's memory regions on exec (mmap.c). */
+void user_exec_reset(struct thread *t);
 
 /* Load an ELF program and start a thread that runs it in user mode.
    `args` is the text the program can ask for with the args system call,

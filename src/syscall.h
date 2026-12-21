@@ -36,6 +36,55 @@
 #define SYS_DRAW       23   /* draw(window, pixels): show a whole new picture */
 #define SYS_EVENT      24   /* event(window, event, ms) -> 1, or 0 if none came */
 #define SYS_NICE       25   /* nice(value): this thread's priority, -10 to 10 */
+/* Files and directories. */
+#define SYS_SEEK       26   /* seek(file, offset, whence) -> new offset  */
+#define SYS_STAT       27   /* stat(path, struct file_stat *)            */
+#define SYS_FSTAT      28   /* fstat(file, struct file_stat *)           */
+#define SYS_READDIR    29   /* readdir(path, index, struct dir_entry *) -> 1, or 0 at the end */
+#define SYS_DUP        30   /* dup(file) -> new file number              */
+#define SYS_DUP2       31   /* dup2(file, to) -> to                      */
+#define SYS_PIPE       32   /* pipe(int fds[2])                          */
+#define SYS_UNLINK     33   /* unlink(path): remove a file or empty directory */
+#define SYS_MKDIR      34   /* mkdir(path)                               */
+#define SYS_CHDIR      35   /* chdir(path)                               */
+#define SYS_GETCWD     36   /* getcwd(buffer, size) -> length            */
+/* Programs. */
+#define SYS_SPAWN      37   /* spawn(struct spawn_request *) -> the child's id */
+#define SYS_WAIT       38   /* wait(id or -1, int *code) -> the id that ended */
+#define SYS_EXEC       39   /* exec(path, args): become another program  */
+#define SYS_KILL       40   /* kill(id, signal)                          */
+#define SYS_SIGNAL     41   /* signal(number, handler) -> the old handler */
+#define SYS_SIGRETURN  42   /* the end of a signal handler (the library calls it) */
+#define SYS_MMAP       43   /* mmap(address or 0, length, flags, file) -> address */
+#define SYS_MUNMAP     44   /* munmap(address, length)                   */
+#define SYS_VMSTAT     45   /* vmstat(struct vm_stats *)                 */
+
+/* What stat and fstat fill in. */
+struct file_stat {
+    uint64_t size;
+    uint32_t mode;                  /* type and permissions, as in ext2 */
+    uint32_t links;
+    uint32_t mtime;                 /* Unix time */
+    uint8_t is_directory, is_pipe, is_terminal, unused;
+};
+
+/* One entry of a directory, for readdir. */
+struct dir_entry {
+    char name[64];
+    uint64_t size;
+    uint32_t is_directory;
+    uint32_t unused;
+};
+
+/* What spawn starts: a program, its arguments, and its standard files:
+   fds[i] is the parent's file to give the child as its file i, or -1 for
+   the parent's own file i. */
+struct spawn_request {
+    uint64_t path;                  /* a user pointer to the program's path */
+    uint64_t args;                  /* a user pointer to its arguments      */
+    int32_t fds[3];
+    int32_t nice;
+};
 
 /* An address and port, as programs pass them to the socket calls. */
 struct net_address {
@@ -56,6 +105,9 @@ struct net_address {
 
 struct thread;
 
+/* For spawn: give `child` its files 0-2 from `parent` (see spawn_request). */
+bool syscall_inherit_files(struct thread *parent, struct thread *child, const int fds[3]);
+
 /* Open standard input, output and errors (file descriptors 0, 1 and 2)
    for a new program. False if out of memory. */
 bool syscall_open_standard(struct thread *t);
@@ -71,3 +123,15 @@ void syscall_init_cpu(void);
 /* Called by interrupt_dispatch for vector 0x80, and by syscall_entry.asm
    for the syscall instruction, with the same kind of frame. */
 void syscall_dispatch(struct interrupt_frame *frame);
+
+/* Copy to and from a program's memory, checking the address first (step 39).
+   False if it is not the program's, or not writable for copy_to_user. */
+bool copy_from_user(void *to, uint64_t from, uint64_t length);
+bool copy_to_user(uint64_t to, const void *from, uint64_t length);
+
+/* End the running program with exit code `code`. */
+__attribute__((noreturn)) void exit_program(int64_t code);
+
+/* For mmap (mmap.c): the disk file open as `fd` in the running program. */
+struct vfs_node;
+bool syscall_file_node(int fd, struct vfs_node *node);

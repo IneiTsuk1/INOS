@@ -28,6 +28,7 @@ _Static_assert(offsetof(struct cpu, in_nmi) == 24, "nmi.asm expects in_nmi at of
 /* syscall_entry.asm finds the kernel stack and a scratch slot here. */
 _Static_assert(offsetof(struct cpu, syscall_stack) == 32, "syscall_entry.asm expects syscall_stack at 32");
 _Static_assert(offsetof(struct cpu, syscall_user_rsp) == 40, "syscall_entry.asm expects syscall_user_rsp at 40");
+_Static_assert(offsetof(struct cpu, syscall_iretq) == 48, "syscall_entry.asm expects syscall_iretq at 48");
 
 /* Ask Limine to start the other CPUs and park them, waiting for us. */
 __attribute__((used, section(".limine_requests")))

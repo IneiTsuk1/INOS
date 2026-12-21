@@ -1,5 +1,7 @@
 #include <stdint.h>
 #include "idt.h"
+#include "signal.h"
+#include "mmap.h"
 #include "profile.h"
 #include "gdt.h"
 #include "print.h"
@@ -105,8 +107,17 @@ static void halt_forever(void) {
     }
 }
 
-/* Called by common_stub in interrupts.asm for every interrupt. */
+static void dispatch(struct interrupt_frame *frame);
+
+/* Called by common_stub in interrupts.asm for every interrupt. On the way
+   back to a user program, run its signal handler first if a signal waits
+   (signal.c): Ctrl+C reaches a program that never makes a system call. */
 void interrupt_dispatch(struct interrupt_frame *frame) {
+    dispatch(frame);
+    if ((frame->cs & 3) == 3 && frame->vector != 0x80) signal_deliver(frame);
+}
+
+static void dispatch(struct interrupt_frame *frame) {
     /* Close the SMAP window (step 39). An interrupt does not clear the AC
        flag, and a user program can set AC itself before int 0x80: without
        this, SMAP would be off for its whole system call. The interrupted
@@ -156,6 +167,14 @@ void interrupt_dispatch(struct interrupt_frame *frame) {
     if (frame->vector == 0x80) {
         syscall_dispatch(frame);
         return;
+    }
+
+    /* A page fault on a page that is promised but not there yet (demand
+       paging, mmap.c): map it, and the instruction runs again. */
+    if (frame->vector == 14 && !(frame->error_code & 1)) {
+        uint64_t cr2;
+        __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+        if (vm_fault(cr2, frame->error_code & 2)) return;
     }
 
     /* An exception in user mode is the program's fault, not the kernel's:
