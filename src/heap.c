@@ -41,7 +41,7 @@ static uint64_t pages_returned;  /* pages given back by shrink() (step 38) */
 /* Map one more page at the end of the heap. Returns false if out of memory. */
 static bool grow_one_page(void) {
     if (heap_end + PAGE_SIZE > HEAP_START + HEAP_MAX) return false;
-    uint64_t frame = pmm_alloc();
+    uint64_t frame = pmm_alloc_page();
     if (frame == 0) return false;
     vmm_map(heap_end, frame, PTE_WRITABLE | PTE_NO_EXECUTE);
     heap_end += PAGE_SIZE;
@@ -131,7 +131,7 @@ static void shrink(void) {
             frames[n++] = vmm_unmap(heap_end);      /* this CPU forgets it at once */
         }
         tlb_shootdown(heap_end, end);               /* now every CPU has */
-        for (int i = 0; i < n; i++) pmm_free(frames[i]);
+        for (int i = 0; i < n; i++) pmm_free_page(frames[i]);
         pages_returned += n;
     }
 }
@@ -257,7 +257,7 @@ static void partial_remove(struct slab_class *k, struct slab_page *p) {
 /* A new page for class c, cut into objects, on the partial list. Holds
    the class lock. */
 static bool slab_grow(struct slab_class *k, int c) {
-    uint64_t frame = pmm_alloc();
+    uint64_t frame = pmm_alloc_page();
     if (frame == 0) return false;
     struct slab_page *p = phys_to_virt(frame);
     p->magic = SLAB_MAGIC;
@@ -323,7 +323,7 @@ static void magazine_drain(struct magazine *m, int c, uint32_t keep) {
         }
     }
     lock_release(&k->lock);
-    for (int i = 0; i < n; i++) pmm_free(release[i]);     /* outside the lock */
+    for (int i = 0; i < n; i++) pmm_free_page(release[i]);     /* outside the lock */
 }
 
 static void *slab_alloc(int c) {

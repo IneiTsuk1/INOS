@@ -242,31 +242,31 @@ static void bench_pages(void) {
     }
     uint64_t rate = tsc_per_ms ? tsc_per_ms : 1;
     uint64_t start = tsc_now();
-    for (int i = 0; i < 100000; i++) pmm_free(pmm_alloc());
+    for (int i = 0; i < 100000; i++) pmm_free_page(pmm_alloc_page());
     uint64_t pair = (tsc_now() - start) / 100000;
 
     start = tsc_now();
     int count = 0;
-    while (count < PAGE_BENCH_HELD && (held[count] = pmm_alloc()) != 0) count++;
+    while (count < PAGE_BENCH_HELD && (held[count] = pmm_alloc_page()) != 0) count++;
     uint64_t take = (tsc_now() - start) / (count ? count : 1);
     start = tsc_now();
-    for (int i = 0; i < count; i++) pmm_free(held[i]);
+    for (int i = 0; i < count; i++) pmm_free_page(held[i]);
     uint64_t give = (tsc_now() - start) / (count ? count : 1);
 
     count = 0;
-    while (count < PAGE_BENCH_HELD && (held[count] = pmm_alloc()) != 0) count++;
+    while (count < PAGE_BENCH_HELD && (held[count] = pmm_alloc_page()) != 0) count++;
     start = tsc_now();
     uint64_t seed = 12345;
     for (int round = 0; round < 20000 && count > 0; round++) {
         seed = seed * 6364136223846793005ull + 1442695040888963407ull;
         int i = (int)((seed >> 33) % (uint64_t)count);
-        pmm_free(held[i]);
-        held[i] = pmm_alloc();
-        uint64_t extra = pmm_alloc();
-        if (extra) pmm_free(extra);
+        pmm_free_page(held[i]);
+        held[i] = pmm_alloc_page();
+        uint64_t extra = pmm_alloc_page();
+        if (extra) pmm_free_page(extra);
     }
     uint64_t churn = (tsc_now() - start) / 20000;
-    for (int i = 0; i < count; i++) if (held[i]) pmm_free(held[i]);
+    for (int i = 0; i < count; i++) if (held[i]) pmm_free_page(held[i]);
     kfree(held);
     kprintf("  page alloc+free         %5lu TSC cycles a pair\n", pair);
     kprintf("  take %d, give back    %5lu / %lu cycles a page\n", count, take, give);
@@ -297,6 +297,35 @@ static void bench_pages(void) {
     ok = ok && pmm_free_frames() == before;
     kprintf("  blocks of 1 to %d pages %5lu cycles a block: %s\n", 1 << MAX_ORDER,
             contiguous / (MAX_ORDER + 1), ok ? "aligned, and every page came back" : "WRONG");
+
+    /* Runs of any length and alignment: odd sizes (the tail goes back),
+       and one bigger than the biggest buddy block (the carving path). */
+    static const struct { uint64_t count, alignment; } runs[] = {
+        { 3, 0 }, { 5, 65536 }, { 1000, 0 }, { 1, 1 << 20 }, { (1u << MAX_ORDER) + 300, 1 << 21 },
+    };
+    before = pmm_free_frames();
+    ok = true;
+    start = tsc_now();
+    uint64_t got[sizeof(runs) / sizeof(runs[0])];
+    for (size_t i = 0; i < sizeof(runs) / sizeof(runs[0]); i++) {
+        got[i] = pmm_alloc_contiguous(runs[i].count, runs[i].alignment);
+        uint64_t align = runs[i].alignment ? runs[i].alignment : PAGE_SIZE;
+        if (got[i] == 0 || got[i] % align != 0) {
+            ok = false;
+            continue;
+        }
+        uint8_t *p = phys_to_virt(got[i]);
+        memset(p, 0x5A, runs[i].count * PAGE_SIZE);
+    }
+    uint64_t runs_cycles = tsc_now() - start;
+    if (pmm_free_frames() + 3 + 5 + 1000 + 1 + (1u << MAX_ORDER) + 300 != before) ok = false;
+    for (size_t i = 0; i < sizeof(runs) / sizeof(runs[0]); i++) {
+        if (got[i]) pmm_free_contiguous(got[i], runs[i].count);
+    }
+    ok = ok && pmm_free_frames() == before;
+    kprintf("  runs of 3 to %u pages   %5lu cycles a run: %s\n", (1u << MAX_ORDER) + 300,
+            runs_cycles / (sizeof(runs) / sizeof(runs[0])),
+            ok ? "aligned, exact size, and every page came back" : "WRONG");
 }
 
 /* loader [lazy|eager]: read programs' pages as they are touched (lazy,

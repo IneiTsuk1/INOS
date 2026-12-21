@@ -77,7 +77,7 @@ static void fill_image_page(struct vm_area *list, uint64_t page, uint8_t *data) 
    `space`: zeroed, then filled from its file. */
 static bool make_page(uint64_t space, struct vm_area *list, uint64_t page, uint64_t flags,
                       struct vm_area *a) {
-    uint64_t frame = pmm_alloc();
+    uint64_t frame = pmm_alloc_page();
     if (frame == 0) return false;
     uint8_t *data = phys_to_virt(frame);
     memset(data, 0, PAGE_SIZE);
@@ -173,7 +173,7 @@ static bool copy_on_write(struct thread *t, uint64_t page, uint64_t *pte) {
         *pte = (*pte & ~PTE_COW) | PTE_WRITABLE;
         t->cow_reused++;
     } else {
-        uint64_t frame = pmm_alloc();
+        uint64_t frame = pmm_alloc_page();
         if (frame == 0) return false;
         memcpy(phys_to_virt(frame), phys_to_virt(old), PAGE_SIZE);
         *pte = frame | (*pte & ~(PTE_ADDRESS | PTE_COW)) | PTE_WRITABLE;

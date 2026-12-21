@@ -230,7 +230,7 @@ struct prd {
     uint16_t flags;
 } __attribute__((packed));
 
-static struct prd *prdt;        /* one page from pmm_alloc */
+static struct prd *prdt;        /* one page from pmm_alloc_page */
 static uint32_t prdt_phys;
 static bool dma_ready;          /* the controller can do it, and the test read worked */
 static bool dma_wanted = true;  /* the dma command can switch it off */
@@ -327,11 +327,11 @@ static void dma_init(void) {
         kprintf("ATA: the controller cannot do DMA; using PIO\n");
         return;
     }
-    uint64_t page = pmm_alloc(), a = pmm_alloc(), b = pmm_alloc();
+    uint64_t page = pmm_alloc_page(), a = pmm_alloc_page(), b = pmm_alloc_page();
     if (!page || !a || !b || page >= 0x100000000ull) {
-        if (page) pmm_free(page);
-        if (a) pmm_free(a);
-        if (b) pmm_free(b);
+        if (page) pmm_free_page(page);
+        if (a) pmm_free_page(a);
+        if (b) pmm_free_page(b);
         return;
     }
     prdt = phys_to_virt(page);
@@ -345,8 +345,8 @@ static void dma_init(void) {
               dma_transfer(drive, 0, 8, with_dma, false, true) &&
               memcmp(with_pio, with_dma, PAGE_SIZE) == 0;
     mutex_unlock(&ata_lock);
-    pmm_free(a);
-    pmm_free(b);
+    pmm_free_page(a);
+    pmm_free_page(b);
     dma_ready = ok;
     kprintf("ATA: bus master DMA at port 0x%x: %s\n", busmaster_base,
             ok ? "works, using it" : "test read failed, using PIO");

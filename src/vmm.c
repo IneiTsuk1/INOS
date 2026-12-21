@@ -23,7 +23,7 @@ static void halt_forever(void) {
 /* Return the table that entry `index` of `table` points to, creating it if needed. */
 static uint64_t *next_table(uint64_t *table, uint64_t index) {
     if (!(table[index] & PTE_PRESENT)) {
-        uint64_t frame = pmm_alloc();
+        uint64_t frame = pmm_alloc_page();
         if (frame == 0) {
             kprintf("VMM: out of memory for page tables\n");
             halt_forever();
@@ -110,7 +110,7 @@ static void free_table(uint64_t table_phys, int level) {
         if (level > 1) free_table(next, level - 1);
         else pmm_page_put(next);                    /* a user page: maybe shared (fork) */
     }
-    pmm_free(table_phys);
+    pmm_free_page(table_phys);
 }
 
 uint64_t vmm_kernel_space(void) {
@@ -118,7 +118,7 @@ uint64_t vmm_kernel_space(void) {
 }
 
 uint64_t vmm_create_address_space(void) {
-    uint64_t space = pmm_alloc();
+    uint64_t space = pmm_alloc_page();
     if (space == 0) return 0;
     uint64_t *top = phys_to_virt(space);
     /* Lower half (0-255): empty, for the program. Upper half (256-511):
@@ -133,7 +133,7 @@ void vmm_free_address_space(uint64_t space) {
     for (int i = 0; i < 256; i++) {                 /* only the lower half is the program's */
         if (top[i] & PTE_PRESENT) free_table(top[i] & PTE_ADDRESS_MASK, 3);
     }
-    pmm_free(space);
+    pmm_free_page(space);
 }
 
 uint64_t *vmm_user_pte(uint64_t space, uint64_t virt) {
@@ -167,7 +167,7 @@ static bool fork_table(uint64_t *from, uint64_t *to, int level) {
             to[i] = entry;
             continue;
         }
-        uint64_t frame = pmm_alloc();
+        uint64_t frame = pmm_alloc_page();
         if (frame == 0) return false;
         memset(phys_to_virt(frame), 0, PAGE_SIZE);
         to[i] = frame | (entry & ~PTE_ADDRESS_MASK);
@@ -184,7 +184,7 @@ uint64_t vmm_fork_address_space(uint64_t space) {
     uint64_t *from = phys_to_virt(space), *to = phys_to_virt(child);
     for (int i = 0; i < 256; i++) {
         if (!(from[i] & PTE_PRESENT)) continue;
-        uint64_t frame = pmm_alloc();
+        uint64_t frame = pmm_alloc_page();
         if (frame == 0) {
             vmm_free_address_space(child);
             return 0;
@@ -241,7 +241,7 @@ void vmm_init(struct limine_memmap_response *memmap,
     /* Limine turns on the NX feature (bit 11 of the EFER register) if the CPU has it. */
     nx_flag = (read_msr(0xC0000080) & (1 << 11)) ? PTE_NO_EXECUTE : 0;
 
-    pml4_phys = pmm_alloc();
+    pml4_phys = pmm_alloc_page();
     pml4 = phys_to_virt(pml4_phys);
     memset(pml4, 0, PAGE_SIZE);
 

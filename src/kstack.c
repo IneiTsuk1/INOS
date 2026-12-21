@@ -37,7 +37,7 @@ static void release(int n, uint64_t pages) {
     /* Every CPU must forget the old mappings before the frames, or the
        slot, can be used again (step 38). */
     tlb_shootdown(stack, stack + pages * PAGE_SIZE);
-    for (uint64_t i = 0; i < pages; i++) pmm_free(frames[i]);
+    for (uint64_t i = 0; i < pages; i++) pmm_free_page(frames[i]);
     lock_acquire(&kstack_lock);
     in_use[n] = false;
     lock_release(&kstack_lock);
@@ -57,7 +57,7 @@ void *kstack_alloc(void) {
     if (n >= 0) {
         uint64_t stack = slot_stack(n);
         for (; mapped < KSTACK_SIZE / PAGE_SIZE; mapped++) {
-            uint64_t frame = pmm_alloc();
+            uint64_t frame = pmm_alloc_page();
             if (frame == 0) break;              /* out of memory */
             vmm_map(stack + mapped * PAGE_SIZE, frame, PTE_WRITABLE | PTE_NO_EXECUTE);
         }

@@ -482,7 +482,7 @@ static void cmd_tlbdemo(int argc, char **argv) {
         shell_error("tlbdemo: needs a second CPU\n");
         return;
     }
-    uint64_t a = pmm_alloc(), b = pmm_alloc();
+    uint64_t a = pmm_alloc_page(), b = pmm_alloc_page();
     memset(phys_to_virt(a), 'A', PAGE_SIZE);
     memset(phys_to_virt(b), 'B', PAGE_SIZE);
     char seen;
@@ -504,8 +504,8 @@ static void cmd_tlbdemo(int argc, char **argv) {
 
     vmm_unmap(DEMO_ADDRESS);
     tlb_shootdown(DEMO_ADDRESS, DEMO_ADDRESS + PAGE_SIZE);
-    pmm_free(a);
-    pmm_free(b);
+    pmm_free_page(a);
+    pmm_free_page(b);
 }
 
 /* overflow: a kernel thread that calls itself until its stack runs out

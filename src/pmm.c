@@ -22,8 +22,8 @@
    double free. For 256 MiB of RAM it is 64 KiB of bytes and an 8 KiB bitmap.
 
    Single pages, by far the most common request, go through a small cache
-   on each CPU first (like the slab magazines in heap.c): most pmm_alloc
-   and pmm_free calls touch only their own CPU's cache, and the shared
+   on each CPU first (like the slab magazines in heap.c): most pmm_alloc_page
+   and pmm_free_page calls touch only their own CPU's cache, and the shared
    lock is taken once per batch of pages.
 
    One zone covers all of memory now. The zone keeps its own lists and
@@ -153,18 +153,24 @@ static void buddy_free(struct zone *z, uint64_t frame, int order) {
 
 /* ---- Setting up ----------------------------------------------------------- */
 
-/* Free the frames in [start, end) as the biggest aligned blocks that fit. */
-static void free_range(uint64_t start, uint64_t end) {
+/* Give the frames in [start, end) to the zone as the biggest aligned
+   blocks that fit (they merge with free neighbours as usual). Their state
+   must be "in use". (With the zone lock held, or before other CPUs run.) */
+static void release_range(struct zone *z, uint64_t start, uint64_t end) {
     while (start < end) {
         int order = MAX_ORDER;
         while (order > 0 && ((start & ((1ull << order) - 1)) || start + (1ull << order) > end)) {
             order--;
         }
-        for (uint64_t i = 0; i < (1ull << order); i++) state[start + i] = STATE_IN_USE;
-        buddy_free(&zone, start, order);
-        free_frames += 1ull << order;
+        buddy_free(z, start, order);
         start += 1ull << order;
     }
+}
+
+static void free_range(uint64_t start, uint64_t end) {
+    for (uint64_t f = start; f < end; f++) state[f] = STATE_IN_USE;
+    release_range(&zone, start, end);
+    free_frames += end - start;
 }
 
 void pmm_init(struct limine_memmap_response *memmap) {
@@ -278,7 +284,7 @@ static void cache_drain(struct page_cache *c, int n) {
     lock_release(&zone.lock);
 }
 
-uint64_t pmm_alloc(void) {
+uint64_t pmm_alloc_page(void) {
     uint64_t flags = interrupts_off();          /* stay on this CPU, alone */
     struct page_cache *c = &caches[cpu_current()->index];
     if (c->count == 0) cache_refill(c, CACHE_BATCH);
@@ -293,7 +299,7 @@ uint64_t pmm_alloc(void) {
     return frame * PAGE_SIZE;
 }
 
-void pmm_free(uint64_t phys) {
+void pmm_free_page(uint64_t phys) {
     uint64_t frame = phys / PAGE_SIZE;
     if (!frame_ok(phys, 0) || is_reserved(frame) || state[frame] != STATE_IN_USE) {
         kprintf("PMM: bad free of %p\n", (void *)phys);
@@ -325,7 +331,7 @@ void pmm_page_put(uint64_t phys) {
        two address spaces letting go at once must not both see "1". */
     for (;;) {
         if (old == 0) {
-            pmm_free(phys);
+            pmm_free_page(phys);
             return;
         }
         if (__atomic_compare_exchange_n(count, &old, old - 1, false, __ATOMIC_ACQ_REL,
@@ -368,7 +374,7 @@ uint64_t pmm_alloc_pages(int order) {
 
 void pmm_free_pages(uint64_t phys, int order) {
     if (order == 0) {
-        pmm_free(phys);
+        pmm_free_page(phys);
         return;
     }
     uint64_t frame = phys / PAGE_SIZE;
@@ -384,6 +390,117 @@ void pmm_free_pages(uint64_t phys, int order) {
     buddy_free(&zone, frame, order);
     lock_release(&zone.lock);
     __atomic_add_fetch(&free_frames, 1ull << order, __ATOMIC_RELAXED);
+}
+
+/* ---- Runs of any length ------------------------------------------------------ */
+
+/* Smallest order whose block holds `count` pages, or MAX_ORDER + 1. */
+static int order_for(uint64_t count) {
+    int order = 0;
+    while (order <= MAX_ORDER && (1ull << order) < count) order++;
+    return order;
+}
+
+/* Take free `frame` out of the free block that holds it, putting the rest
+   of that block back as smaller blocks. False if the frame is not free in
+   the lists (cached, in use or reserved). (With the zone lock held.) */
+static bool take_frame(struct zone *z, uint64_t frame) {
+    if (is_reserved(frame)) return false;
+    for (int order = 0; order <= MAX_ORDER; order++) {
+        uint64_t head = frame & ~((1ull << order) - 1);
+        if (state[head] != order) continue;
+        /* `head` starts a free block of this order, so it covers `frame`. */
+        list_remove(z, head, order);
+        uint64_t end = head + (1ull << order);
+        for (uint64_t f = head; f < end; f++) state[f] = STATE_IN_USE;
+        release_range(z, head, frame);
+        release_range(z, frame + 1, end);
+        return true;
+    }
+    return false;
+}
+
+static bool frame_free_in_lists(uint64_t frame) {
+    return !is_reserved(frame) && (state[frame] <= MAX_ORDER || state[frame] == STATE_INSIDE);
+}
+
+/* The slow way, for runs bigger than the biggest block: look for `count`
+   free frames in a row, starting on an `align`-frame boundary, and carve
+   them out of whatever blocks they are in. (With the zone lock held.) */
+static bool carve_run(struct zone *z, uint64_t count, uint64_t align, uint64_t *out) {
+    uint64_t first = (z->first_frame + align - 1) & ~(align - 1);
+    while (first + count <= z->end_frame) {
+        uint64_t i = 0;
+        while (i < count && frame_free_in_lists(first + i)) i++;
+        if (i < count) {
+            /* frame first+i is taken: the next try starts after it */
+            first = (first + i + 1 + align - 1) & ~(align - 1);
+            continue;
+        }
+        for (i = 0; i < count; i++) {
+            if (state[first + i] == STATE_IN_USE) continue;   /* came with an earlier block */
+            if (!take_frame(z, first + i)) return false;    /* cannot happen: checked above */
+        }
+        *out = first;
+        return true;
+    }
+    return false;
+}
+
+uint64_t pmm_alloc_contiguous(uint64_t count, uint64_t alignment) {
+    if (alignment == 0) alignment = PAGE_SIZE;
+    if (count == 0 || count > total_frames || (alignment & (alignment - 1)) != 0 ||
+        alignment % PAGE_SIZE != 0) {
+        return 0;
+    }
+    uint64_t align = alignment / PAGE_SIZE;
+    int order = order_for(count);
+    int align_order = order_for(align);
+    if (align_order > order) order = align_order;
+
+    if (order <= MAX_ORDER) {
+        /* One buddy block, aligned to its size, with the pages past
+           `count` given straight back. */
+        uint64_t phys = pmm_alloc_pages(order);
+        if (phys == 0) return 0;
+        uint64_t frame = phys / PAGE_SIZE, size = 1ull << order;
+        if (count < size) {
+            lock_acquire(&zone.lock);
+            release_range(&zone, frame + count, frame + size);
+            lock_release(&zone.lock);
+            __atomic_add_fetch(&free_frames, size - count, __ATOMIC_RELAXED);
+        }
+        return phys;
+    }
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+        uint64_t frame;
+        lock_acquire(&zone.lock);
+        bool ok = carve_run(&zone, count, align, &frame);
+        lock_release(&zone.lock);
+        if (ok) {
+            __atomic_sub_fetch(&free_frames, count, __ATOMIC_RELAXED);
+            return frame * PAGE_SIZE;
+        }
+        drain_all_caches();
+    }
+    return 0;
+}
+
+void pmm_free_contiguous(uint64_t phys, uint64_t count) {
+    uint64_t frame = phys / PAGE_SIZE;
+    bool bad = count == 0 || !frame_ok(phys, 0) || count > total_frames - frame;
+    for (uint64_t i = 0; !bad && i < count; i++) {
+        if (is_reserved(frame + i) || state[frame + i] != STATE_IN_USE) bad = true;
+    }
+    if (bad) {
+        kprintf("PMM: bad free of %p (%lu pages)\n", (void *)phys, count);
+        return;
+    }
+    lock_acquire(&zone.lock);
+    release_range(&zone, frame, frame + count);
+    lock_release(&zone.lock);
+    __atomic_add_fetch(&free_frames, count, __ATOMIC_RELAXED);
 }
 
 uint64_t pmm_free_frames(void) {
