@@ -39,6 +39,36 @@ void switch_context(uint64_t *old_rsp, uint64_t new_rsp);
 static struct lock threads_lock;
 static struct thread *first;    /* main: the list starts here, and it never ends */
 static struct thread *last;     /* the newest thread in the list */
+
+/* Threads by id, for the calls that name one (kill, signals, wait, nice):
+   a hash table of chains, so they need not walk the whole ring. Changed
+   with threads_lock held, as the ring is. Ids are never reused. */
+#define ID_BUCKETS 256
+static struct thread *by_id[ID_BUCKETS];
+
+static void id_insert(struct thread *t) {
+    struct thread **bucket = &by_id[(unsigned)t->id % ID_BUCKETS];
+    t->id_next = *bucket;
+    *bucket = t;
+}
+
+static void id_remove(struct thread *t) {
+    for (struct thread **link = &by_id[(unsigned)t->id % ID_BUCKETS]; *link; link = &(*link)->id_next) {
+        if (*link == t) {
+            *link = t->id_next;
+            return;
+        }
+    }
+}
+
+/* The thread with this id, dead or alive, or NULL. With threads_lock held. */
+static struct thread *find_locked(int id) {
+    if (id < 0) return NULL;
+    for (struct thread *t = by_id[(unsigned)id % ID_BUCKETS]; t; t = t->id_next) {
+        if (t->id == id) return t;
+    }
+    return NULL;
+}
 static int next_id;
 static uint64_t now_tick;       /* the PIT's tick count */
 static bool started;            /* has threads_init run? */
@@ -241,6 +271,7 @@ void threads_init(void) {
     struct thread *t = thread_for_running_code("main", next_id++);
     t->next = t;                /* a list (ring) of one */
     first = last = t;
+    id_insert(t);
     /* No stack to set up: main already runs on the stack Limine gave us. */
 
     /* Each CPU has its own idle thread, in no queue: no other CPU may run it. */
@@ -274,6 +305,7 @@ struct thread *thread_create_paused(const char *name, void (*entry)(void *), voi
     t->next = last->next;       /* add it after the newest thread */
     last->next = t;
     last = t;
+    id_insert(t);
     lock_release(&threads_lock);
     return t;
 }
@@ -560,6 +592,7 @@ static void reap_dead_threads(void) {
         if (is_dead) {
             prev->next = following;             /* unlink it from the list */
             if (last == t) last = prev;
+            id_remove(t);
             t->next = dead;                     /* and keep it for below */
             dead = t;
         } else {
@@ -657,11 +690,8 @@ void thread_exit(void) {
 bool thread_exists(int id) {
     lock_acquire(&threads_lock);
     bool found = false;
-    struct thread *t = first;
-    do {
-        if (t->id == id && t->state != THREAD_DEAD) found = true;
-        t = t->next;
-    } while (t != first);
+    struct thread *t = find_locked(id);
+    if (t && t->state != THREAD_DEAD) found = true;
     lock_release(&threads_lock);
     return found;
 }
@@ -674,45 +704,41 @@ bool thread_kill_signal(int id, int sig) {
     struct child_status *ended = NULL;
     lock_acquire(&threads_lock);
     bool killed = false;
-    struct thread *t = first;
-    do {
-        /* Only user programs, and not one inside a keyboard read (step 34). */
-        if (t->id == id && t->address_space != 0 && !t->reading_keyboard) {
-            struct run_queue *q = lock_home(t);
-            if (t->interruptible) {
-                /* In an interruptible wait (a pipe, a child): wake it, and
-                   it gives up the wait and ends itself on its way out of
-                   the kernel. If it has not blocked yet, the note makes
-                   its thread_block return at once. */
-                t->kill_pending = true;
-                if (!t->kill_signal) t->kill_signal = sig;
-                if (t->state == THREAD_BLOCKED) make_ready(t);
-                else t->wakeup_pending = true;
-                killed = true;
-            } else if (t->state == THREAD_RUNNING || t->mutexes_held > 0 || t->waiting_for_mutex) {
-                /* Running on another CPU, holding a mutex (step 36), or in
-                   a mutex's line of waiters: it cannot just vanish. It
-                   ends itself at an interrupt once it holds no mutex. */
-                t->kill_pending = true;
-                if (!t->kill_signal) t->kill_signal = sig;
-                killed = true;
-            } else if (t->state != THREAD_DEAD) {
-                if (t->state == THREAD_READY) queue_remove(q, t);
-                t->state = THREAD_DEAD;          /* the idle thread frees it */
-                if (t->exit_code) *t->exit_code = 128 + sig;   /* 130 for SIGINT */
-                ended = t->status;               /* tell its parent, below */
-                t->status = NULL;
-                if (ended) {
-                    ended->signal = sig;
-                    ended->pgid = t->group;
-                }
-                killed = true;
+    struct thread *t = find_locked(id);
+    /* Only user programs, and not one inside a keyboard read (step 34). */
+    if (t && t->address_space != 0 && !t->reading_keyboard) {
+        struct run_queue *q = lock_home(t);
+        if (t->interruptible) {
+            /* In an interruptible wait (a pipe, a child): wake it, and
+               it gives up the wait and ends itself on its way out of
+               the kernel. If it has not blocked yet, the note makes
+               its thread_block return at once. */
+            t->kill_pending = true;
+            if (!t->kill_signal) t->kill_signal = sig;
+            if (t->state == THREAD_BLOCKED) make_ready(t);
+            else t->wakeup_pending = true;
+            killed = true;
+        } else if (t->state == THREAD_RUNNING || t->mutexes_held > 0 || t->waiting_for_mutex) {
+            /* Running on another CPU, holding a mutex (step 36), or in
+               a mutex's line of waiters: it cannot just vanish. It
+               ends itself at an interrupt once it holds no mutex. */
+            t->kill_pending = true;
+            if (!t->kill_signal) t->kill_signal = sig;
+            killed = true;
+        } else if (t->state != THREAD_DEAD) {
+            if (t->state == THREAD_READY) queue_remove(q, t);
+            t->state = THREAD_DEAD;          /* the idle thread frees it */
+            if (t->exit_code) *t->exit_code = 128 + sig;   /* 130 for SIGINT */
+            ended = t->status;               /* tell its parent, below */
+            t->status = NULL;
+            if (ended) {
+                ended->signal = sig;
+                ended->pgid = t->group;
             }
-            lock_release(&q->lock);
-            break;
+            killed = true;
         }
-        t = t->next;
-    } while (t != first);
+        lock_release(&q->lock);
+    }
     lock_release(&threads_lock);
     process_ended(ended);       /* without our locks: it wakes the parent */
     return killed;
@@ -735,49 +761,45 @@ bool thread_signal(int id, int sig) {
     bool found = false, kill = false;
     struct child_status *continued = NULL;
     lock_acquire(&threads_lock);
-    struct thread *t = first;
-    do {
-        if (t->id == id && t->address_space != 0 && t->state != THREAD_DEAD) {
-            found = true;
-            uint64_t handler = t->signal_actions[sig].handler;
-            bool blocked = (t->signal_mask & SIG_BIT(sig) & ~UNBLOCKABLE) != 0;
-            struct run_queue *q = lock_home(t);
-            if (sig == SIGCONT || sig == SIGKILL) {
-                /* Either one wakes a stopped program, caught or not. */
-                __atomic_and_fetch(&t->signals_pending, ~(SIG_BIT(SIGSTOP) | SIG_BIT(SIGTSTP) |
-                                   SIG_BIT(SIGTTIN) | SIG_BIT(SIGTTOU)), __ATOMIC_SEQ_CST);
-                if (t->stopped) {
-                    t->stopped = false;
-                    if (t->state == THREAD_BLOCKED) make_ready(t);
-                    else t->wakeup_pending = true;
-                    if (sig == SIGCONT && t->status) {
-                        continued = t->status;
-                        __atomic_add_fetch(&continued->refs, 1, __ATOMIC_ACQ_REL);
-                    }
+    struct thread *t = find_locked(id);
+    if (t && t->address_space != 0 && t->state != THREAD_DEAD) {
+        found = true;
+        uint64_t handler = t->signal_actions[sig].handler;
+        bool blocked = (t->signal_mask & SIG_BIT(sig) & ~UNBLOCKABLE) != 0;
+        struct run_queue *q = lock_home(t);
+        if (sig == SIGCONT || sig == SIGKILL) {
+            /* Either one wakes a stopped program, caught or not. */
+            __atomic_and_fetch(&t->signals_pending, ~(SIG_BIT(SIGSTOP) | SIG_BIT(SIGTSTP) |
+                               SIG_BIT(SIGTTIN) | SIG_BIT(SIGTTOU)), __ATOMIC_SEQ_CST);
+            if (t->stopped) {
+                t->stopped = false;
+                if (t->state == THREAD_BLOCKED) make_ready(t);
+                else t->wakeup_pending = true;
+                if (sig == SIGCONT && t->status) {
+                    continued = t->status;
+                    __atomic_add_fetch(&continued->refs, 1, __ATOMIC_ACQ_REL);
                 }
             }
-            if (default_action(sig) == ACT_STOP) {
-                __atomic_and_fetch(&t->signals_pending, ~SIG_BIT(SIGCONT), __ATOMIC_SEQ_CST);
-            }
-            enum default_action act = default_action(sig);
-            if (sig == SIGKILL || (handler == SIG_DFL && act == ACT_END && !blocked)) {
-                kill = true;                     /* below, without our locks */
-            } else if (handler == SIG_IGN ||
-                       (handler == SIG_DFL && (act == ACT_IGNORE || act == ACT_CONTINUE))) {
-                /* Nothing more to do: the continue (if any) is done. */
-            } else {
-                __atomic_or_fetch(&t->signals_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
-                /* In an interruptible wait: end it, so the handler runs now. */
-                if (t->interruptible && !blocked) {
-                    if (t->state == THREAD_BLOCKED) make_ready(t);
-                    else t->wakeup_pending = true;
-                }
-            }
-            lock_release(&q->lock);
-            break;
         }
-        t = t->next;
-    } while (t != first);
+        if (default_action(sig) == ACT_STOP) {
+            __atomic_and_fetch(&t->signals_pending, ~SIG_BIT(SIGCONT), __ATOMIC_SEQ_CST);
+        }
+        enum default_action act = default_action(sig);
+        if (sig == SIGKILL || (handler == SIG_DFL && act == ACT_END && !blocked)) {
+            kill = true;                     /* below, without our locks */
+        } else if (handler == SIG_IGN ||
+                   (handler == SIG_DFL && (act == ACT_IGNORE || act == ACT_CONTINUE))) {
+            /* Nothing more to do: the continue (if any) is done. */
+        } else {
+            __atomic_or_fetch(&t->signals_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
+            /* In an interruptible wait: end it, so the handler runs now. */
+            if (t->interruptible && !blocked) {
+                if (t->state == THREAD_BLOCKED) make_ready(t);
+                else t->wakeup_pending = true;
+            }
+        }
+        lock_release(&q->lock);
+    }
     lock_release(&threads_lock);
     if (continued) process_continued(continued);
     return kill ? thread_kill_signal(id, sig) : found;
@@ -797,11 +819,8 @@ void thread_stop_self(int sig) {
 int thread_pgid_of(int id) {
     int found = -1;
     lock_acquire(&threads_lock);
-    struct thread *t = first;
-    do {
-        if (t->id == id && t->state != THREAD_DEAD) found = t->group;
-        t = t->next;
-    } while (t != first);
+    struct thread *t = find_locked(id);
+    if (t && t->state != THREAD_DEAD) found = t->group;
     lock_release(&threads_lock);
     return found;
 }
@@ -809,11 +828,8 @@ int thread_pgid_of(int id) {
 int thread_sid_of(int id) {
     int found = -1;
     lock_acquire(&threads_lock);
-    struct thread *t = first;
-    do {
-        if (t->id == id && t->state != THREAD_DEAD) found = t->sid;
-        t = t->next;
-    } while (t != first);
+    struct thread *t = find_locked(id);
+    if (t && t->state != THREAD_DEAD) found = t->sid;
     lock_release(&threads_lock);
     return found;
 }
@@ -821,14 +837,11 @@ int thread_sid_of(int id) {
 bool thread_set_pgid(int id, int pgid) {
     bool found = false;
     lock_acquire(&threads_lock);
-    struct thread *t = first;
-    do {
-        if (t->id == id && t->state != THREAD_DEAD && t->address_space != 0) {
-            t->group = pgid;
-            found = true;
-        }
-        t = t->next;
-    } while (t != first);
+    struct thread *t = find_locked(id);
+    if (t && t->state != THREAD_DEAD && t->address_space != 0) {
+        t->group = pgid;
+        found = true;
+    }
     lock_release(&threads_lock);
     return found;
 }
@@ -836,11 +849,8 @@ bool thread_set_pgid(int id, int pgid) {
 int thread_get_nice(int id) {
     int nice = -1000;
     lock_acquire(&threads_lock);
-    struct thread *t = first;
-    do {
-        if (t->id == id && t->state != THREAD_DEAD) nice = t->nice;
-        t = t->next;
-    } while (t != first);
+    struct thread *t = find_locked(id);
+    if (t && t->state != THREAD_DEAD) nice = t->nice;
     lock_release(&threads_lock);
     return nice;
 }
@@ -979,14 +989,11 @@ bool thread_set_nice(int id, int nice) {
     if (nice > 10) nice = 10;
     bool found = false;
     lock_acquire(&threads_lock);
-    struct thread *t = first;
-    do {
-        if (t->id == id && t->state != THREAD_DEAD) {
-            t->nice = nice;         /* the scheduler reads it at its next pick */
-            found = true;
-        }
-        t = t->next;
-    } while (t != first);
+    struct thread *t = find_locked(id);
+    if (t && t->state != THREAD_DEAD) {
+        t->nice = nice;         /* the scheduler reads it at its next pick */
+        found = true;
+    }
     lock_release(&threads_lock);
     return found;
 }

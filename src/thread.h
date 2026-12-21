@@ -115,6 +115,7 @@ struct thread {
     uint64_t resident_pages;    /* 4 KiB pages mapped in its address space now (ps) */
     bool out_of_memory;         /* its last page fault failed for lack of memory */
     struct thread *next;        /* all threads form a ring */
+    struct thread *id_next;     /* the next in its bucket of the table by id */
 };
 
 /* Turn the code that is running now (kmain) into thread 0, "main",
