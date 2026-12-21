@@ -90,6 +90,22 @@ static void start(void) {
     idle_since = 0;
 }
 
+/* Wait (with the lock dropped) until what is in the ring has played, so
+   a new file follows the last one instead of cutting it off: `play a;
+   play b` plays both. A stream that does not move for 2 s is given up. */
+static void drain(void) {
+    uint64_t last = played;
+    int still = 0;
+    while (written > 0 && state == PLAYING && (!running || played < written) && still < 2000 / CHECK_MS) {
+        mutex_unlock(&lock);
+        thread_sleep(CHECK_MS);
+        mutex_lock(&lock);
+        update();
+        still = played == last ? still + 1 : 0;
+        last = played;
+    }
+}
+
 /* The sound thread: keeps `played` current while nobody writes, starts
    a sound shorter than START_AFTER, and stops the stream once everything
    written has played and a little silence after it. */
@@ -201,7 +217,8 @@ int64_t sound_write(uint64_t offset, const void *buffer, uint64_t length) {
     if (driver == NULL) return -1;
     const uint8_t *data = buffer;
     mutex_lock(&lock);
-    if (offset == 0) {                                /* a new file: stop the old one */
+    if (offset == 0) {                                /* a new file: after the old one */
+        drain();
         stop();
         state = WANT_HEADER;
         header_length = 0;

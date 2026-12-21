@@ -146,9 +146,12 @@ bool storage_mount_boot(void) {
     }
 
     if (have_files) {
-        if (storage_mount("tmpfs", "/tmp", "tmpfs") == 0) kprintf("VFS: tmpfs at /tmp\n");
-        if (storage_mount("proc", "/proc", "proc") == 0) kprintf("VFS: proc at /proc\n");
-        if (storage_mount("dev", "/dev", "dev") == 0) kprintf("VFS: dev at /dev\n");
+        static const char *const special[][2] = { { "tmpfs", "/tmp" }, { "proc", "/proc" }, { "dev", "/dev" } };
+        for (size_t i = 0; i < sizeof(special) / sizeof(special[0]); i++) {
+            int error = storage_mount(special[i][0], special[i][1], special[i][0]);
+            if (error == 0) kprintf("VFS: %s at %s\n", special[i][0], special[i][1]);
+            else kprintf("VFS: could not mount %s at %s (error %d)\n", special[i][0], special[i][1], error);
+        }
     }
     bcache_start_flusher();
     return have_files;

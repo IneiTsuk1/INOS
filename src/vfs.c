@@ -6,7 +6,7 @@
 #include "string.h"
 #include "inos/errno.h"
 
-#define MAX_MOUNTS 8
+#define MAX_MOUNTS 16                /* root, /fat, /tmp, /proc, /dev, and disks */
 #define MOUNT_PATH_MAX 32
 #define SOURCE_MAX 16
 

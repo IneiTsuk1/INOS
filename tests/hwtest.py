@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Hardware tests that need the host's help (make test runs them after
-the self-test): typing on the serial port, pressing the ACPI power
-button, resetting through the ACPI reset register.
+the self-test): typing on the serial port, typing on the USB keyboard
+and moving the USB mouse, pressing the ACPI power button, resetting
+through the ACPI reset register.
 
     tests/hwtest.py QEMU-ARGUMENTS...
 
@@ -9,7 +10,7 @@ Each test boots QEMU with the given arguments (myos.iso, not the
 self-test image), plus a serial port on our stdin/stdout and a QMP
 socket for "pressing buttons", then talks to the shell over the serial
 port. Python's standard library only."""
-import json, os, select, socket, subprocess, sys, tempfile, time
+import json, os, re, select, socket, subprocess, sys, tempfile, time
 
 BOOT_TIMEOUT = 90
 STEP_TIMEOUT = 30
@@ -83,6 +84,19 @@ class Machine:
             if "return" in reply or "error" in reply:
                 return reply
 
+    def usb_type(self, text):
+        """Type on the USB keyboard. QEMU sends input to the keyboard the
+        guest used last, which is the USB one once its driver polls it.
+        (Naming the device with "device" crashes QEMU 8.2 with -display
+        none, so the test checks the USB report counts instead.)"""
+        names = {" ": "spc", "\n": "ret"}
+        for ch in text:
+            key = {"type": "qcode", "data": names.get(ch, ch)}
+            for down in (True, False):
+                self.qmp_command("input-send-event", {"events": [
+                    {"type": "key", "data": {"down": down, "key": key}}]})
+                time.sleep(0.02)
+
     def wait_exit(self, timeout=STEP_TIMEOUT):
         deadline = time.time() + timeout
         while self.proc.poll() is None and time.time() < deadline:
@@ -120,6 +134,22 @@ def test_serial_and_power_button(args):
         check("arrow keys over the serial port edit the line",
               m.command("echo abd\x1b[Dc", "abcd"), m)
         check("the serial port's input counts bytes", m.command("serial", "console input in use"), m)
+        start = len(m.out)
+        m.usb_type("echo usb keys\n")
+        check("a command typed on the USB keyboard runs", m.read_until("\nusb keys", STEP_TIMEOUT, start), m)
+        for _ in range(5):
+            m.qmp_command("input-send-event", {"events": [
+                {"type": "rel", "data": {"axis": "x", "value": 20}},
+                {"type": "rel", "data": {"axis": "y", "value": 10}}]})
+            time.sleep(0.05)
+        time.sleep(0.2)
+        start = len(m.out)
+        m.command("usb", "SCSI commands")
+        listing = m.out[start:].decode(errors="replace")
+        moved = re.search(r"mouse on port \d+: ([1-9]\d*) reports", listing)
+        check("the USB mouse sends movement reports", moved is not None, m)
+        typed = re.search(r"keyboard on port \d+: ([1-9]\d*) reports", listing)
+        check("the keys came from the USB keyboard", typed is not None, m)
         reply = m.qmp_command("system_powerdown")
         check("QEMU pressed the power button", "return" in reply, m)
         check("the power button starts a clean shutdown", m.read_until("Power button pressed", STEP_TIMEOUT), m)

@@ -17,14 +17,15 @@ part of it is explained step by step there.
 | --- | --- |
 | Boot and CPU | Limine boot (BIOS and UEFI), GDT/TSS, IDT, exceptions, NMIs, SMP on all CPUs |
 | Memory | Buddy page allocator with per-CPU page caches, its own 4-level page tables, kernel heap with slab caches, guarded kernel stacks, SMEP/SMAP, PCIDs, TLB shootdowns, demand paging and `mmap` for programs |
-| Interrupts and time | Local APIC timer on each CPU, I/O APIC routing, MSI and MSI-X, interrupt balancing, RTC clock |
+| Interrupts and time | Local APIC timer on each CPU, calibrated against the HPET or the ACPI PM timer, I/O APIC routing, MSI and MSI-X, interrupt balancing, RTC clock |
 | Tasks | Kernel threads, preemptive scheduling with a run queue per CPU, sleep, spinlocks and mutexes |
 | Programs | User mode, ELF programs loaded from disk, each with its own address space; a table-driven system call layer with POSIX-style calls and error numbers ([docs/syscalls.md](docs/syscalls.md)): `fork` with copy-on-write, `execve` with `argv` and `envp`, `waitpid`, `mmap`/`mprotect`/`brk`, pipes, `poll`, `sigaction` with masks, stop and continue, threads with futexes; and a C library with POSIX headers (`unistd.h`, `fcntl.h`, `sys/wait.h`, `signal.h` ...) plus `printf`, `malloc` and strings |
 | Storage | Block devices for IDE (DMA), virtio-blk, AHCI and NVMe disks, MBR and GPT partitions, retries and read-only after disk errors; a block cache with read-ahead and write-back; read/write ext2 and FAT32 (long names), tmpfs at `/tmp`, `/proc`; a virtual file system with a lock per mount, `mount`/`umount`, clean/dirty marks checked at boot ([docs/storage.md](docs/storage.md)); file descriptors, tar |
 | Shell | Line editing and history, pipes, redirection, variables, `man`, a full-screen text editor |
-| Power | `shutdown` switches the machine off through ACPI (S5) |
+| Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
+| Devices | USB through xHCI (keyboards, mice, sticks as block devices), Intel HD Audio playing WAV files through `/dev/audio`, a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
 | Network | e1000e driver, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP with sliding window and congestion control, a web server, sockets for programs |
-| Graphics | Back-buffered drawing, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a window manager with a desktop, and window system calls |
+| Graphics | A write-combining framebuffer, back-buffered drawing, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a window manager with a desktop, and window system calls |
 
 ## Build and run
 
@@ -68,6 +69,10 @@ At the `root:/home>` prompt:
   it started. `run sigtest catch` catches it; the fourth Ctrl+C sends
   SIGKILL. `kill -15 ID` sends a signal by number.
 - `shutdown` turns the machine (and QEMU) off.
+- `make run-hw` adds a USB keyboard, mouse and stick and a sound card:
+  `usb` lists them, the stick is at `/mnt/usb0p1`, and
+  `run play /sounds/tone.wav` plays a tone. You can also type commands in
+  the terminal QEMU was started from (the serial port).
 
 ## Writing programs
 
@@ -114,8 +119,14 @@ and needs no window. The log is kept in `build/test.log`. GitHub Actions runs
 it on every push and pull request (`.github/workflows/selftest.yml`).
 Besides the two IDE disks it attaches a virtio-blk disk (MBR), a SATA disk
 on the q35 machine's AHCI controller (GPT) and an NVMe disk (no table),
-made by `tools/make_disk.py` (Python 3). Afterwards `make test` checks the
-FAT32 disk the test wrote to with `fsck.fat`.
+a USB stick (MBR) on an xHCI controller with a USB keyboard and mouse, and
+an HD Audio card, the disks made by `tools/make_disk.py` (Python 3).
+Afterwards `make test` checks the FAT32 disk the test wrote to with
+`fsck.fat`, checks that the sound QEMU recorded holds both test tones
+(`tests/check_audio.py`), and runs `tests/hwtest.py`, which boots the normal
+shell and drives it from outside: typing over the serial port and on the
+USB keyboard, moving the USB mouse, pressing the ACPI power button, and
+rebooting through the reset register.
 
 To test something new, add a command to `selftest.sh`: a line passes when
 its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
@@ -231,8 +242,9 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 | `disk/` | Files copied onto the FAT32 disk (`disk.img`, disk 1) |
 | `tools/make_pictures.py` | Makes the BMP pictures in `root/pictures` |
 | `tools/make_disk.py` | Makes the partitioned test disks for `make test` |
-| `docs/` | The system call ABI and the storage stack |
-| `tests/` | The self-test's boot menu and the script that runs it (`make test`) |
+| `tools/make_wav.py` | Makes the test tones put in `/sounds` on the root disk |
+| `docs/` | The system call ABI, the storage stack, and drivers and hardware |
+| `tests/` | The self-test's boot menu and the script that runs it, the sound check and the host-driven hardware tests (`make test`) |
 | `limine.conf`, `linker.ld` | Boot menu and kernel link script |
 
 ## Credits

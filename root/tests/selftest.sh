@@ -72,6 +72,20 @@ mount nvme0 /mnt/again
 cat /mnt/again/new.txt | grep "to NVMe"
 umount /mnt/again
 
+# A USB stick (xHCI, bulk-only SCSI) with an MBR and ext2: read, write,
+# read back from the stick itself, unmount and mount again
+usb | grep "usb0 on port"
+disk | grep "usb0p1 "
+cat /mnt/usb0p1/hello.txt | grep "extra disk"
+save /mnt/usb0p1/new.txt written over USB
+sync
+cache drop
+cat /mnt/usb0p1/new.txt | grep "over USB"
+umount /mnt/usb0p1
+mount usb0p1 /mnt/stick
+cat /mnt/stick/new.txt | grep "over USB"
+umount /mnt/stick
+
 # Disk errors: a failed transfer is tried again (the cache is off, so
 # the read goes to the disk); then three failures in a row fail the read
 cache off
@@ -188,6 +202,24 @@ watchdog test
 locks | grep "pmm zone"
 balance | grep "balancer is on"
 syscalls | grep "interrupts on"
+
+# Drivers and hardware: the framebuffer is write-combining, the clocks
+# were measured against the HPET, the serial port's receive interrupt
+# works (loopback), the ACPI power button is armed, the USB keyboard and
+# mouse were found, and the sound card plays WAV files (make test checks
+# what came out of QEMU's audio afterwards)
+gfx info | grep write-combining
+clocks | grep "Measured against: HPET"
+serial test
+acpi | grep "power button"
+usb | grep "keyboard on port"
+usb | grep "mouse on port"
+ls /dev | grep audio
+run play /sounds/tone.wav
+run play /sounds/mono.wav
+sleep 1
+sound | grep "2 WAV files"
+run play /home/welcome.txt > /tmp/e.txt; grep "not a WAV" /tmp/e.txt
 
 # tar
 tar -cf /selftest.tar /home
