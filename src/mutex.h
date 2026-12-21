@@ -22,3 +22,20 @@ struct mutex {
 
 void mutex_lock(struct mutex *m);
 void mutex_unlock(struct mutex *m);
+
+/* A sleeping reader-writer lock: many threads may hold it shared (to
+   read), or one alone (to change things). Waiters are served in the order
+   they came, so a stream of readers cannot keep a writer out forever.
+   Statistics go in `stats` (shown by the locks command if named). */
+struct rwmutex {
+    struct lock guard;
+    int readers;                /* holding it shared now */
+    bool writer;                /* held alone now        */
+    struct thread *first_waiter, *last_waiter;
+    struct mutex stats;         /* only its counters are used */
+};
+
+void rwmutex_read_lock(struct rwmutex *m);
+void rwmutex_read_unlock(struct rwmutex *m);
+void rwmutex_write_lock(struct rwmutex *m);
+void rwmutex_write_unlock(struct rwmutex *m);

@@ -11,6 +11,7 @@
 #define ENV_MAX   512            /* bytes of exported variables    */
 
 struct open_file;                /* defined in syscall.c          */
+struct captured;                 /* print.h                       */
 
 enum thread_state {
     THREAD_READY,       /* waiting for its turn on the CPU */
@@ -64,6 +65,9 @@ struct thread {
     int in_syscall;             /* inside a system call: a kill waits for its end */
     bool waiting_for_mutex;     /* asleep in mutex_lock (step 36) */
     struct thread *wait_next;   /* the next waiter for the same mutex (step 36) */
+    struct captured *print_into;  /* print_into_start: printing goes here */
+    bool rw_wants_write;        /* waiting for an rwmutex: alone, or shared */
+    bool rw_granted;            /* set by the thread that handed it the rwmutex */
     uint64_t wake_tsc;          /* when a sleeping thread wakes up (TSC) */
     struct thread *sleep_next;  /* the next sleeper on its CPU (sorted by wake_tsc) */
     bool on_sleepers;           /* in its CPU's sleepers (a sleep, or a timed block) */

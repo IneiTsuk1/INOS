@@ -1,6 +1,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include "shell.h"
+#include "storage.h"
 #include "line.h"
 #include "console.h"
 #include "print.h"
@@ -964,6 +965,7 @@ void shell_selftest(bool have_disk, bool have_files) {
     int failed = files_ready ? run_script(SELFTEST_SCRIPT, &passed) : -1;
     if (failed < 0) kprintf("selftest: cannot read %s\n", SELFTEST_SCRIPT);
     else kprintf("selftest: %d passed, %d failed\n", passed, failed);
+    storage_sync();                         /* fsck.fat checks the disk afterwards */
     kprintf(failed == 0 ? "selftest: PASS\n" : "selftest: FAIL\n");
     /* QEMU's isa-debug-exit ends QEMU with exit code (value << 1) | 1:
        1 for a pass, 3 for a failure. Without that device, just stop. */

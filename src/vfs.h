@@ -20,6 +20,7 @@
 #define VFS_MAX_LINK_HOPS 8
 
 struct vfs_ops;
+struct vfs_mount;
 
 /* One file or directory. */
 struct vfs_node {
@@ -31,6 +32,15 @@ struct vfs_node {
     uint32_t mtime;                 /* last changed, in Unix time          */
     uint64_t id;                    /* the driver's own number for it      */
     const struct vfs_ops *ops;      /* the driver that knows how to use it */
+    void *fs;                       /* which mounted instance of the driver: the
+                                       driver sets it, from its own state  */
+    struct vfs_mount *mount;        /* where it is mounted: the VFS sets it */
+    uint32_t mount_generation;      /* which mounting of that slot it is from */
+    /* The driver may keep a note here about where the last read of this
+       node ended (FAT: the cluster it reached), to start the next one
+       there. It is only a hint: the driver checks it, and 0 means none.
+       One aligned 64-bit word, so it is read and written whole. */
+    uint64_t hint;
 };
 
 /* Called once for each entry when listing a directory.
@@ -40,8 +50,8 @@ typedef bool (*vfs_visit)(const struct vfs_node *entry, void *context);
 /* What every file system driver provides. */
 struct vfs_ops {
     const char *type;                                   /* such as "fat32" */
-    /* The root directory of the file system. */
-    void (*root)(struct vfs_node *out);
+    /* The root directory of the file system instance `fs`. */
+    void (*root)(void *fs, struct vfs_node *out);
     /* Find `name` (`length` characters, not '\0'-terminated) in a directory. */
     bool (*lookup)(const struct vfs_node *dir, const char *name, size_t length,
                    struct vfs_node *out);
@@ -75,6 +85,17 @@ struct vfs_ops {
     /* Make `name` in `dir` one more name (a hard link) for the file `file`. */
     bool (*link)(const struct vfs_node *dir, const char *name, size_t length,
                  const struct vfs_node *file);
+
+    /* Both optional. sync: put everything changed on the disk and mark the
+       file system clean (its state on the disk says so). unmount: the
+       same, then free the instance. */
+    bool (*sync)(void *fs);
+    void (*unmount)(void *fs);
+
+    /* lookup, list and read may run at the same time on one mount, as
+       long as nothing changes it. Without this, every call takes the
+       mount's lock alone. */
+    bool shared_reads;
 };
 
 /* Is this node a symbolic link? Reading one gives the path it holds. */
@@ -82,11 +103,35 @@ static inline bool vfs_is_link(const struct vfs_node *node) {
     return (node->mode & VFS_MODE_TYPE) == VFS_MODE_LINK;
 }
 
-/* Make a file system appear at `path`. Returns false if the table is full. */
-bool vfs_mount(const char *path, const struct vfs_ops *ops);
+/* Make the file system instance `fs` of driver `ops` appear at `path`.
+   `source` names where it comes from ("ata0", "tmpfs"), for the mount
+   list. The path need not exist below: a mount point shows up in its
+   parent's listing anyway. 0, or -EBUSY if something is mounted there
+   already, -ENOSPC if the table is full, -EINVAL for a bad path. */
+int vfs_mount(const char *path, const struct vfs_ops *ops, void *fs, const char *source);
+
+/* Take the file system at `path` away (it is synced first). -EBUSY while
+   files on it are open, or another mount sits inside it; -EINVAL if
+   nothing is mounted there. "/" cannot be unmounted. */
+int vfs_unmount(const char *path);
+
+/* Sync every mounted file system (shutdown, the sync command). */
+void vfs_sync(void);
 
 /* Print the mount table. */
 void vfs_list_mounts(void);
+
+/* Call `fn` for each mount: its path, driver type, source and instance. */
+void vfs_each_mount(void (*fn)(const char *path, const char *type, const char *source,
+                               int users, void *context), void *context);
+
+/* A node kept beyond one call (an open file, a mapped program, the swap
+   file) holds its file system: it cannot be unmounted until released.
+   vfs_hold may sleep; vfs_hold_again (for a copy of a node that is held
+   already) and vfs_release never do, so the reaper can release. */
+void vfs_hold(struct vfs_node *node);
+void vfs_hold_again(const struct vfs_node *node);
+void vfs_release(const struct vfs_node *node);
 
 /* Find a file or directory by its path, such as "/docs/notes.txt".
    A path without a leading '/' is treated as if it had one. Symbolic
@@ -99,6 +144,10 @@ bool vfs_find_link(const char *path, struct vfs_node *out);
 
 /* List the directory at `path`. False if there is no such directory. */
 bool vfs_list(const char *path, vfs_visit visit, void *context);
+
+/* List a directory found earlier (getdents). False if its file system
+   is gone. */
+bool vfs_list_node(const struct vfs_node *dir, vfs_visit visit, void *context);
 
 /* Read part of a file: see struct vfs_ops. */
 int64_t vfs_read(const struct vfs_node *file, uint64_t offset, void *buffer, uint64_t length);
@@ -136,4 +185,4 @@ int64_t vfs_readlink(const char *path, char *buffer, size_t size);
    system, and `to` must not exist yet. */
 bool vfs_rename(const char *from, const char *to);
 
-/* The file system mutex's statistics are shown by the locks command (lock.h). */
+/* The mount locks' statistics are shown by the locks command (lock.h). */

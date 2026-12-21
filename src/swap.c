@@ -58,6 +58,7 @@ int swap_enable(const char *path, uint64_t mib) {
     memset(counts, 0, size / PAGE_SIZE);
     memcpy(path_name, path, length + 1);
     file = node;
+    vfs_hold(&file);                    /* its file system stays mounted */
     refs = counts;
     slots = size / PAGE_SIZE;
     __atomic_store_n(&enabled, true, __ATOMIC_RELEASE);

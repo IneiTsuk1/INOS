@@ -19,6 +19,7 @@
 #define EBUSY           16   /* in use                               */
 #define EEXIST          17   /* it already exists                    */
 #define EXDEV           18   /* not on the same file system          */
+#define ENODEV          19   /* no such device                       */
 #define ENOTDIR         20   /* not a directory                      */
 #define EISDIR          21   /* is a directory                       */
 #define EINVAL          22   /* an argument makes no sense           */

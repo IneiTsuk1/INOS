@@ -3,7 +3,7 @@
 #include "pci.h"
 #include "print.h"
 #include "mutex.h"
-#include "bcache.h"
+#include "blockdev.h"
 #include "irq.h"
 #include "memory.h"
 #include "pmm.h"
@@ -399,15 +399,72 @@ void ata_get_stats(struct ata_stats *out) {
     mutex_unlock(&ata_lock);
 }
 
-static bool in_range(int drive, uint32_t lba, uint8_t count) {
-    return ata_present(drive) && count != 0 && (uint64_t)lba + count <= drives[drive].sectors;
+/* ---- As block devices ----------------------------------------------------
+
+   Each drive found becomes a block device, "ata0" (master) and "ata1"
+   (slave). Everyone reads and writes through blockdev.c and the block
+   cache; these are the driver calls at the bottom. */
+
+static struct blockdev ata_devices[2];
+
+static bool ata_dev_read(struct blockdev *d, uint64_t lba, uint32_t count, void *buffer) {
+    return ata_read_disk((int)(uintptr_t)d->driver, (uint32_t)lba, (uint8_t)count, buffer);
 }
 
-/* Everyone else reads and writes through the block cache (bcache.c). */
+static bool ata_dev_write(struct blockdev *d, uint64_t lba, uint32_t count, const void *buffer) {
+    return ata_write_disk((int)(uintptr_t)d->driver, (uint32_t)lba, (uint8_t)count, buffer);
+}
+
+/* After an error: a software reset of the channel (SRST in the device
+   control register), which takes both drives back to a known state. */
+static void ata_dev_reset(struct blockdev *d) {
+    (void)d;
+    mutex_lock(&ata_lock);
+    outb(control_base, CONTROL_NIEN | 0x04);        /* SRST on */
+    for (int i = 0; i < 4; i++) delay_400ns();      /* at least 5 us */
+    outb(control_base, CONTROL_NIEN);               /* SRST off */
+    for (int i = 0; i < 20; i++) delay_400ns();
+    wait_not_busy();
+    if (busmaster_base) {
+        outb(busmaster_base + BM_COMMAND, 0);
+        outb(busmaster_base + BM_STATUS, BM_ERROR | BM_INTERRUPT);
+    }
+    stats.resets++;
+    mutex_unlock(&ata_lock);
+}
+
+static const struct blockdev_ops ata_ops = {
+    .read = ata_dev_read,
+    .write = ata_dev_write,
+    .flush = NULL,          /* every write already ends with CACHE FLUSH */
+    .reset = ata_dev_reset,
+};
+
+void ata_register(void) {
+    for (int drive = ATA_MASTER; drive <= ATA_SLAVE; drive++) {
+        if (!drives[drive].present) continue;
+        struct blockdev *d = &ata_devices[drive];
+        d->name[0] = 'a'; d->name[1] = 't'; d->name[2] = 'a';
+        d->name[3] = (char)('0' + drive); d->name[4] = '\0';
+        memcpy(d->model, drives[drive].model, sizeof(d->model));
+        d->sectors = drives[drive].sectors;
+        d->max_sectors = 255;               /* the sector count register is 8 bits */
+        d->ops = &ata_ops;
+        d->driver = (void *)(uintptr_t)drive;
+        blockdev_add(d);
+    }
+}
+
+struct blockdev *ata_blockdev(int drive) {
+    if (!ata_present(drive) || ata_devices[drive].ops == NULL) return NULL;
+    return &ata_devices[drive];
+}
+
+/* The old interface: whole drives by number, through the cache. */
 bool ata_read(int drive, uint32_t lba, uint8_t count, void *buffer) {
-    return in_range(drive, lba, count) && bcache_read(drive, lba, count, buffer);
+    return blockdev_read(ata_blockdev(drive), lba, count, buffer);
 }
 
 bool ata_write(int drive, uint32_t lba, uint8_t count, const void *buffer) {
-    return in_range(drive, lba, count) && bcache_write(drive, lba, count, buffer);
+    return blockdev_write(ata_blockdev(drive), lba, count, buffer);
 }

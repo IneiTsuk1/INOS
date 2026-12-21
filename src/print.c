@@ -40,9 +40,14 @@ static void capture_char(struct captured *into, char c) {
 
 /* Every character the kernel prints goes through here. */
 static void put_char(char c) {
+    struct thread *t = thread_current();
+    /* print_into_start: everything this thread prints goes to memory. */
+    if (t && t->print_into) {
+        capture_char(t->print_into, c);
+        return;
+    }
     /* A program the shell is running prints as if it were the shell, so
        "run cat x | wc" catches the program's output too. */
-    struct thread *t = thread_current();
     if (t && t->prints_for) t = t->prints_for;
     if (capture_thread && t == capture_thread && printing_to != TO_SCREEN) {
         struct captured *into = printing_to == TO_ERRORS ? error_capture : capture;
@@ -64,6 +69,17 @@ void print_capture_start(struct captured *output, struct captured *errors) {
 void print_capture_stop(void) {
     capture_thread = NULL;
     capture = error_capture = NULL;
+}
+
+struct captured *print_into_start(struct captured *into) {
+    struct thread *t = thread_current();
+    struct captured *before = t->print_into;
+    t->print_into = into;
+    return before;
+}
+
+void print_into_stop(struct captured *before) {
+    thread_current()->print_into = before;
 }
 
 bool print_capturing(void) {

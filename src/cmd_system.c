@@ -10,6 +10,8 @@
 #include "io.h"
 #include "pci.h"
 #include "ata.h"
+#include "blockdev.h"
+#include "storage.h"
 #include "vfs.h"
 #include "heap.h"
 #include "thread.h"
@@ -128,24 +130,51 @@ static void cmd_lspci(int argc, char **argv) {
     pci_list();
 }
 
+/* disk [fail DEVICE N]: every block device, its size and error counts.
+   "fail" makes the device's next N transfers fail, to try the error
+   handling (item 41): retries, the message, read-only after too many. */
 static void cmd_disk(int argc, char **argv) {
-    (void)argc; (void)argv;
-    for (int d = ATA_MASTER; d <= ATA_SLAVE; d++) {
-        if (ata_present(d)) kprintf("Disk %d: %s, %lu sectors (%lu MiB)\n", d, ata_model(d),
-                                    ata_sector_count(d), ata_sector_count(d) / 2048);
+    if (argc == 4 && strcmp(argv[1], "fail") == 0) {
+        struct blockdev *d = blockdev_find(argv[2]);
+        uint32_t n;
+        if (d == NULL || d->parent || !parse_number(argv[3], &n)) {
+            shell_error("disk: no such whole disk, or a bad count\n");
+            return;
+        }
+        __atomic_store_n(&d->fail_next, n, __ATOMIC_RELAXED);
+        kprintf("The next %u transfers on %s will fail.\n", n, d->name);
+        return;
     }
+    if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    blockdev_list();
 }
 
-/* Show one sector of disk 0: 16 bytes per line in hex, then the same bytes as text. */
+/* sector [DEVICE] N: show sector N, 16 bytes per line in hex, then the
+   same bytes as text. The device is ata0 if not named. */
+static struct blockdev *device_and_number(int argc, char **argv, int *next, uint32_t *n) {
+    struct blockdev *d = NULL;
+    int i = 1;
+    if (argc > 2 && (d = blockdev_find(argv[1])) != NULL) i = 2;
+    else d = blockdev_find("ata0");
+    if (argc <= i || !parse_number(argv[i], n)) return NULL;
+    *next = i + 1;
+    return d;
+}
+
 static void cmd_sector(int argc, char **argv) {
     uint32_t lba;
-    if (argc != 2 || !parse_number(argv[1], &lba)) {
+    int next;
+    struct blockdev *d = device_and_number(argc, argv, &next, &lba);
+    if (d == NULL || next != argc) {
         shell_usage(argv[0]);
         return;
     }
     uint8_t data[SECTOR_SIZE];
-    if (!ata_read(ATA_MASTER, lba, 1, data)) {
-        shell_error("Could not read sector %u\n", lba);
+    if (!blockdev_read(d, lba, 1, data)) {
+        shell_error("Could not read sector %u of %s\n", lba, d->name);
         return;
     }
     for (int row = 0; row < SECTOR_SIZE; row += 16) {
@@ -159,19 +188,61 @@ static void cmd_sector(int argc, char **argv) {
     }
 }
 
-/* Put some text at the start of a sector of disk 0, and zeros after it. */
+/* write [DEVICE] N TEXT: put some text at the start of a sector, and
+   zeros after it. */
 static void cmd_write(int argc, char **argv) {
     uint32_t lba;
-    if (argc < 3 || !parse_number(argv[1], &lba)) {
+    int next;
+    struct blockdev *d = device_and_number(argc, argv, &next, &lba);
+    if (d == NULL || next >= argc) {
         shell_usage(argv[0]);
         return;
     }
     char text[LINE_MAX];
-    shell_join(argc, argv, 2, text, sizeof(text));
+    shell_join(argc, argv, next, text, sizeof(text));
     uint8_t data[SECTOR_SIZE] = {0};
     for (int i = 0; text[i] != '\0' && i < SECTOR_SIZE; i++) data[i] = text[i];
-    if (ata_write(ATA_MASTER, lba, 1, data)) kprintf("Wrote sector %u\n", lba);
-    else shell_error("Could not write sector %u\n", lba);
+    if (blockdev_write(d, lba, 1, data)) kprintf("Wrote sector %u of %s\n", lba, d->name);
+    else shell_error("Could not write sector %u of %s\n", lba, d->name);
+}
+
+/* mount [SOURCE PATH [TYPE]]: list the mounts, or mount a device (or
+   tmpfs, or proc) at PATH. */
+static void cmd_mount(int argc, char **argv) {
+    if (argc == 1) {
+        vfs_list_mounts();
+        return;
+    }
+    if (argc != 3 && argc != 4) {
+        shell_usage(argv[0]);
+        return;
+    }
+    char path[PATH_MAX];
+    if (!shell_path(argv[2], path)) return;
+    int error = storage_mount(argv[1], path, argc == 4 ? argv[3] : NULL);
+    if (error == -ENODEV) shell_error("mount: no such device: %s (see disk)\n", argv[1]);
+    else if (error == -EINVAL) shell_error("mount: %s holds no file system I know, or %s is not a good place\n", argv[1], path);
+    else if (error == -EBUSY) shell_error("mount: %s is mounted already, or something is mounted at %s\n", argv[1], path);
+    else if (error) shell_error("mount: error %d\n", -error);
+    else kprintf("Mounted %s at %s\n", argv[1], path);
+}
+
+static void cmd_umount(int argc, char **argv) {
+    if (argc != 2) {
+        shell_usage(argv[0]);
+        return;
+    }
+    char path[PATH_MAX];
+    if (!shell_path(argv[1], path)) return;
+    int error = vfs_unmount(path);
+    if (error == -EBUSY) shell_error("umount: %s is in use (open files, programs, or a mount inside it)\n", path);
+    else if (error) shell_error("umount: nothing is mounted at %s\n", path);
+    else kprintf("Unmounted %s\n", path);
+}
+
+static void cmd_sync(int argc, char **argv) {
+    (void)argc; (void)argv;
+    storage_sync();
 }
 
 static void cmd_ps(int argc, char **argv) {
@@ -798,6 +869,7 @@ static void cmd_fsgsbase(int argc, char **argv) {
 
 static void cmd_reboot(int argc, char **argv) {
     (void)argc; (void)argv;
+    storage_sync();
     /* Ask the keyboard controller to pulse the CPU's reset line. */
     while (inb(0x64) & 2) { }
     outb(0x64, 0xFE);
@@ -806,6 +878,7 @@ static void cmd_reboot(int argc, char **argv) {
 
 static void cmd_shutdown(int argc, char **argv) {
     (void)argc; (void)argv;
+    storage_sync();                             /* the write-back cache, and clean marks */
     kprintf("Switching off.\n");
     acpi_power_off();
     shell_error("shutdown: ACPI did not switch the machine off\n");
@@ -818,9 +891,12 @@ const struct command system_commands[] = {
     { "uptime", "uptime",            "how long since the kernel started",        NEEDS_NOTHING, cmd_uptime },
     { "mem",    "mem",               "how much RAM is free",                     NEEDS_NOTHING, cmd_mem },
     { "lspci",  "lspci",             "list the PCI devices",                     NEEDS_NOTHING, cmd_lspci },
-    { "disk",   "disk",              "list the disks",                           NEEDS_DISK,    cmd_disk },
-    { "sector", "sector N",          "show sector N of disk 0",                  NEEDS_DISK,    cmd_sector },
-    { "write",  "write N TEXT",      "put TEXT in sector N of disk 0 (careful!)", NEEDS_DISK,   cmd_write },
+    { "disk",   "disk [fail DEV N]", "list the disks and partitions, or make N transfers fail", NEEDS_DISK, cmd_disk },
+    { "mount",  "mount [SRC PATH [TYPE]]", "list mounts, or mount a disk, tmpfs or proc at PATH", NEEDS_NOTHING, cmd_mount },
+    { "umount", "umount PATH",       "unmount the file system at PATH",          NEEDS_NOTHING, cmd_umount },
+    { "sync",   "sync",              "put every change on the disks now",        NEEDS_NOTHING, cmd_sync },
+    { "sector", "sector [DEV] N",    "show sector N of a disk (ata0)",           NEEDS_DISK,    cmd_sector },
+    { "write",  "write [DEV] N TEXT", "put TEXT in sector N of a disk (careful!)", NEEDS_DISK,  cmd_write },
     { "ps",     "ps",                "list the threads",                         NEEDS_NOTHING, cmd_ps },
     { "spawn",  "spawn",             "count primes in a background thread",      NEEDS_NOTHING, cmd_spawn },
     { "sleep",  "sleep N",           "wait N seconds",                           NEEDS_NOTHING, cmd_sleep },

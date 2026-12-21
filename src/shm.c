@@ -102,6 +102,7 @@ void mem_object_put(struct mem_object *obj) {
     /* Nobody can find it now. Mappings wrote their dirty pages back when
        they went (munmap, exit), so the pages can simply go. */
     drop_pages(obj, 0);
+    if (obj->is_file) vfs_release(&obj->file);
     kfree(obj->frames);
     kfree(obj->dirty);
     kfree(obj);
@@ -174,7 +175,7 @@ int64_t shm_unlink_name(const char *name) {
 struct mem_object *mem_object_for_file(const struct vfs_node *file) {
     lock_acquire(&objects_lock);
     for (struct mem_object *o = objects; o; o = o->next) {
-        if (o->is_file && o->file.ops == file->ops && o->file.id == file->id) {
+        if (o->is_file && o->file.ops == file->ops && o->file.fs == file->fs && o->file.id == file->id) {
             o->refs++;
             lock_release(&objects_lock);
             return o;
@@ -193,7 +194,7 @@ struct mem_object *mem_object_for_file(const struct vfs_node *file) {
     lock_acquire(&objects_lock);
     /* Someone may have made one for the same file meanwhile: use theirs. */
     for (struct mem_object *o = objects; o; o = o->next) {
-        if (o->is_file && o->file.ops == file->ops && o->file.id == file->id) {
+        if (o->is_file && o->file.ops == file->ops && o->file.fs == file->fs && o->file.id == file->id) {
             o->refs++;
             lock_release(&objects_lock);
             kfree(obj->frames);
@@ -202,6 +203,7 @@ struct mem_object *mem_object_for_file(const struct vfs_node *file) {
             return o;
         }
     }
+    vfs_hold_again(&obj->file);         /* the caller's open file holds it now */
     obj->next = objects;
     objects = obj;
     lock_release(&objects_lock);

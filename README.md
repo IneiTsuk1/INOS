@@ -20,7 +20,7 @@ part of it is explained step by step there.
 | Interrupts and time | Local APIC timer on each CPU, I/O APIC routing, MSI and MSI-X, interrupt balancing, RTC clock |
 | Tasks | Kernel threads, preemptive scheduling with a run queue per CPU, sleep, spinlocks and mutexes |
 | Programs | User mode, ELF programs loaded from disk, each with its own address space; a table-driven system call layer with POSIX-style calls and error numbers ([docs/syscalls.md](docs/syscalls.md)): `fork` with copy-on-write, `execve` with `argv` and `envp`, `waitpid`, `mmap`/`mprotect`/`brk`, pipes, `poll`, `sigaction` with masks, stop and continue, threads with futexes; and a C library with POSIX headers (`unistd.h`, `fcntl.h`, `sys/wait.h`, `signal.h` ...) plus `printf`, `malloc` and strings |
-| Storage | PCI, ATA disks (DMA), a block cache, read/write FAT32 (8.3 names) and ext2, a virtual file system, file descriptors, tar |
+| Storage | Block devices for IDE (DMA), virtio-blk, AHCI and NVMe disks, MBR and GPT partitions, retries and read-only after disk errors; a block cache with read-ahead and write-back; read/write ext2 and FAT32 (long names), tmpfs at `/tmp`, `/proc`; a virtual file system with a lock per mount, `mount`/`umount`, clean/dirty marks checked at boot ([docs/storage.md](docs/storage.md)); file descriptors, tar |
 | Shell | Line editing and history, pipes, redirection, variables, `man`, a full-screen text editor |
 | Power | `shutdown` switches the machine off through ACPI (S5) |
 | Network | e1000e driver, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP with sliding window and congestion control, a web server, sockets for programs |
@@ -58,8 +58,12 @@ At the `root:/home>` prompt:
   mouse, `gfx balls` measures the frame rate.
 - `ping 10.0.2.2`, `fetch`, `nslookup` and `get` use the network. The web
   server on port 80 is reachable from your PC at <http://localhost:8080>.
-- `ls`, `cat`, `edit`, `tar` and friends work on the ext2 disk at `/` and the
-  FAT32 disk at `/fat` (new FAT32 names must fit 8.3, such as `notes.txt`).
+- `ls`, `cat`, `edit`, `tar` and friends work on the ext2 disk at `/`, the
+  FAT32 disk at `/fat` (long names too), the RAM disk at `/tmp`, and other
+  disks at `/mnt/NAME`. `cat /proc/meminfo` and `ls /proc` show the
+  kernel's state. `disk` lists the disks and partitions, `mount` the file
+  systems; `mount vda1 /mnt/x` and `umount /mnt/x` add and take them
+  away, and `sync` puts every change on the disks now.
 - `run spin` and Ctrl+C: Ctrl+C sends SIGINT to the program and everything
   it started. `run sigtest catch` catches it; the fourth Ctrl+C sends
   SIGKILL. `kill -15 ID` sends a signal by number.
@@ -101,14 +105,17 @@ make test
 builds `test.iso`, which boots the same kernel with `selftest` on its
 command line. Instead of waiting for the keyboard, the shell runs each line
 of [`root/tests/selftest.sh`](root/tests/selftest.sh) (files, FAT32 reading
-and writing, user programs, processes, signals, the C library, demand
+and writing, every disk driver and partition table, mounts, tmpfs, /proc,
+disk errors, user programs, processes, signals, the C library, demand
 paging, tar, the network, the block cache and benchmarks), prints
 `selftest: PASS` or `FAIL` on the serial port, and ends QEMU through its
 `isa-debug-exit` device. It runs on copies of the disks, takes about a minute,
 and needs no window. The log is kept in `build/test.log`. GitHub Actions runs
 it on every push and pull request (`.github/workflows/selftest.yml`).
-Afterwards `make test` checks the FAT32 disk the test wrote to with
-`fsck.fat`.
+Besides the two IDE disks it attaches a virtio-blk disk (MBR), a SATA disk
+on the q35 machine's AHCI controller (GPT) and an NVMe disk (no table),
+made by `tools/make_disk.py` (Python 3). Afterwards `make test` checks the
+FAT32 disk the test wrote to with `fsck.fat`.
 
 To test something new, add a command to `selftest.sh`: a line passes when
 its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
@@ -119,8 +126,15 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
   times (the first time with an empty cache). `bench check` checks that
   `memset`, `memcpy` and `memmove` give the right bytes.
 - `cache` shows the disk block cache: 4 KiB blocks, up to 4 MiB, least
-  recently used first out. Writes go straight to the disk as well
-  (write-through). `cache drop` empties it, `cache off` and `cache on` switch it.
+  recently used first out. Misses in a row read ahead up to 16 blocks in
+  one transfer. Writes are write-back: they wait in the cache and a flusher
+  thread puts them on the disk within 2 seconds (`sync` at once;
+  `shutdown` and `reboot` sync first). `cache writeback off` makes every
+  write go to the disk at once. `cache drop` empties it, `cache off` and
+  `cache on` switch it. `run diskbench DIR [MiB]` times writing and reading
+  a big file (4 MiB on FAT32 under QEMU: writes 0.2 to 16 MB/s, reads 0.8
+  to 11 MB/s cold and 54 MB/s cached, from this cache and the FAT cluster
+  position each open file remembers).
 - Disk transfers use bus master DMA: the IDE controller copies the sectors
   into memory itself and raises IRQ 14 when it is done, so the waiting
   thread sleeps and its CPU is free. A test read at boot checks it works;
@@ -216,6 +230,8 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 | `root/` | Files copied onto the ext2 disk (`root.img`, disk 0) |
 | `disk/` | Files copied onto the FAT32 disk (`disk.img`, disk 1) |
 | `tools/make_pictures.py` | Makes the BMP pictures in `root/pictures` |
+| `tools/make_disk.py` | Makes the partitioned test disks for `make test` |
+| `docs/` | The system call ABI and the storage stack |
 | `tests/` | The self-test's boot menu and the script that runs it (`make test`) |
 | `limine.conf`, `linker.ld` | Boot menu and kernel link script |
 

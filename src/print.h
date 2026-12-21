@@ -24,6 +24,13 @@ void print_capture_start(struct captured *output, struct captured *errors);
 void print_capture_stop(void);
 bool print_capturing(void);
 
+/* Everything the calling thread prints (output and errors) goes into
+   `into` until print_into_stop, whatever else is capturing: for making
+   text in memory with the usual printing functions (/proc). Nests:
+   pass print_into_stop what print_into_start returned. */
+struct captured *print_into_start(struct captured *into);
+void print_into_stop(struct captured *before);
+
 /* Print an error. Errors go to the screen even while output is captured,
    so they are seen rather than lost in a file. Only "2> file" catches them. */
 void kprintf_error(const char *format, ...);
