@@ -616,6 +616,10 @@ void syscall_dispatch(struct interrupt_frame *frame) {
     case SYS_DRAW:
         result = sys_draw(frame->rdi, frame->rsi);
         break;
+    case SYS_NICE:
+        result = ((int64_t)frame->rdi < -10 || (int64_t)frame->rdi > 10) ? -1
+               : thread_set_nice(thread_current()->id, (int)(int64_t)frame->rdi) ? 0 : -1;
+        break;
     case SYS_EVENT:
         result = sys_event(frame->rdi, frame->rsi, frame->rdx);
         break;

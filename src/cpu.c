@@ -14,6 +14,7 @@
 #include "protect.h"
 #include "canary.h"
 #include "syscall.h"
+#include "tsc.h"
 
 struct cpu cpus[MAX_CPUS];
 int cpu_count;
@@ -145,9 +146,12 @@ void cpu_list(void) {
     for (int i = 0; i < cpu_count; i++) {
         char running[16];
         thread_running_on(i, running);
-        /* How busy it has been: the share of its timer ticks not spent idle. */
-        uint64_t ticks = cpus[i].timer_ticks ? cpus[i].timer_ticks : 1;
-        uint64_t busy = 100 - cpus[i].idle_ticks * 100 / ticks;
+        /* How busy it has been since it started: the share of its time
+           not spent in its idle thread (from the TSC, so a CPU whose
+           timer is stopped while idle still counts right). */
+        uint64_t total = tsc_now() - cpus[i].start_tsc;
+        uint64_t idle = cpu_idle_tsc(i);
+        uint64_t busy = total && idle < total ? 100 - idle * 100 / total : 0;
         kprintf("  CPU %d  %s  %3lu%% busy  %4lu IPIs  %2d waiting  %3lu stolen  running %s\n",
                 i, i == 0 ? "BSP" : "AP ", busy, cpus[i].ipis,
                 cpus[i].queue.length, cpus[i].steals, running);

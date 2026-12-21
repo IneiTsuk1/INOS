@@ -35,6 +35,7 @@
 #define SYS_WINDOW     22   /* window(width, height, title) -> file number */
 #define SYS_DRAW       23   /* draw(window, pixels): show a whole new picture */
 #define SYS_EVENT      24   /* event(window, event, ms) -> 1, or 0 if none came */
+#define SYS_NICE       25   /* nice(value): this thread's priority, -10 to 10 */
 
 /* An address and port, as programs pass them to the socket calls. */
 struct net_address {

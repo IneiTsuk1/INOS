@@ -6,6 +6,7 @@
 #include "timer.h"
 #include "print.h"
 #include "thread.h"
+#include "tsc.h"
 
 /* Local APIC registers: offsets from its base address. Each is 32 bits,
    on a 16-byte boundary. Every CPU sees ITS OWN local APIC at the same address. */
@@ -27,6 +28,7 @@
 #define ICR_ASSERT       (1u << 14)  /* level "assert": needed for fixed IPIs */
 
 static volatile uint32_t *lapic;
+uint64_t tsc_per_ms;                    /* tsc.h */
 static uint32_t counts_per_tick;     /* timer counts in 10 ms (one 100 Hz tick) */
 
 static uint32_t lapic_read(uint32_t reg) {
@@ -79,13 +81,15 @@ void lapic_timer_init(void) {
     uint64_t start = timer_ticks();
     while (timer_ticks() == start) __asm__ volatile ("hlt");   /* line up with a tick */
     lapic_write(LAPIC_TIMER_INITIAL, 0xFFFFFFFF);
+    uint64_t tsc_start = tsc_now();             /* the TSC's rate, in the same 100 ms */
     start = timer_ticks();
     while (timer_ticks() < start + 10) __asm__ volatile ("hlt");  /* 10 ticks = 100 ms */
     uint32_t left = lapic_read(LAPIC_TIMER_CURRENT);
+    tsc_per_ms = (tsc_now() - tsc_start) / 100;
     lapic_write(LAPIC_TIMER_INITIAL, 0);                 /* stop it */
 
     counts_per_tick = (0xFFFFFFFF - left) / 10;
-    kprintf("Local APIC timer: %u counts per 10 ms\n", counts_per_tick);
+    kprintf("Local APIC timer: %u counts per 10 ms; TSC: %lu MHz\n", counts_per_tick, tsc_per_ms / 1000);
     lapic_timer_start();
 }
 

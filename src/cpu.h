@@ -41,6 +41,10 @@ struct cpu {
     int slice_left;             /* ticks left in current's time slice          */
     volatile bool need_switch;  /* switch threads at the end of this interrupt */
     uint64_t idle_ticks;        /* ticks spent in the idle thread              */
+    /* Exact time, from the TSC: kept up to date at every thread switch. */
+    uint64_t start_tsc;         /* when it started running threads             */
+    uint64_t switch_tsc;        /* when its current thread got the CPU         */
+    uint64_t idle_tsc;          /* time its idle thread has had, until switch_tsc */
     struct run_queue queue;     /* its ready threads (step 35)                 */
     uint64_t steals;            /* threads it took from busier CPUs (step 35)  */
     /* A function another CPU asked this one to run (step 38). */

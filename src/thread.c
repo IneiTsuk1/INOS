@@ -12,6 +12,7 @@
 #include "canary.h"
 #include "tlb.h"
 #include "syscall.h"
+#include "tsc.h"
 
 #define STACK_SIZE KSTACK_SIZE        /* 16 KiB, with a guard page below (step 40) */
 #define TIME_SLICE 5            /* ticks: 50 ms at 100 Hz */
@@ -40,6 +41,7 @@ static uint64_t now_tick;       /* the PIT's tick count */
 static bool started;            /* has threads_init run? */
 
 static void idle_main(void *arg);
+static uint64_t running_for(const struct thread *t);
 
 struct thread *thread_current(void) {
     /* kprintf asks before GS is set up: don't read through it then. */
@@ -62,13 +64,29 @@ static void queue_add(struct run_queue *q, struct thread *t) {
     q->length++;
 }
 
-static struct thread *queue_take_first(struct run_queue *q) {
-    struct thread *t = q->head;
-    if (t == NULL) return NULL;
-    q->head = t->queue_next;
-    if (q->head == NULL) q->tail = NULL;
-    q->length--;
-    return t;
+/* Priorities: take the ready thread with the lowest nice value, but age
+   the others. Each time a thread is passed over, it counts as one point
+   nicer, so a thread at nice 10 behind one at nice 0 still gets a turn
+   after 10 of the other's: low priority waits longer, but never forever.
+   Among equals the one that has waited longest (nearest the head) wins,
+   so threads of one priority still take turns as before. */
+static void queue_remove(struct run_queue *q, struct thread *t);
+
+static struct thread *queue_take_best(struct run_queue *q) {
+    struct thread *best = NULL;
+    int best_score = 0;
+    for (struct thread *t = q->head; t; t = t->queue_next) {
+        int score = t->nice - t->passed_over;
+        if (best == NULL || score < best_score) {
+            best = t;
+            best_score = score;
+        }
+    }
+    if (best == NULL) return NULL;
+    queue_remove(q, best);
+    for (struct thread *t = q->head; t; t = t->queue_next) t->passed_over++;
+    best->passed_over = 0;
+    return best;
 }
 
 static void queue_remove(struct run_queue *q, struct thread *t) {
@@ -206,6 +224,7 @@ void threads_init(void) {
     c->idle = new_thread("idle", idle_main, NULL);
     c->idle->id = -1;
     c->slice_left = TIME_SLICE;
+    c->start_tsc = c->switch_tsc = tsc_now();
     c->current = t;             /* from now on, the scheduler is working */
     started = true;
 }
@@ -217,6 +236,7 @@ void threads_run_ap(void) {
     struct thread *t = thread_for_running_code("idle", -1);
     c->idle = t;
     c->slice_left = TIME_SLICE;
+    c->start_tsc = c->switch_tsc = tsc_now();
     c->current = t;
     idle_main(NULL);
     __builtin_unreachable();
@@ -297,12 +317,18 @@ static void schedule(void) {
         old->state = THREAD_READY;
         queue_add(&c->queue, old);
     }
-    struct thread *next = queue_take_first(&c->queue);
+    struct thread *next = queue_take_best(&c->queue);
     if (next == NULL) next = (old->state == THREAD_RUNNING) ? old : c->idle;
     if (next == old) {
         old->state = THREAD_RUNNING;
         return;
     }
+
+    /* Charge the old thread for its time on this CPU. */
+    uint64_t now = tsc_now();
+    old->run_tsc += now - c->switch_tsc;
+    if (old == c->idle) c->idle_tsc += now - c->switch_tsc;
+    c->switch_tsc = now;
 
     next->state = THREAD_RUNNING;
     c->current = next;
@@ -571,11 +597,12 @@ void thread_list(void) {
     lock_acquire(&threads_lock);        /* keep the list still while we walk it */
     struct thread *t = first;
     do {
+        uint64_t ms = tsc_to_us(t->run_tsc + running_for(t)) / 1000;
         if (t->state == THREAD_RUNNING || t->state == THREAD_READY) {
-            kprintf("  %2d  %s%d%s  %5lu ticks  %s\n", t->id, names[t->state], t->cpu,
-                    t->state == THREAD_READY ? "  " : "", t->cpu_ticks, t->name);
+            kprintf("  %2d  %s%d%s  %6lu ms  nice %3d  %s\n", t->id, names[t->state], t->cpu,
+                    t->state == THREAD_READY ? "  " : "", ms, t->nice, t->name);
         } else {
-            kprintf("  %2d  %s  %5lu ticks  %s\n", t->id, names[t->state], t->cpu_ticks, t->name);
+            kprintf("  %2d  %s  %6lu ms  nice %3d  %s\n", t->id, names[t->state], ms, t->nice, t->name);
         }
         t = t->next;
     } while (t != first);
@@ -604,4 +631,64 @@ void thread_running_on(int cpu, char *name) {
     size_t length = strlen(from);
     memcpy(name, from, length + 1);     /* names are at most 15 characters */
     lock_release(&cpus[cpu].queue.lock);
+}
+
+/* ---- For top --------------------------------------------------------------- */
+
+/* Time since `t` last got its CPU, if it is running now. */
+static uint64_t running_for(const struct thread *t) {
+    if (t->state != THREAD_RUNNING) return 0;
+    const struct cpu *c = &cpus[t->cpu];
+    uint64_t since = __atomic_load_n(&c->switch_tsc, __ATOMIC_RELAXED);
+    if (c->current != t) return 0;
+    uint64_t now = tsc_now();
+    return now > since ? now - since : 0;
+}
+
+int thread_snapshot(struct thread_info *out, int max) {
+    int n = 0;
+    lock_acquire(&threads_lock);
+    struct thread *t = first;
+    do {
+        if (t->state != THREAD_DEAD && n < max) {
+            struct thread_info *i = &out[n++];
+            i->id = t->id;
+            memcpy(i->name, t->name, sizeof(i->name));
+            i->state = t->state;
+            i->cpu = t->cpu;
+            i->nice = t->nice;
+            i->run_tsc = t->run_tsc + running_for(t);
+        }
+        t = t->next;
+    } while (t != first);
+    lock_release(&threads_lock);
+    return n;
+}
+
+uint64_t cpu_idle_tsc(int cpu) {
+    struct cpu *c = &cpus[cpu];
+    uint64_t flags = interrupts_off();
+    spin_lock(&c->queue.lock);
+    uint64_t idle = c->idle_tsc;
+    if (c->current == c->idle) idle += tsc_now() - c->switch_tsc;
+    spin_unlock(&c->queue.lock);
+    interrupts_restore(flags);
+    return idle;
+}
+
+bool thread_set_nice(int id, int nice) {
+    if (nice < -10) nice = -10;
+    if (nice > 10) nice = 10;
+    bool found = false;
+    lock_acquire(&threads_lock);
+    struct thread *t = first;
+    do {
+        if (t->id == id && t->state != THREAD_DEAD) {
+            t->nice = nice;         /* the scheduler reads it at its next pick */
+            found = true;
+        }
+        t = t->next;
+    } while (t != first);
+    lock_release(&threads_lock);
+    return found;
 }
