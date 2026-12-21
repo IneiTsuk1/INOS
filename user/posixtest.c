@@ -6,6 +6,7 @@
    "posixtest args A B" is the program execve runs: it checks its argv
    and environment and exits with 33. */
 #include "libc.h"
+#include "sys/syscall.h"            /* syscall(): the kernel's own answer */
 
 static int failures;
 
@@ -66,6 +67,13 @@ static void test_fork(void) {
     check(waitpid(pid, &status, WNOHANG) == 0, "WNOHANG gives 0 while it runs");
     check(waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 1, "then it is collected");
     check(WEXITSTATUS(in_child(child_exits_7)) == 7, "a forked function's result is its exit code");
+
+    /* getpid is kept by the library: fork's child must get its own. */
+    pid_t self = getpid();
+    pid = fork();
+    if (pid == 0) _exit(getpid() != self && getpid() == (pid_t)syscall(SYS_GETPID) ? 0 : 1);
+    check(pid > 0 && waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 0,
+          "fork's child has its own getpid");
 
     /* An orphan: its parent ends first, and its getppid becomes 0 (the
        kernel adopts it). It reports through a pipe. */
@@ -470,6 +478,12 @@ static void test_system(void) {
     struct timeval tv;
     check(gettimeofday(&tv, NULL) == 0 && tv.tv_sec > 1700000000, "gettimeofday: after 2023");
     check(time(NULL) >= tv.tv_sec, "time");
+    struct timespec page, kernel;
+    clock_gettime(CLOCK_REALTIME, &page);
+    syscall(SYS_CLOCK_GETTIME, CLOCK_REALTIME, &kernel);
+    long apart = (kernel.tv_sec - page.tv_sec) * 1000 + (kernel.tv_nsec - page.tv_nsec) / 1000000;
+    check(page.tv_sec > 1000000000 && apart >= 0 && apart < 50,
+          "CLOCK_REALTIME: the time page agrees with the kernel");
     check(clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &a) == 0 && (a.tv_sec > 0 || a.tv_nsec > 0),
           "CLOCK_PROCESS_CPUTIME_ID counts our time");
     check(clock_gettime(99, &a) < 0 && errno == EINVAL, "an unknown clock: EINVAL");

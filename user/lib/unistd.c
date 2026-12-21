@@ -80,7 +80,13 @@ int mkdir(const char *path, mode_t mode) { return (int)CALL2(SYS_MKDIR, path, mo
 mode_t umask(mode_t mask) { return (mode_t)__syscall1(SYS_UMASK, mask); }
 
 /* ---- Ids ---- */
-pid_t getpid(void) { return (pid_t)__syscall0(SYS_GETPID); }
+/* The process id never changes, so it is asked for once and kept (as
+   glibc once did). fork's child forgets it (process.c). */
+pid_t __libc_pid;
+pid_t getpid(void) {
+    if (__libc_pid == 0) __libc_pid = (pid_t)__syscall0(SYS_GETPID);
+    return __libc_pid;
+}
 pid_t getppid(void) { return (pid_t)__syscall0(SYS_GETPPID); }
 pid_t setsid(void) { return (pid_t)CALL0(SYS_SETSID); }
 pid_t getsid(pid_t pid) { return (pid_t)CALL1(SYS_GETSID, pid); }
@@ -127,7 +133,29 @@ int sched_getcpu(void) {
 }
 
 /* ---- Time ---- */
+/* CLOCK_MONOTONIC and CLOCK_REALTIME from the time page, without a
+   system call (struct inos_vdata in inos/abi.h). False: make the call. */
+static bool clock_from_page(clockid_t clock, int64_t *ns) {
+    if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME) return false;
+    const volatile struct inos_vdata *v = (const volatile struct inos_vdata *)INOS_VDATA_ADDRESS;
+    if (v->magic != INOS_VDATA_MAGIC) return false;
+    uint64_t rate = v->tsc_per_ms;
+    if (rate == 0) return false;
+    uint32_t low, high;
+    __asm__ volatile ("rdtsc" : "=a"(low), "=d"(high));
+    uint64_t tsc = ((uint64_t)high << 32) | low;
+    *ns = (int64_t)(tsc / rate * 1000000ull + tsc % rate * 1000000ull / rate);
+    if (clock == CLOCK_REALTIME) *ns += v->realtime_offset_ns;
+    return true;
+}
+
 int clock_gettime(clockid_t clock, struct timespec *out) {
+    int64_t ns;
+    if (out != NULL && clock_from_page(clock, &ns)) {
+        out->tv_sec = ns / 1000000000ll;
+        out->tv_nsec = ns % 1000000000ll;
+        return 0;
+    }
     return (int)CALL2(SYS_CLOCK_GETTIME, clock, out);
 }
 int clock_getres(clockid_t clock, struct timespec *out) {
@@ -144,6 +172,12 @@ int clock_nanosleep(clockid_t clock, int flags, const struct timespec *request,
 }
 int gettimeofday(struct timeval *out, struct timezone *zone) {
     if (zone) zone->tz_minuteswest = zone->tz_dsttime = 0;
+    int64_t ns;
+    if (out != NULL && clock_from_page(CLOCK_REALTIME, &ns)) {
+        out->tv_sec = ns / 1000000000ll;
+        out->tv_usec = (ns % 1000000000ll) / 1000;
+        return 0;
+    }
     return (int)CALL2(SYS_GETTIMEOFDAY, out, 0);
 }
 time_t time(time_t *out) {

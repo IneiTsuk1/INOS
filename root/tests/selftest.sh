@@ -64,6 +64,7 @@ rm /dma-test.txt
 run hello | grep Goodbye
 run upper < /home/welcome.txt | grep "HOME DIRECTORY"
 run sysbench | grep "times as fast"
+run sysbench | grep "faster than the system call"
 run pipebench
 
 # Processes, pipes and file calls; the C library; signals

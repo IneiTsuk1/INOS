@@ -266,6 +266,22 @@ struct pollfd {
 #define POLLNVAL  0x020         /* not an open descriptor                       */
 typedef unsigned long nfds_t;
 
+/* The time page (like Linux's vDSO data): one read-only page that the
+   kernel maps into every program at INOS_VDATA_ADDRESS, the page just
+   above the highest stack. The C library reads the clocks from it with
+   rdtsc, with no system call:
+       ns = tsc / tsc_per_ms * 1000000 + tsc % tsc_per_ms * 1000000 / tsc_per_ms
+   is CLOCK_MONOTONIC, and that plus realtime_offset_ns is CLOCK_REALTIME.
+   tsc_per_ms 0 (or a wrong magic) means: use the system call. Each field
+   is one aligned 64-bit word, written whole by the kernel. */
+#define INOS_VDATA_ADDRESS 0x00007FFFFFFFF000ull
+#define INOS_VDATA_MAGIC   0x41544144534f4e49ull       /* "INOSDATA" */
+struct inos_vdata {
+    uint64_t magic;
+    uint64_t tsc_per_ms;        /* TSC ticks per millisecond, the same on every CPU */
+    int64_t realtime_offset_ns; /* CLOCK_REALTIME - CLOCK_MONOTONIC               */
+};
+
 /* syscall_stats: one of these per call number, SYS_COUNT of them. */
 struct syscall_stat {
     uint64_t calls;

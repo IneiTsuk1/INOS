@@ -13,6 +13,7 @@
 #include "timer.h"
 #include "tsc.h"
 #include "lock.h"
+#include "vdata.h"
 
 #define NS_PER_SEC 1000000000ll
 
@@ -24,12 +25,14 @@ static int64_t monotonic_ns(void) {
     return (int64_t)((tsc / tsc_per_ms) * 1000000ull + (tsc % tsc_per_ms) * 1000000ull / tsc_per_ms);
 }
 
-/* The real time: the CMOS clock's second, read once, plus the TSC since. */
+/* The real time: the CMOS clock's second, read once, plus the TSC since.
+   The offset is the time page's (vdata.c), so programs that read the
+   clock there see the same time. */
 static int64_t realtime_ns(void) {
     static int64_t offset;          /* realtime - monotonic, set at the first call */
     static bool known;
     if (!known) {
-        offset = (int64_t)rtc_now() * NS_PER_SEC - monotonic_ns();
+        if (!vdata_realtime_offset(&offset)) offset = (int64_t)rtc_now() * NS_PER_SEC - monotonic_ns();
         known = true;
     }
     return offset + monotonic_ns();

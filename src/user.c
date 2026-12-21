@@ -14,6 +14,7 @@
 #include "tlb.h"
 #include "mmap.h"
 #include "vfs.h"
+#include "vdata.h"
 #include "inos/errno.h"
 
 /* In usermode.asm. */
@@ -193,7 +194,8 @@ static bool load_image(const struct vfs_node *file, uint64_t *space_out, int *pc
     *areas = NULL;
     if (!elf_load(space, file, entry, areas, loaded) ||
         !map_user_memory(space, stack_top - PAGE_SIZE, PAGE_SIZE,
-                         PTE_WRITABLE | PTE_NO_EXECUTE)) {
+                         PTE_WRITABLE | PTE_NO_EXECUTE) ||
+        !vdata_map(space)) {
         vm_free_list(*areas);
         vmm_free_address_space(space);
         if (pcid) pcid_free(pcid);

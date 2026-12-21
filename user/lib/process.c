@@ -5,8 +5,12 @@
 
 char **environ;
 
+extern pid_t __libc_pid;                 /* getpid's copy (unistd.c) */
+
 pid_t fork(void) {
-    return (pid_t)__syscall_ret(__syscall0(SYS_FORK));
+    pid_t pid = (pid_t)__syscall_ret(__syscall0(SYS_FORK));
+    if (pid == 0) __libc_pid = 0;           /* the child: a new id, asked for when needed */
+    return pid;
 }
 
 int execve(const char *path, char *const argv[], char *const envp[]) {

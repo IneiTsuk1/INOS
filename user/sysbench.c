@@ -25,6 +25,13 @@ static inline int64_t getpid_syscall(void) {
     return result;
 }
 
+static inline int64_t clock_syscall(struct timespec *ts) {
+    int64_t result;
+    __asm__ volatile ("syscall" : "=a"(result) : "a"(SYS_CLOCK_GETTIME), "D"(CLOCK_MONOTONIC), "S"(ts)
+                      : "rcx", "r11", "memory");
+    return result;
+}
+
 static void report(const char *name, uint64_t cycles, uint64_t ms) {
     print(name);
     print_number(cycles / CALLS);
@@ -66,5 +73,36 @@ int main(void) {
         print_number(int80 * 10 / cycles % 10);
         print(" times as fast\n");
     }
+
+    /* The library's fast paths: getpid keeps the id, clock_gettime reads
+       the time page (no system call at all). */
+    uint64_t call = 0, fast = 0;
+    struct timespec a, b;
+    for (int round = 0; round < 2; round++) {
+        uint64_t start = rdtsc();
+        for (int i = 0; i < CALLS; i++) clock_syscall(&a);
+        call = rdtsc() - start;
+        start = rdtsc();
+        for (int i = 0; i < CALLS; i++) clock_gettime(CLOCK_MONOTONIC, &b);
+        fast = rdtsc() - start;
+    }
+    print("clock_gettime: ");
+    print_number(call / CALLS);
+    print(" TSC cycles by system call, ");
+    print_number(fast / CALLS);
+    print(" from the time page\n");
+    /* The two must agree: the page's time is never behind the kernel's. */
+    clock_syscall(&a);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    int64_t behind = (a.tv_sec - b.tv_sec) * 1000000000ll + (a.tv_nsec - b.tv_nsec);
+    if (behind > 0) { print_error("the time page is behind the kernel's clock\n"); return 1; }
+    uint64_t start = rdtsc();
+    for (int i = 0; i < CALLS; i++) {
+        if (getpid() != pid) { print_error("getpid gave the wrong answer\n"); return 1; }
+    }
+    print("getpid: ");
+    print_number((rdtsc() - start) / CALLS);
+    print(" TSC cycles from the library's copy\n");
+    if (fast < call) print("the time page is faster than the system call\n");
     return 0;
 }
