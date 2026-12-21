@@ -118,9 +118,12 @@ MKE2FS ?= mke2fs
 
 root.img: $(ROOT_FILES) $(USER_ELFS)
 	rm -rf build/root root.img
-	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt
+	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev
 	cp -r root/. build/root/
 	for p in $(USER_PROGRAMS); do cp user/build/$$p.elf build/root/bin/$$p; done
+	mkdir -p build/root/sounds
+	python3 tools/make_wav.py build/root/sounds/tone.wav 440 0.5 44100 2
+	python3 tools/make_wav.py build/root/sounds/mono.wav 660 0.3 22050 1
 	$(MKE2FS) -q -t ext2 -b 1024 -O ^dir_index -L myroot -d build/root root.img 32M
 
 run: myos.iso root.img disk.img

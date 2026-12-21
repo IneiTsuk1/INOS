@@ -28,6 +28,8 @@
 #include "cpu.h"
 #include "tsc.h"
 #include "syscall.h"
+#include "refclock.h"
+#include "lapic.h"
 
 #define MS_PER_TICK 10
 #define MIN_MS      300
@@ -394,6 +396,17 @@ static void cmd_hugepages(int argc, char **argv) {
 }
 
 /* idle [hlt|mwait]: how idle CPUs wait (mwait only if the CPU has it). */
+/* clocks: the reference clocks found, and the rates measured with them. */
+static void cmd_clocks(int argc, char **argv) {
+    (void)argv;
+    if (argc != 1) {
+        shell_usage("clocks");
+        return;
+    }
+    refclock_list();
+    lapic_timer_list();
+}
+
 static void cmd_idle(int argc, char **argv) {
     if (argc == 2 && (strcmp(argv[1], "hlt") == 0 || strcmp(argv[1], "mwait") == 0)) {
         if (!idle_set_mwait(argv[1][0] == 'm')) {
@@ -905,6 +918,7 @@ static void cmd_killall(int argc, char **argv) {
 const struct command perf_commands[] = {
     { "bench", "bench [mem|disk|alloc|pages|check]", "measure memory copies, disk reads and allocators", NEEDS_NOTHING, cmd_bench },
     { "idle",   "idle [hlt|mwait]",  "how idle CPUs wait", NEEDS_NOTHING, cmd_idle },
+    { "clocks", "clocks",            "the HPET and ACPI PM timer, and the TSC and APIC timer rates measured with them", NEEDS_NOTHING, cmd_clocks },
     { "shm",    "shm",               "list shared memory objects and shared file mappings", NEEDS_NOTHING, cmd_shm },
     { "hugepages", "hugepages [never|madvise|always]", "when programs get 2 MiB pages", NEEDS_NOTHING, cmd_hugepages },
     { "loader", "loader [lazy|eager]", "load programs page by page as they run, or all at once", NEEDS_NOTHING, cmd_loader },

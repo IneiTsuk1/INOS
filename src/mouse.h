@@ -22,6 +22,10 @@ bool mouse_init(int width, int height);
    follows the host's pointer without QEMU having to capture it. */
 bool mouse_absolute(void);
 
+/* A movement from another mouse (a USB one): dx and dy in pixels, down
+   and right positive, and the buttons held (MOUSE_ bits). */
+void mouse_move(int dx, int dy, uint8_t buttons);
+
 /* Where the pointer is now (step 55). */
 void mouse_where(int *x_out, int *y_out);
 

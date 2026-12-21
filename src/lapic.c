@@ -9,6 +9,7 @@
 #include "tsc.h"
 #include "lock.h"
 #include "nmi.h"
+#include "refclock.h"
 
 /* Local APIC registers: offsets from its base address. Each is 32 bits,
    on a 16-byte boundary. Every CPU sees ITS OWN local APIC at the same address. */
@@ -84,12 +85,27 @@ void lapic_eoi(void) {
     lapic_write(LAPIC_EOI, 0);
 }
 
-void lapic_timer_init(void) {
-    /* The timer runs at the CPU's bus clock, which differs between machines.
-       Count how far it gets in 100 ms of PIT time, then divide. */
-    lapic_write(LAPIC_TIMER_DIVIDE, TIMER_DIVIDE_16);
-    lapic_write(LAPIC_LVT_TIMER, LVT_MASKED);            /* count, but no interrupt */
+/* Measure the timer and the TSC against a reference clock (item 49):
+   count how far each gets while it advances by about 50 ms. Interrupts
+   play no part, so the result is as exact as the reference itself. */
+static bool measure_with_refclock(uint32_t *counts_10ms) {
+    uint64_t hz = refclock_hz();
+    if (hz == 0) return false;
+    uint64_t start = refclock_read();
+    lapic_write(LAPIC_TIMER_INITIAL, 0xFFFFFFFF);
+    uint64_t tsc_start = tsc_now();
+    uint64_t now;
+    while ((now = refclock_read()) - start < hz / 20) __asm__ volatile ("pause");
+    uint32_t left = lapic_read(LAPIC_TIMER_CURRENT);
+    uint64_t tsc_end = tsc_now();
+    uint64_t elapsed = now - start;                     /* in reference counts */
+    tsc_per_ms = (tsc_end - tsc_start) * hz / (elapsed * 1000);
+    *counts_10ms = (uint32_t)((uint64_t)(0xFFFFFFFF - left) * hz / (elapsed * 100));
+    return true;
+}
 
+/* Without one: 100 ms of PIT ticks, lined up with a tick. */
+static void measure_with_pit(uint32_t *counts_10ms) {
     uint64_t start = timer_ticks();
     while (timer_ticks() == start) __asm__ volatile ("hlt");   /* line up with a tick */
     lapic_write(LAPIC_TIMER_INITIAL, 0xFFFFFFFF);
@@ -98,15 +114,29 @@ void lapic_timer_init(void) {
     while (timer_ticks() < start + 10) __asm__ volatile ("hlt");  /* 10 ticks = 100 ms */
     uint32_t left = lapic_read(LAPIC_TIMER_CURRENT);
     tsc_per_ms = (tsc_now() - tsc_start) / 100;
+    *counts_10ms = (0xFFFFFFFF - left) / 10;
+}
+
+void lapic_timer_init(void) {
+    /* The timer runs at the CPU's bus clock, which differs between machines. */
+    lapic_write(LAPIC_TIMER_DIVIDE, TIMER_DIVIDE_16);
+    lapic_write(LAPIC_LVT_TIMER, LVT_MASKED);            /* count, but no interrupt */
+    if (!measure_with_refclock(&counts_per_tick)) measure_with_pit(&counts_per_tick);
     lapic_write(LAPIC_TIMER_INITIAL, 0);                 /* stop it */
 
-    counts_per_tick = (0xFFFFFFFF - left) / 10;
     uint32_t eax, ebx, ecx, edx;
     __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
     tsc_deadline = (ecx >> 24) & 1;
-    kprintf("Local APIC timer: %u counts per 10 ms; TSC: %lu MHz; %s\n", counts_per_tick,
-            tsc_per_ms / 1000, tsc_deadline ? "TSC-deadline mode" : "one-shot mode");
+    kprintf("Local APIC timer: %u counts per 10 ms; TSC: %lu MHz; %s; measured against %s\n",
+            counts_per_tick, tsc_per_ms / 1000, tsc_deadline ? "TSC-deadline mode" : "one-shot mode",
+            refclock_name() ? refclock_name() : "the PIT");
     lapic_timer_start();
+}
+
+void lapic_timer_list(void) {
+    kprintf("TSC: %lu.%03lu MHz\n", tsc_per_ms / 1000, tsc_per_ms % 1000);
+    kprintf("Local APIC timer: %u counts per 10 ms, %s\n", counts_per_tick,
+            tsc_deadline ? "TSC-deadline mode" : "one-shot mode");
 }
 
 /* The timer fires once per arming, at the next thing this CPU must do:

@@ -212,6 +212,19 @@ bool mouse_init(int width, int height) {
     return true;
 }
 
+void mouse_move(int dx, int dy, uint8_t new_buttons) {
+    lock_acquire(&mouse_lock);
+    x += dx;
+    y += dy;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x >= screen_width) x = screen_width - 1;
+    if (y >= screen_height) y = screen_height - 1;
+    buttons = new_buttons & 0x07;
+    queue_event();
+    lock_release(&mouse_lock);
+}
+
 void mouse_where(int *x_out, int *y_out) {
     lock_acquire(&mouse_lock);
     *x_out = x;

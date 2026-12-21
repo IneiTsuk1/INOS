@@ -21,9 +21,13 @@ void lapic_mask_lint0(void);
 /* Tell this CPU's local APIC that we have handled its interrupt. */
 void lapic_eoi(void);
 
-/* Measure the local APIC timer against the PIT (BSP, interrupts on),
-   then start it on this CPU. */
+/* Measure the local APIC timer and the TSC against the HPET or the ACPI
+   PM timer (or, with neither, the PIT; BSP, interrupts on), then start
+   it on this CPU. */
 void lapic_timer_init(void);
+
+/* Print the TSC's and the timer's measured rates (`clocks`). */
+void lapic_timer_list(void);
 
 /* Start this CPU's local APIC timer at 100 Hz (after lapic_timer_init). */
 void lapic_timer_start(void);

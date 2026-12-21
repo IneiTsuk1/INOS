@@ -49,7 +49,9 @@ static size_t limit;                /* longest line that fits on one row      */
 
 /* While a line is being edited, it is drawn on the screen only. The
    serial port gets the finished line once, when Enter is pressed, so a
-   log of the session stays readable. */
+   log of the session stays readable. Once someone types on the serial
+   port (item 51), they need to see what they type there: then each
+   redraw goes to it too, as terminal codes. */
 static void put(char c) {
     console_putc(c);
 }
@@ -72,6 +74,13 @@ static void redraw(void) {
     while (drawn < shown) { put(' '); drawn++; }     /* rub out leftovers */
     while (drawn > cursor) { put('\b'); drawn--; }   /* back to the cursor */
     shown = length;
+    if (serial_input_seen()) {
+        serial_putc('\r');
+        serial_string(prompt);
+        for (size_t i = 0; i < length; i++) serial_putc(text[i]);
+        serial_string("\x1b[K");                       /* clear to the end of the row */
+        for (size_t i = cursor; i < length; i++) serial_putc('\b');
+    }
 }
 
 /* Put `s` (n characters) into the line at the cursor. */
@@ -232,6 +241,7 @@ enum line_result line_read(const char *the_prompt, char *out, line_completer com
     draft[0] = '\0';
 
     put_string(prompt);
+    if (serial_input_seen()) serial_string(prompt);  /* the serial side sees it as it is typed */
     console_show_cursor(true);
     enum line_result result;
     for (;;) {
@@ -299,9 +309,18 @@ enum line_result line_read(const char *the_prompt, char *out, line_completer com
     console_show_cursor(false);
     put('\n');
     text[length] = '\0';
-    serial_string(prompt);                       /* the finished line, for the log */
-    serial_string(text);
-    serial_string(result == LINE_CANCELLED ? "^C\n" : "\n");
+    if (serial_input_seen()) {
+        /* It is on the serial side already, perhaps not from the start
+           if this line's first key came from there: draw it whole. */
+        serial_putc('\r');
+        serial_string(prompt);
+        serial_string(text);
+        serial_string(result == LINE_CANCELLED ? "^C\x1b[K\n" : "\x1b[K\n");
+    } else {
+        serial_string(prompt);                   /* the finished line, for the log */
+        serial_string(text);
+        serial_string(result == LINE_CANCELLED ? "^C\n" : "\n");
+    }
     memcpy(out, text, length);
     out[result == LINE_OK ? length : 0] = '\0';
     return result;

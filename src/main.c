@@ -13,6 +13,11 @@
 #include "memory.h"
 #include "pmm.h"
 #include "vmm.h"
+#include "refclock.h"
+#include "power.h"
+#include "hda.h"
+#include "sound.h"
+#include "usb.h"
 #include "heap.h"
 #include "string.h"
 #include "irq.h"
@@ -214,6 +219,8 @@ __attribute__((no_stack_protector)) void kmain(void) {
     vmm_init(memmap_request.response, kernel_address_request.response);
     kprintf("Page tables used %lu frames\n", before - pmm_free_frames());
     tlb_init_cpu();                         /* global kernel pages, and PCIDs (step 44) */
+    if (!vmm_init_pat_cpu()) kprintf("PAT: not supported by this CPU\n");
+    else if (gfx_write_combining()) kprintf("Framebuffer: write-combining\n");
     kprintf("TLB: kernel pages are global; PCIDs %s\n",
             tlb_have_pcid() ? "on" : "not supported by this CPU");
 
@@ -227,12 +234,14 @@ __attribute__((no_stack_protector)) void kmain(void) {
     timer_init(100);                        /* 100 ticks per second */
     __asm__ volatile ("sti");               /* let interrupts in */
     kprintf("Timer started at 100 Hz.\n");
-    lapic_timer_init();                     /* this CPU's own timer, measured against the PIT */
+    refclock_init();                        /* the HPET or the ACPI PM timer, to measure against */
+    lapic_timer_init();                     /* this CPU's own timer, measured against that */
     vdata_init();                           /* the time page programs read the clocks from */
     if (!mouse_init((int)fb->width, (int)fb->height)) kprintf("No PS/2 mouse answered.\n");   /* step 53 */
     else if (mouse_absolute()) kprintf("Mouse ready (QEMU's absolute pointer).\n");
     else kprintf("Mouse ready.\n");
     keyboard_init();
+    serial_input_init();                    /* typing on COM1 works like the keyboard (item 51) */
     kprintf("Keyboard ready.\n");
 
     idle_init();                            /* hlt or mwait in the idle loop */
@@ -251,11 +260,14 @@ __attribute__((no_stack_protector)) void kmain(void) {
         udp_echo_init();                    /* answer on UDP port 7 */
         tcp_init();                         /* TCP's timers (step 50) */
     }
+    if (hda_init()) sound_init();           /* Intel HD Audio, for /dev/audio (item 53) */
     balance_init();                         /* after every interrupt source (step 43) */
 
     /* Disks, their partitions, and the file systems on them (storage.c). */
     bool have_disk = storage_init() > 0;
+    usb_init();                             /* USB keyboards, mice and sticks (item 52) */
     bool have_files = storage_mount_boot();
+    if (!power_init()) kprintf("ACPI: no power button events\n");   /* after storage: a press syncs */
     /* Tell user programs where the DNS server is (step 51). */
     if (have_files && dns_save_config()) kprintf("dns: wrote /etc/resolv.conf\n");
 

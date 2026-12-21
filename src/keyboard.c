@@ -112,6 +112,10 @@ static void key_typed(uint8_t c) {
     lock_release(&keyboard_lock);
 }
 
+void keyboard_type(int key) {
+    if (key > 0 && key < 256) key_typed((uint8_t)key);
+}
+
 static void keyboard_irq(void) {
     /* The mouse sends its bytes through the same port (step 53). Leave
        them for mouse_irq: bit 5 of the status says the byte is the mouse's. */

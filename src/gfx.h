@@ -52,6 +52,15 @@ void gfx_image(struct canvas *to, int x, int y, int w, int h, const struct canva
 /* Remember Limine's framebuffer. Draws nothing yet. */
 void gfx_init(struct limine_framebuffer *fb);
 
+/* Map the framebuffer write-combining (item 48), once the kernel's own
+   page tables are in and the PAT is set up. Writes to it then go out in
+   bursts instead of one uncached store at a time. False if the CPU has no
+   PAT or there is no screen: it stays as it was. */
+bool gfx_write_combining(void);
+
+/* Print the screen's size and how its memory is cached. */
+void gfx_info(void);
+
 /* Take over the screen: the text console stops drawing (it still keeps
    what is printed), and we get the back buffer, a canvas in RAM the size
    of the screen. NULL if there is no screen, someone else has it, or there

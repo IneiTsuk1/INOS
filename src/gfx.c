@@ -2,6 +2,8 @@
 #include "console.h"
 #include "heap.h"
 #include "string.h"
+#include "vmm.h"
+#include "print.h"
 
 /* The font is defined in font8x8_basic.h, which console.c includes. A
    second #include would make a second copy, and the linker refuses two. */
@@ -207,6 +209,26 @@ void gfx_init(struct limine_framebuffer *fb) {
     screen.height = (int)fb->height;
     screen.pitch = (int)(fb->pitch / 4);        /* Limine gives it in bytes */
     have_screen = true;
+}
+
+bool gfx_write_combining(void) {
+    if (!have_screen) return false;
+    uint64_t bytes = (uint64_t)screen.pitch * 4 * (uint64_t)screen.height;
+    return vmm_set_caching((uint64_t)screen.pixels, bytes, PTE_WRITE_COMBINING);
+}
+
+void gfx_info(void) {
+    if (!have_screen) {
+        kprintf("No screen.\n");
+        return;
+    }
+    int64_t mode = vmm_caching((uint64_t)screen.pixels);
+    const char *name = mode == (int64_t)PTE_WRITE_COMBINING ? "write-combining"
+                     : mode == (int64_t)PTE_NO_CACHE ? "uncached"
+                     : mode == 0 ? "write-back (the MTRRs may still make it uncached)" : "unknown";
+    kprintf("Screen: %dx%d, 32 bits per pixel, %d bytes per row, at %p\n",
+            screen.width, screen.height, screen.pitch * 4, (void *)screen.pixels);
+    kprintf("Caching: %s\n", name);
 }
 
 struct canvas *gfx_begin(void) {

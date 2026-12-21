@@ -7,6 +7,7 @@
 #define PTE_PRESENT    (1ull << 0)   /* the mapping exists               */
 #define PTE_WRITABLE   (1ull << 1)   /* writes are allowed               */
 #define PTE_USER       (1ull << 2)   /* user programs may use it         */
+#define PTE_WRITE_THROUGH (1ull << 3) /* PWT: picks PAT entry 1, which vmm_init_pat_cpu makes write-combining */
 #define PTE_NO_CACHE   (1ull << 4)   /* for device memory                */
 #define PTE_ACCESSED   (1ull << 5)   /* set by the CPU when the page is used */
 #define PTE_DIRTY      (1ull << 6)   /* set by the CPU when the page is written */
@@ -18,6 +19,28 @@
 #define PTE_SWAP       (1ull << 11)  /* not present: the page is in swap slot (address >> 12) */
 #define PTE_ADDRESS    0x000FFFFFFFFFF000ull   /* the physical address in an entry */
 #define PTE_NO_EXECUTE (1ull << 63)  /* code may not run from it         */
+
+/* Caching modes for vmm_set_caching. Write-combining (WC) gathers
+   writes in the CPU's buffers and sends them in bursts: the right mode
+   for a framebuffer, where plain uncached writes go one at a time. */
+#define PTE_WRITE_COMBINING PTE_WRITE_THROUGH   /* PAT entry 1: see vmm_init_pat_cpu */
+
+/* Program this CPU's page attribute table (the IA32_PAT MSR) so PAT
+   entry 1 (PWT set, PCD clear) means write-combining. The other entries
+   keep their power-on meaning: write-back (0), uncached-minus (2, our
+   PTE_NO_CACHE), uncached (3). Every CPU must call it, with the same
+   table. False if the CPU has no PAT (then PWT just means write-through). */
+bool vmm_init_pat_cpu(void);
+
+/* Change the caching of the kernel's mapping of [virt, virt + length) to
+   `mode`: 0 (write-back), PTE_NO_CACHE or PTE_WRITE_COMBINING. 2 MiB pages
+   wholly inside keep their size. Only for the direct map, before the
+   other CPUs start (it flushes only this CPU's TLB). False if a page in
+   the range is not mapped, or a split ran out of memory. */
+bool vmm_set_caching(uint64_t virt, uint64_t length, uint64_t mode);
+
+/* The caching mode of the kernel's mapping of `virt` (as above), or -1. */
+int64_t vmm_caching(uint64_t virt);
 
 void vmm_init(struct limine_memmap_response *memmap,
               struct limine_executable_address_response *kernel_address);
