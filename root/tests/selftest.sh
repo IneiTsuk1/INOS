@@ -78,6 +78,8 @@ prof | grep "samples at"
 
 # kmalloc's slab caches: churn, then check memory still copies right
 bench alloc
+bench pages
+pmm | grep "in the CPUs"
 slabs flush
 slabs | grep "returned"
 bench check

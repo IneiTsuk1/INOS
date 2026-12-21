@@ -12,6 +12,8 @@
 #include "shell.h"
 #include "print.h"
 #include "heap.h"
+#include "pmm.h"
+#include "memory.h"
 #include "string.h"
 #include "timer.h"
 #include "vfs.h"
@@ -225,6 +227,93 @@ static uint64_t read_programs(const struct names *n) {
     return total;
 }
 
+/* The page allocator, three ways: one page taken and given back at once;
+   16384 taken then all given back; and churn while 16384 are held (give
+   one back, take two, give one back), where an allocator that searches
+   for free pages has the most to search. */
+#define PAGE_BENCH_HELD 16384
+static void bench_pages(void) {
+    uint64_t *held = kmalloc(PAGE_BENCH_HELD * sizeof(uint64_t));
+    if (held == NULL) {
+        shell_error("bench: out of memory\n");
+        return;
+    }
+    uint64_t rate = tsc_per_ms ? tsc_per_ms : 1;
+    uint64_t start = tsc_now();
+    for (int i = 0; i < 100000; i++) pmm_free(pmm_alloc());
+    uint64_t pair = (tsc_now() - start) / 100000;
+
+    start = tsc_now();
+    int count = 0;
+    while (count < PAGE_BENCH_HELD && (held[count] = pmm_alloc()) != 0) count++;
+    uint64_t take = (tsc_now() - start) / (count ? count : 1);
+    start = tsc_now();
+    for (int i = 0; i < count; i++) pmm_free(held[i]);
+    uint64_t give = (tsc_now() - start) / (count ? count : 1);
+
+    count = 0;
+    while (count < PAGE_BENCH_HELD && (held[count] = pmm_alloc()) != 0) count++;
+    start = tsc_now();
+    uint64_t seed = 12345;
+    for (int round = 0; round < 20000 && count > 0; round++) {
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        int i = (int)((seed >> 33) % (uint64_t)count);
+        pmm_free(held[i]);
+        held[i] = pmm_alloc();
+        uint64_t extra = pmm_alloc();
+        if (extra) pmm_free(extra);
+    }
+    uint64_t churn = (tsc_now() - start) / 20000;
+    for (int i = 0; i < count; i++) if (held[i]) pmm_free(held[i]);
+    kfree(held);
+    kprintf("  page alloc+free         %5lu TSC cycles a pair\n", pair);
+    kprintf("  take %d, give back    %5lu / %lu cycles a page\n", count, take, give);
+    kprintf("  churn with %d held    %5lu cycles a round (free 1, take 2, free 1)\n", count, churn);
+    (void)rate;
+
+    /* Contiguous blocks of every order: aligned to their size, all their
+       pages writable, and every page back afterwards. */
+    uint64_t before = pmm_free_frames();
+    uint64_t blocks[MAX_ORDER + 1];
+    bool ok = true;
+    start = tsc_now();
+    for (int order = 0; order <= MAX_ORDER; order++) blocks[order] = pmm_alloc_pages(order);
+    uint64_t contiguous = tsc_now() - start;
+    for (int order = 0; order <= MAX_ORDER; order++) {
+        uint64_t bytes = PAGE_SIZE << order;
+        if (blocks[order] == 0 || blocks[order] % bytes != 0) {
+            ok = false;
+            continue;
+        }
+        memset(phys_to_virt(blocks[order]), order, bytes);
+    }
+    for (int order = 0; order <= MAX_ORDER; order++) {
+        uint8_t *p = phys_to_virt(blocks[order]);
+        if (blocks[order] && (p[0] != order || p[(PAGE_SIZE << order) - 1] != order)) ok = false;
+        if (blocks[order]) pmm_free_pages(blocks[order], order);
+    }
+    ok = ok && pmm_free_frames() == before;
+    kprintf("  blocks of 1 to %d pages %5lu cycles a block: %s\n", 1 << MAX_ORDER,
+            contiguous / (MAX_ORDER + 1), ok ? "aligned, and every page came back" : "WRONG");
+}
+
+/* pmm: the page allocator's free blocks, by size. */
+static void cmd_pmm(int argc, char **argv) {
+    (void)argc; (void)argv;
+    struct pmm_stats st;
+    pmm_get_stats(&st);
+    kprintf("%lu of %lu frames free (%lu MiB); %lu reserved; tables %lu KiB\n",
+            st.free_frames, st.total_frames, st.free_frames / 256, st.reserved_frames,
+            (st.metadata_bytes + 1023) / 1024);
+    kprintf("order  block      free blocks\n");
+    for (int o = 0; o <= MAX_ORDER; o++) {
+        uint64_t kib = 4ull << o;
+        kprintf("%5d  %5lu %s  %lu\n", o, kib >= 1024 ? kib / 1024 : kib, kib >= 1024 ? "MiB" : "KiB",
+                st.blocks[o]);
+    }
+    kprintf("in the CPUs' page caches: %lu pages\n", st.cached);
+}
+
 static void bench_disk(void) {
     struct names *n = kmalloc(sizeof(*n));
     if (n == NULL) {
@@ -268,6 +357,10 @@ static void cmd_bench(int argc, char **argv) {
     }
     if (argc == 2 && strcmp(argv[1], "alloc") == 0) {
         bench_alloc();
+        return;
+    }
+    if (argc == 2 && strcmp(argv[1], "pages") == 0) {
+        bench_pages();
         return;
     }
     if (argc == 2 && strcmp(argv[1], "mem") == 0) mem = true;
@@ -510,7 +603,8 @@ static void cmd_killall(int argc, char **argv) {
 }
 
 const struct command perf_commands[] = {
-    { "bench", "bench [mem|disk|alloc|check]", "measure memory copies and disk reads",  NEEDS_NOTHING, cmd_bench },
+    { "bench", "bench [mem|disk|alloc|pages|check]", "measure memory copies, disk reads and allocators", NEEDS_NOTHING, cmd_bench },
+    { "pmm",   "pmm",                "the page allocator's free blocks by size", NEEDS_NOTHING, cmd_pmm },
     { "cache", "cache [drop|on|off]", "show, empty or switch the disk block cache", NEEDS_NOTHING, cmd_cache },
     { "top",   "top [SECONDS]",    "which threads used the CPUs, over 1 second or SECONDS", NEEDS_NOTHING, cmd_top },
     { "nice",  "nice VALUE ID|NAME", "set a thread's priority: -10 first, 0 normal, 10 last", NEEDS_NOTHING, cmd_nice },
