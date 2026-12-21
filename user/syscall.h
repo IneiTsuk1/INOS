@@ -1,6 +1,11 @@
 /* The system calls, wrapped as C functions for user programs.
-   Each one puts the call number in rax and the arguments in rdi and rsi,
-   runs int 0x80, and returns what the kernel left in rax. */
+   Each one puts the call number in rax and the arguments in rdi, rsi, rdx
+   and r10, runs the syscall instruction, and returns what the kernel left
+   in rax. syscall itself overwrites rcx (with the return address) and r11
+   (with the flags), so the compiler is told they change.
+
+   int 0x80 still works too, and does the same, but costs more: it goes
+   through the IDT like an interrupt. sysbench measures both. */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -42,20 +47,20 @@
 
 static inline int64_t syscall2(uint64_t number, uint64_t arg1, uint64_t arg2) {
     int64_t result;
-    __asm__ volatile ("int $0x80"
+    __asm__ volatile ("syscall"
                       : "=a"(result)
                       : "a"(number), "D"(arg1), "S"(arg2)
-                      : "memory");
+                      : "rcx", "r11", "memory");
     return result;
 }
 
 /* The same, with a third argument in rdx. */
 static inline int64_t syscall3(uint64_t number, uint64_t arg1, uint64_t arg2, uint64_t arg3) {
     int64_t result;
-    __asm__ volatile ("int $0x80"
+    __asm__ volatile ("syscall"
                       : "=a"(result)
                       : "a"(number), "D"(arg1), "S"(arg2), "d"(arg3)
-                      : "memory");
+                      : "rcx", "r11", "memory");
     return result;
 }
 
@@ -65,10 +70,10 @@ static inline int64_t syscall4(uint64_t number, uint64_t arg1, uint64_t arg2, ui
                                uint64_t arg4) {
     int64_t result;
     register uint64_t r10 __asm__("r10") = arg4;
-    __asm__ volatile ("int $0x80"
+    __asm__ volatile ("syscall"
                       : "=a"(result)
                       : "a"(number), "D"(arg1), "S"(arg2), "d"(arg3), "r"(r10)
-                      : "memory");
+                      : "rcx", "r11", "memory");
     return result;
 }
 

@@ -18,6 +18,7 @@
 #include "timer.h"
 #include "keyboard.h"
 #include "shell.h"
+#include "syscall.h"
 #include "pci.h"
 #include "ata.h"
 #include "fat.h"
@@ -182,6 +183,7 @@ __attribute__((no_stack_protector)) void kmain(void) {
     kprintf("SMEP %s, SMAP %s.\n", smep_supported ? "on" : "not supported",
             smap_supported ? "on" : "not supported");
     fsgsbase_init_cpu(true);                /* rdgsbase and friends, if the CPU has them (step 45) */
+    syscall_init_cpu();                     /* the syscall instruction, beside int 0x80 */
     kprintf("FSGSBASE %s.\n", fsgsbase_on ? "on" : "not supported");
     mce_init_cpu();                         /* machine checks on (step 45) */
 

@@ -23,6 +23,10 @@ struct cpu {
     uint64_t stack_canary;      /* the running thread's canary: gs:16 (step 40) */
     int in_nmi;                 /* inside the NMI handler? nmi.asm, gs:24 (step 45) */
     int index;                  /* 0 is the CPU that booted, the BSP           */
+    /* For the syscall instruction, which does not switch stacks itself
+       (syscall_entry.asm). */
+    uint64_t syscall_stack;     /* gs:32: the running thread's kernel stack top */
+    uint64_t syscall_user_rsp;  /* gs:40: the program's stack pointer, for a moment */
     uint32_t lapic_id;          /* its local APIC's ID: how hardware names it  */
     volatile bool online;       /* has it started running our code?           */
     uint64_t interrupts;        /* interrupts handled on this CPU (step 32)    */

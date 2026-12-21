@@ -41,6 +41,7 @@ cache
 # User programs
 run hello | grep Goodbye
 run upper < /home/welcome.txt | grep "HOME DIRECTORY"
+run sysbench | grep "times as fast"
 
 # tar
 tar -cf /selftest.tar /home
