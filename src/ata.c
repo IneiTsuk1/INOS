@@ -4,6 +4,12 @@
 #include "print.h"
 #include "mutex.h"
 #include "bcache.h"
+#include "irq.h"
+#include "memory.h"
+#include "pmm.h"
+#include "thread.h"
+#include "vmm.h"
+#include "string.h"
 
 /* Registers of an ATA channel, as offsets from its I/O base. */
 #define REG_DATA        0   /* 16-bit: sector data goes through here   */
@@ -22,6 +28,8 @@
 #define STATUS_DF   0x20    /* drive fault                              */
 #define STATUS_BSY  0x80    /* busy: ignore every other bit             */
 
+#define CMD_READ_DMA      0xC8
+#define CMD_WRITE_DMA     0xCA
 #define CMD_READ_SECTORS  0x20
 #define CMD_WRITE_SECTORS 0x30
 #define CMD_CACHE_FLUSH   0xE7
@@ -29,6 +37,7 @@
 
 static uint16_t io_base;        /* the 8 task-file registers         */
 static uint16_t control_base;   /* alternate status / device control */
+static uint16_t busmaster_base; /* the primary channel's bus master DMA registers, or 0 */
 /* What IDENTIFY told us about each drive. */
 struct drive_info {
     bool present;
@@ -40,6 +49,8 @@ static struct drive_info drives[2];
 /* Both drives sit on one channel, and a command is several port writes and
    reads in a row, so only one thread at a time may talk to it (step 36). */
 static struct mutex ata_lock;
+
+static void dma_init(void);     /* bus master DMA, below */
 
 /* Reading the alternate status register 4 times takes about 400 ns:
    the time a drive needs before its status is valid after a change. */
@@ -72,9 +83,18 @@ static bool find_controller(void) {
         kprintf("ATA: no IDE controller found\n");
         return false;
     }
-    /* Bit 0 of the command register switches on I/O port access. */
+    /* Bit 0 of the command register switches on I/O port access, and
+       bit 2 lets the controller move data to and from memory itself
+       ("bus mastering"), for DMA. */
     uint32_t command = pci_read32(ide.bus, ide.device, ide.function, 0x04);
-    pci_write32(ide.bus, ide.device, ide.function, 0x04, command | 1);
+    pci_write32(ide.bus, ide.device, ide.function, 0x04, command | 1 | 4);
+
+    /* prog_if bit 7: the controller can do bus master DMA. BAR 4 holds
+       its registers: 8 bytes for the primary channel, then the secondary. */
+    if (ide.prog_if & 0x80) {
+        uint32_t bar4 = pci_read32(ide.bus, ide.device, ide.function, 0x20);
+        if (bar4 & 1) busmaster_base = (uint16_t)(bar4 & 0xFFFC);
+    }
 
     if (ide.prog_if & 0x01) {                      /* primary channel in native mode */
         io_base      = pci_read32(ide.bus, ide.device, ide.function, 0x10) & 0xFFFC;
@@ -131,6 +151,7 @@ int ata_init(void) {
         if (identify(drive)) found++;
     }
     if (found == 0) kprintf("ATA: no disks on the primary channel\n");
+    else dma_init();
     return found;
 }
 
@@ -177,10 +198,171 @@ static bool write_sectors(int drive, uint32_t lba, uint8_t count, const void *bu
     return !(wait_not_busy() & (STATUS_ERR | STATUS_DF));
 }
 
+/* ---- Bus master DMA ------------------------------------------------------
+
+   With PIO above, the CPU itself moves every 16-bit word through a port:
+   256 port reads per sector, while the thread waits and the CPU can do
+   nothing else. With DMA the controller copies the sectors into memory on
+   its own and raises IRQ 14 when it is done; meanwhile the thread sleeps
+   and its CPU runs something else.
+
+   The controller learns where to put the data from a table in memory, the
+   PRDT: one entry per piece of physically contiguous memory, each with a
+   32-bit physical address and a byte count. A buffer that the kernel sees
+   as one block may be scattered over many physical pages, so we make an
+   entry for each page it touches. */
+
+#define BM_COMMAND     0        /* bit 0 starts, bit 3: the device writes memory */
+#define BM_STATUS      2        /* bit 0 active, bit 1 error, bit 2 interrupt    */
+#define BM_PRDT        4        /* the PRDT's physical address                   */
+#define BM_START       0x01
+#define BM_TO_MEMORY   0x08
+#define BM_ACTIVE      0x01
+#define BM_ERROR       0x02
+#define BM_INTERRUPT   0x04
+#define PRD_LAST       0x8000   /* in the flags: the last entry of the table */
+#define PRD_MAX        64       /* 255 sectors span at most 33 pages         */
+#define CONTROL_NIEN   0x02     /* device control: no interrupts from the drive */
+
+struct prd {
+    uint32_t address;           /* physical, below 4 GiB, even      */
+    uint16_t bytes;             /* even; 0 would mean 64 KiB        */
+    uint16_t flags;
+} __attribute__((packed));
+
+static struct prd *prdt;        /* one page from pmm_alloc */
+static uint32_t prdt_phys;
+static bool dma_ready;          /* the controller can do it, and the test read worked */
+static bool dma_wanted = true;  /* the dma command can switch it off */
+static struct ata_stats stats;
+
+/* Set by the IRQ 14 handler, waited for by dma_transfer. */
+static volatile bool dma_done;
+static struct thread *volatile dma_waiter;
+
+static void ata_irq(void) {
+    if (busmaster_base == 0) return;
+    uint8_t status = inb(busmaster_base + BM_STATUS);
+    if (!(status & BM_INTERRUPT)) return;       /* not ours */
+    outb(busmaster_base + BM_STATUS, BM_INTERRUPT);     /* write 1 to clear */
+    inb(io_base + REG_STATUS);                  /* the drive lowers its IRQ line */
+    dma_done = true;
+    struct thread *t = dma_waiter;
+    if (t) thread_unblock(t);
+}
+
+/* Fill the PRDT for `bytes` bytes at `buffer`. False if it cannot be
+   done (an odd address, or memory above 4 GiB): then use PIO. */
+static bool build_prdt(void *buffer, uint32_t bytes) {
+    uint64_t virt = (uint64_t)buffer;
+    if (virt & 1) return false;
+    int n = 0;
+    while (bytes > 0) {
+        uint64_t phys = vmm_translate(virt);
+        uint32_t chunk = PAGE_SIZE - (uint32_t)(virt & (PAGE_SIZE - 1));
+        if (chunk > bytes) chunk = bytes;
+        if (phys == 0 || phys + chunk > 0x100000000ull || n == PRD_MAX) return false;
+        /* The next piece continues this one in physical memory too? Grow it
+           (an entry may not cross a 64 KiB boundary, so stop there). */
+        if (n > 0 && prdt[n - 1].address + prdt[n - 1].bytes == phys &&
+            (phys & 0xFFFF) != 0 && prdt[n - 1].bytes + chunk < 0x10000) {
+            prdt[n - 1].bytes = (uint16_t)(prdt[n - 1].bytes + chunk);
+        } else {
+            prdt[n++] = (struct prd){ (uint32_t)phys, (uint16_t)chunk, 0 };
+        }
+        virt += chunk;
+        bytes -= chunk;
+    }
+    prdt[n - 1].flags = PRD_LAST;
+    return true;
+}
+
+/* Run one DMA command, and sleep until IRQ 14 says it is done. With
+   `poll` (the test at boot), spin until the IRQ handler has run instead:
+   that checks the interrupt reaches us, which the sleeping way needs. */
+static bool dma_transfer(int drive, uint32_t lba, uint8_t count, void *buffer, bool write, bool poll) {
+    if (!build_prdt(buffer, (uint32_t)count * SECTOR_SIZE)) return false;
+    outl(busmaster_base + BM_PRDT, prdt_phys);
+    outb(busmaster_base + BM_COMMAND, write ? 0 : BM_TO_MEMORY);   /* stopped, direction set */
+    outb(busmaster_base + BM_STATUS, BM_ERROR | BM_INTERRUPT);       /* clear old flags */
+
+    select_sectors(drive, lba, count);
+    dma_done = false;
+    dma_waiter = poll ? NULL : thread_current();
+    outb(control_base, 0);                          /* the drive may interrupt now */
+    outb(io_base + REG_COMMAND, write ? CMD_WRITE_DMA : CMD_READ_DMA);
+    outb(busmaster_base + BM_COMMAND, (write ? 0 : BM_TO_MEMORY) | BM_START);
+
+    bool ok = true;
+    if (poll) {
+        for (uint32_t tries = 0; !dma_done; tries++) {
+            if (inb(busmaster_base + BM_STATUS) & BM_ERROR || tries == 100000000) {
+                ok = false;
+                break;
+            }
+            __asm__ volatile ("pause");
+        }
+    } else {
+        /* thread_block returns early if the interrupt already came (it
+           leaves a note), and may return for another wake-up: so loop. */
+        while (!dma_done) thread_block();
+    }
+    outb(busmaster_base + BM_COMMAND, 0);           /* stop the engine */
+    dma_waiter = NULL;
+    outb(control_base, CONTROL_NIEN);
+    uint8_t bm = inb(busmaster_base + BM_STATUS);
+    uint8_t status = wait_not_busy();
+    if (!ok || (bm & BM_ERROR) || (status & (STATUS_ERR | STATUS_DF))) return false;
+    if (write) {
+        outb(io_base + REG_COMMAND, CMD_CACHE_FLUSH);
+        if (wait_not_busy() & (STATUS_ERR | STATUS_DF)) return false;
+    }
+    return true;
+}
+
+/* At boot: set up the PRDT and IRQ 14, then read the first sectors of
+   disk 0 both ways. DMA is used only if it gives the same bytes. */
+static void dma_init(void) {
+    if (busmaster_base == 0) {
+        kprintf("ATA: the controller cannot do DMA; using PIO\n");
+        return;
+    }
+    uint64_t page = pmm_alloc(), a = pmm_alloc(), b = pmm_alloc();
+    if (!page || !a || !b || page >= 0x100000000ull) {
+        if (page) pmm_free(page);
+        if (a) pmm_free(a);
+        if (b) pmm_free(b);
+        return;
+    }
+    prdt = phys_to_virt(page);
+    prdt_phys = (uint32_t)page;
+    irq_register(14, ata_irq);
+    int drive = ata_present(ATA_MASTER) ? ATA_MASTER : ATA_SLAVE;
+    uint8_t *with_pio = phys_to_virt(a), *with_dma = phys_to_virt(b);
+    memset(with_dma, 0xEE, PAGE_SIZE);
+    mutex_lock(&ata_lock);
+    bool ok = read_sectors(drive, 0, 8, with_pio) &&
+              dma_transfer(drive, 0, 8, with_dma, false, true) &&
+              memcmp(with_pio, with_dma, PAGE_SIZE) == 0;
+    mutex_unlock(&ata_lock);
+    pmm_free(a);
+    pmm_free(b);
+    dma_ready = ok;
+    kprintf("ATA: bus master DMA at port 0x%x: %s\n", busmaster_base,
+            ok ? "works, using it" : "test read failed, using PIO");
+}
+
 bool ata_read_disk(int drive, uint32_t lba, uint8_t count, void *buffer) {
     if (!ata_present(drive) || count == 0 || (uint64_t)lba + count > drives[drive].sectors) return false;
     mutex_lock(&ata_lock);
-    bool ok = read_sectors(drive, lba, count, buffer);
+    bool ok;
+    if (dma_ready && dma_wanted && dma_transfer(drive, lba, count, buffer, false, false)) {
+        ok = true;
+        stats.dma_sectors += count;
+    } else {
+        ok = read_sectors(drive, lba, count, buffer);
+        stats.pio_sectors += count;
+    }
     mutex_unlock(&ata_lock);
     return ok;
 }
@@ -188,9 +370,32 @@ bool ata_read_disk(int drive, uint32_t lba, uint8_t count, void *buffer) {
 bool ata_write_disk(int drive, uint32_t lba, uint8_t count, const void *buffer) {
     if (!ata_present(drive) || count == 0 || (uint64_t)lba + count > drives[drive].sectors) return false;
     mutex_lock(&ata_lock);
-    bool ok = write_sectors(drive, lba, count, buffer);
+    bool ok;
+    if (dma_ready && dma_wanted && dma_transfer(drive, lba, count, (void *)buffer, true, false)) {
+        ok = true;
+        stats.dma_sectors += count;
+    } else {
+        ok = write_sectors(drive, lba, count, buffer);
+        stats.pio_sectors += count;
+    }
     mutex_unlock(&ata_lock);
     return ok;
+}
+
+bool ata_dma(void) {
+    return dma_ready && dma_wanted;
+}
+
+bool ata_set_dma(bool on) {
+    if (on && !dma_ready) return false;
+    dma_wanted = on;
+    return true;
+}
+
+void ata_get_stats(struct ata_stats *out) {
+    mutex_lock(&ata_lock);
+    *out = stats;
+    mutex_unlock(&ata_lock);
 }
 
 static bool in_range(int drive, uint32_t lba, uint8_t count) {

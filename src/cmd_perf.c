@@ -15,6 +15,7 @@
 #include "timer.h"
 #include "vfs.h"
 #include "bcache.h"
+#include "ata.h"
 #include "profile.h"
 #include "ksyms.h"
 
@@ -289,9 +290,29 @@ static void cmd_addr(int argc, char **argv) {
     kprintf("%p is %s+0x%lx\n", (void *)address, name, offset);
 }
 
+/* dma [on|off]: show or switch bus master DMA for the disks. */
+static void cmd_dma(int argc, char **argv) {
+    if (argc == 2 && (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "off") == 0)) {
+        bool on = argv[1][1] == 'n';
+        if (!ata_set_dma(on)) shell_error("dma: this disk controller cannot do DMA\n");
+        else kprintf("Disk transfers now use %s.\n", on ? "DMA" : "PIO");
+        return;
+    }
+    if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    struct ata_stats s;
+    ata_get_stats(&s);
+    kprintf("Disk transfers: %s\n", ata_dma() ? "DMA (the controller copies, IRQ 14 says when)"
+                                             : "PIO (the CPU copies every word)");
+    kprintf("  %lu sectors moved by DMA, %lu by PIO\n", s.dma_sectors, s.pio_sectors);
+}
+
 const struct command perf_commands[] = {
     { "bench", "bench [mem|disk|check]", "measure memory copies and disk reads",  NEEDS_NOTHING, cmd_bench },
     { "cache", "cache [drop|on|off]", "show, empty or switch the disk block cache", NEEDS_NOTHING, cmd_cache },
+    { "dma",   "dma [on|off]",     "show or switch DMA for disk transfers", NEEDS_DISK, cmd_dma },
     { "prof",  "prof start|stop|[TOP]", "profile the kernel: where the CPUs spend their time", NEEDS_NOTHING, cmd_prof },
     { "addr",  "addr ADDRESS",     "name the kernel function at a hex address", NEEDS_NOTHING, cmd_addr },
     { NULL, NULL, NULL, NEEDS_NOTHING, NULL },

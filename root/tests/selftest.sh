@@ -38,10 +38,29 @@ cache on
 rm /cache-test.txt
 cache
 
+# DMA: the disk must be using it, and writes and reads by PIO and DMA
+# must agree (with the cache off, so every read goes to the disk)
+dma | grep "Disk transfers: DMA"
+cache off
+dma off
+save /dma-test.txt written by PIO
+dma on
+cat /dma-test.txt | grep "written by PIO"
+append /dma-test.txt written by DMA
+dma off
+cat /dma-test.txt | grep "written by DMA"
+dma on
+cache on
+rm /dma-test.txt
+
 # User programs
 run hello | grep Goodbye
 run upper < /home/welcome.txt | grep "HOME DIRECTORY"
 run sysbench | grep "times as fast"
+
+# The profiler: sample while a program and the disk are busy
+prof start; run sysbench; bench disk; prof stop
+prof | grep "samples at"
 
 # tar
 tar -cf /selftest.tar /home
