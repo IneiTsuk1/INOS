@@ -1,0 +1,79 @@
+# inos
+
+A small hobby operating system for 64-bit x86 PCs, written from scratch in C
+and assembly. It boots with [Limine](https://github.com/Limine-Bootloader/Limine),
+runs on every CPU, has its own file systems, network stack and shell, and ends
+in a graphical desktop where user programs can open windows.
+
+![The inos desktop in QEMU: a terminal window, a clock, a picture and a wallpaper](docs/desktop.png)
+
+This is the finished code of the last step (step 56, "Let programs open
+windows") of the **Build your own OS** guide on the OSDev learning site. Every
+part of it is explained step by step there.
+
+## What it can do
+
+| Area | What is in it |
+| --- | --- |
+| Boot and CPU | Limine boot (BIOS and UEFI), GDT/TSS, IDT, exceptions, NMIs, SMP on all CPUs |
+| Memory | Physical page allocator, its own 4-level page tables, kernel heap, guarded kernel stacks, SMEP/SMAP, PCIDs, TLB shootdowns |
+| Interrupts and time | Local APIC timer on each CPU, I/O APIC routing, MSI and MSI-X, interrupt balancing, RTC clock |
+| Tasks | Kernel threads, preemptive scheduling with a run queue per CPU, sleep, spinlocks and mutexes |
+| Programs | User mode, system calls, ELF programs loaded from disk, each with its own address space |
+| Storage | PCI, ATA PIO disks, read-only FAT32, read/write ext2, a virtual file system, file descriptors, tar |
+| Shell | Line editing and history, pipes, redirection, variables, `man`, a full-screen text editor |
+| Network | e1000e driver, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP with sliding window and congestion control, a web server, sockets for programs |
+| Graphics | Back-buffered drawing, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a window manager with a desktop, and window system calls |
+
+## Build and run
+
+You need Linux (WSL on Windows works) with these tools:
+
+```bash
+sudo apt install build-essential clang lld nasm xorriso qemu-system-x86 git curl dosfstools mtools e2fsprogs
+```
+
+Then, from this folder:
+
+```bash
+./get-deps.sh   # once: downloads Limine, limine.h and the 8x8 font
+make run        # builds the kernel, the programs and both disks, then starts QEMU
+```
+
+If `mke2fs` is not found, run `make MKE2FS=/sbin/mke2fs run`.
+
+The kernel's log also goes to the terminal you started it from (serial port).
+
+## Try it
+
+At the `root:/home>` prompt:
+
+- `help` lists every command, and `man COMMAND` explains one.
+- `desktop` starts the desktop. Drag windows by their title bars; type
+  `desktop` in the terminal window again to leave.
+- In the desktop terminal, run `sketch` or `bounce` to start programs that
+  open their own windows.
+- `view /pictures/sunset.bmp` shows a picture, `paint` lets you draw with the
+  mouse, `gfx balls` measures the frame rate.
+- `ping 10.0.2.2`, `fetch`, `nslookup` and `get` use the network. The web
+  server on port 80 is reachable from your PC at <http://localhost:8080>.
+- `ls`, `cat`, `edit`, `tar` and friends work on the ext2 disk at `/` and the
+  FAT32 disk at `/fat`.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `src/` | The kernel |
+| `user/` | User programs; each `user/NAME.c` becomes `/bin/NAME` |
+| `root/` | Files copied onto the ext2 disk (`root.img`, disk 0) |
+| `disk/` | Files copied onto the FAT32 disk (`disk.img`, disk 1) |
+| `tools/make_pictures.py` | Makes the BMP pictures in `root/pictures` |
+| `limine.conf`, `linker.ld` | Boot menu and kernel link script |
+
+## Credits
+
+- [Limine](https://github.com/Limine-Bootloader/Limine) bootloader and
+  [boot protocol](https://github.com/Limine-Bootloader/limine-protocol), downloaded by `get-deps.sh`.
+- [font8x8](https://github.com/dhepper/font8x8) by Daniel Hepper (public domain), downloaded by `get-deps.sh`.
+- The pictures in `root/pictures` are drawn by `tools/make_pictures.py`.

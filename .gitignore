@@ -1,0 +1,11 @@
+# Downloaded by get-deps.sh
+limine-binary/
+src/limine.h
+src/font8x8_basic.h
+
+# Built by make
+build/
+user/build/
+*.iso
+disk.img
+root.img

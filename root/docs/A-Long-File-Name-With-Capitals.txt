@@ -1,0 +1,1 @@
+ext2 file names can be long, and they keep their case.

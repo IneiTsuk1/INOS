@@ -1,0 +1,212 @@
+#include <stdbool.h>
+#include "vmm.h"
+#include "memory.h"
+#include "pmm.h"
+#include "string.h"
+#include "print.h"
+
+/* Bits 12-51 of an entry hold the physical address of the next table or page. */
+#define PTE_ADDRESS_MASK 0x000FFFFFFFFFF000ull
+
+/* Section boundaries, defined in linker.ld. Only their addresses matter. */
+extern char kernel_start[], text_start[], text_end[];
+extern char rodata_start[], rodata_end[], data_start[], kernel_end[];
+
+static uint64_t *pml4;          /* the top-level table, reached through the HHDM */
+static uint64_t pml4_phys;      /* its physical address, for CR3                 */
+static uint64_t nx_flag;        /* PTE_NO_EXECUTE if the CPU supports it, else 0 */
+
+static void halt_forever(void) {
+    for (;;) __asm__ volatile ("cli; hlt");
+}
+
+/* Return the table that entry `index` of `table` points to, creating it if needed. */
+static uint64_t *next_table(uint64_t *table, uint64_t index) {
+    if (!(table[index] & PTE_PRESENT)) {
+        uint64_t frame = pmm_alloc();
+        if (frame == 0) {
+            kprintf("VMM: out of memory for page tables\n");
+            halt_forever();
+        }
+        memset(phys_to_virt(frame), 0, PAGE_SIZE);
+        /* Upper levels are permissive; the last level decides the real rights. */
+        table[index] = frame | PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+    }
+    return phys_to_virt(table[index] & PTE_ADDRESS_MASK);
+}
+
+/* Map one page in the address space whose top-level table is `top`. */
+static void map_in(uint64_t *top, uint64_t virt, uint64_t phys, uint64_t flags) {
+    uint64_t *pdpt = next_table(top, (virt >> 39) & 511);
+    uint64_t *pd   = next_table(pdpt, (virt >> 30) & 511);
+    uint64_t *pt   = next_table(pd,   (virt >> 21) & 511);
+    /* Kernel pages (the upper half) are the same in every address space,
+       so mark them global (step 44): a CR3 load does not drop them from
+       the TLB. Only invlpg, or switching CR4.PGE off and on, does. */
+    if (virt >> 63) flags |= PTE_GLOBAL;
+    if (!(flags & PTE_NO_EXECUTE) || nx_flag) {
+        pt[(virt >> 12) & 511] = (phys & PTE_ADDRESS_MASK) | flags | PTE_PRESENT;
+    } else {
+        /* The CPU has no NX bit: setting it would be an error, so leave it out. */
+        pt[(virt >> 12) & 511] = (phys & PTE_ADDRESS_MASK) | (flags & ~PTE_NO_EXECUTE) | PTE_PRESENT;
+    }
+    __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
+}
+
+void vmm_map(uint64_t virt, uint64_t phys, uint64_t flags) {
+    map_in(pml4, virt, phys, flags);
+}
+
+void vmm_map_user(uint64_t space, uint64_t virt, uint64_t phys, uint64_t flags) {
+    map_in(phys_to_virt(space), virt, phys, flags);
+}
+
+/* Look up `virt` in the address space whose top-level table is `top`. */
+static uint64_t translate_in(uint64_t *top, uint64_t virt) {
+    uint64_t *table = top;
+    for (int shift = 39; shift >= 12; shift -= 9) {
+        uint64_t entry = table[(virt >> shift) & 511];
+        if (!(entry & PTE_PRESENT)) return 0;
+        if (shift == 12) return (entry & PTE_ADDRESS_MASK) | (virt & 0xFFF);
+        table = phys_to_virt(entry & PTE_ADDRESS_MASK);
+    }
+    return 0;
+}
+
+uint64_t vmm_translate(uint64_t virt) {
+    return translate_in(pml4, virt);
+}
+
+uint64_t vmm_translate_user(uint64_t space, uint64_t virt) {
+    return translate_in(phys_to_virt(space), virt);
+}
+
+static uint64_t read_cr3(void) {
+    uint64_t cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+    return cr3 & PTE_ADDRESS_MASK;
+}
+
+bool vmm_is_user_page(uint64_t virt, bool writable) {
+    /* Check the address space that is loaded now: the calling program's. */
+    uint64_t *table = phys_to_virt(read_cr3());
+    for (int shift = 39; shift >= 12; shift -= 9) {
+        uint64_t entry = table[(virt >> shift) & 511];
+        if (!(entry & PTE_PRESENT) || !(entry & PTE_USER)) return false;
+        if (writable && !(entry & PTE_WRITABLE)) return false;   /* every level must allow it */
+        if (shift == 12) return true;
+        table = phys_to_virt(entry & PTE_ADDRESS_MASK);
+    }
+    return false;
+}
+
+/* Free a page table and, below it, every table and page it points to.
+   `level` is 3 for a PDPT, 2 for a page directory, 1 for a page table. */
+static void free_table(uint64_t table_phys, int level) {
+    uint64_t *table = phys_to_virt(table_phys);
+    for (int i = 0; i < 512; i++) {
+        if (!(table[i] & PTE_PRESENT)) continue;
+        uint64_t next = table[i] & PTE_ADDRESS_MASK;
+        if (level > 1) free_table(next, level - 1);
+        else pmm_free(next);                        /* a user page */
+    }
+    pmm_free(table_phys);
+}
+
+uint64_t vmm_kernel_space(void) {
+    return pml4_phys;
+}
+
+uint64_t vmm_create_address_space(void) {
+    uint64_t space = pmm_alloc();
+    if (space == 0) return 0;
+    uint64_t *top = phys_to_virt(space);
+    /* Lower half (0-255): empty, for the program. Upper half (256-511):
+       the very same tables as the kernel's, so the kernel is everywhere. */
+    for (int i = 0; i < 256; i++) top[i] = 0;
+    for (int i = 256; i < 512; i++) top[i] = pml4[i];
+    return space;
+}
+
+void vmm_free_address_space(uint64_t space) {
+    uint64_t *top = phys_to_virt(space);
+    for (int i = 0; i < 256; i++) {                 /* only the lower half is the program's */
+        if (top[i] & PTE_PRESENT) free_table(top[i] & PTE_ADDRESS_MASK, 3);
+    }
+    pmm_free(space);
+}
+
+uint64_t vmm_unmap(uint64_t virt) {
+    uint64_t *pdpt = next_table(pml4, (virt >> 39) & 511);
+    uint64_t *pd   = next_table(pdpt, (virt >> 30) & 511);
+    uint64_t *pt   = next_table(pd,   (virt >> 21) & 511);
+    uint64_t old = pt[(virt >> 12) & 511];
+    pt[(virt >> 12) & 511] = 0;
+    __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
+    return old & PTE_ADDRESS_MASK;
+}
+
+uint64_t vmm_unmap_user(uint64_t space, uint64_t virt) {
+    uint64_t *table = phys_to_virt(space);
+    for (int shift = 39; shift > 12; shift -= 9) {          /* walk, but never create */
+        uint64_t entry = table[(virt >> shift) & 511];
+        if (!(entry & PTE_PRESENT)) return 0;
+        table = phys_to_virt(entry & PTE_ADDRESS_MASK);
+    }
+    uint64_t old = table[(virt >> 12) & 511];
+    table[(virt >> 12) & 511] = 0;
+    return (old & PTE_PRESENT) ? (old & PTE_ADDRESS_MASK) : 0;
+}
+
+/* Map the kernel's pages from `start` to `end` with the given rights. */
+static void map_kernel_range(char *start, char *end, uint64_t flags,
+                             struct limine_executable_address_response *ka) {
+    for (uint64_t virt = (uint64_t)start; virt < (uint64_t)end; virt += PAGE_SIZE) {
+        uint64_t phys = virt - ka->virtual_base + ka->physical_base;
+        vmm_map(virt, phys, flags);
+    }
+}
+
+static uint64_t read_msr(uint32_t msr) {
+    uint32_t low, high;
+    __asm__ volatile ("rdmsr" : "=a"(low), "=d"(high) : "c"(msr));
+    return ((uint64_t)high << 32) | low;
+}
+
+void vmm_init(struct limine_memmap_response *memmap,
+              struct limine_executable_address_response *ka) {
+    /* Limine turns on the NX feature (bit 11 of the EFER register) if the CPU has it. */
+    nx_flag = (read_msr(0xC0000080) & (1 << 11)) ? PTE_NO_EXECUTE : 0;
+
+    pml4_phys = pmm_alloc();
+    pml4 = phys_to_virt(pml4_phys);
+    memset(pml4, 0, PAGE_SIZE);
+
+    /* 1. The kernel itself, each part with only the rights it needs. */
+    map_kernel_range(kernel_start, text_start, PTE_WRITABLE | PTE_NO_EXECUTE, ka); /* Limine requests */
+    map_kernel_range(text_start, text_end, 0, ka);                                 /* code: read + run */
+    map_kernel_range(rodata_start, rodata_end, PTE_NO_EXECUTE, ka);               /* constants: read  */
+    map_kernel_range(data_start, kernel_end, PTE_WRITABLE | PTE_NO_EXECUTE, ka);   /* data: read+write */
+
+    /* 2. The higher half direct map, for every region we may need to reach. */
+    for (uint64_t i = 0; i < memmap->entry_count; i++) {
+        struct limine_memmap_entry *e = memmap->entries[i];
+        if (e->type == LIMINE_MEMMAP_RESERVED || e->type == LIMINE_MEMMAP_BAD_MEMORY) {
+            continue;
+        }
+        uint64_t start = align_down(e->base);
+        uint64_t end = align_up(e->base + e->length);
+        for (uint64_t phys = start; phys < end; phys += PAGE_SIZE) {
+            vmm_map(phys + hhdm_offset, phys, PTE_WRITABLE | PTE_NO_EXECUTE);
+        }
+    }
+
+    /* 3. Create every upper-half PDPT now. Each process copies these 256
+       entries, so a kernel mapping added later (heap growth, a device)
+       lands in a table that every address space already shares. */
+    for (int i = 256; i < 512; i++) next_table(pml4, i);
+
+    /* 4. Switch: from the next instruction on, the CPU uses our tables. */
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(pml4_phys) : "memory");
+    kprintf("VMM: now using our own page tables (PML4 at %p)\n", (void *)pml4_phys);
+}

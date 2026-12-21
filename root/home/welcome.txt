@@ -1,0 +1,1 @@
+This is your home directory. cd with no argument brings you here.

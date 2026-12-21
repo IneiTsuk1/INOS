@@ -1,0 +1,607 @@
+#include <stdbool.h>
+#include "thread.h"
+#include "lock.h"
+#include "heap.h"
+#include "string.h"
+#include "print.h"
+#include "gdt.h"
+#include "vmm.h"
+#include "cpu.h"
+#include "lapic.h"
+#include "kstack.h"
+#include "canary.h"
+#include "tlb.h"
+#include "syscall.h"
+
+#define STACK_SIZE KSTACK_SIZE        /* 16 KiB, with a guard page below (step 40) */
+#define TIME_SLICE 5            /* ticks: 50 ms at 100 Hz */
+
+/* In switch.asm. */
+void switch_context(uint64_t *old_rsp, uint64_t new_rsp);
+
+/* Two kinds of lock (step 35):
+
+   - Each CPU's run queue lock (cpus[n].queue.lock) guards that CPU's
+     list of ready threads, AND the state of every thread whose `cpu` is
+     n: running there, waiting in its queue, asleep or blocked after
+     running there. A thread's `cpu` only changes while both the old and
+     the new CPU's locks are held.
+   - threads_lock guards the list of all threads (for ps, kill, the
+     reaper and waking sleepers) and next_id. It never guards a state.
+
+   Order: threads_lock first, then queue locks, and two queue locks in
+   the order of their CPU numbers. Taking them in one order everywhere
+   means two CPUs can never each hold one and wait for the other. */
+static struct lock threads_lock;
+static struct thread *first;    /* main: the list starts here, and it never ends */
+static struct thread *last;     /* the newest thread in the list */
+static int next_id;
+static uint64_t now_tick;       /* the PIT's tick count */
+static bool started;            /* has threads_init run? */
+
+static void idle_main(void *arg);
+
+struct thread *thread_current(void) {
+    /* kprintf asks before GS is set up: don't read through it then. */
+    if (!started) return NULL;
+    /* Interrupts off between the two reads: if the timer moved this thread
+       to another CPU in between, we would read that CPU's thread. */
+    uint64_t flags = interrupts_off();
+    struct thread *t = cpu_current()->current;
+    interrupts_restore(flags);
+    return t;
+}
+
+/* ---- Run queues --------------------------------------------------------- */
+
+static void queue_add(struct run_queue *q, struct thread *t) {
+    t->queue_next = NULL;
+    if (q->tail) q->tail->queue_next = t;
+    else q->head = t;
+    q->tail = t;
+    q->length++;
+}
+
+static struct thread *queue_take_first(struct run_queue *q) {
+    struct thread *t = q->head;
+    if (t == NULL) return NULL;
+    q->head = t->queue_next;
+    if (q->head == NULL) q->tail = NULL;
+    q->length--;
+    return t;
+}
+
+static void queue_remove(struct run_queue *q, struct thread *t) {
+    struct thread **link = &q->head;
+    struct thread *previous = NULL;
+    while (*link && *link != t) {
+        previous = *link;
+        link = &(*link)->queue_next;
+    }
+    if (*link == NULL) return;
+    *link = t->queue_next;
+    if (q->tail == t) q->tail = previous;
+    q->length--;
+}
+
+/* Lock the queue that owns thread t's state. t->cpu may change while we
+   wait for the lock (another CPU steals it), so check again after. */
+static struct run_queue *lock_home(struct thread *t) {
+    for (;;) {
+        int cpu = __atomic_load_n(&t->cpu, __ATOMIC_ACQUIRE);
+        struct run_queue *q = &cpus[cpu].queue;
+        lock_acquire(&q->lock);
+        if (t->cpu == cpu) return q;
+        lock_release(&q->lock);
+    }
+}
+
+/* Lock two queues, lowest CPU number first. Interrupts go off with the
+   first; the second is taken with spin_lock only, and released first. */
+static void lock_pair(int a, int b) {
+    if (a > b) { int swap = a; a = b; b = swap; }
+    lock_acquire(&cpus[a].queue.lock);
+    if (b != a) spin_lock(&cpus[b].queue.lock);
+}
+
+static void unlock_pair(int a, int b) {
+    if (a > b) { int swap = a; a = b; b = swap; }
+    if (b != a) spin_unlock(&cpus[b].queue.lock);
+    lock_release(&cpus[a].queue.lock);
+}
+
+/* A thread was just added to CPU n's queue. If n is idle, make it look:
+   ourselves at the end of this interrupt, another CPU with an IPI. */
+static void poke_cpu(int n) {
+    struct cpu *c = &cpus[n];
+    if (c->current != c->idle) return;          /* busy: its timer will come */
+    if (c == cpu_current()) c->need_switch = true;
+    else lapic_send_ipi(c->lapic_id, IPI_VECTOR);
+}
+
+/* Make t ready on its own CPU. Its queue lock must be held. Waking a
+   thread where it ran before keeps its data in that CPU's caches. */
+static void make_ready(struct thread *t) {
+    t->state = THREAD_READY;
+    queue_add(&cpus[t->cpu].queue, t);
+    poke_cpu(t->cpu);
+}
+
+/* The CPU with the fewest threads: running ones count too. */
+static int least_busy_cpu(void) {
+    int best = 0, best_load = 1 << 30;
+    for (int i = 0; i < cpu_count; i++) {
+        struct cpu *c = &cpus[i];
+        if (!c->online || c->idle == NULL) continue;
+        int load = __atomic_load_n(&c->queue.length, __ATOMIC_RELAXED) + (c->current != c->idle);
+        if (load < best_load) { best = i; best_load = load; }
+    }
+    return best;
+}
+
+/* ---- Creating threads --------------------------------------------------- */
+
+/* Every new thread starts here, on its own stack. */
+static void thread_entry(void) {
+    /* We arrive from schedule(), holding this CPU's queue lock with
+       interrupts off: the old thread's switch is done, so let it go. */
+    spin_unlock(&cpu_current()->queue.lock);
+    __asm__ volatile ("sti");
+    struct thread *t = thread_current();
+    t->entry(t->arg);
+    thread_exit();
+}
+
+/* Make a thread record and stack. Not in the list yet, and no id. */
+static struct thread *new_thread(const char *name, void (*entry)(void *), void *arg) {
+    struct thread *t = kmalloc(sizeof(struct thread));
+    void *stack = kstack_alloc();           /* not kmalloc: it has a guard page (step 40) */
+    if (t == NULL || stack == NULL) {
+        kfree(t);
+        kstack_free(stack);
+        return NULL;
+    }
+    memset(t, 0, sizeof(*t));
+    size_t length = strlen(name);
+    if (length > sizeof(t->name) - 1) length = sizeof(t->name) - 1;
+    memcpy(t->name, name, length);
+    t->entry = entry;
+    t->arg = arg;
+    t->stack = stack;
+    t->cpu = cpu_current()->index;
+    t->stack_canary = canary_new();       /* its own secret (step 40) */
+
+    /* Build the stack so that switch_context's pops and ret "return" into
+       thread_entry. From the top down: a fake return address (never used),
+       the address of thread_entry, then 6 zeroed saved registers. */
+    uint64_t *sp = (uint64_t *)((uint8_t *)stack + STACK_SIZE);
+    *--sp = 0;
+    *--sp = (uint64_t)thread_entry;
+    for (int i = 0; i < 6; i++) *--sp = 0;     /* rbx, rbp, r12-r15 */
+    t->rsp = (uint64_t)sp;
+    return t;
+}
+
+/* A thread record for the code that is running right now. */
+static struct thread *thread_for_running_code(const char *name, int id) {
+    struct thread *t = kmalloc(sizeof(struct thread));
+    memset(t, 0, sizeof(*t));
+    t->id = id;
+    memcpy(t->name, name, strlen(name) + 1);
+    t->state = THREAD_RUNNING;
+    t->cpu = cpu_current()->index;
+    /* Its functions already put the CPU's canary on the stack: keep it. */
+    t->stack_canary = cpu_current()->stack_canary;
+    return t;
+}
+
+void threads_init(void) {
+    struct cpu *c = cpu_current();
+    struct thread *t = thread_for_running_code("main", next_id++);
+    t->next = t;                /* a list (ring) of one */
+    first = last = t;
+    /* No stack to set up: main already runs on the stack Limine gave us. */
+
+    /* Each CPU has its own idle thread, in no queue: no other CPU may run it. */
+    c->idle = new_thread("idle", idle_main, NULL);
+    c->idle->id = -1;
+    c->slice_left = TIME_SLICE;
+    c->current = t;             /* from now on, the scheduler is working */
+    started = true;
+}
+
+void threads_run_ap(void) {
+    /* The code running now (ap_main, on the stack smp_init gave this CPU)
+       becomes this CPU's idle thread. Its stack is the CPU's, not ours to free. */
+    struct cpu *c = cpu_current();
+    struct thread *t = thread_for_running_code("idle", -1);
+    c->idle = t;
+    c->slice_left = TIME_SLICE;
+    c->current = t;
+    idle_main(NULL);
+    __builtin_unreachable();
+}
+
+struct thread *thread_create_paused(const char *name, void (*entry)(void *), void *arg) {
+    struct thread *t = new_thread(name, entry, arg);
+    if (t == NULL) return NULL;
+    t->state = THREAD_NEW;      /* in the list, but in no queue: nobody runs it */
+    lock_acquire(&threads_lock);
+    t->id = next_id++;
+    t->next = last->next;       /* add it after the newest thread */
+    last->next = t;
+    last = t;
+    lock_release(&threads_lock);
+    return t;
+}
+
+void thread_resume(struct thread *t) {
+    /* A new thread has no cache to go back to: put it on the CPU with
+       the least to do. That is the first half of load balancing. */
+    /* A NEW thread is in no queue, so no CPU can steal it: only we
+       change its cpu, and we can read it without a lock. */
+    int from = t->cpu;
+    int to = least_busy_cpu();
+    lock_pair(from, to);
+    if (t->state == THREAD_NEW && t->cpu == from) {
+        t->cpu = to;
+        make_ready(t);
+    }
+    unlock_pair(from, to);
+}
+
+void thread_discard(struct thread *t) {
+    struct run_queue *q = lock_home(t);
+    if (t->state == THREAD_NEW) t->state = THREAD_DEAD;
+    lock_release(&q->lock);
+}
+
+int thread_create(const char *name, void (*entry)(void *), void *arg) {
+    struct thread *t = thread_create_paused(name, entry, arg);
+    if (t == NULL) return -1;
+    int id = t->id;             /* read it before the thread can run */
+    thread_resume(t);
+    return id;
+}
+
+/* ---- Switching ---------------------------------------------------------- */
+
+/* The model-specific registers that hold a program's FS and GS bases (step 45). */
+#define MSR_FS_BASE        0xC0000100
+#define MSR_KERNEL_GS_BASE 0xC0000102   /* the program's GS base, while in the kernel */
+
+static uint64_t read_msr(uint32_t msr) {
+    uint32_t low, high;
+    __asm__ volatile ("rdmsr" : "=a"(low), "=d"(high) : "c"(msr));
+    return ((uint64_t)high << 32) | low;
+}
+
+static void write_msr(uint32_t msr, uint64_t value) {
+    __asm__ volatile ("wrmsr" : : "c"(msr), "a"((uint32_t)value), "d"((uint32_t)(value >> 32)));
+}
+
+/* Pick the next thread for this CPU and switch to it. Call with THIS CPU's
+   queue lock held and interrupts off. It returns in the OLD thread, when
+   some CPU switches back to it, holding THAT CPU's queue lock: the lock is
+   handed from thread to thread across the switch, as in step 34. */
+static void schedule(void) {
+    struct cpu *c = cpu_current();
+    struct thread *old = c->current;
+    c->slice_left = TIME_SLICE;     /* whoever runs next gets a full slice */
+    c->need_switch = false;
+
+    /* A thread that was only interrupted goes to the back of our queue.
+       (The idle thread is never queued.) Other CPUs cannot take it from
+       there before we let go of the lock, after its registers are saved. */
+    if (old->state == THREAD_RUNNING && old != c->idle) {
+        old->state = THREAD_READY;
+        queue_add(&c->queue, old);
+    }
+    struct thread *next = queue_take_first(&c->queue);
+    if (next == NULL) next = (old->state == THREAD_RUNNING) ? old : c->idle;
+    if (next == old) {
+        old->state = THREAD_RUNNING;
+        return;
+    }
+
+    next->state = THREAD_RUNNING;
+    c->current = next;
+    /* If this thread is interrupted in user mode, this CPU will switch to
+       the top of its own kernel stack. */
+    if (next->stack) tss_set_rsp0((uint64_t)next->stack + STACK_SIZE);
+    /* Load the next thread's address space, with its PCID (step 44). */
+    tlb_switch_to(next);
+    /* With FSGSBASE, a program can change its FS and GS bases: they are
+       part of what we save and load for it (step 45). In the kernel the
+       program's GS base waits in MSR_KERNEL_GS_BASE (swapgs put it there). */
+    old->fs_base = read_msr(MSR_FS_BASE);
+    old->gs_base = read_msr(MSR_KERNEL_GS_BASE);
+    write_msr(MSR_FS_BASE, next->fs_base);
+    write_msr(MSR_KERNEL_GS_BASE, next->gs_base);
+    /* From here on, functions that start on this CPU use next's canary,
+       and the ones in next's stack, which were started with it, check
+       against it again when they return (step 40). */
+    c->stack_canary = next->stack_canary;
+    switch_context(&old->rsp, next->rsp);
+    /* Back in `old`, perhaps on another CPU: `c` may be the wrong CPU now. */
+}
+
+/* Take this CPU's queue lock, with interrupts off (saved in *flags). */
+static void lock_my_queue(uint64_t *flags) {
+    *flags = interrupts_off();
+    spin_lock(&cpu_current()->queue.lock);
+}
+
+/* Let go of the queue lock we got back after schedule(): the lock of the
+   CPU we are on NOW, which may not be the one we locked before. */
+static void unlock_my_queue(uint64_t flags) {
+    spin_unlock(&cpu_current()->queue.lock);
+    interrupts_restore(flags);
+}
+
+void thread_yield(void) {
+    uint64_t flags;
+    lock_my_queue(&flags);
+    schedule();
+    unlock_my_queue(flags);
+}
+
+void scheduler_tick(uint64_t now) {
+    if (cpu_current()->current == NULL) return;    /* threads_init has not run yet */
+    now_tick = now;
+    /* Wake every sleeping thread whose time has come. The state check
+       outside the lock only skips threads; it is checked again inside. */
+    spin_lock(&threads_lock);                       /* interrupts are already off */
+    struct thread *t = first;
+    do {
+        if (t->state == THREAD_SLEEPING && now >= t->wake_tick) {
+            struct run_queue *q = lock_home(t);
+            if (t->state == THREAD_SLEEPING && now >= t->wake_tick) make_ready(t);
+            lock_release(&q->lock);
+        }
+        t = t->next;
+    } while (t != first);
+    spin_unlock(&threads_lock);
+}
+
+void scheduler_tick_cpu(void) {
+    /* Only this CPU touches its own slice_left and need_switch, and its
+       current thread's cpu_ticks, so no lock is needed here. */
+    struct cpu *c = cpu_current();
+    if (c->current == NULL) return;
+    if (c->current == c->idle) {
+        c->idle_ticks++;
+        return;
+    }
+    c->current->cpu_ticks++;
+    if (--c->slice_left <= 0) c->need_switch = true;
+}
+
+void thread_sleep(uint64_t ms) {
+    uint64_t flags;
+    lock_my_queue(&flags);
+    struct thread *t = cpu_current()->current;
+    t->wake_tick = now_tick + (ms + 9) / 10;    /* 10 ms per tick, rounded up */
+    t->state = THREAD_SLEEPING;
+    schedule();
+    unlock_my_queue(flags);
+}
+
+void thread_block(void) {
+    uint64_t flags;
+    lock_my_queue(&flags);
+    struct thread *t = cpu_current()->current;
+    if (t->wakeup_pending) {
+        t->wakeup_pending = false;      /* the wake-up already came: don't wait */
+    } else {
+        t->state = THREAD_BLOCKED;
+        schedule();
+    }
+    unlock_my_queue(flags);
+}
+
+void thread_unblock(struct thread *t) {
+    struct run_queue *q = lock_home(t);
+    if (t->state == THREAD_BLOCKED) {
+        make_ready(t);
+    } else if (t->state != THREAD_DEAD) {
+        /* It has not blocked yet: leave it a note (step 34). */
+        t->wakeup_pending = true;
+    }
+    lock_release(&q->lock);
+}
+
+/* ---- Load balancing: idle CPUs steal ------------------------------------ */
+
+/* If another CPU has threads waiting while we have none, take one. Only
+   an idle CPU does this, so a busy CPU never stops to look. */
+static bool steal_a_thread(void) {
+    struct cpu *me = cpu_current();
+    int busiest = -1, most = 0;
+    for (int i = 0; i < cpu_count; i++) {
+        int waiting = __atomic_load_n(&cpus[i].queue.length, __ATOMIC_RELAXED);
+        if (&cpus[i] != me && waiting > most) { busiest = i; most = waiting; }
+    }
+    if (busiest < 0) return false;
+
+    bool stolen = false;
+    lock_pair(me->index, busiest);
+    /* Take from the tail: the thread that would wait longest there, and
+       whose data has probably left that CPU's caches anyway. */
+    struct thread *t = cpus[busiest].queue.tail;
+    if (t && me->queue.length == 0) {
+        queue_remove(&cpus[busiest].queue, t);
+        __atomic_store_n(&t->cpu, me->index, __ATOMIC_RELEASE);
+        queue_add(&me->queue, t);
+        me->steals++;
+        stolen = true;
+    }
+    unlock_pair(me->index, busiest);
+    return stolen;
+}
+
+/* ---- Ending threads ----------------------------------------------------- */
+
+/* Free the stacks and records of finished threads. */
+static void reap_dead_threads(void) {
+    struct thread *dead = NULL;
+    lock_acquire(&threads_lock);
+    struct thread *prev = first;        /* first is main, which never ends */
+    struct thread *t = first->next;
+    while (t != first) {
+        struct thread *following = t->next;
+        bool is_dead = false;
+        if (t->state == THREAD_DEAD) {
+            /* thread_exit holds its CPU's queue lock until it has switched
+               away, so once we get that lock it is off its CPU for good. */
+            struct run_queue *q = lock_home(t);
+            is_dead = t->state == THREAD_DEAD;
+            lock_release(&q->lock);
+        }
+        if (is_dead) {
+            prev->next = following;             /* unlink it from the list */
+            if (last == t) last = prev;
+            t->next = dead;                     /* and keep it for below */
+            dead = t;
+        } else {
+            prev = t;
+        }
+        t = following;
+    }
+    lock_release(&threads_lock);
+
+    while (dead) {
+        struct thread *following = dead->next;
+        if (dead->address_space) vmm_free_address_space(dead->address_space);
+        if (dead->pcid) pcid_free(dead->pcid);  /* step 44 */
+        syscall_close_all(dead);                /* files and sockets left open (step 51) */
+        kfree(dead->input);                     /* piped input it did not read */
+        kstack_free(dead->stack);
+        kfree(dead);
+        dead = following;
+    }
+}
+
+/* The idle thread: tidy up, look for work, and sleep until an interrupt. */
+static void idle_main(void *arg) {
+    (void)arg;
+    for (;;) {
+        reap_dead_threads();
+        if (cpu_current()->queue.length > 0 || steal_a_thread()) {
+            thread_yield();             /* run what is in our queue now */
+            continue;
+        }
+        __asm__ volatile ("sti; hlt");
+    }
+}
+
+void thread_preempt(void) {
+    struct cpu *c = cpu_current();
+    if (c->current == NULL) return;
+    /* Killed while it could not stop (step 36): end it now, unless it
+       holds a mutex, which nobody could ever unlock again. */
+    if (c->current->kill_pending && c->current->mutexes_held == 0) thread_exit();
+    if (c->need_switch) thread_yield();
+}
+
+void thread_exit(void) {
+    __asm__ volatile ("cli");
+    spin_lock(&cpu_current()->queue.lock);
+    cpu_current()->current->state = THREAD_DEAD;
+    schedule();
+    for (;;) __asm__ volatile ("hlt");   /* never reached: nobody runs a dead thread */
+}
+
+bool thread_exists(int id) {
+    lock_acquire(&threads_lock);
+    bool found = false;
+    struct thread *t = first;
+    do {
+        if (t->id == id && t->state != THREAD_DEAD) found = true;
+        t = t->next;
+    } while (t != first);
+    lock_release(&threads_lock);
+    return found;
+}
+
+bool thread_kill(int id) {
+    lock_acquire(&threads_lock);
+    bool killed = false;
+    struct thread *t = first;
+    do {
+        /* Only user programs, and not one inside a keyboard read (step 34). */
+        if (t->id == id && t->address_space != 0 && !t->reading_keyboard) {
+            struct run_queue *q = lock_home(t);
+            if (t->state == THREAD_RUNNING || t->mutexes_held > 0 || t->waiting_for_mutex) {
+                /* Running on another CPU, holding a mutex (step 36), or in
+                   a mutex's line of waiters: it cannot just vanish. It
+                   ends itself at an interrupt once it holds no mutex. */
+                t->kill_pending = true;
+                killed = true;
+            } else if (t->state != THREAD_DEAD) {
+                if (t->state == THREAD_READY) queue_remove(q, t);
+                t->state = THREAD_DEAD;          /* the idle thread frees it */
+                killed = true;
+            }
+            lock_release(&q->lock);
+            break;
+        }
+        t = t->next;
+    } while (t != first);
+    lock_release(&threads_lock);
+    return killed;
+}
+
+int threads_alive(void) {
+    lock_acquire(&threads_lock);
+    int count = 0;
+    struct thread *t = first;
+    do {
+        if (t->state != THREAD_DEAD) count++;
+        t = t->next;
+    } while (t != first);
+    lock_release(&threads_lock);
+    return count;
+}
+
+void thread_list(void) {
+    /* Padded by hand to the width of "running on CPU N": kprintf has no %-16s. */
+    static const char *names[] = { "ready on CPU ", "running on CPU ", "sleeping        ",
+                                   "blocked         ", "dead            ", "new             " };
+    lock_acquire(&threads_lock);        /* keep the list still while we walk it */
+    struct thread *t = first;
+    do {
+        if (t->state == THREAD_RUNNING || t->state == THREAD_READY) {
+            kprintf("  %2d  %s%d%s  %5lu ticks  %s\n", t->id, names[t->state], t->cpu,
+                    t->state == THREAD_READY ? "  " : "", t->cpu_ticks, t->name);
+        } else {
+            kprintf("  %2d  %s  %5lu ticks  %s\n", t->id, names[t->state], t->cpu_ticks, t->name);
+        }
+        t = t->next;
+    } while (t != first);
+    lock_release(&threads_lock);
+}
+
+void thread_list_canaries(void) {
+    lock_acquire(&threads_lock);
+    struct thread *t = first;
+    do {
+        if (t->state != THREAD_DEAD) {
+            kprintf("  %2d  %016lx  %s\n", t->id, t->stack_canary, t->name);
+        }
+        t = t->next;
+    } while (t != first);
+    lock_release(&threads_lock);
+    for (int i = 0; i < cpu_count; i++) {      /* idle threads are not in the list */
+        kprintf("  --  %016lx  idle (CPU %d)\n", cpus[i].idle->stack_canary, i);
+    }
+}
+
+void thread_running_on(int cpu, char *name) {
+    lock_acquire(&cpus[cpu].queue.lock);    /* so the thread cannot end while we copy */
+    struct thread *t = cpus[cpu].current;
+    const char *from = t ? t->name : "-";
+    size_t length = strlen(from);
+    memcpy(name, from, length + 1);     /* names are at most 15 characters */
+    lock_release(&cpus[cpu].queue.lock);
+}

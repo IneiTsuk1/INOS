@@ -1,0 +1,52 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include "limine.h"
+
+/* Bits in a page table entry. */
+#define PTE_PRESENT    (1ull << 0)   /* the mapping exists               */
+#define PTE_WRITABLE   (1ull << 1)   /* writes are allowed               */
+#define PTE_USER       (1ull << 2)   /* user programs may use it         */
+#define PTE_NO_CACHE   (1ull << 4)   /* for device memory                */
+#define PTE_GLOBAL     (1ull << 8)   /* in every address space: kept in the TLB across CR3 loads (step 44) */
+#define PTE_NO_EXECUTE (1ull << 63)  /* code may not run from it         */
+
+void vmm_init(struct limine_memmap_response *memmap,
+              struct limine_executable_address_response *kernel_address);
+
+/* Map one 4 KiB page: virtual address virt -> physical address phys. */
+void vmm_map(uint64_t virt, uint64_t phys, uint64_t flags);
+
+/* The physical address that `virt` is mapped to, or 0 if it is not mapped. */
+uint64_t vmm_translate(uint64_t virt);
+
+/* Is `virt` on a page that user mode may access? With `writable`, the
+   page must also be one that user mode may write to. */
+bool vmm_is_user_page(uint64_t virt, bool writable);
+
+/* ---- Address spaces ----
+   An address space is named by the physical address of its top-level
+   table, the value that goes in CR3. */
+
+/* The kernel's own address space. */
+uint64_t vmm_kernel_space(void);
+
+/* A new address space: an empty user half and the shared kernel half. 0 if out of memory. */
+uint64_t vmm_create_address_space(void);
+
+/* Free an address space and every user page in it. It must not be loaded. */
+void vmm_free_address_space(uint64_t space);
+
+/* vmm_map and vmm_translate for a user address space. */
+void vmm_map_user(uint64_t space, uint64_t virt, uint64_t phys, uint64_t flags);
+uint64_t vmm_translate_user(uint64_t space, uint64_t virt);
+
+/* Remove the mapping for one page, and return the physical address it
+   pointed to. Only this CPU's TLB forgets it: other CPUs need a TLB
+   shootdown (tlb.h, step 38). */
+uint64_t vmm_unmap(uint64_t virt);
+
+/* The same in a program's address space (step 44). No TLB flush: the
+   caller flushes once for all the pages it unmapped. Returns 0 if the
+   page was not mapped. */
+uint64_t vmm_unmap_user(uint64_t space, uint64_t virt);

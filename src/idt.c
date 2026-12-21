@@ -1,0 +1,238 @@
+#include <stdint.h>
+#include "idt.h"
+#include "gdt.h"
+#include "print.h"
+#include "irq.h"
+#include "thread.h"
+#include "syscall.h"
+#include "cpu.h"
+#include "lapic.h"
+#include "smpcall.h"
+#include "protect.h"
+#include "user.h"
+#include "kstack.h"
+#include "edu.h"
+#include "msix.h"
+
+/* One IDT entry: where a handler is and how to call it. 16 bytes. */
+struct __attribute__((packed)) idt_entry {
+    uint16_t offset_low;     /* handler address, bits 0-15                    */
+    uint16_t selector;       /* code segment to run it in                     */
+    uint8_t  ist;            /* interrupt stack table slot, 0 = don't switch  */
+    uint8_t  type_attr;      /* present, privilege level and gate type        */
+    uint16_t offset_mid;     /* bits 16-31                                    */
+    uint32_t offset_high;    /* bits 32-63                                    */
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct idt_entry) == 16, "IDT entries are 16 bytes");
+
+struct __attribute__((packed)) idt_pointer {
+    uint16_t limit;
+    uint64_t base;
+};
+
+#define INTERRUPT_GATE 0x8E  /* present, ring 0, interrupts off in the handler */
+#define SYSCALL_GATE   0xEE  /* the same, but user mode (ring 3) may use int on it */
+
+static struct idt_entry idt[256];
+
+/* The 48 stub addresses from interrupts.asm. */
+extern uint64_t interrupt_stubs[48];
+extern char stub_128[];          /* the system call entry */
+extern char stub_48[], stub_49[], stub_50[], stub_51[], stub_255[];   /* from the local APIC */
+extern char stub_52[], stub_53[], stub_54[], stub_55[];                 /* MSI-X (step 42) */
+extern char nmi_entry[];          /* NMIs, with a paranoid entry (step 45, nmi.asm) */
+extern char debug_entry[], machine_check_entry[];   /* the same for vectors 1 and 18 */
+
+static const char *exception_names[32] = {
+    "Divide error", "Debug", "Non-maskable interrupt", "Breakpoint",
+    "Overflow", "Bound range exceeded", "Invalid opcode", "Device not available",
+    "Double fault", "Coprocessor segment overrun", "Invalid TSS", "Segment not present",
+    "Stack-segment fault", "General protection fault", "Page fault", "Reserved",
+    "x87 floating-point error", "Alignment check", "Machine check", "SIMD floating-point error",
+    "Virtualization exception", "Control protection exception", "Reserved", "Reserved",
+    "Reserved", "Reserved", "Reserved", "Reserved",
+    "Hypervisor injection exception", "VMM communication exception", "Security exception", "Reserved",
+};
+
+static void idt_set(int vector, uint64_t handler, uint8_t ist, uint8_t type) {
+    idt[vector] = (struct idt_entry){
+        .offset_low  = handler & 0xFFFF,
+        .selector    = KERNEL_CODE,
+        .ist         = ist,
+        .type_attr   = type,
+        .offset_mid  = (handler >> 16) & 0xFFFF,
+        .offset_high = handler >> 32,
+        .reserved    = 0,
+    };
+}
+
+void idt_init(void) {
+    /* Double faults (vector 8) switch to IST 1: a separate stack, in case
+       the normal stack is broken. Each CPU's TSS has its own (gdt.c). */
+    for (int vector = 0; vector < 48; vector++) {
+        uint8_t ist = (vector == 8) ? 1 : 0;   /* double fault: use IST 1 */
+        idt_set(vector, interrupt_stubs[vector], ist, INTERRUPT_GATE);
+    }
+    /* NMIs (vector 2) get their own entry and their own stack, IST 2:
+       one can arrive while the kernel stack is not set up yet (step 45). */
+    idt_set(2, (uint64_t)nmi_entry, 2, INTERRUPT_GATE);
+    idt_set(1, (uint64_t)debug_entry, 3, INTERRUPT_GATE);            /* IST 3 */
+    idt_set(18, (uint64_t)machine_check_entry, 4, INTERRUPT_GATE);   /* IST 4 */
+    idt_set(LAPIC_TIMER_VECTOR, (uint64_t)stub_48, 0, INTERRUPT_GATE);
+    idt_set(IPI_VECTOR, (uint64_t)stub_49, 0, INTERRUPT_GATE);
+    idt_set(CALL_VECTOR, (uint64_t)stub_50, 0, INTERRUPT_GATE);
+    idt_set(MSI_VECTOR, (uint64_t)stub_51, 0, INTERRUPT_GATE);
+    char *msix_stubs[MSIX_QUEUES] = { stub_52, stub_53, stub_54, stub_55 };
+    for (int q = 0; q < MSIX_QUEUES; q++) {
+        idt_set(MSIX_VECTOR_FIRST + q, (uint64_t)msix_stubs[q], 0, INTERRUPT_GATE);
+    }
+    idt_set(SPURIOUS_VECTOR, (uint64_t)stub_255, 0, INTERRUPT_GATE);
+    idt_set(0x80, (uint64_t)stub_128, 0, SYSCALL_GATE);   /* system calls */
+    idt_load();
+}
+
+void idt_load(void) {
+    /* All CPUs share one IDT: the same handlers work on every CPU. */
+    struct idt_pointer pointer = { sizeof(idt) - 1, (uint64_t)idt };
+    __asm__ volatile ("lidt %0" : : "m"(pointer));
+}
+
+static void halt_forever(void) {
+    for (;;) {
+        __asm__ volatile ("cli; hlt");
+    }
+}
+
+/* Called by common_stub in interrupts.asm for every interrupt. */
+void interrupt_dispatch(struct interrupt_frame *frame) {
+    /* Close the SMAP window (step 39). An interrupt does not clear the AC
+       flag, and a user program can set AC itself before int 0x80: without
+       this, SMAP would be off for its whole system call. The interrupted
+       code gets its own AC back from the frame when iretq returns. */
+    user_access_end();
+    cpu_current()->interrupts++;    /* only this CPU writes its own counter */
+    /* Vectors 32-47 are hardware interrupts, not errors. */
+    if (frame->vector >= 32 && frame->vector < 48) {
+        irq_dispatch(frame->vector - 32);
+        thread_preempt();       /* time slice used up? run another thread */
+        return;
+    }
+
+    /* The local APIC's own interrupts (step 33). A spurious interrupt must
+       NOT get an EOI: the APIC did not count it as in service. */
+    if (frame->vector == LAPIC_TIMER_VECTOR) {
+        lapic_timer_tick();
+        thread_preempt();       /* this CPU's time slice used up? */
+        return;
+    }
+    if (frame->vector == IPI_VECTOR) {
+        ipi_received();
+        thread_preempt();       /* run the thread we were woken for */
+        return;
+    }
+    if (frame->vector == MSI_VECTOR) {
+        edu_interrupt();        /* a device's MSI (step 42) */
+        lapic_eoi();            /* an MSI is ended at the local APIC too */
+        thread_preempt();
+        return;
+    }
+    if (frame->vector >= MSIX_VECTOR_FIRST && frame->vector < MSIX_VECTOR_FIRST + MSIX_QUEUES) {
+        msix_interrupt(frame->vector - MSIX_VECTOR_FIRST);  /* step 42 */
+        lapic_eoi();
+        thread_preempt();
+        return;
+    }
+    if (frame->vector == CALL_VECTOR) {
+        smp_call_poll();        /* run what the other CPU asked for (step 38) */
+        lapic_eoi();
+        return;
+    }
+    if (frame->vector == SPURIOUS_VECTOR) return;
+
+    /* int 0x80: a user program asking the kernel for something. */
+    if (frame->vector == 0x80) {
+        syscall_dispatch(frame);
+        return;
+    }
+
+    /* An exception in user mode is the program's fault, not the kernel's:
+       report it and end that thread, but keep the kernel running. */
+    if ((frame->cs & 3) == 3) {
+        /* As errors: if the program's output goes into a pipe, this
+           message should still reach the screen. */
+        kprintf_error("\n[user] thread %d: %s at %p (error code 0x%lx)\n",
+                thread_current()->id, exception_names[frame->vector],
+                (void *)frame->rip, frame->error_code);
+        if (frame->vector == 14) {
+            uint64_t cr2;
+            __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+            kprintf_error("[user] it touched %p\n", (void *)cr2);
+        }
+        kprintf_error("[user] ending the thread.\n");
+        thread_exit();
+    }
+
+    /* A page fault in the kernel on a user address (step 39): SMEP or SMAP
+       caught a kernel bug, in a system call made by the program running now.
+       End that program instead of the whole kernel, as Linux does with an
+       "oops". Not if it holds a mutex: other threads would wait for it
+       forever. (Linux cannot be sure either, so after an oops it marks
+       itself "tainted": something may be left half done.) */
+    if (frame->vector == 14) {
+        uint64_t cr2;
+        __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+        struct thread *t = thread_current();
+        if (cr2 < USER_SPACE_END && t->address_space != 0 && t->mutexes_held == 0) {
+            const char *what =
+                (frame->error_code & 0x10) ? "SMEP stopped the kernel running user code" :
+                (frame->error_code & 0x01) ? "SMAP stopped the kernel touching user memory" :
+                                             "the kernel touched an unmapped user address";
+            kprintf_error("\n[kernel] thread %d: %s at %p\n", t->id, what, (void *)cr2);
+            kprintf_error("[kernel] the bug is at %p; ending the thread.\n", (void *)frame->rip);
+            thread_exit();
+        }
+    }
+
+    /* A double fault on a guard page (step 40): a kernel thread ran off the
+       bottom of its stack. Touching the guard page caused a page fault, but
+       the CPU could not push the page fault's frame onto the full stack, so
+       it gave up and raised a double fault instead, which runs on its own
+       known-good stack (IST 1). CR2 still holds the guard page address.
+       Linux stops the whole machine here; we end the thread, so that the
+       demo can carry on. */
+    if (frame->vector == 8) {
+        uint64_t cr2;
+        __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+        struct thread *t = thread_current();
+        if (kstack_is_guard(cr2) && t->stack != NULL && t->mutexes_held == 0) {
+            kprintf_error("\n[kernel] thread %d (%s): kernel stack overflow, it touched the guard page at %p\n",
+                          t->id, t->name, (void *)cr2);
+            kprintf_error("[kernel] ending the thread.\n");
+            thread_exit();
+        }
+    }
+
+    /* A breakpoint (the int3 instruction) is harmless: report it and carry on. */
+    if (frame->vector == 3) {
+        /* Not inside an NMI handler, though: printing takes a lock, which
+           the code the NMI interrupted may hold (step 45). */
+        if (cpu_current()->in_nmi) return;
+        kprintf("Breakpoint at %p, continuing.\n", (void *)frame->rip);
+        return;
+    }
+
+    kprintf("\n*** KERNEL PANIC: %s (vector %lu) ***\n",
+            exception_names[frame->vector], frame->vector);
+    kprintf("Error code: 0x%lx\n", frame->error_code);
+    if (frame->vector == 14) {
+        uint64_t cr2;
+        __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+        kprintf("Bad address (CR2): %p\n", (void *)cr2);
+    }
+    kprintf("RIP=%p  RSP=%p  RFLAGS=0x%lx\n", (void *)frame->rip, (void *)frame->rsp, frame->rflags);
+    kprintf("RAX=%016lx RBX=%016lx RCX=%016lx RDX=%016lx\n", frame->rax, frame->rbx, frame->rcx, frame->rdx);
+    kprintf("RSI=%016lx RDI=%016lx RBP=%016lx\n", frame->rsi, frame->rdi, frame->rbp);
+    kprintf("System halted.\n");
+    halt_forever();
+}

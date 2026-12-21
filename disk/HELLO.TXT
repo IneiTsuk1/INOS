@@ -1,0 +1,2 @@
+Hello from a file on the disk!
+Your kernel just read me through FAT32.

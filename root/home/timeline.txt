@@ -1,0 +1,15 @@
+1969: Work on Unix starts at Bell Labs.
+1973: Unix is rewritten in C.
+1978: The first BSD, a version of Unix from Berkeley, is released.
+1981: MS-DOS ships with the IBM PC.
+1983: The GNU project is announced.
+1985: Windows 1.0 is released.
+1987: MINIX is published as a teaching operating system.
+1991: Linux 0.01 is released.
+1993: ext2 arrives in Linux.
+1993: Windows NT is released.
+1996: FAT32 arrives with Windows 95 OSR2.
+2001: ext3 adds a journal to ext2.
+2001: Mac OS X is released, built on a Unix core.
+2008: ext4 replaces block pointers with extents.
+2008: Android ships, with a Linux kernel.

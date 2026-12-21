@@ -1,0 +1,37 @@
+#pragma once
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+/* A small printf for the kernel. Supports %s %c %d %u %x %p %%,
+   the "l" size prefix (%ld, %lu, %lx), and a width such as %016lx. */
+void kprintf(const char *format, ...);
+
+/* The same, with the arguments already gathered by va_start. */
+void kvprintf(const char *format, va_list args);
+
+/* Text caught by print_capture_start, in memory from kmalloc. */
+struct captured {
+    char *data;                     /* '\0'-terminated; NULL if nothing yet */
+    size_t length, capacity;
+};
+
+/* From now on, what the calling thread prints goes into `output` instead
+   of the screen, and what it prints as errors (with kvprintf_screen) goes
+   into `errors`. Either can be NULL: that kind then stays on the screen.
+   Other threads still print to the screen. */
+void print_capture_start(struct captured *output, struct captured *errors);
+void print_capture_stop(void);
+bool print_capturing(void);
+
+/* Print an error. Errors go to the screen even while output is captured,
+   so they are seen rather than lost in a file. Only "2> file" catches them. */
+void kprintf_error(const char *format, ...);
+void kvprintf_error(const char *format, va_list args);
+
+/* Print on the screen whatever is captured: for questions to the user. */
+void kvprintf_screen(const char *format, va_list args);
+
+/* Print `length` bytes as they are, as output or as errors: what a
+   program writes to file descriptor 1 or 2. */
+void print_bytes(const char *data, size_t length, bool error);
