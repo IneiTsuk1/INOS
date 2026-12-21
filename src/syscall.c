@@ -279,15 +279,22 @@ static int64_t sys_read(struct interrupt_frame *f) {
     }
     if (length > IO_MAX) length = IO_MAX;
     if (!user_buffer_ok(buffer, length, true)) return -EFAULT;
-    if (file->kind == FILE_PIPE_READ || file->kind == FILE_INPUT) {
-        /* On the stack, not kmalloc: Ctrl+C ends the program inside
-           read_input, and a kmalloc'd buffer would never be freed. */
+    if (file->kind == FILE_INPUT) {
+        /* On the stack: a line of keyboard input is short. */
         char chunk[512];
         if (length > sizeof(chunk)) length = sizeof(chunk);   /* a short read is allowed */
-        int64_t n = file->kind == FILE_PIPE_READ
-                  ? pipe_read(file->pipe, chunk, length, file->flags & O_NONBLOCK)
-                  : read_input(chunk, length);
+        int64_t n = read_input(chunk, length);
         if (n > 0 && !copy_to_user(buffer, chunk, n)) return -EFAULT;
+        return n;
+    }
+    if (file->kind == FILE_PIPE_READ) {
+        /* Up to a whole pipe's worth at once. A kill waits for the call
+           to end (in_syscall), so this buffer is always freed. */
+        char *chunk = kmalloc(length ? length : 1);
+        if (chunk == NULL) return -ENOMEM;
+        int64_t n = pipe_read(file->pipe, chunk, length, file->flags & O_NONBLOCK);
+        if (n > 0 && !copy_to_user(buffer, chunk, n)) n = -EFAULT;
+        kfree(chunk);
         return n;
     }
     /* Read into the kernel's own buffer, then copy it out: the disk driver
