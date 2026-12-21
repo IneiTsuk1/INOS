@@ -257,6 +257,7 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
     t->image_pages = loaded;
     t->resident_pages = loaded + 1;             /* and the stack's top page */
     keep_args_text(t, pa);
+    syscall_put_borrowed(t);                    /* this call never returns to give them back */
     syscall_close_on_exec(t);                   /* descriptors marked FD_CLOEXEC */
     /* The program's FS and GS bases start at 0, as for a new program. */
     flags = interrupts_off();

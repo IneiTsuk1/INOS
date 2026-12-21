@@ -66,6 +66,14 @@ struct open_file {
     int refs;                       /* descriptors that share it          */
 };
 
+/* A descriptor slot taken while a call finishes making its file (pipe):
+   not empty, but not a file yet. */
+#define FILE_RESERVED ((struct open_file *)1)
+
+static bool real_file(const struct open_file *f) {
+    return f != NULL && f != FILE_RESERVED;
+}
+
 /* A zeroed open file of this kind, with one user. */
 static struct open_file *new_file(enum file_kind kind, int flags) {
     struct open_file *f = kmalloc(sizeof(*f));
@@ -115,32 +123,55 @@ static bool user_buffer_ok(uint64_t address, uint64_t length, bool writable) {
 /* The only ways the kernel touches user memory (step 39). Each checks the
    pointer, then opens the SMAP window just for the copy. Anywhere else, a
    kernel bug that follows a user pointer faults at once. */
+/* In a program with threads, another thread could unmap the buffer, or
+   fork could make it copy-on-write, between the check and the copy: so
+   each holds the memory map (vm_enter) from the check to the end. */
 bool copy_from_user(void *to, uint64_t from, uint64_t length) {
-    if (!user_buffer_ok(from, length, false)) return false;
-    user_access_begin();
-    memcpy(to, (const void *)from, length);
-    user_access_end();
-    return true;
+    struct thread *p = process_current();
+    bool locked = vm_enter(p);
+    bool ok = user_buffer_ok(from, length, false);
+    if (ok) {
+        user_access_begin();
+        memcpy(to, (const void *)from, length);
+        user_access_end();
+    }
+    vm_leave(p, locked);
+    return ok;
 }
 
 bool copy_to_user(uint64_t to, const void *from, uint64_t length) {
-    if (!user_buffer_ok(to, length, true)) return false;
-    user_access_begin();
-    memcpy((void *)to, from, length);
-    user_access_end();
-    return true;
+    struct thread *p = process_current();
+    bool locked = vm_enter(p);
+    bool ok = user_buffer_ok(to, length, true);
+    if (ok) {
+        user_access_begin();
+        memcpy((void *)to, from, length);
+        user_access_end();
+    }
+    vm_leave(p, locked);
+    return ok;
 }
 
 int64_t copy_string_from_user(char *out, uint64_t address, size_t size) {
+    struct thread *p = process_current();
+    bool locked = vm_enter(p);                  /* as copy_from_user */
+    int64_t result = -ENAMETOOLONG;
     for (size_t i = 0; i < size; i++) {
         uint64_t at = address + i;
-        if ((i == 0 || (at & 0xFFF) == 0) && !user_buffer_ok(at, 1, false)) return -EFAULT;
+        if ((i == 0 || (at & 0xFFF) == 0) && !user_buffer_ok(at, 1, false)) {
+            result = -EFAULT;
+            break;
+        }
         user_access_begin();
         out[i] = *(const char *)at;
         user_access_end();
-        if (out[i] == '\0') return 0;
+        if (out[i] == '\0') {
+            result = 0;
+            break;
+        }
     }
-    return -ENAMETOOLONG;
+    vm_leave(p, locked);
+    return result;
 }
 
 /* A kernel copy of `length` bytes of user memory, from kmalloc, or NULL
@@ -159,7 +190,7 @@ int64_t user_path(uint64_t address, char *path) {
     int64_t error = copy_string_from_user(given, address, sizeof(given));
     if (error) return error;
     if (given[0] == '\0') return -ENOENT;                  /* POSIX: "" is no file */
-    return path_resolve(thread_current()->cwd, given, path) ? 0 : -ENAMETOOLONG;
+    return path_resolve(process_current()->cwd, given, path) ? 0 : -ENAMETOOLONG;
 }
 
 /* `path` without its last name, in `parent`. */
@@ -181,10 +212,34 @@ int64_t path_error(const char *path) {
 
 /* ---- File descriptors ------------------------------------------------------- */
 
-/* The open file with number `fd`, or NULL if there is none. */
+static void free_file(struct open_file *f);
+
+/* The open file with number `fd`, or NULL if there is none. The table is
+   the process's, and its other threads may close the descriptor at any
+   moment: so the call borrows a reference, which syscall_dispatch gives
+   back when the call ends (syscall_put_borrowed). */
 static struct open_file *get_file(uint64_t fd) {
     if (fd >= MAX_FILES) return NULL;
-    return thread_current()->files[fd];
+    struct thread *me = thread_current(), *p = thread_process(me);
+    if (me->borrowed_count == (int)(sizeof(me->borrowed) / sizeof(me->borrowed[0]))) {
+        kprintf_error("[kernel] get_file: too many files in one call\n");
+        return NULL;
+    }
+    lock_acquire(&p->files_lock);
+    struct open_file *f = p->files[fd];
+    if (!real_file(f)) f = NULL;
+    else __atomic_add_fetch(&f->refs, 1, __ATOMIC_RELAXED);
+    lock_release(&p->files_lock);
+    if (f) me->borrowed[me->borrowed_count++] = f;
+    return f;
+}
+
+void syscall_put_borrowed(struct thread *t) {
+    while (t->borrowed_count > 0) {
+        struct open_file *f = t->borrowed[--t->borrowed_count];
+        t->borrowed[t->borrowed_count] = NULL;
+        free_file(f);
+    }
 }
 
 /* The lowest free descriptor from `from` on, within RLIMIT_NOFILE, or -EMFILE. */
@@ -214,6 +269,21 @@ static size_t typed_length, typed_offset;
 /* End the running program with `code`, telling whoever waits for it. */
 __attribute__((noreturn)) void exit_program(int64_t code) {
     struct thread *t = thread_current();
+    struct thread *p = thread_process(t);
+    if (p != t) {
+        /* exit() in one of a program's threads ends the program, with
+           this code: its first thread reports it (thread_exit). Unless
+           the program is ending already: then the first word stands. */
+        lock_acquire(&p->files_lock);           /* one exit() wins (any short lock of the process does) */
+        bool first = !p->group_exiting && !__atomic_load_n(&p->threads_ending, __ATOMIC_SEQ_CST);
+        if (first) {
+            p->group_exit_code = (int)code;
+            p->group_exiting = true;
+        }
+        lock_release(&p->files_lock);
+        if (first) thread_kill_signal(p->id, SIGKILL);
+        thread_exit();
+    }
     if (t->exit_code) *t->exit_code = code;
     if (t->status) t->status->signal = 0;        /* it exited: no signal ended it */
     if (t->prints_for == NULL) {                 /* started with "start": say so */
@@ -224,6 +294,14 @@ __attribute__((noreturn)) void exit_program(int64_t code) {
 
 __attribute__((noreturn)) void exit_program_signal(int sig) {
     struct thread *t = thread_current();
+    if (t->owner) {
+        /* One of a program's threads: the signal ends the program, unless
+           it is ending already (and this is its first thread's kill). */
+        if (!__atomic_load_n(&t->owner->threads_ending, __ATOMIC_SEQ_CST)) {
+            thread_kill_signal(t->owner->id, sig);
+        }
+        thread_exit();
+    }
     if (t->exit_code) *t->exit_code = 128 + sig;  /* as Unix shells report it */
     if (t->status) t->status->signal = sig;
     if (t->prints_for == NULL) {
@@ -235,7 +313,7 @@ __attribute__((noreturn)) void exit_program_signal(int sig) {
 /* Read standard input: from the pipe, or a line at a time from the
    keyboard, or nothing at all for a program running in the background. */
 static int64_t read_input(char *buffer, uint64_t length) {
-    struct thread *t = thread_current();
+    struct thread *t = process_current();
     if (t->input) {
         uint64_t left = t->input_length - t->input_offset;
         if (length > left) length = left;
@@ -345,15 +423,23 @@ static int64_t sys_write(struct interrupt_frame *f) {
     return write_fd(ARG1, ARG2, ARG3);
 }
 
-static int64_t install(struct open_file *f, bool cloexec) {
-    struct thread *t = thread_current();
+/* Put `f` in the process's lowest free slot. The descriptor, or -EMFILE
+   (and f is still the caller's). */
+static int64_t install_file(struct open_file *f, bool cloexec) {
+    struct thread *t = process_current();
+    lock_acquire(&t->files_lock);
     int fd = free_fd(t);
-    if (fd < 0) {
-        kfree(f);
-        return fd;
+    if (fd >= 0) {
+        t->files[fd] = f;
+        t->fd_flags[fd] = cloexec ? FD_CLOEXEC : 0;
     }
-    t->files[fd] = f;
-    t->fd_flags[fd] = cloexec ? FD_CLOEXEC : 0;
+    lock_release(&t->files_lock);
+    return fd;
+}
+
+static int64_t install(struct open_file *f, bool cloexec) {
+    int64_t fd = install_file(f, cloexec);
+    if (fd < 0) kfree(f);
     return fd;
 }
 
@@ -439,11 +525,17 @@ static void free_file(struct open_file *f) {
 }
 
 static int64_t close_fd(uint64_t fd) {
-    struct open_file *f = get_file(fd);
-    if (f == NULL) return -EBADF;
-    thread_current()->files[fd] = NULL;
-    thread_current()->fd_flags[fd] = 0;
-    free_file(f);
+    if (fd >= MAX_FILES) return -EBADF;
+    struct thread *t = process_current();
+    lock_acquire(&t->files_lock);
+    struct open_file *f = t->files[fd];
+    if (real_file(f)) {
+        t->files[fd] = NULL;
+        t->fd_flags[fd] = 0;
+    }
+    lock_release(&t->files_lock);
+    if (!real_file(f)) return -EBADF;
+    free_file(f);               /* a call in another thread may still have it borrowed */
     return 0;
 }
 
@@ -453,14 +545,14 @@ static int64_t sys_close(struct interrupt_frame *f) {
 
 void syscall_close_all(struct thread *t) {
     for (int i = 0; i < MAX_FILES; i++) {
-        free_file(t->files[i]);
+        if (real_file(t->files[i])) free_file(t->files[i]);
         t->files[i] = NULL;
     }
 }
 
 void syscall_close_on_exec(struct thread *t) {
     for (int i = 0; i < MAX_FILES; i++) {
-        if (t->files[i] && (t->fd_flags[i] & FD_CLOEXEC)) {
+        if (real_file(t->files[i]) && (t->fd_flags[i] & FD_CLOEXEC)) {
             free_file(t->files[i]);
             t->files[i] = NULL;
             t->fd_flags[i] = 0;
@@ -611,13 +703,16 @@ static void share_file(struct open_file *f, struct thread *t, int fd) {
 }
 
 static int64_t dup_from(uint64_t fd, int from, bool cloexec) {
-    struct thread *t = thread_current();
+    struct thread *t = process_current();
     struct open_file *f = get_file(fd);
     if (f == NULL) return -EBADF;
+    lock_acquire(&t->files_lock);
     int to = free_fd_from(t, from);
-    if (to < 0) return to;
-    share_file(f, t, to);
-    t->fd_flags[to] = cloexec ? FD_CLOEXEC : 0;
+    if (to >= 0) {
+        share_file(f, t, to);
+        t->fd_flags[to] = cloexec ? FD_CLOEXEC : 0;
+    }
+    lock_release(&t->files_lock);
     return to;
 }
 
@@ -628,40 +723,55 @@ static int64_t sys_dup(struct interrupt_frame *f) {
 /* dup2(fd, to): make `to` the same open file as `fd`, closing what was there. */
 static int64_t sys_dup2(struct interrupt_frame *f) {
     uint64_t fd = ARG1, to = ARG2;
-    struct thread *t = thread_current();
+    struct thread *t = process_current();
     struct open_file *file = get_file(fd);
     if (file == NULL || to >= MAX_FILES) return -EBADF;
     if (fd == to) return (int64_t)to;
+    lock_acquire(&t->files_lock);
     struct open_file *old = t->files[to];
+    if (old == FILE_RESERVED) {                 /* another thread's pipe() is filling it */
+        lock_release(&t->files_lock);
+        return -EBUSY;                          /* as Linux */
+    }
     share_file(file, t, (int)to);
     t->fd_flags[to] = 0;
-    free_file(old);
+    lock_release(&t->files_lock);
+    if (old) free_file(old);
     return (int64_t)to;
 }
 
 static int64_t make_pipe(uint64_t fds_address, int flags) {
-    struct thread *t = thread_current();
+    struct thread *t = process_current();
     if (flags & ~(O_CLOEXEC | O_NONBLOCK)) return -EINVAL;
-    int r = free_fd(t);
-    if (r < 0) return r;
-    t->files[r] = (struct open_file *)1;        /* hold the slot while we find another */
-    int w = free_fd(t);
-    t->files[r] = NULL;
+    /* Take two slots (held, while we copy the numbers out: that may
+       sleep, so the lock cannot be kept). */
+    lock_acquire(&t->files_lock);
+    int r = free_fd(t), w = -EMFILE;
+    if (r >= 0) {
+        t->files[r] = FILE_RESERVED;
+        w = free_fd(t);
+        if (w >= 0) t->files[w] = FILE_RESERVED;
+        else t->files[r] = NULL;
+    }
+    lock_release(&t->files_lock);
     if (w < 0) return w;
     struct pipe *p = pipe_create();
     struct open_file *fr = new_file(FILE_PIPE_READ, O_RDONLY | (flags & O_NONBLOCK));
     struct open_file *fw = new_file(FILE_PIPE_WRITE, O_WRONLY | (flags & O_NONBLOCK));
     int fds[2] = { r, w };
-    if (p == NULL || fr == NULL || fw == NULL || !copy_to_user(fds_address, fds, sizeof(fds))) {
+    bool ok = p != NULL && fr != NULL && fw != NULL && copy_to_user(fds_address, fds, sizeof(fds));
+    if (ok) fr->pipe = fw->pipe = p;
+    lock_acquire(&t->files_lock);
+    t->files[r] = ok ? fr : NULL;
+    t->files[w] = ok ? fw : NULL;
+    t->fd_flags[r] = t->fd_flags[w] = ok && (flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
+    lock_release(&t->files_lock);
+    if (!ok) {
         kfree(fr);
         kfree(fw);
         kfree(p);
         return p && fr && fw ? -EFAULT : -ENOMEM;
     }
-    fr->pipe = fw->pipe = p;
-    t->files[r] = fr;
-    t->files[w] = fw;
-    t->fd_flags[r] = t->fd_flags[w] = (flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
     return 0;
 }
 
@@ -681,7 +791,7 @@ static int file_poll(struct open_file *f, bool *recheck) {
         *recheck = true;
         return socket_poll(f->socket);
     case FILE_INPUT: {
-        struct thread *t = thread_current();
+        struct thread *t = process_current();
         /* A pipe or file given at start, or no input at all: read never
            waits (0 is end of file, which counts as readable). */
         if (t->input || !t->keyboard_input) return POLLIN;
@@ -747,7 +857,7 @@ static int64_t sys_pipe2(struct interrupt_frame *f) {
 }
 
 static int64_t sys_fcntl(struct interrupt_frame *f) {
-    struct thread *t = thread_current();
+    struct thread *t = process_current();
     uint64_t fd = ARG1;
     struct open_file *file = get_file(fd);
     if (file == NULL) return -EBADF;
@@ -755,15 +865,22 @@ static int64_t sys_fcntl(struct interrupt_frame *f) {
     case F_DUPFD:
         return ARG3 >= MAX_FILES ? -EINVAL : dup_from(fd, (int)ARG3, false);
     case F_GETFD:
-        return t->fd_flags[fd];
+        return __atomic_load_n(&t->fd_flags[fd], __ATOMIC_RELAXED);
     case F_SETFD:
-        t->fd_flags[fd] = ARG3 & FD_CLOEXEC;
+        lock_acquire(&t->files_lock);
+        if (t->files[fd] == file) t->fd_flags[fd] = ARG3 & FD_CLOEXEC;   /* not closed meanwhile */
+        lock_release(&t->files_lock);
         return 0;
     case F_GETFL:
         return file->flags;
-    case F_SETFL:
-        file->flags = (file->flags & ~(O_APPEND | O_NONBLOCK)) | (int)(ARG3 & (O_APPEND | O_NONBLOCK));
+    case F_SETFL: {
+        int keep = ~(O_APPEND | O_NONBLOCK), want = (int)(ARG3 & (O_APPEND | O_NONBLOCK));
+        int old = __atomic_load_n(&file->flags, __ATOMIC_RELAXED);
+        while (!__atomic_compare_exchange_n(&file->flags, &old, (old & keep) | want, false,
+                                            __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        }
         return 0;
+    }
     }
     return -EINVAL;
 }
@@ -890,19 +1007,19 @@ static int64_t sys_chdir(struct interrupt_frame *f) {
     if (error) return error;
     if (!vfs_find(path, &n)) return path_error(path);
     if (!n.is_directory) return -ENOTDIR;
-    memcpy(thread_current()->cwd, path, strlen(path) + 1);
+    memcpy(process_current()->cwd, path, strlen(path) + 1);
     return 0;
 }
 
 static int64_t sys_getcwd(struct interrupt_frame *f) {
-    const char *cwd = thread_current()->cwd;
+    const char *cwd = process_current()->cwd;
     uint64_t length = strlen(cwd) + 1;
     if (length > ARG2) return -ERANGE;
     return copy_to_user(ARG1, cwd, length) ? (int64_t)length : -EFAULT;
 }
 
 static int64_t sys_umask(struct interrupt_frame *f) {
-    struct thread *t = thread_current();
+    struct thread *t = process_current();
     uint32_t old = t->umask;
     t->umask = ARG1 & 0777;
     return old;
@@ -920,20 +1037,32 @@ static int64_t sys_sync(struct interrupt_frame *f) {
    more end, and a reader sees end of file only when every writer, in
    every program, has closed it. */
 bool syscall_inherit_files(struct thread *parent, struct thread *child, const int fds[3]) {
+    parent = thread_process(parent);
     for (int i = 0; i < 3; i++) {
         int from = fds[i] < 0 ? i : fds[i];
-        struct open_file *f = from < MAX_FILES ? parent->files[from] : NULL;
+        /* A reference of our own first: another of the parent's threads
+           may close the descriptor meanwhile. */
+        struct open_file *f = NULL;
+        lock_acquire(&parent->files_lock);
+        if (from < MAX_FILES && real_file(parent->files[from])) {
+            f = parent->files[from];
+            __atomic_add_fetch(&f->refs, 1, __ATOMIC_RELAXED);
+        }
+        lock_release(&parent->files_lock);
         if (f == NULL) return false;
-        free_file(child->files[i]);
+        if (real_file(child->files[i])) free_file(child->files[i]);
         child->files[i] = NULL;
         if (f->kind == FILE_PIPE_READ || f->kind == FILE_PIPE_WRITE) {
             struct open_file *own = new_file(f->kind, f->flags);
+            if (own != NULL) {
+                own->pipe = f->pipe;
+                pipe_add_end(f->pipe, f->kind == FILE_PIPE_WRITE);
+                child->files[i] = own;
+            }
+            free_file(f);                       /* ours: the child has its own */
             if (own == NULL) return false;
-            own->pipe = f->pipe;
-            pipe_add_end(f->pipe, f->kind == FILE_PIPE_WRITE);
-            child->files[i] = own;
         } else {
-            share_file(f, child, i);
+            child->files[i] = f;                /* our reference becomes the child's */
         }
     }
     return true;
@@ -942,11 +1071,14 @@ bool syscall_inherit_files(struct thread *parent, struct thread *child, const in
 bool syscall_fork_files(struct thread *parent, struct thread *child) {
     /* POSIX: the child's descriptors are the parent's, sharing each open
        file (offset and all). A pipe end closes when its last one goes. */
+    parent = thread_process(parent);
+    lock_acquire(&parent->files_lock);
     for (int i = 0; i < MAX_FILES; i++) {
-        if (parent->files[i] == NULL) continue;
+        if (!real_file(parent->files[i])) continue;     /* a pipe() not done yet: not copied */
         share_file(parent->files[i], child, i);
         child->fd_flags[i] = parent->fd_flags[i];
     }
+    lock_release(&parent->files_lock);
     return true;
 }
 
@@ -1001,7 +1133,7 @@ static int64_t sys_accept(struct interrupt_frame *f) {
     int64_t error;
     struct socket *s = get_socket(ARG1, &error);
     if (s == NULL) return error;
-    if (free_fd(thread_current()) < 0) return -EMFILE; /* no room for it: don't take it */
+    if (free_fd(process_current()) < 0) return -EMFILE; /* no room for it: don't take it */
     struct net_address from = { 0 };
     /* Check where the address goes before taking a connection, so a bad
        pointer fails without using one up. */
@@ -1090,9 +1222,7 @@ static int64_t sys_window(struct interrupt_frame *f) {
     int64_t error = copy_string_from_user(title, ARG3, sizeof(title));
     if (error) return error;
     if (width == 0 || height == 0 || width > WINDOW_MAX_W || height > WINDOW_MAX_H) return -EINVAL;
-    struct thread *t = thread_current();
-    int fd = free_fd(t);
-    if (fd < 0) return fd;
+    if (free_fd(process_current()) < 0) return -EMFILE;    /* no room: open no window */
     struct open_file *file = new_file(FILE_WINDOW, O_RDWR);
     if (file == NULL) return -ENOMEM;
     struct window *w = wm_open(title, -1, -1, (int)width, (int)height);
@@ -1101,8 +1231,11 @@ static int64_t sys_window(struct interrupt_frame *f) {
         return -ENOTSUP;
     }
     file->window = w;
-    t->files[fd] = file;
-    t->fd_flags[fd] = 0;
+    int64_t fd = install_file(file, false);
+    if (fd < 0) {                   /* another thread took the last slot */
+        wm_close(w);
+        kfree(file);
+    }
     return fd;
 }
 
@@ -1226,6 +1359,11 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_EXECVE, sys_execve, "execve"),
     CALL(SYS_WAITPID, sys_waitpid, "waitpid"),
     CALL(SYS_GETPID, sys_getpid, "getpid"),
+    CALL(SYS_THREAD_SPAWN, sys_thread_spawn, "thread_spawn"),
+    CALL(SYS_THREAD_EXIT, sys_thread_exit, "thread_exit"),
+    CALL(SYS_GETTID, sys_gettid, "gettid"),
+    CALL(SYS_SET_TLS, sys_set_tls, "set_tls"),
+    CALL(SYS_FUTEX, sys_futex, "futex"),
     CALL(SYS_GETPPID, sys_getppid, "getppid"),
     CALL(SYS_KILL, sys_kill, "kill"),
     CALL(SYS_SCHED_YIELD, sys_sched_yield, "sched_yield"),
@@ -1371,6 +1509,7 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         if (irqs_in_syscalls) __asm__ volatile ("sti" ::: "memory");
         if (__atomic_load_n(&me->reclaim_busy, __ATOMIC_SEQ_CST)) thread_reclaim_wait(me);   /* swap is taking pages */
         result = table[number].fn(frame);
+        syscall_put_borrowed(me);   /* the files it used (get_file) */
         __asm__ volatile ("cli" ::: "memory");
         __atomic_sub_fetch(&me->in_syscall, 1, __ATOMIC_SEQ_CST);
     }

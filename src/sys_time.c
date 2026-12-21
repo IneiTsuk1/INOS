@@ -157,7 +157,7 @@ int64_t sys_getrandom(struct interrupt_frame *f) {
 }
 
 int64_t sys_reboot(struct interrupt_frame *f) {
-    if (thread_current()->euid != 0) return -EPERM;
+    if (process_current()->euid != 0) return -EPERM;
     if (ARG1 == RB_POWER_OFF) {
         acpi_power_off();
         return -EIO;                            /* still here: ACPI did not do it */

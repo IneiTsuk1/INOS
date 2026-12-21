@@ -57,6 +57,13 @@ int64_t sys_sched_getaffinity(struct interrupt_frame *f);
 int64_t sys_getcpu(struct interrupt_frame *f);
 int64_t sys_spawn(struct interrupt_frame *f);
 
+/* Threads in programs (sys_thread.c). */
+int64_t sys_thread_spawn(struct interrupt_frame *f);
+int64_t sys_thread_exit(struct interrupt_frame *f);
+int64_t sys_gettid(struct interrupt_frame *f);
+int64_t sys_set_tls(struct interrupt_frame *f);
+int64_t sys_futex(struct interrupt_frame *f);
+
 int64_t sys_mmap(struct interrupt_frame *f);
 int64_t sys_munmap(struct interrupt_frame *f);
 int64_t sys_mprotect(struct interrupt_frame *f);

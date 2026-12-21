@@ -282,6 +282,12 @@ struct inos_vdata {
     int64_t realtime_offset_ns; /* CLOCK_REALTIME - CLOCK_MONOTONIC               */
 };
 
+/* futex operations (Linux's numbers). Every futex is private to its
+   process; FUTEX_PRIVATE_FLAG is accepted and changes nothing. */
+#define FUTEX_WAIT          0
+#define FUTEX_WAKE          1
+#define FUTEX_PRIVATE_FLAG  128
+
 /* syscall_stats: one of these per call number, SYS_COUNT of them. */
 struct syscall_stat {
     uint64_t calls;

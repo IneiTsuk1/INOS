@@ -14,6 +14,7 @@
 #include "fcntl.h"
 #include "dirent.h"
 #include "poll.h"
+#include "pthread.h"
 #include "sched.h"
 #include "signal.h"
 #include "time.h"

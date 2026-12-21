@@ -76,12 +76,12 @@ int64_t sys_waitpid(struct interrupt_frame *f) {
 
 int64_t sys_getpid(struct interrupt_frame *f) {
     (void)f;
-    return thread_current()->id;
+    return process_current()->id;
 }
 
 int64_t sys_getppid(struct interrupt_frame *f) {
     (void)f;
-    return thread_current()->parent_id;
+    return process_current()->parent_id;
 }
 
 int64_t sys_kill(struct interrupt_frame *f) {
@@ -97,7 +97,7 @@ int64_t sys_sched_yield(struct interrupt_frame *f) {
 /* Which process `who` names for PRIO_PROCESS: 0 is the caller. */
 static int64_t priority_target(uint64_t which, uint64_t who) {
     if (which != PRIO_PROCESS) return -EINVAL;  /* groups and users: not yet */
-    return who == 0 ? thread_current()->id : (int64_t)who;
+    return who == 0 ? process_current()->id : (int64_t)who;
 }
 
 /* sched_setaffinity(pid, size, mask): as Linux, the mask is a bit array
@@ -149,12 +149,12 @@ int64_t sys_setpriority(struct interrupt_frame *f) {
 
 int64_t sys_getrlimit(struct interrupt_frame *f) {
     if (ARG1 >= RLIMIT_NLIMITS) return -EINVAL;
-    struct rlimit r = thread_current()->limits[ARG1];
+    struct rlimit r = process_current()->limits[ARG1];
     return copy_to_user(ARG2, &r, sizeof(r)) ? 0 : -EFAULT;
 }
 
 int64_t sys_setrlimit(struct interrupt_frame *f) {
-    struct thread *t = thread_current();
+    struct thread *t = process_current();
     struct rlimit r;
     if (ARG1 >= RLIMIT_NLIMITS) return -EINVAL;
     if (!copy_from_user(&r, ARG2, sizeof(r))) return -EFAULT;
@@ -171,20 +171,20 @@ int64_t sys_setrlimit(struct interrupt_frame *f) {
 
 int64_t sys_setsid(struct interrupt_frame *f) {
     (void)f;
-    struct thread *t = thread_current();
+    struct thread *t = process_current();
     if (t->group == t->id) return -EPERM;       /* already a group leader */
     t->sid = t->group = t->id;
     return t->id;
 }
 
 int64_t sys_getsid(struct interrupt_frame *f) {
-    if (ARG1 == 0) return thread_current()->sid;
+    if (ARG1 == 0) return process_current()->sid;
     int sid = thread_sid_of((int)ARG1);
     return sid < 0 ? -ESRCH : sid;
 }
 
 int64_t sys_setpgid(struct interrupt_frame *f) {
-    struct thread *me = thread_current();
+    struct thread *me = process_current();
     int id = ARG1 == 0 ? me->id : (int)ARG1;
     int pgid = ARG2 == 0 ? id : (int)ARG2;
     if ((int64_t)ARG2 < 0) return -EINVAL;
@@ -198,7 +198,7 @@ int64_t sys_setpgid(struct interrupt_frame *f) {
 }
 
 int64_t sys_getpgid(struct interrupt_frame *f) {
-    if (ARG1 == 0) return thread_current()->group;
+    if (ARG1 == 0) return process_current()->group;
     int pgid = thread_pgid_of((int)ARG1);
     return pgid < 0 ? -ESRCH : pgid;
 }
@@ -213,7 +213,7 @@ int64_t sys_spawn(struct interrupt_frame *f) {
     else if ((error = copy_string_from_user(args, r.args, sizeof(args)))) return error == -ENAMETOOLONG ? -E2BIG : error;
     if (r.nice < -10 || r.nice > 10) return -EINVAL;
     for (int i = 0; i < 3; i++) {
-        if (r.fds[i] >= MAX_FILES || (r.fds[i] >= 0 && thread_current()->files[r.fds[i]] == NULL)) {
+        if (r.fds[i] >= MAX_FILES || (r.fds[i] >= 0 && process_current()->files[r.fds[i]] == NULL)) {
             return -EBADF;
         }
     }
@@ -326,7 +326,7 @@ int64_t sys_pause(struct interrupt_frame *f) {
 }
 
 int64_t sys_alarm(struct interrupt_frame *f) {
-    struct thread *t = thread_current();
+    struct thread *t = process_current();
     uint64_t now = timer_ticks();
     uint64_t left = t->alarm_tick > now ? (t->alarm_tick - now + 99) / 100 : 0;   /* seconds */
     thread_set_alarm(t, ARG1 ? now + ARG1 * 100 : 0);   /* 100 ticks a second */
@@ -335,14 +335,14 @@ int64_t sys_alarm(struct interrupt_frame *f) {
 
 /* ---- Users ---------------------------------------------------------------- */
 
-int64_t sys_getuid(struct interrupt_frame *f) { (void)f; return thread_current()->uid; }
-int64_t sys_geteuid(struct interrupt_frame *f) { (void)f; return thread_current()->euid; }
-int64_t sys_getgid(struct interrupt_frame *f) { (void)f; return thread_current()->gid; }
-int64_t sys_getegid(struct interrupt_frame *f) { (void)f; return thread_current()->egid; }
+int64_t sys_getuid(struct interrupt_frame *f) { (void)f; return process_current()->uid; }
+int64_t sys_geteuid(struct interrupt_frame *f) { (void)f; return process_current()->euid; }
+int64_t sys_getgid(struct interrupt_frame *f) { (void)f; return process_current()->gid; }
+int64_t sys_getegid(struct interrupt_frame *f) { (void)f; return process_current()->egid; }
 
 /* POSIX: root may set any id; anyone else only back to its real id. */
 int64_t sys_setuid(struct interrupt_frame *f) {
-    struct thread *t = thread_current();
+    struct thread *t = process_current();
     uint32_t id = (uint32_t)ARG1;
     if (t->euid == 0) t->uid = t->euid = id;
     else if (id == t->uid) t->euid = id;
@@ -351,7 +351,7 @@ int64_t sys_setuid(struct interrupt_frame *f) {
 }
 
 int64_t sys_seteuid(struct interrupt_frame *f) {
-    struct thread *t = thread_current();
+    struct thread *t = process_current();
     uint32_t id = (uint32_t)ARG1;
     if (t->euid != 0 && id != t->uid) return -EPERM;
     t->euid = id;
@@ -359,7 +359,7 @@ int64_t sys_seteuid(struct interrupt_frame *f) {
 }
 
 int64_t sys_setgid(struct interrupt_frame *f) {
-    struct thread *t = thread_current();
+    struct thread *t = process_current();
     uint32_t id = (uint32_t)ARG1;
     if (t->euid == 0) t->gid = t->egid = id;
     else if (id == t->gid) t->egid = id;
@@ -368,7 +368,7 @@ int64_t sys_setgid(struct interrupt_frame *f) {
 }
 
 int64_t sys_setegid(struct interrupt_frame *f) {
-    struct thread *t = thread_current();
+    struct thread *t = process_current();
     uint32_t id = (uint32_t)ARG1;
     if (t->euid != 0 && id != t->gid) return -EPERM;
     t->egid = id;

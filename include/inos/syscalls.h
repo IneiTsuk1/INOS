@@ -70,6 +70,14 @@ enum syscall_number {
     SYS_SCHED_GETAFFINITY = 58,
     SYS_GETCPU      = 59,
 
+    /* Threads in programs: inos's own calls, which the C library's
+       pthreads use (docs/syscalls.md). */
+    SYS_THREAD_SPAWN = 60,
+    SYS_THREAD_EXIT = 61,
+    SYS_GETTID      = 62,
+    SYS_SET_TLS     = 63,
+    SYS_FUTEX       = 64,
+
     /* Memory (70-89) */
     SYS_MMAP        = 70,
     SYS_MUNMAP      = 71,

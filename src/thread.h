@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include "path.h"
 #include "inos/abi.h"
+#include "lock.h"
+#include "mutex.h"
 
 #define MAX_FILES 32             /* open files per thread         */
 #define ARGS_MAX  64             /* bytes of arguments, with '\0'  */
@@ -140,9 +142,33 @@ struct thread {
     bool no_swap;               /* mlock of its heap or stack: keep everything in  */
     int in_fault;               /* inside vm_fault: its page tables may change     */
     volatile int reclaim_busy;  /* another thread is taking its pages: wait        */
+    /* Threads in programs (sys_thread.c). A program's first thread holds
+       its process: the address space and memory map, the descriptors,
+       the signal handlers, ids, children, limits and working directory.
+       Its other threads point at it with `owner` and use its copies of
+       all those (thread_process); each has only its own registers, kernel
+       stack, TLS (fs_base), signal mask and pending signals. The first
+       thread's record stays until every other one is freed. */
+    struct thread *owner;       /* NULL: this is the process's first thread */
+    int extra_threads;          /* on the first: its other threads not yet freed */
+    struct mutex vm_mutex;      /* on the first: its memory map, page faults included */
+    struct lock files_lock;     /* on the first: files[] and fd_flags[] */
+    bool threads_ending;        /* on the first: its threads are being ended: no new ones */
+    bool group_exiting;         /* on the first: exit() in some thread ends them all */
+    int group_exit_code;        /*   with this code                                 */
+    uint64_t clear_tid;         /* a thread's user word: 0 and a futex wake when it ends */
+    /* Open files a system call is using (get_file): each holds a reference
+       until the call ends, so another thread's close cannot free it. */
+    struct open_file *borrowed[4];
+    int borrowed_count;
     struct thread *next;        /* all threads form a ring */
     struct thread *id_next;     /* the next in its bucket of the table by id */
 };
+
+/* The thread that holds t's process: t itself, or its program's first. */
+static inline struct thread *thread_process(struct thread *t) {
+    return t->owner ? t->owner : t;
+}
 
 /* Idle: find out whether the CPU has MONITOR/MWAIT (once, at boot), and
    switch between mwait and hlt (false if there is no mwait). */
@@ -161,6 +187,16 @@ __attribute__((noreturn)) void threads_run_ap(void);
 
 /* The thread that is running now. */
 struct thread *thread_current(void);
+
+/* The process of the thread running now (thread_process). */
+struct thread *process_current(void);
+
+/* Threads in programs: a new thread in the running program's process,
+   created paused (thread_resume starts it). NULL if there is no memory. */
+struct thread *thread_create_member(void (*entry)(void *), void *arg);
+
+/* End every other thread of process p (SIGKILL), without waiting. */
+void thread_kill_members(struct thread *p);
 
 /* Let other threads run for at least `ms` milliseconds. */
 void thread_sleep(uint64_t ms);

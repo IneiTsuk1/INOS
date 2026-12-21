@@ -33,6 +33,9 @@ bool syscall_open_standard(struct thread *t);
 /* Close every file a program that ended left open, sockets included
    (step 51). Never waits: the idle thread calls it. */
 void syscall_close_all(struct thread *t);
+/* Give back the open files t's system call borrowed (get_file): at the
+   end of every call, and when t is freed in the middle of one. */
+void syscall_put_borrowed(struct thread *t);
 
 /* Let programs use the syscall instruction on this CPU (beside int 0x80,
    which still works). Each CPU calls it once. */

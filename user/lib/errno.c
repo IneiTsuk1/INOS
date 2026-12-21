@@ -3,7 +3,6 @@
 #include "libc.h"
 #include "sys/syscall.h"
 
-int errno;
 
 long __syscall_ret(long result) {
     if (result < 0 && result >= -ERRNO_MAX) {

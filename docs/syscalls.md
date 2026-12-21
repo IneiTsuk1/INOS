@@ -59,8 +59,18 @@ rsp -> argc
 
 All of this must fit in one page (`ARG_MAX`, 4096 bytes), or `execve` fails
 with `E2BIG`. `_start` (`user/start.c`) passes it to `__libc_start`, which
-sets `environ` and calls `main(argc, argv, envp)`. When `main` returns, its
-result goes to `exit`.
+gives the first thread its pthread block (FS points at it, and `errno`
+lives in it), sets `environ` and calls `main(argc, argv, envp)`. When
+`main` returns, its result goes to `exit`.
+
+**The time page.** Every program also has one read-only page at
+`INOS_VDATA_ADDRESS` (`0x7FFFFFFFF000`, just above the highest stack):
+`struct inos_vdata` in `abi.h`, with the TSC rate and the offset from
+`CLOCK_MONOTONIC` to `CLOCK_REALTIME`. The library's `clock_gettime` for
+those two clocks, and `gettimeofday`, read it with `rdtsc` and make no
+system call (about 156 TSC cycles instead of 1,722 under QEMU; `run
+sysbench` measures both). The library also keeps `getpid`'s answer after
+the first call, and `fork` clears it in the child.
 
 The shell and `spawn` build `argv` by splitting the argument line at
 spaces. `argv[0]` is the program's name.
@@ -75,7 +85,7 @@ entry, so it returns `ENOSYS`.
 
 | # | Call | Status | Notes |
 | --- | --- | --- | --- |
-| 0 | `read(fd, buf, n)` | yes | At most 64 KiB per call. Pipes and the terminal give short reads |
+| 0 | `read(fd, buf, n)` | yes | At most 64 KiB per call. Pipes and the terminal give short reads. A pipe gives up to all it holds at once |
 | 1 | `write(fd, buf, n)` | yes | `O_APPEND` writes at the end. A pipe with no reader gives `SIGPIPE`, then `EPIPE` |
 | 2 | `open(path, flags, mode)` | partial | `O_RDONLY`, `O_WRONLY`, `O_RDWR`, `O_CREAT`, `O_EXCL`, `O_TRUNC`, `O_APPEND`, `O_DIRECTORY`, `O_CLOEXEC` and `O_NONBLOCK` (pipes) work. `mode` and the umask are not stored yet: each file system gives new files its own default permissions |
 | 3 | `close(fd)` | yes | |
@@ -84,7 +94,7 @@ entry, so it returns `ENOSYS`.
 | 6 | `fstat(fd, st)` | yes | Pipes report `S_IFIFO`, the terminal and windows `S_IFCHR`, sockets `S_IFSOCK` |
 | 8 | `access(path, mode)` | yes | Everyone is root, so only whether the file exists can fail |
 | 9, 10 | `dup`, `dup2` | yes | The new descriptor shares the offset and flags, and has `FD_CLOEXEC` clear |
-| 11, 12 | `pipe`, `pipe2(fds, flags)` | yes | Each pipe holds 4 KiB. `pipe2` takes `O_CLOEXEC` and `O_NONBLOCK` |
+| 11, 12 | `pipe`, `pipe2(fds, flags)` | yes | Each pipe holds 64 KiB. `pipe2` takes `O_CLOEXEC` and `O_NONBLOCK`. `run pipebench` measures one |
 | 13 | `getdents(fd, buf, n)` | yes | Fills `buf` with `struct inos_dirent` records. `opendir` and `readdir` are built on it |
 | 14, 15 | `mkdir`, `rmdir` | yes | `rmdir` of a directory that is not empty gives `ENOTEMPTY` |
 | 16 | `unlink(path)` | yes | A directory gives `EISDIR`: use `rmdir` |
@@ -96,8 +106,11 @@ entry, so it returns `ENOSYS`.
 | 28 | `sync()` | yes | The block cache writes through, so there is nothing to wait for |
 | 29 | `fcntl(fd, cmd, arg)` | yes | `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL` (`O_APPEND`, `O_NONBLOCK`) |
 | 30 | `ftruncate(fd, len)` | partial | Only to 0, or to the current size |
+| 31 | `poll(fds, n, timeout)` | yes | Up to 64 descriptors. `POLLIN`, `POLLOUT`, and `POLLERR`, `POLLHUP`, `POLLNVAL` always. Timeout in ms: 0 just looks, -1 waits for ever. A signal gives `EINTR`. Pipes wake a poll at once; sockets and the keyboard are looked at every 10 ms. Files are always ready; windows never (use `event`) |
 
-A process can have 32 descriptors open (`RLIMIT_NOFILE`).
+A process can have 32 descriptors open (`RLIMIT_NOFILE`). Its threads share
+them: a call that uses a descriptor holds a reference to its open file
+until it returns, so another thread's `close` takes effect then.
 
 ### Processes
 
@@ -107,7 +120,7 @@ A process can have 32 descriptors open (`RLIMIT_NOFILE`).
 | 41 | `fork()` | yes | Copy-on-write: see below |
 | 42 | `execve(path, argv, envp)` | yes | `path` is used exactly as given. The library's `execvp` and `execlp` look in `/bin`. Caught signals go back to `SIG_DFL`, and `FD_CLOEXEC` descriptors close |
 | 43 | `waitpid(pid, status, options)` | yes | `pid` > 0, -1, 0 or < -1 (a process group). Options: `WNOHANG`, `WUNTRACED`, `WCONTINUED`. Status is in POSIX form (`WIFEXITED` ...) |
-| 44, 45 | `getpid`, `getppid` | yes | `getppid` is 0 for a program the kernel's shell started. An orphan keeps its parent's old id |
+| 44, 45 | `getpid`, `getppid` | yes | `getppid` is 0 for a program the kernel's shell started, and for an orphan once its parent has ended |
 | 46 | `kill(pid, sig)` | yes | `pid` 0 or < -1 sends to a process group. Signal 0 only checks that the process exists |
 | 47 | `sched_yield()` | yes | |
 | 48 | `nanosleep(req, rem)` | partial | At least as long as asked, and woken on time: the CPU's local APIC timer is armed for the moment (one-shot, or TSC-deadline mode where the CPU has it), so 2 ms takes about 2.1 ms. Signals do not cut it short yet; they arrive when it ends |
@@ -118,6 +131,41 @@ A process can have 32 descriptors open (`RLIMIT_NOFILE`).
 | 57, 58 | `sched_setaffinity(pid, size, mask)`, `sched_getaffinity` | yes | A bit per CPU (`cpu_set_t`, `CPU_SET` ... in `sched.h`); inos reads the first 8 bytes. `pid` 0 is the caller. A mask with no running CPU gives `EINVAL`. Kept across `fork` and `spawn`. The shell's `taskset` sets it too |
 | 59 | `getcpu(cpu, node, 0)` | yes | The CPU the caller runs on now (`sched_getcpu` in the library). `node` is always 0 |
 | 200 | `spawn(request)` | yes | inos's own: start a program as a child, choosing its standard files. Wait for it with `waitpid` |
+
+**Threads.** A program can run several threads (`pthread.h`):
+
+| # | Call | Status | Notes |
+| --- | --- | --- | --- |
+| 60 | `thread_spawn(entry, stack, arg, tls, tid_addr)` | yes | inos's own (Linux uses `clone`). A new thread in this process runs `entry(arg)` on `stack`, with FS at `tls`. The kernel writes its id to `tid_addr` before it starts, and 0 when it ends, then wakes the futex there (`pthread_join` waits on it) |
+| 61 | `thread_exit()` | yes | Ends this thread only. In the first thread it waits for the others, then the process exits with 0 |
+| 62 | `gettid()` | yes | The thread's own id. The first thread's is the process id |
+| 63 | `set_tls(addr)` | yes | This thread's FS base (`arch_prctl(ARCH_SET_FS)` on Linux) |
+| 64 | `futex(addr, op, value, timeout)` | partial | `FUTEX_WAIT` (sleep while `*addr == value`, up to `timeout`) and `FUTEX_WAKE` (wake up to `value`). Private futexes only: not in memory shared with another process |
+
+The threads share the process: its address space and memory map, its
+descriptors, signal handlers, working directory, ids, limits and children.
+Each has its own registers, stack, FS base (and so `errno`), signal mask and
+pending signals. In the kernel each is a `struct thread`; the first thread's
+record holds the process, and the others point at it with `owner`.
+
+- `exit` in any thread ends them all with its code. A crash in one, an
+  unhandled signal, or a kill ends them all too. When `main` returns, the
+  other threads end.
+- `kill(pid, sig)` goes to the first thread, which runs the handler.
+- `fork` in a thread copies the process with that one thread, as POSIX
+  says. `execve` from the first thread ends the others first; from another
+  thread it gives `EBUSY`.
+- One thread at a time changes the memory map or takes a page fault (a
+  mutex per process), and unmapping sends the other CPUs a TLB shootdown.
+  Swap leaves programs with threads alone.
+- `SIGSTOP` stops only the thread that takes it (the first one), and
+  `alarm` belongs to the process.
+
+The library has `pthread_create`, `pthread_join`, `pthread_exit`,
+`pthread_self`, mutexes and condition variables, on futexes, and its
+`malloc` takes a lock. Not yet: thread attributes, detached threads,
+cancellation, thread-specific keys and `pthread_atfork`. `run threadtest`
+checks all of it.
 
 **Exit codes.** A process that ended by signal S has wait status S
 (`WIFSIGNALED`). The shell shows its exit code as 128 + S: 139 for a crash,
@@ -210,7 +258,7 @@ effective user id; file access does not check ids yet.
 | --- | --- | --- | --- |
 | 130 | `uname(buf)` | yes | `inos`, `x86_64` |
 | 131 | `gettimeofday(tv, tz)` | yes | UTC |
-| 132 | `clock_gettime(clock, ts)` | yes | `CLOCK_REALTIME` (the CMOS clock at the first call, plus the TSC), `CLOCK_MONOTONIC` (the TSC), `CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID` (the process's CPU time) |
+| 132 | `clock_gettime(clock, ts)` | yes | `CLOCK_REALTIME` (the CMOS clock at boot, plus the TSC), `CLOCK_MONOTONIC` (the TSC), `CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID` (the calling thread's CPU time). The library reads the first two from the time page, with no call |
 | 133 | `clock_getres` | yes | |
 | 134 | `clock_nanosleep` | partial | As `nanosleep`. Also takes `TIMER_ABSTIME` |
 | 135 | `sysinfo(info)` | yes | Uptime, RAM, threads and CPUs |
@@ -249,7 +297,8 @@ then the rest of IPC: the `sem_` calls and `eventfd`.
 
 ## Testing
 
-- `run posixtest` exercises the calls above through the library.
+- `run posixtest` exercises the calls above through the library, and
+  `run threadtest` the threads.
 - `proctest`, `sigtest`, `mmaptest` and `fattest` cover files, pipes, signals
   and paging.
 - `make test` runs all of them in QEMU.

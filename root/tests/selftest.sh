@@ -80,6 +80,8 @@ time run hello | grep "program ended"
 pstree | grep "Kernel threads"
 # POSIX calls through the C library: fork, execve, waitpid, mprotect, signals ...
 run posixtest
+# Threads in programs: pthreads, futexes, and what ends them all
+run threadtest
 syscalls | grep fork
 # Programs load page by page: time spawning both ways
 loader eager

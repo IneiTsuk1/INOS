@@ -61,9 +61,10 @@ uint64_t tlb_shootdown_count(void) {
    remembers the generation it last saw. A CPU that sees a newer one
    loads CR3 without bit 63, which drops that PCID's entries first. So no
    other CPU needs an IPI: it flushes lazily, only if it runs the program
-   again. (Our programs have one thread, so no other CPU is running the
-   address space at that moment. With threads, those CPUs would still
-   need an IPI.) */
+   again. That holds while a program has one thread: no other CPU is
+   running its address space at that moment. A program with threads
+   (sys_thread.c) may be running on other CPUs too, so tlb_user_flush
+   sends those the IPI instead (tlb_flush_other). */
 
 #define MAX_PCIDS 4096
 static bool have_pcid;
@@ -120,7 +121,7 @@ void tlb_switch_to(struct thread *next) {
     uint64_t space = next->address_space ? next->address_space : vmm_kernel_space();
     if (next->address_space) {
         /* From now on this CPU's TLB may hold the program's entries. */
-        __atomic_fetch_or(&next->tlb_cpus, 1ull << c->index, __ATOMIC_RELAXED);
+        __atomic_fetch_or(&thread_process(next)->tlb_cpus, 1ull << c->index, __ATOMIC_RELAXED);
     }
     int p = have_pcid ? next->pcid : 0;
     uint64_t cr3 = space | p;                       /* the PCID goes in bits 0-11 */
@@ -142,6 +143,15 @@ void tlb_switch_to(struct thread *next) {
 }
 
 void tlb_user_flush(struct thread *t, uint64_t start, uint64_t end) {
+    t = thread_process(t);                          /* its TLB facts are its process's */
+    if (__atomic_load_n(&t->extra_threads, __ATOMIC_SEQ_CST) > 0) {
+        /* A program with threads: other CPUs may be running it right
+           now, with its entries in their TLBs. They need the IPI. */
+        tlb_flush_other(t, start, end);
+        user_flushes++;
+        user_pages += (end - start) / PAGE_SIZE;
+        return;
+    }
     uint64_t flags = interrupts_off();              /* stay on this CPU */
     struct cpu *c = cpu_current();
     /* Here, where the address space is loaded: invlpg works on the
@@ -173,6 +183,7 @@ void tlb_user_flush(struct thread *t, uint64_t start, uint64_t end) {
 }
 
 void tlb_flush_other(struct thread *t, uint64_t start, uint64_t end) {
+    t = thread_process(t);
     /* CPUs that ran it before keep its entries under its PCID: a new
        generation makes them drop them when they load it again. One that
        runs it now gets the shootdown (its current PCID is t's). */
