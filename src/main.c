@@ -22,9 +22,7 @@
 #include "ksyms.h"
 #include "syscall.h"
 #include "pci.h"
-#include "ata.h"
-#include "fat.h"
-#include "ext2.h"
+#include "storage.h"
 #include "vfs.h"
 #include "thread.h"
 #include "cpu.h"
@@ -255,24 +253,9 @@ __attribute__((no_stack_protector)) void kmain(void) {
     }
     balance_init();                         /* after every interrupt source (step 43) */
 
-    bool have_disk = ata_init() > 0;
-    for (int d = ATA_MASTER; d <= ATA_SLAVE; d++) {
-        if (ata_present(d)) {
-            kprintf("Disk %d: %s, %lu MiB\n", d, ata_model(d), ata_sector_count(d) / 2048);
-        }
-    }
-    /* Disk 0 holds the ext2 root file system; disk 1 the old FAT32 disk. */
-    bool have_files = false;
-    if (ata_present(ATA_MASTER) && ext2_init(ATA_MASTER)) {
-        vfs_mount("/", &ext2_ops);
-        kprintf("VFS: mounted the ext2 disk at /\n");
-        have_files = true;
-    }
-    if (ata_present(ATA_SLAVE) && fat_init(ATA_SLAVE)) {
-        vfs_mount("/fat", &fat_ops);
-        kprintf("VFS: mounted the FAT32 disk at /fat\n");
-        have_files = true;
-    }
+    /* Disks, their partitions, and the file systems on them (storage.c). */
+    bool have_disk = storage_init() > 0;
+    bool have_files = storage_mount_boot();
     /* Tell user programs where the DNS server is (step 51). */
     if (have_files && dns_save_config()) kprintf("dns: wrote /etc/resolv.conf\n");
 

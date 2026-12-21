@@ -540,6 +540,14 @@ static void cmd_cache(int argc, char **argv) {
         kprintf("Block cache %s.\n", argv[1]);
         return;
     }
+    if (argc == 3 && strcmp(argv[1], "writeback") == 0 &&
+        (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
+        bool on = argv[2][1] == 'n';
+        if (!bcache_set_write_back(on)) shell_error("cache: some changed blocks could not be written\n");
+        kprintf("Writes now go %s.\n", on ? "to the cache, and to the disk within 2 seconds"
+                                          : "to the disk at once (write-through)");
+        return;
+    }
     if (argc != 1) {
         shell_usage(argv[0]);
         return;
@@ -548,8 +556,10 @@ static void cmd_cache(int argc, char **argv) {
     bcache_get_stats(&s);
     kprintf("Block cache %s: %lu of %lu blocks used (%lu KiB each)\n", s.enabled ? "on" : "off",
             s.used, s.capacity, (uint64_t)BCACHE_BLOCK_SIZE / 1024);
-    kprintf("  %lu hits, %lu misses, %lu evictions, %lu sectors written through\n",
-            s.hits, s.misses, s.evictions, s.writes);
+    kprintf("  %lu hits, %lu misses, %lu evictions, %lu blocks read ahead\n",
+            s.hits, s.misses, s.evictions, s.read_ahead);
+    kprintf("  writes: %s, %lu blocks waiting, %lu written back, %lu sectors written\n",
+            s.write_back ? "write-back" : "write-through", s.dirty, s.written_back, s.writes);
 }
 
 /* prof start | stop | [TOP]: the sampling profiler (profile.c). To
@@ -900,7 +910,7 @@ const struct command perf_commands[] = {
     { "loader", "loader [lazy|eager]", "load programs page by page as they run, or all at once", NEEDS_NOTHING, cmd_loader },
     { "pmm",   "pmm",                "the page allocator's free blocks by size", NEEDS_NOTHING, cmd_pmm },
     { "syscalls", "syscalls [reset|irqs on|irqs off]", "how often programs made each system call, and its cost", NEEDS_NOTHING, cmd_syscalls },
-    { "cache", "cache [drop|on|off]", "show, empty or switch the disk block cache", NEEDS_NOTHING, cmd_cache },
+    { "cache", "cache [drop|on|off|writeback on|off]", "show, empty or switch the disk block cache", NEEDS_NOTHING, cmd_cache },
     { "top",   "top [SECONDS]",    "which threads used the CPUs, over 1 second or SECONDS", NEEDS_NOTHING, cmd_top },
     { "nice",  "nice VALUE ID|NAME", "set a thread's priority: -10 first, 0 normal, 10 last", NEEDS_NOTHING, cmd_nice },
     { "pstree", "pstree",            "programs as a tree, by who started whom", NEEDS_NOTHING, cmd_pstree },

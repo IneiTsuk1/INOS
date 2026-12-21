@@ -33,6 +33,49 @@ run fattest /home
 cache drop
 run fattest verify /fat
 
+# Storage: block devices, mounts, tmpfs, /proc, unmounting
+disk | grep ata1
+mount | grep "/tmp  (tmpfs"
+ls / | grep proc
+save /tmp/t.txt kept in RAM
+cat /tmp/t.txt | grep "in RAM"
+run fattest /tmp
+cat /proc/meminfo | grep MemFree
+cat /proc/self/status | grep State
+cat /proc/mounts | grep ext2
+ls /proc | grep cpuinfo
+mount tmpfs /mnt/scratch
+save /mnt/scratch/x.txt gone after umount
+umount /mnt/scratch
+cat /mnt/scratch/x.txt 2> /tmp/e.txt; grep "no such file" /tmp/e.txt
+mount ata1 /mnt/again 2> /tmp/e.txt; grep "mounted already" /tmp/e.txt
+umount / 2> /tmp/e.txt; grep "in use" /tmp/e.txt
+
+# Disk errors: a failed transfer is tried again (the cache is off, so
+# the read goes to the disk); then three failures in a row fail the read
+cache off
+disk fail ata0 2
+cat /home/welcome.txt | grep "home directory"
+disk | grep "retries 2  failed 0"
+disk fail ata0 3
+cat /home/welcome.txt 2> /tmp/e.txt; disk | grep "retries 4  failed 1"
+disk fail ata0 0
+cache on
+
+# Write-back: changes wait in the cache, and sync puts them on the disk
+save /wb-test.txt written back later
+cache | grep "write-back"
+sync
+cache | grep "0 blocks waiting"
+cache drop
+cat /wb-test.txt | grep "written back later"
+cache writeback off
+save /wt-test.txt written through
+cache | grep "write-through"
+cache writeback on
+rm /wb-test.txt
+rm /wt-test.txt
+
 # The block cache: what was written must read back the same, from the
 # cache, from the disk after the cache is emptied, and with it off
 save /cache-test.txt written through the cache

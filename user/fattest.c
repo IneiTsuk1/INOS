@@ -48,6 +48,19 @@ static bool file_is(const char *p, const char *text) {
     return n == (int64_t)strlen(text) && memcmp(buffer, text, n) == 0;
 }
 
+/* Does readdir find exactly `name` in `p`? */
+static bool has_entry(const char *p, const char *name) {
+    DIR *d = opendir(p);
+    if (d == NULL) return false;
+    bool found = false;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, name) == 0) found = true;
+    }
+    closedir(d);
+    return found;
+}
+
 /* How many entries opendir and readdir find in `p`, without . and .. */
 static int count_entries(const char *p) {
     DIR *d = opendir(p);
@@ -73,7 +86,6 @@ int main(void) {
     args(arguments, sizeof(arguments));
     if (strncmp(arguments, "verify ", 7) == 0) return verify(arguments + 7);
     const char *dir = arguments[0] ? arguments : "/fat";
-    bool fat = strncmp(dir, "/fat", 4) == 0;
     printf("Writing in %s:\n", dir);
 
     snprintf(path2, sizeof(path2), "%s/ftest", dir);
@@ -158,10 +170,24 @@ int main(void) {
     snprintf(path2, sizeof(path2), "%s/ftest", dir);
     check(count_entries(path2) == 2, "big.dat and sub are left");
 
-    if (fat) {
-        /* FAT32 keeps 8.3 names only. */
-        check(open(at(dir, "much-too-long.name"), O_WRONLY | O_CREAT | O_TRUNC, 0644) < 0, "a name longer than 8.3 is refused");
-    }
+    /* Long names (on FAT32: VFAT long-name entries and an 8.3 alias). */
+    int lf = open(at(dir, "much-too-long.name"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    check(lf >= 0 && write(lf, "long", 4) == 4, "a name longer than 8.3 can be made");
+    if (lf >= 0) close(lf);
+    snprintf(path2, sizeof(path2), "%s/ftest", dir);
+    check(has_entry(path2, "much-too-long.name"), "readdir shows the long name as typed");
+    check(file_is(at(dir, "much-too-long.name"), "long"), "it reads back by its long name");
+    snprintf(path2, sizeof(path2), "%s/ftest/A Long Name With Spaces.text", dir);
+    check(rename(at(dir, "much-too-long.name"), path2) == 0, "rename it to a longer name with spaces");
+    check(file_is(path2, "long") && open(at(dir, "much-too-long.name"), O_RDONLY) < 0,
+          "only the new name is left");
+    lf = open(at(dir, "MixedCase.Txt"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (lf >= 0) close(lf);
+    snprintf(path, sizeof(path), "%s/ftest", dir);
+    check(has_entry(path, "MixedCase.Txt"), "a mixed-case name keeps its case");
+    check(unlink(path2) == 0 && unlink(at(dir, "MixedCase.Txt")) == 0, "delete them");
+    snprintf(path2, sizeof(path2), "%s/ftest", dir);
+    check(count_entries(path2) == 2, "and only big.dat and sub are left");
     printf("fattest: %d failure%s\n", failures, failures == 1 ? "" : "s");
     return failures;
 }

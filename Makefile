@@ -118,7 +118,7 @@ MKE2FS ?= mke2fs
 
 root.img: $(ROOT_FILES) $(USER_ELFS)
 	rm -rf build/root root.img
-	mkdir -p build/root/bin
+	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt
 	cp -r root/. build/root/
 	for p in $(USER_PROGRAMS); do cp user/build/$$p.elf build/root/bin/$$p; done
 	$(MKE2FS) -q -t ext2 -b 1024 -O ^dir_index -L myroot -d build/root root.img 32M

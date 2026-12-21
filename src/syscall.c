@@ -481,7 +481,13 @@ static int64_t sys_open(struct interrupt_frame *f) {
         kfree(file);
         return error;
     }
-    return install(file, flags & O_CLOEXEC);
+    vfs_hold(&file->node);                      /* no unmount while it is open */
+    int64_t fd = install_file(file, flags & O_CLOEXEC);
+    if (fd < 0) {
+        vfs_release(&file->node);
+        kfree(file);
+    }
+    return fd;
 }
 
 /* shm_open(name, flags, mode): a shared memory object, by name. mmap it
@@ -521,6 +527,7 @@ static void free_file(struct open_file *f) {
         pipe_close(f->pipe, f->kind == FILE_PIPE_WRITE);
     }
     if (f->kind == FILE_SHM) mem_object_put(f->object);
+    if (f->kind == FILE_DISK || f->kind == FILE_DIR) vfs_release(&f->node);
     kfree(f);
 }
 
@@ -685,7 +692,7 @@ static int64_t sys_getdents(struct interrupt_frame *f) {
     uint8_t *buffer = kmalloc(size ? size : 1);
     if (buffer == NULL) return -ENOMEM;
     struct dirent_fill d = { file->offset, 0, buffer, size, 0, false };
-    file->node.ops->list(&file->node, fill_dirent, &d);
+    vfs_list_node(&file->node, fill_dirent, &d);
     int64_t result = (int64_t)d.used;
     if (d.used == 0 && d.full) result = -EINVAL;           /* not even one fits */
     else if (d.used > 0 && !copy_to_user(ARG2, buffer, d.used)) result = -EFAULT;
@@ -923,7 +930,7 @@ static int64_t sys_rmdir(struct interrupt_frame *f) {
     if (!n.is_directory) return -ENOTDIR;
     if (strcmp(path, "/") == 0) return -EBUSY;
     int entries = 0;
-    n.ops->list(&n, count_entry, &entries);
+    vfs_list_node(&n, count_entry, &entries);
     if (entries > 0) return -ENOTEMPTY;
     return vfs_remove(path) ? 0 : -EBUSY;      /* a mount point, or read-only */
 }
@@ -952,7 +959,7 @@ static int64_t sys_rename(struct interrupt_frame *f) {
         if (!b.is_directory && a.is_directory) return -ENOTDIR;
         if (b.is_directory) {
             int entries = 0;
-            b.ops->list(&b, count_entry, &entries);
+            vfs_list_node(&b, count_entry, &entries);
             if (entries > 0) return -ENOTEMPTY;
         }
         if (!vfs_remove(to)) return -EBUSY;

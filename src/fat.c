@@ -1,24 +1,31 @@
 #include "fat.h"
-#include "ata.h"
+#include "blockdev.h"
 #include "heap.h"
 #include "print.h"
 #include "string.h"
 #include "rtc.h"
 
-/* Which ATA drive holds the file system. */
-static int drive;
-
-/* Where things are on the disk, worked out from the boot sector. */
-static uint32_t sectors_per_cluster;
-static uint32_t fat_start;          /* first sector of the first FAT        */
-static uint32_t data_start;         /* first sector of cluster 2            */
-static uint32_t root_cluster;       /* first cluster of the root directory  */
-static uint32_t cluster_bytes;
-static uint32_t fat_count, fat_size;/* how many FATs (kept the same), and their length */
-static uint32_t cluster_count;      /* clusters 2 .. cluster_count + 1 exist */
-static uint32_t fsinfo_sector;      /* the FSInfo sector, which counts free clusters */
-static uint32_t free_hint = 2;      /* where to start looking for a free cluster */
-static bool fsinfo_cleared;
+/* One mounted FAT32 file system. The VFS hands it back in every node
+   (vfs_node.fs), so several FAT disks or partitions can be mounted. */
+struct fat_fs {
+    struct blockdev *disk;
+    /* Where things are on the disk, worked out from the boot sector. */
+    uint32_t sectors_per_cluster;
+    uint32_t fat_start;             /* first sector of the first FAT        */
+    uint32_t data_start;            /* first sector of cluster 2            */
+    uint32_t root_cluster;          /* first cluster of the root directory  */
+    uint32_t cluster_bytes;
+    uint32_t fat_count, fat_size;   /* how many FATs (kept the same), and their length */
+    uint32_t cluster_count;         /* clusters 2 .. cluster_count + 1 exist */
+    uint32_t fsinfo_sector;         /* the FSInfo sector, which counts free clusters */
+    uint32_t free_hint;             /* where to start looking for a free cluster */
+    bool fsinfo_cleared;
+    bool dirty;                     /* the boot sector says "not cleanly unmounted" */
+    bool read_only;
+    /* Bumped whenever clusters are freed: a read position remembered in a
+       node (item 2) is only trusted if no chain has changed since. */
+    uint32_t free_generation;
+};
 
 /* A node's id: its first cluster (low 32 bits), and where its directory
    entry is (high 32 bits: sector * 16 + index), so that writes can update
@@ -27,13 +34,18 @@ static bool fsinfo_cleared;
 #define NODE_ENTRY(node)   ((uint32_t)((node)->id >> 32))
 
 #define END_OF_CHAIN   0x0FFFFFF8   /* FAT values from here up mean "last cluster" */
+#define BAD_CLUSTER    0x0FFFFFF7
 #define ATTR_DIRECTORY 0x10
 #define ATTR_VOLUME_ID 0x08
 #define ATTR_ARCHIVE   0x20         /* "changed since the last backup": new files have it */
-#define ATTR_LONG_NAME 0x0F         /* a piece of a long file name: skip it */
+#define ATTR_LONG_NAME 0x0F         /* a piece of a long file name */
 #define FREE_CLUSTER   0
 #define END_MARK       0x0FFFFFFF   /* what we write for "last cluster" */
 #define DELETED        0xE5         /* first name byte of a deleted entry */
+#define LFN_LAST       0x40         /* in a long-name piece's order byte: the last piece */
+#define LFN_CHARS      13           /* characters per long-name piece */
+#define STATE_OFFSET   65           /* boot sector: the FAT32 "state" byte (Linux) */
+#define STATE_DIRTY    0x01         /*   bit 0: mounted, not cleanly unmounted     */
 
 /* A directory entry exactly as it is stored on the disk: 32 bytes. */
 struct __attribute__((packed)) dir_entry {
@@ -49,56 +61,56 @@ struct __attribute__((packed)) dir_entry {
 };
 _Static_assert(sizeof(struct dir_entry) == 32, "directory entries are 32 bytes");
 
+/* A piece of a long file name (VFAT): 13 UCS-2 characters, stored just
+   before the 8.3 entry it belongs to, the last piece first. */
+struct __attribute__((packed)) lfn_entry {
+    uint8_t order;                  /* 1, 2, ...; LFN_LAST on the last piece */
+    uint16_t name1[5];
+    uint8_t attributes;             /* ATTR_LONG_NAME */
+    uint8_t type;                   /* 0 */
+    uint8_t checksum;               /* of the 8.3 name it belongs to */
+    uint16_t name2[6];
+    uint16_t cluster;               /* 0 */
+    uint16_t name3[2];
+};
+_Static_assert(sizeof(struct lfn_entry) == 32, "long-name pieces are 32 bytes");
+
 static uint16_t read16(const uint8_t *p) { return p[0] | (p[1] << 8); }
 static uint32_t read32(const uint8_t *p) { return read16(p) | ((uint32_t)read16(p + 2) << 16); }
-
-bool fat_init(int disk) {
-    drive = disk;
-    uint8_t boot[SECTOR_SIZE];
-    if (!ata_read(drive, 0, 1, boot)) return false;
-
-    if (boot[510] != 0x55 || boot[511] != 0xAA || memcmp(boot + 82, "FAT32   ", 8) != 0) {
-        kprintf("FAT: the disk does not hold a FAT32 file system\n");
-        return false;
-    }
-    if (read16(boot + 11) != SECTOR_SIZE) {
-        kprintf("FAT: only 512-byte sectors are supported\n");
-        return false;
-    }
-    sectors_per_cluster = boot[13];
-    uint32_t reserved   = read16(boot + 14);
-    fat_count           = boot[16];
-    fat_size            = read32(boot + 36);
-    root_cluster        = read32(boot + 44);
-    fsinfo_sector       = read16(boot + 48);
-    uint32_t sectors    = read16(boot + 19) ? read16(boot + 19) : read32(boot + 32);
-
-    fat_start     = reserved;
-    data_start    = reserved + fat_count * fat_size;
-    cluster_bytes = sectors_per_cluster * SECTOR_SIZE;
-    cluster_count = (sectors - data_start) / sectors_per_cluster;
-    /* The FAT may have room for fewer clusters than the data area holds. */
-    if (cluster_count > fat_size * (SECTOR_SIZE / 4) - 2) cluster_count = fat_size * (SECTOR_SIZE / 4) - 2;
-    char label[12];                               /* bytes 71-81: the volume label */
-    memcpy(label, boot + 71, 11);
-    label[11] = '\0';
-    for (int i = 10; i >= 0 && label[i] == ' '; i--) label[i] = '\0';
-    kprintf("FAT: volume %s, %u-byte clusters\n", label, cluster_bytes);
-    return true;
+static void write32(uint8_t *p, uint32_t v) {
+    p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24;
 }
 
-static uint32_t cluster_to_sector(uint32_t cluster) {
-    return data_start + (cluster - 2) * sectors_per_cluster;
+static bool disk_read(struct fat_fs *fs, uint32_t lba, uint32_t count, void *buffer) {
+    return blockdev_read(fs->disk, lba, count, buffer);
+}
+
+static bool disk_write(struct fat_fs *fs, uint32_t lba, uint32_t count, const void *buffer) {
+    return blockdev_write(fs->disk, lba, count, buffer);
+}
+
+static uint32_t cluster_to_sector(struct fat_fs *fs, uint32_t cluster) {
+    return fs->data_start + (cluster - 2) * fs->sectors_per_cluster;
+}
+
+static bool valid_cluster(struct fat_fs *fs, uint32_t cluster) {
+    return cluster >= 2 && cluster < fs->cluster_count + 2;
 }
 
 /* Look up the cluster that follows `cluster` in the file allocation table.
    (The block cache keeps the FAT's sectors, so this is a memory read.) */
-static uint32_t next_cluster(uint32_t cluster) {
+static uint32_t next_cluster(struct fat_fs *fs, uint32_t cluster) {
+    if (!valid_cluster(fs, cluster)) return END_OF_CHAIN;
     uint8_t sector[SECTOR_SIZE];
     uint32_t offset = cluster * 4;                /* 4 bytes per FAT32 entry */
-    if (!ata_read(drive, fat_start + offset / SECTOR_SIZE, 1, sector)) return END_OF_CHAIN;
-    return read32(sector + offset % SECTOR_SIZE) & 0x0FFFFFFF;   /* top 4 bits are reserved */
+    if (!disk_read(fs, fs->fat_start + offset / SECTOR_SIZE, 1, sector)) return END_OF_CHAIN;
+    uint32_t next = read32(sector + offset % SECTOR_SIZE) & 0x0FFFFFFF;   /* top 4 bits are reserved */
+    /* A damaged FAT could point anywhere: treat that as the end. */
+    if (next != FREE_CLUSTER && next < END_OF_CHAIN && !valid_cluster(fs, next)) return END_OF_CHAIN;
+    return next;
 }
+
+/* ---- Names ---------------------------------------------------------------- */
 
 /* Turn "HELLO   " + "TXT" into "HELLO.TXT", honouring the lowercase flags. */
 static void format_name(const struct dir_entry *e, char *out) {
@@ -117,6 +129,72 @@ static void format_name(const struct dir_entry *e, char *out) {
     out[n] = '\0';
 }
 
+/* The checksum a long name's pieces carry of the 8.3 name they belong
+   to: if it does not match, the pieces are left over from something else. */
+static uint8_t short_checksum(const struct dir_entry *e) {
+    const uint8_t *p = (const uint8_t *)e->name;       /* name[8] then ext[3] */
+    uint8_t sum = 0;
+    for (int i = 0; i < 11; i++) sum = (uint8_t)(((sum & 1) << 7) + (sum >> 1) + p[i]);
+    return sum;
+}
+
+/* The 13 characters of one piece, in order. */
+static uint16_t *lfn_char(struct lfn_entry *l, int i) {
+    if (i < 5) return &l->name1[i];
+    if (i < 11) return &l->name2[i - 5];
+    return &l->name3[i - 11];
+}
+
+/* Gathers the pieces of a long name while walking a directory. */
+struct lfn_state {
+    char name[VFS_NAME_MAX];
+    int expect;                     /* the order of the next piece, 0: none */
+    uint8_t checksum;
+    bool usable;                    /* only ASCII, and short enough */
+    uint32_t first;                 /* position of its first piece */
+};
+
+static void lfn_take(struct lfn_state *s, const struct lfn_entry *l, uint32_t position) {
+    int order = l->order & 0x3F;
+    if (l->order & LFN_LAST) {
+        memset(s->name, 0, sizeof(s->name));
+        s->expect = order;
+        s->checksum = l->checksum;
+        s->usable = order * LFN_CHARS < VFS_NAME_MAX + LFN_CHARS;
+        s->first = position;
+    } else if (order != s->expect || l->checksum != s->checksum) {
+        s->expect = 0;                                  /* out of order: drop it */
+        return;
+    }
+    if (order == 0 || s->expect == 0) {
+        s->expect = 0;
+        return;
+    }
+    for (int i = 0; i < LFN_CHARS; i++) {
+        uint16_t c = *lfn_char((struct lfn_entry *)l, i);
+        int at = (order - 1) * LFN_CHARS + i;
+        if (c == 0x0000 || c == 0xFFFF) break;           /* the end, and padding */
+        if (c < 0x20 || c > 0x7E || at >= VFS_NAME_MAX - 1) s->usable = false;
+        else s->name[at] = (char)c;
+    }
+    s->expect = order - 1;
+}
+
+/* ---- Walking directories ------------------------------------------------ */
+
+/* What the walk finds for each file: its node (with the long name if it
+   has one), its 8.3 name, and where its entries are. */
+struct found {
+    struct vfs_node node;
+    char short_name[13];
+    uint32_t position;              /* of the 8.3 entry: sector * 16 + index */
+    uint32_t pieces;                /* long-name pieces just before it */
+};
+
+static uint32_t entry_cluster(const struct dir_entry *e) {
+    return ((uint32_t)e->cluster_high << 16) | e->cluster_low;
+}
+
 /* FAT keeps a time (2 bytes) then a date (2 bytes), in local time:
    time = hour << 11 | minute << 5 | seconds / 2
    date = (year - 1980) << 9 | month << 5 | day */
@@ -130,52 +208,69 @@ static uint32_t fat_time(const uint8_t *modified) {
     return date_to_unix(&t);
 }
 
-/* Call `visit` for every file and directory in the directory starting at `cluster`.
-   Stops early if `visit` returns false. */
-static void for_each_entry(uint32_t cluster, vfs_visit visit, void *context);
-static uint32_t entry_cluster(const struct dir_entry *e) {
-    return ((uint32_t)e->cluster_high << 16) | e->cluster_low;
+static void node_from_entry(struct fat_fs *fs, const struct dir_entry *e, uint32_t position,
+                            struct vfs_node *out) {
+    bool directory = e->attributes & ATTR_DIRECTORY;
+    *out = (struct vfs_node){
+        .is_directory = directory,
+        /* FAT has no permissions: everything looks like rwxr-xr-x
+           or rw-r--r--, as Linux shows FAT disks. */
+        .mode  = directory ? 0x4000 | 0755 : 0x8000 | 0644,
+        .links = 1,
+        .mtime = fat_time(e->modified),
+        .id    = entry_cluster(e) | ((uint64_t)position << 32),
+        .size  = directory ? 0 : e->size,
+        .ops   = &fat_ops,
+        .fs    = fs,
+    };
+    format_name(e, out->name);
 }
 
-static void for_each_entry(uint32_t cluster, vfs_visit visit, void *context) {
-    uint8_t *buffer = kmalloc(cluster_bytes);
+/* Call `fn` for every file and directory in the directory starting at
+   `cluster`. Stops early if `fn` returns false. */
+static void walk(struct fat_fs *fs, uint32_t cluster,
+                 bool (*fn)(const struct found *f, void *context), void *context) {
+    uint8_t *buffer = kmalloc(fs->cluster_bytes);
     if (buffer == NULL) return;
+    struct lfn_state lfn = { .expect = 0 };
+    struct found f;
 
-    while (cluster >= 2 && cluster < END_OF_CHAIN) {
-        if (!ata_read(drive, cluster_to_sector(cluster), sectors_per_cluster, buffer)) break;
+    for (uint32_t hops = 0; valid_cluster(fs, cluster) && hops <= fs->cluster_count; hops++) {
+        uint32_t sector = cluster_to_sector(fs, cluster);
+        if (!disk_read(fs, sector, fs->sectors_per_cluster, buffer)) break;
         struct dir_entry *entries = (struct dir_entry *)buffer;
-        for (uint32_t i = 0; i < cluster_bytes / sizeof(struct dir_entry); i++) {
+        for (uint32_t i = 0; i < fs->cluster_bytes / sizeof(struct dir_entry); i++) {
             struct dir_entry *e = &entries[i];
+            uint32_t position = sector * 16 + i;
             if (e->name[0] == 0x00) { kfree(buffer); return; }      /* no more entries */
-            if ((uint8_t)e->name[0] == 0xE5) continue;              /* deleted          */
-            if (e->attributes == ATTR_LONG_NAME) continue;          /* long-name piece  */
+            if ((uint8_t)e->name[0] == DELETED) { lfn.expect = 0; continue; }
+            if (e->attributes == ATTR_LONG_NAME) {
+                lfn_take(&lfn, (const struct lfn_entry *)e, position);
+                continue;
+            }
+            bool has_long = lfn.expect == 0 && lfn.usable && lfn.name[0] != '\0' &&
+                            lfn.checksum == short_checksum(e) && lfn.first != 0;
+            uint32_t first = lfn.first;
+            lfn.first = 0;
+            lfn.expect = 0;
             if (e->attributes & ATTR_VOLUME_ID) continue;           /* the disk's label */
             if (e->name[0] == '.') continue;                        /* "." and ".."     */
 
-            bool directory = e->attributes & ATTR_DIRECTORY;
-            struct vfs_node entry = {
-                .is_directory = directory,
-                /* FAT has no permissions: everything looks like rwxr-xr-x
-                   or rw-r--r--, as Linux shows FAT disks. */
-                .mode         = directory ? 0x4000 | 0755 : 0x8000 | 0644,
-                .links        = 1,
-                .mtime        = fat_time(e->modified),
-                .id           = entry_cluster(e) |
-                                ((uint64_t)(cluster_to_sector(cluster) * 16 + i) << 32),
-                .size         = e->size,
-                .ops          = &fat_ops,
-            };
-            format_name(e, entry.name);
-            if (!visit(&entry, context)) { kfree(buffer); return; }
+            node_from_entry(fs, e, position, &f.node);
+            memcpy(f.short_name, f.node.name, sizeof(f.short_name));
+            f.position = position;
+            f.pieces = has_long ? position - first : 0;
+            if (has_long) memcpy(f.node.name, lfn.name, VFS_NAME_MAX);
+            if (!fn(&f, context)) { kfree(buffer); return; }
         }
-        cluster = next_cluster(cluster);
+        cluster = next_cluster(fs, cluster);
     }
     kfree(buffer);
 }
 
 /* A directory's first cluster. In ".." entries, 0 means the root. */
-static uint32_t dir_cluster(const struct vfs_node *dir) {
-    return NODE_CLUSTER(dir) ? NODE_CLUSTER(dir) : root_cluster;
+static uint32_t dir_cluster(struct fat_fs *fs, const struct vfs_node *dir) {
+    return NODE_CLUSTER(dir) ? NODE_CLUSTER(dir) : fs->root_cluster;
 }
 
 /* Compare two names without caring about upper or lower case. */
@@ -189,63 +284,266 @@ static bool same_name(const char *a, const char *b, size_t length) {
     return b[length] == '\0';
 }
 
-struct search { const char *name; size_t length; struct vfs_node *result; bool found; };
+struct search { const char *name; size_t length; struct found *result; bool found; };
 
-static bool match(const struct vfs_node *entry, void *context) {
+/* A file can be named by its long name or by its 8.3 name. */
+static bool match(const struct found *f, void *context) {
     struct search *s = context;
-    if (same_name(s->name, entry->name, s->length)) {
-        *s->result = *entry;
+    if (same_name(s->name, f->node.name, s->length) || same_name(s->name, f->short_name, s->length)) {
+        *s->result = *f;
         s->found = true;
         return false;               /* stop looking */
     }
     return true;
 }
 
-/* ---- The VFS operations ------------------------------------------------- */
+static bool find(struct fat_fs *fs, const struct vfs_node *dir, const char *name, size_t length,
+                 struct found *out) {
+    struct search s = { name, length, out, false };
+    walk(fs, dir_cluster(fs, dir), match, &s);
+    return s.found;
+}
 
-static void fat_root(struct vfs_node *out) {
+struct listing { vfs_visit visit; void *context; };
+
+static bool list_one(const struct found *f, void *context) {
+    struct listing *l = context;
+    return l->visit(&f->node, l->context);
+}
+
+/* ---- Crash safety (item 40) and the boot check ----------------------------- */
+
+/* Set or clear the boot sector's dirty bit, as Linux does: set while
+   changes are in flight, cleared by a sync. fsck.fat and Linux both read it. */
+static bool set_dirty_bit(struct fat_fs *fs, bool dirty) {
+    uint8_t boot[SECTOR_SIZE];
+    if (!disk_read(fs, 0, 1, boot)) return false;
+    if (dirty) boot[STATE_OFFSET] |= STATE_DIRTY;
+    else boot[STATE_OFFSET] &= ~STATE_DIRTY;
+    return disk_write(fs, 0, 1, boot);
+}
+
+static bool begin_change(struct fat_fs *fs) {
+    if (fs->read_only || fs->disk->read_only) return false;
+    if (!fs->dirty) {
+        if (!set_dirty_bit(fs, true) || !blockdev_flush(fs->disk)) return false;
+        fs->dirty = true;
+    }
+    return true;
+}
+
+static bool fat_sync(void *instance) {
+    struct fat_fs *fs = instance;
+    if (fs->read_only || !fs->dirty) return true;
+    if (!blockdev_flush(fs->disk)) return false;    /* everything, then the mark */
+    if (!set_dirty_bit(fs, false) || !blockdev_flush(fs->disk)) return false;
+    fs->dirty = false;
+    return true;
+}
+
+static void fat_unmount(void *instance) {
+    fat_sync(instance);
+    kfree(instance);
+}
+
+static bool fat_set(struct fat_fs *fs, uint32_t cluster, uint32_t value);
+static void clear_fsinfo(struct fat_fs *fs);
+
+/* After a crash: walk the whole FAT. An entry that points outside the
+   disk can only be a half-written change: end the chain there. Count the
+   free clusters too, and say the FSInfo count is unknown. Lost chains and
+   cross-links are fsck.fat's job. */
+static bool check(struct fat_fs *fs) {
+    uint8_t sector[SECTOR_SIZE];
+    uint32_t fixed = 0, free = 0, sector_number = 0xFFFFFFFF;
+    for (uint32_t c = 2; c < fs->cluster_count + 2; c++) {
+        uint32_t offset = c * 4;
+        if (offset / SECTOR_SIZE != sector_number) {
+            sector_number = offset / SECTOR_SIZE;
+            if (!disk_read(fs, fs->fat_start + sector_number, 1, sector)) {
+                kprintf("FAT: check: cannot read the FAT\n");
+                return false;
+            }
+        }
+        uint32_t value = read32(sector + offset % SECTOR_SIZE) & 0x0FFFFFFF;
+        if (value == FREE_CLUSTER) {
+            free++;
+        } else if (value < END_OF_CHAIN && value != BAD_CLUSTER && !valid_cluster(fs, value)) {
+            kprintf("FAT: check: cluster %u points to %u, outside the disk: ending its chain\n", c, value);
+            if (!fs->read_only && !fat_set(fs, c, END_MARK)) return false;
+            sector_number = 0xFFFFFFFF;               /* read it again */
+            fixed++;
+        }
+    }
+    if (!fs->read_only) clear_fsinfo(fs);
+    kprintf("FAT: check: done, %u of %u clusters free, %u fixed\n", free, fs->cluster_count, fixed);
+    return true;
+}
+
+/* ---- Mounting ------------------------------------------------------------- */
+
+void *fat_open(struct blockdev *disk) {
+    uint8_t boot[SECTOR_SIZE];
+    if (!blockdev_read(disk, 0, 1, boot)) return NULL;
+
+    if (boot[510] != 0x55 || boot[511] != 0xAA || memcmp(boot + 82, "FAT32   ", 8) != 0) {
+        kprintf("FAT: %s does not hold a FAT32 file system\n", disk->name);
+        return NULL;
+    }
+    if (read16(boot + 11) != SECTOR_SIZE) {
+        kprintf("FAT: only 512-byte sectors are supported\n");
+        return NULL;
+    }
+    uint32_t sectors_per_cluster = boot[13];
+    uint32_t reserved   = read16(boot + 14);
+    uint32_t fat_count  = boot[16];
+    uint32_t fat_size   = read32(boot + 36);
+    uint32_t sectors    = read16(boot + 19) ? read16(boot + 19) : read32(boot + 32);
+    uint64_t data_start = reserved + (uint64_t)fat_count * fat_size;
+    /* A damaged or hostile boot sector can hold any numbers: check the
+       ones the driver divides by or trusts before using them. */
+    if (sectors_per_cluster == 0 || (sectors_per_cluster & (sectors_per_cluster - 1)) ||
+        sectors_per_cluster > 128 || reserved == 0 || fat_count == 0 || fat_size == 0 ||
+        sectors > disk->sectors || data_start >= sectors) {
+        kprintf("FAT: the boot sector of %s is damaged\n", disk->name);
+        return NULL;
+    }
+
+    struct fat_fs *fs = kmalloc(sizeof(*fs));
+    if (fs == NULL) return NULL;
+    memset(fs, 0, sizeof(*fs));
+    fs->disk = disk;
+    fs->sectors_per_cluster = sectors_per_cluster;
+    fs->fat_count     = fat_count;
+    fs->fat_size      = fat_size;
+    fs->root_cluster  = read32(boot + 44);
+    fs->fsinfo_sector = read16(boot + 48);
+    fs->fat_start     = reserved;
+    fs->data_start    = (uint32_t)data_start;
+    fs->cluster_bytes = sectors_per_cluster * SECTOR_SIZE;
+    fs->cluster_count = (sectors - fs->data_start) / sectors_per_cluster;
+    fs->free_hint     = 2;
+    /* The FAT may have room for fewer clusters than the data area holds. */
+    if (fs->cluster_count > fat_size * (SECTOR_SIZE / 4) - 2) fs->cluster_count = fat_size * (SECTOR_SIZE / 4) - 2;
+    if (!valid_cluster(fs, fs->root_cluster)) {
+        kprintf("FAT: the root directory of %s is outside the disk\n", disk->name);
+        kfree(fs);
+        return NULL;
+    }
+    char label[12];                               /* bytes 71-81: the volume label */
+    memcpy(label, boot + 71, 11);
+    label[11] = '\0';
+    for (int i = 10; i >= 0 && label[i] == ' '; i--) label[i] = '\0';
+    kprintf("FAT: volume %s, %u-byte clusters\n", label, fs->cluster_bytes);
+
+    if (boot[STATE_OFFSET] & STATE_DIRTY) {
+        kprintf("FAT: %s was not cleanly unmounted: checking it\n", disk->name);
+        if (!check(fs)) {
+            kprintf("FAT: the check failed: mounting read-only\n");
+            fs->read_only = true;
+        } else {
+            fs->dirty = true;                     /* the next sync clears the bit */
+        }
+    }
+    return fs;
+}
+
+/* ---- The VFS operations: reading ---------------------------------------- */
+
+static void fat_root(void *instance, struct vfs_node *out) {
+    struct fat_fs *fs = instance;
     *out = (struct vfs_node){ .name = "/", .is_directory = true, .mode = 0x4000 | 0755,
-                              .links = 1, .id = root_cluster, .ops = &fat_ops };   /* no entry */
+                              .links = 1, .id = fs->root_cluster, .ops = &fat_ops,
+                              .fs = fs };          /* no entry */
 }
 
 static bool fat_lookup(const struct vfs_node *dir, const char *name, size_t length,
                        struct vfs_node *out) {
-    struct search s = { name, length, out, false };
-    for_each_entry(dir_cluster(dir), match, &s);
-    return s.found;
+    struct fat_fs *fs = dir->fs;
+    struct found f;
+    if (!find(fs, dir, name, length, &f)) return false;
+    *out = f.node;
+    return true;
 }
 
 static void fat_list(const struct vfs_node *dir, vfs_visit visit, void *context) {
-    for_each_entry(dir_cluster(dir), visit, context);
+    struct fat_fs *fs = dir->fs;
+    struct listing l = { visit, context };
+    walk(fs, dir_cluster(fs, dir), list_one, &l);
+}
+
+/* Item 2: a node remembers which cluster its last read or write reached
+   (vfs_node.hint), so reading a file in order does not walk its chain
+   from the start every time: that made reading a big file O(n^2).
+   Packed in one 64-bit word: the cluster (28 bits), its index in the file
+   (24 bits) and the low 12 bits of free_generation, which says whether
+   any chain has been freed since (then the cluster may belong to
+   someone else now). */
+#define HINT_CLUSTER(h)     ((uint32_t)((h) & 0x0FFFFFFF))
+#define HINT_INDEX(h)       ((uint32_t)(((h) >> 28) & 0xFFFFFF))
+#define HINT_GENERATION(h)  ((uint32_t)((h) >> 52))
+
+static void save_hint(struct fat_fs *fs, const struct vfs_node *node, uint64_t index, uint32_t cluster) {
+    uint64_t hint = 0;
+    if (index < (1u << 24) && valid_cluster(fs, cluster)) {
+        uint32_t generation = __atomic_load_n(&fs->free_generation, __ATOMIC_RELAXED) & 0xFFF;
+        hint = cluster | (index << 28) | ((uint64_t)generation << 52);
+    }
+    /* The node is the caller's own copy (an open file's); only the hint
+       changes, and readers of one open file may race on it, so it is one
+       atomic word. */
+    __atomic_store_n((uint64_t *)&node->hint, hint, __ATOMIC_RELAXED);
+}
+
+/* Where to start walking the chain to reach cluster number `index` of
+   the file: from the hint if it is valid and not past `index`. */
+static uint32_t start_cluster(struct fat_fs *fs, const struct vfs_node *node, uint32_t first,
+                              uint64_t index, uint64_t *at) {
+    uint64_t hint = __atomic_load_n(&node->hint, __ATOMIC_RELAXED);
+    uint32_t generation = __atomic_load_n(&fs->free_generation, __ATOMIC_RELAXED) & 0xFFF;
+    if (hint != 0 && HINT_GENERATION(hint) == generation && HINT_INDEX(hint) <= index &&
+        valid_cluster(fs, HINT_CLUSTER(hint))) {
+        *at = HINT_INDEX(hint);
+        return HINT_CLUSTER(hint);
+    }
+    *at = 0;
+    return first;
 }
 
 static int64_t fat_read(const struct vfs_node *file, uint64_t offset,
                         void *buffer, uint64_t length) {
-    uint8_t *cluster_data = kmalloc(cluster_bytes);
+    struct fat_fs *fs = file->fs;
+    if (length == 0) return 0;
+    uint8_t *cluster_data = kmalloc(fs->cluster_bytes);
     if (cluster_data == NULL) return -1;
 
     /* Skip the clusters before `offset`: the chain is the only way to find them. */
-    uint32_t cluster = NODE_CLUSTER(file);
-    for (uint64_t skip = offset / cluster_bytes; skip > 0; skip--) {
-        cluster = next_cluster(cluster);
-    }
+    uint64_t index = offset / fs->cluster_bytes, at;
+    uint32_t cluster = start_cluster(fs, file, NODE_CLUSTER(file), index, &at);
+    for (; at < index; at++) cluster = next_cluster(fs, cluster);
 
     uint8_t *out = buffer;
     uint64_t done = 0;
+    uint32_t last = cluster;
     while (done < length) {
-        if (cluster < 2 || cluster >= END_OF_CHAIN ||
-            !ata_read(drive, cluster_to_sector(cluster), sectors_per_cluster, cluster_data)) {
+        if (!valid_cluster(fs, cluster) ||
+            !disk_read(fs, cluster_to_sector(fs, cluster), fs->sectors_per_cluster, cluster_data)) {
             kfree(cluster_data);
             return -1;
         }
-        uint64_t start = (offset + done) % cluster_bytes;   /* only the first cluster */
-        uint64_t chunk = cluster_bytes - start;
+        uint64_t start = (offset + done) % fs->cluster_bytes;   /* only the first cluster */
+        uint64_t chunk = fs->cluster_bytes - start;
         if (chunk > length - done) chunk = length - done;
         memcpy(out + done, cluster_data + start, chunk);
         done += chunk;
-        cluster = next_cluster(cluster);
+        last = cluster;
+        if (done < length) {
+            cluster = next_cluster(fs, cluster);
+            index++;
+        }
     }
     kfree(cluster_data);
+    save_hint(fs, file, index, last);
     return done;
 }
 
@@ -255,24 +553,23 @@ static bool strchr_simple(const char *set, char c) {
 }
 
 /* ---- Writing ---------------------------------------------------------------
-   New names are 8.3 names (up to 8 characters, a dot, up to 3), as DOS
-   made them: no long-name entries are written. A name in lower case keeps
-   its case through the flags Windows NT added (byte 12). */
-
-static void write32(uint8_t *p, uint32_t v) {
-    p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24;
-}
+   A name that fits 8.3 (up to 8 characters, a dot, up to 3, all of one
+   case in each part) is stored as one 8.3 entry, as DOS made them; a name
+   in lower case keeps its case through the flags Windows NT added
+   (byte 12). Any other name gets long-name pieces (VFAT, item 12) and a
+   made-up 8.3 alias such as LONGNA~1.TXT. */
 
 /* Set a FAT entry, in every copy of the FAT. */
-static bool fat_set(uint32_t cluster, uint32_t value) {
+static bool fat_set(struct fat_fs *fs, uint32_t cluster, uint32_t value) {
+    if (!valid_cluster(fs, cluster)) return false;
     uint8_t sector[SECTOR_SIZE];
     uint32_t offset = cluster * 4;
-    for (uint32_t copy = 0; copy < fat_count; copy++) {
-        uint32_t lba = fat_start + copy * fat_size + offset / SECTOR_SIZE;
-        if (!ata_read(drive, lba, 1, sector)) return false;
+    for (uint32_t copy = 0; copy < fs->fat_count; copy++) {
+        uint32_t lba = fs->fat_start + copy * fs->fat_size + offset / SECTOR_SIZE;
+        if (!disk_read(fs, lba, 1, sector)) return false;
         uint8_t *p = sector + offset % SECTOR_SIZE;
         write32(p, (read32(p) & 0xF0000000) | (value & 0x0FFFFFFF));   /* keep the top 4 bits */
-        if (!ata_write(drive, lba, 1, sector)) return false;
+        if (!disk_write(fs, lba, 1, sector)) return false;
     }
     return true;
 }
@@ -280,31 +577,33 @@ static bool fat_set(uint32_t cluster, uint32_t value) {
 /* FSInfo counts the free clusters, to save a scan. We don't keep it up to
    date: before the first change, mark the count as unknown (0xFFFFFFFF),
    which every FAT driver must accept and recount. */
-static void clear_fsinfo(void) {
-    if (fsinfo_cleared || fsinfo_sector == 0 || fsinfo_sector == 0xFFFF) return;
+static void clear_fsinfo(struct fat_fs *fs) {
+    if (fs->fsinfo_cleared || fs->fsinfo_sector == 0 || fs->fsinfo_sector == 0xFFFF) return;
     uint8_t sector[SECTOR_SIZE];
-    if (!ata_read(drive, fsinfo_sector, 1, sector) || read32(sector) != 0x41615252) return;
+    if (!disk_read(fs, fs->fsinfo_sector, 1, sector) || read32(sector) != 0x41615252) return;
     write32(sector + 488, 0xFFFFFFFF);            /* free clusters: unknown */
     write32(sector + 492, 0xFFFFFFFF);            /* next free: no hint     */
-    if (ata_write(drive, fsinfo_sector, 1, sector)) fsinfo_cleared = true;
+    if (disk_write(fs, fs->fsinfo_sector, 1, sector)) fs->fsinfo_cleared = true;
 }
 
 /* Take a free cluster, mark it as the last of its chain, and link it after
    `previous` (0: it starts a new chain). Its contents are zeroed if `zero`.
    Returns it, or 0 if the disk is full. */
-static uint32_t alloc_cluster(uint32_t previous, bool zero) {
-    clear_fsinfo();
-    for (uint32_t n = 0; n < cluster_count; n++) {
-        uint32_t c = 2 + (free_hint - 2 + n) % cluster_count;
-        if (next_cluster(c) != FREE_CLUSTER) continue;
-        if (!fat_set(c, END_MARK)) return 0;
-        if (previous && !fat_set(previous, c)) return 0;
-        free_hint = c + 1 < cluster_count + 2 ? c + 1 : 2;
+static uint32_t alloc_cluster(struct fat_fs *fs, uint32_t previous, bool zero) {
+    clear_fsinfo(fs);
+    /* Right after `previous` if that is free, so files stay in one run. */
+    uint32_t from = previous && valid_cluster(fs, previous + 1) ? previous + 1 : fs->free_hint;
+    for (uint32_t n = 0; n < fs->cluster_count; n++) {
+        uint32_t c = 2 + (from - 2 + n) % fs->cluster_count;
+        if (next_cluster(fs, c) != FREE_CLUSTER) continue;
+        if (!fat_set(fs, c, END_MARK)) return 0;
+        if (previous && !fat_set(fs, previous, c)) return 0;
+        fs->free_hint = c + 1 < fs->cluster_count + 2 ? c + 1 : 2;
         if (zero) {
-            uint8_t *buffer = kmalloc(cluster_bytes);
+            uint8_t *buffer = kmalloc(fs->cluster_bytes);
             if (buffer == NULL) return 0;
-            memset(buffer, 0, cluster_bytes);
-            bool ok = ata_write(drive, cluster_to_sector(c), sectors_per_cluster, buffer);
+            memset(buffer, 0, fs->cluster_bytes);
+            bool ok = disk_write(fs, cluster_to_sector(fs, c), fs->sectors_per_cluster, buffer);
             kfree(buffer);
             if (!ok) return 0;
         }
@@ -314,29 +613,30 @@ static uint32_t alloc_cluster(uint32_t previous, bool zero) {
 }
 
 /* Give a whole chain back. */
-static void free_chain(uint32_t cluster) {
-    clear_fsinfo();
-    while (cluster >= 2 && cluster < END_OF_CHAIN) {
-        uint32_t next = next_cluster(cluster);
-        fat_set(cluster, FREE_CLUSTER);
-        if (cluster < free_hint) free_hint = cluster;
+static void free_chain(struct fat_fs *fs, uint32_t cluster) {
+    clear_fsinfo(fs);
+    __atomic_add_fetch(&fs->free_generation, 1, __ATOMIC_RELAXED);
+    for (uint32_t hops = 0; valid_cluster(fs, cluster) && hops <= fs->cluster_count; hops++) {
+        uint32_t next = next_cluster(fs, cluster);
+        fat_set(fs, cluster, FREE_CLUSTER);
+        if (cluster < fs->free_hint) fs->free_hint = cluster;
         cluster = next;
     }
 }
 
 /* Read or write the directory entry at `position` (sector * 16 + index). */
-static bool entry_read(uint32_t position, struct dir_entry *e) {
+static bool entry_read(struct fat_fs *fs, uint32_t position, struct dir_entry *e) {
     uint8_t sector[SECTOR_SIZE];
-    if (!ata_read(drive, position / 16, 1, sector)) return false;
+    if (!disk_read(fs, position / 16, 1, sector)) return false;
     memcpy(e, sector + (position % 16) * 32, 32);
     return true;
 }
 
-static bool entry_write(uint32_t position, const struct dir_entry *e) {
+static bool entry_write(struct fat_fs *fs, uint32_t position, const struct dir_entry *e) {
     uint8_t sector[SECTOR_SIZE];
-    if (!ata_read(drive, position / 16, 1, sector)) return false;
+    if (!disk_read(fs, position / 16, 1, sector)) return false;
     memcpy(sector + (position % 16) * 32, e, 32);
-    return ata_write(drive, position / 16, 1, sector);
+    return disk_write(fs, position / 16, 1, sector);
 }
 
 static void set_cluster(struct dir_entry *e, uint32_t cluster) {
@@ -353,7 +653,12 @@ static void fat_now(uint8_t *out) {
     out[0] = time; out[1] = time >> 8; out[2] = date; out[3] = date >> 8;
 }
 
-/* Turn a name into an 8.3 entry name. False if it does not fit. */
+/* Characters an 8.3 name may hold (besides letters and digits). */
+#define SHORT_EXTRA "!#$%&'()-@^_`{}~"
+
+/* Turn a name into an 8.3 entry name. False if it does not fit, or if it
+   would not show as typed (mixed case in one part): then it needs a long
+   name. */
 static bool make_short_name(const char *name, size_t length, struct dir_entry *e) {
     memset(e->name, ' ', 8);
     memset(e->ext, ' ', 3);
@@ -371,140 +676,255 @@ static bool make_short_name(const char *name, size_t length, struct dir_entry *e
         int part = i > dot;
         if (c >= 'a' && c <= 'z') { lower[part] = true; c -= 32; }
         else if (c >= 'A' && c <= 'Z') upper[part] = true;
-        else if (!((c >= '0' && c <= '9') || strchr_simple("!#$%&'()-@^_`{}~", c))) return false;
+        else if (!((c >= '0' && c <= '9') || strchr_simple(SHORT_EXTRA, c))) return false;
         if (part == 0) e->name[i] = c;
         else e->ext[i - dot - 1] = c;
     }
-    /* All lower case: say so, and it shows as typed. Mixed: upper case. */
-    if (lower[0] && !upper[0]) e->lowercase |= 0x08;
-    if (lower[1] && !upper[1]) e->lowercase |= 0x10;
+    if ((lower[0] && upper[0]) || (lower[1] && upper[1])) return false;
+    /* All lower case: say so, and it shows as typed. */
+    if (lower[0]) e->lowercase |= 0x08;
+    if (lower[1]) e->lowercase |= 0x10;
     return true;
 }
 
-/* Put entry `e` in the directory starting at `cluster`: in a free or
-   deleted slot, or in a new cluster on the end. Returns its position, or 0. */
-static uint32_t add_entry(uint32_t cluster, const struct dir_entry *e) {
-    uint8_t sector[SECTOR_SIZE];
+/* Can `name` be a long name? Printable ASCII, without the few characters
+   FAT forbids, and not only dots and spaces. */
+static bool long_name_ok(const char *name, size_t length) {
+    bool something = false;
+    for (size_t i = 0; i < length; i++) {
+        char c = name[i];
+        if (c < 0x20 || c > 0x7E || strchr_simple("\"*/:<>?\\|", c)) return false;
+        if (c != '.' && c != ' ') something = true;
+    }
+    return something && length < VFS_NAME_MAX;
+}
+
+/* Does directory `cluster` hold an entry whose 8.3 name is `e`'s? */
+struct short_search { const char *name; bool found; };
+
+static bool short_taken(const struct found *f, void *context) {
+    struct short_search *s = context;
+    if (same_name(s->name, f->short_name, strlen(s->name))) {
+        s->found = true;
+        return false;
+    }
+    return true;
+}
+
+/* Make the 8.3 alias for a long name, as Windows does: up to 6 of its
+   characters in upper case, "~N", and up to 3 of its extension, with an
+   N that no other file in the directory uses. */
+static bool make_alias(struct fat_fs *fs, uint32_t dir, const char *name, size_t length,
+                       struct dir_entry *e) {
+    memset(e->name, ' ', 8);
+    memset(e->ext, ' ', 3);
+    e->lowercase = 0;
+    size_t dot = length;
+    for (size_t i = length; i > 0; i--) if (name[i - 1] == '.') { dot = i - 1; break; }
+    char base[8], ext[3];
+    size_t base_length = 0, ext_length = 0;
+    for (size_t i = 0; i < dot && base_length < 6; i++) {
+        char c = name[i];
+        if (c == ' ' || c == '.') continue;
+        if (c >= 'a' && c <= 'z') c -= 32;
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr_simple(SHORT_EXTRA, c))) c = '_';
+        base[base_length++] = c;
+    }
+    for (size_t i = dot + 1; i < length && ext_length < 3; i++) {
+        char c = name[i];
+        if (c == ' ') continue;
+        if (c >= 'a' && c <= 'z') c -= 32;
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr_simple(SHORT_EXTRA, c))) c = '_';
+        ext[ext_length++] = c;
+    }
+    if (base_length == 0) base[base_length++] = '_';
+    memcpy(e->ext, ext, ext_length);
+    for (uint32_t n = 1; n < 1000000; n++) {
+        char tail[8];
+        int tail_length = 0;
+        for (uint32_t v = n; v > 0; v /= 10) tail[tail_length++] = (char)('0' + v % 10);
+        size_t keep = base_length;
+        if (keep > 7 - (size_t)tail_length) keep = 7 - (size_t)tail_length;
+        memset(e->name, ' ', 8);
+        memcpy(e->name, base, keep);
+        e->name[keep] = '~';
+        for (int i = 0; i < tail_length; i++) e->name[keep + 1 + i] = tail[tail_length - 1 - i];
+        char text[13];
+        format_name(e, text);
+        struct short_search s = { text, false };
+        walk(fs, dir, short_taken, &s);
+        if (!s.found) return true;
+    }
+    return false;
+}
+
+/* Put `count` entries (long-name pieces, then the 8.3 entry last) in the
+   directory starting at `cluster`, side by side in one cluster: in free
+   or deleted slots, or in a new cluster on the end. Returns the position
+   of the last one (the 8.3 entry), or 0. */
+static uint32_t add_entries(struct fat_fs *fs, uint32_t cluster, const struct dir_entry *entries,
+                            uint32_t count) {
+    uint32_t per_cluster = fs->cluster_bytes / 32;
+    if (count == 0 || count > per_cluster) return 0;
+    uint8_t *buffer = kmalloc(fs->cluster_bytes);
+    if (buffer == NULL) return 0;
     uint32_t last = cluster;
-    while (cluster >= 2 && cluster < END_OF_CHAIN) {
-        for (uint32_t s = 0; s < sectors_per_cluster; s++) {
-            uint32_t lba = cluster_to_sector(cluster) + s;
-            if (!ata_read(drive, lba, 1, sector)) return 0;
-            for (uint32_t i = 0; i < 16; i++) {
-                uint8_t first = sector[i * 32];
-                if (first == 0x00 || first == DELETED) {
-                    memcpy(sector + i * 32, e, 32);
-                    return ata_write(drive, lba, 1, sector) ? lba * 16 + i : 0;
-                }
+    for (uint32_t hops = 0; valid_cluster(fs, cluster) && hops <= fs->cluster_count; hops++) {
+        uint32_t sector = cluster_to_sector(fs, cluster);
+        if (!disk_read(fs, sector, fs->sectors_per_cluster, buffer)) break;
+        uint32_t run = 0;
+        for (uint32_t i = 0; i < per_cluster; i++) {
+            uint8_t first = buffer[i * 32];
+            run = (first == 0x00 || first == DELETED) ? run + 1 : 0;
+            if (run == count) {
+                uint32_t start = i + 1 - count;
+                memcpy(buffer + start * 32, entries, count * 32);
+                bool ok = disk_write(fs, sector, fs->sectors_per_cluster, buffer);
+                kfree(buffer);
+                return ok ? sector * 16 + i : 0;
             }
         }
         last = cluster;
-        cluster = next_cluster(cluster);
+        cluster = next_cluster(fs, cluster);
     }
+    kfree(buffer);
     /* Full: grow the directory by a zeroed cluster. */
-    uint32_t fresh = alloc_cluster(last, true);
+    uint32_t fresh = alloc_cluster(fs, last, true);
     if (fresh == 0) return 0;
-    uint32_t position = cluster_to_sector(fresh) * 16;
-    return entry_write(position, e) ? position : 0;
+    uint32_t position = cluster_to_sector(fs, fresh) * 16;
+    for (uint32_t i = 0; i < count; i++) {
+        if (!entry_write(fs, position + i, &entries[i])) return 0;
+    }
+    return position + count - 1;
+}
+
+/* Give `e` (its cluster, size and times filled in) the name `name` in
+   directory `dir`, with long-name pieces if it needs them, and write it.
+   Returns the 8.3 entry's position, or 0. */
+static uint32_t add_named(struct fat_fs *fs, uint32_t dir, const char *name, size_t length,
+                          struct dir_entry *e) {
+    struct dir_entry entries[VFS_NAME_MAX / LFN_CHARS + 2];
+    if (make_short_name(name, length, e)) {
+        return add_entries(fs, dir, e, 1);
+    }
+    if (!long_name_ok(name, length) || !make_alias(fs, dir, name, length, e)) return 0;
+    uint32_t pieces = (uint32_t)(length + LFN_CHARS - 1) / LFN_CHARS;
+    uint8_t checksum = short_checksum(e);
+    for (uint32_t p = 0; p < pieces; p++) {
+        /* entries[0] is the last piece; the piece just before the 8.3
+           entry is piece 1, with the first 13 characters. */
+        uint32_t order = pieces - p;
+        struct lfn_entry *l = (struct lfn_entry *)&entries[p];
+        memset(l, 0, sizeof(*l));
+        l->order = (uint8_t)(order | (p == 0 ? LFN_LAST : 0));
+        l->attributes = ATTR_LONG_NAME;
+        l->checksum = checksum;
+        for (int i = 0; i < LFN_CHARS; i++) {
+            size_t at = (order - 1) * LFN_CHARS + i;
+            uint16_t c = at < length ? (uint8_t)name[at] : at == length ? 0x0000 : 0xFFFF;
+            *lfn_char(l, i) = c;
+        }
+    }
+    entries[pieces] = *e;
+    return add_entries(fs, dir, entries, pieces + 1);
 }
 
 /* Mark the entry at `position` deleted, and the long-name pieces before it. */
-static bool delete_entry(uint32_t position) {
+static bool delete_entry(struct fat_fs *fs, uint32_t position) {
     struct dir_entry e;
-    if (!entry_read(position, &e)) return false;
+    if (!entry_read(fs, position, &e)) return false;
+    uint8_t checksum = short_checksum(&e);
     e.name[0] = (char)DELETED;
-    if (!entry_write(position, &e)) return false;
+    if (!entry_write(fs, position, &e)) return false;
     /* The pieces sit just before it, in the same cluster. */
-    uint32_t cluster_first = cluster_to_sector(
-        2 + (position / 16 - data_start) / sectors_per_cluster) * 16;
+    uint32_t cluster_first = cluster_to_sector(fs,
+        2 + (position / 16 - fs->data_start) / fs->sectors_per_cluster) * 16;
     while (position > cluster_first) {
         position--;
-        if (!entry_read(position, &e) || e.attributes != ATTR_LONG_NAME ||
-            (uint8_t)e.name[0] == DELETED) {
+        struct lfn_entry *l = (struct lfn_entry *)&e;
+        if (!entry_read(fs, position, &e) || e.attributes != ATTR_LONG_NAME ||
+            (uint8_t)e.name[0] == DELETED || l->checksum != checksum) {
             break;
         }
+        bool last_piece = l->order & LFN_LAST;
         e.name[0] = (char)DELETED;
-        entry_write(position, &e);
+        entry_write(fs, position, &e);
+        if (last_piece) break;
     }
     return true;
-}
-
-static void node_from_entry(const struct dir_entry *e, uint32_t position, struct vfs_node *out) {
-    bool directory = e->attributes & ATTR_DIRECTORY;
-    *out = (struct vfs_node){
-        .is_directory = directory,
-        .mode  = directory ? 0x4000 | 0755 : 0x8000 | 0644,
-        .links = 1,
-        .mtime = fat_time(e->modified),
-        .id    = entry_cluster(e) | ((uint64_t)position << 32),
-        .size  = e->size,
-        .ops   = &fat_ops,
-    };
-    format_name(e, out->name);
 }
 
 static bool fat_create(const struct vfs_node *dir, const char *name, size_t length,
                        bool directory, struct vfs_node *out) {
+    struct fat_fs *fs = dir->fs;
+    if (!begin_change(fs)) return false;
     struct dir_entry e;
     memset(&e, 0, sizeof(e));
-    if (!make_short_name(name, length, &e)) return false;
     e.attributes = directory ? ATTR_DIRECTORY : ATTR_ARCHIVE;
     fat_now(e.modified);
     memcpy(e.created + 3, e.modified, 4);         /* created: time, then date */
+    uint32_t parent = dir_cluster(fs, dir);
     if (directory) {
         /* A directory starts with "." (itself) and ".." (its parent; 0 for the root). */
-        uint32_t c = alloc_cluster(0, true);
+        uint32_t c = alloc_cluster(fs, 0, true);
         if (c == 0) return false;
         set_cluster(&e, c);
-        struct dir_entry dot = e, dotdot = e;
+        struct dir_entry dot = e, dotdot;
         memcpy(dot.name, ".       ", 8);
         memcpy(dot.ext, "   ", 3);
         dot.lowercase = 0;
         dotdot = dot;
         dotdot.name[1] = '.';
-        uint32_t parent = dir_cluster(dir);
-        set_cluster(&dotdot, parent == root_cluster ? 0 : parent);
-        uint32_t base = cluster_to_sector(c) * 16;
-        if (!entry_write(base, &dot) || !entry_write(base + 1, &dotdot)) {
-            free_chain(c);
+        set_cluster(&dotdot, parent == fs->root_cluster ? 0 : parent);
+        uint32_t base = cluster_to_sector(fs, c) * 16;
+        if (!entry_write(fs, base, &dot) || !entry_write(fs, base + 1, &dotdot)) {
+            free_chain(fs, c);
             return false;
         }
     }
-    uint32_t position = add_entry(dir_cluster(dir), &e);
+    uint32_t position = add_named(fs, parent, name, length, &e);
     if (position == 0) {
-        if (directory) free_chain(entry_cluster(&e));
+        if (directory) free_chain(fs, entry_cluster(&e));
         return false;
     }
-    node_from_entry(&e, position, out);
+    node_from_entry(fs, &e, position, out);
+    memcpy(out->name, name, length);              /* as typed, long or short */
+    out->name[length] = '\0';
     return true;
 }
 
 static int64_t fat_write(struct vfs_node *file, uint64_t offset, const void *buffer,
                          uint64_t length) {
+    struct fat_fs *fs = file->fs;
     struct dir_entry e;
     uint32_t position = NODE_ENTRY(file);
-    if (position == 0 || !entry_read(position, &e)) return -1;
+    if (!begin_change(fs)) return -1;
+    if (position == 0 || !entry_read(fs, position, &e)) return -1;
     if (offset + length > 0xFFFFFFFFull) return -1;       /* FAT files stop at 4 GiB */
     if (length == 0) return 0;
-    uint8_t *data = kmalloc(cluster_bytes);
+    uint8_t *data = kmalloc(fs->cluster_bytes);
     if (data == NULL) return -1;
 
     /* Find (or make) the cluster `offset` falls in. A file with no data
        yet has no cluster at all. */
     uint32_t first = entry_cluster(&e);
     bool fresh = false;
+    uint64_t index = offset / fs->cluster_bytes, at = 0;
+    uint32_t cluster;
     if (first < 2) {
         /* Zeroed if the write starts past it: then nobody overwrites it. */
-        first = alloc_cluster(0, offset >= cluster_bytes);
-        fresh = offset < cluster_bytes;
+        first = alloc_cluster(fs, 0, offset >= fs->cluster_bytes);
+        fresh = offset < fs->cluster_bytes;
         if (first == 0) goto fail;
         set_cluster(&e, first);
+        cluster = first;
+    } else {
+        cluster = start_cluster(fs, file, first, index, &at);   /* item 2 */
     }
-    uint32_t cluster = first;
-    for (uint64_t skip = offset / cluster_bytes; skip > 0; skip--) {
-        uint32_t next = next_cluster(cluster);
-        if (next >= END_OF_CHAIN) {
-            next = alloc_cluster(cluster, true);  /* a gap: zeroes, as the reader will see */
+    for (; at < index; at++) {
+        uint32_t next = next_cluster(fs, cluster);
+        if (next >= END_OF_CHAIN || next == FREE_CLUSTER) {
+            next = alloc_cluster(fs, cluster, true);  /* a gap: zeroes, as the reader will see */
             if (next == 0) goto fail;
         }
         fresh = false;
@@ -514,100 +934,106 @@ static int64_t fat_write(struct vfs_node *file, uint64_t offset, const void *buf
     const uint8_t *in = buffer;
     uint64_t done = 0;
     while (done < length) {
-        uint64_t start = (offset + done) % cluster_bytes;
-        uint64_t chunk = cluster_bytes - start;
+        uint64_t start = (offset + done) % fs->cluster_bytes;
+        uint64_t chunk = fs->cluster_bytes - start;
         if (chunk > length - done) chunk = length - done;
-        uint32_t lba = cluster_to_sector(cluster);
-        if (chunk == cluster_bytes) {
+        uint32_t lba = cluster_to_sector(fs, cluster);
+        if (chunk == fs->cluster_bytes) {
             /* A whole cluster: straight from the caller's buffer. */
-            if (!ata_write(drive, lba, sectors_per_cluster, in + done)) goto fail;
+            if (!disk_write(fs, lba, fs->sectors_per_cluster, in + done)) goto fail;
         } else {
             /* Part of one: read the rest of it first (or zeroes, if new). */
-            if (fresh) memset(data, 0, cluster_bytes);
-            else if (!ata_read(drive, lba, sectors_per_cluster, data)) goto fail;
+            if (fresh) memset(data, 0, fs->cluster_bytes);
+            else if (!disk_read(fs, lba, fs->sectors_per_cluster, data)) goto fail;
             memcpy(data + start, in + done, chunk);
-            if (!ata_write(drive, lba, sectors_per_cluster, data)) goto fail;
+            if (!disk_write(fs, lba, fs->sectors_per_cluster, data)) goto fail;
         }
         done += chunk;
         if (done < length) {
-            uint32_t next = next_cluster(cluster);
-            fresh = next >= END_OF_CHAIN;
-            if (fresh && (next = alloc_cluster(cluster, false)) == 0) goto fail;
+            uint32_t next = next_cluster(fs, cluster);
+            fresh = next >= END_OF_CHAIN || next == FREE_CLUSTER;
+            if (fresh && (next = alloc_cluster(fs, cluster, false)) == 0) goto fail;
             cluster = next;
+            index++;
         }
     }
     kfree(data);
     if (offset + length > e.size) e.size = offset + length;
     fat_now(e.modified);
     e.attributes |= ATTR_ARCHIVE;
-    if (!entry_write(position, &e)) return -1;
+    if (!entry_write(fs, position, &e)) return -1;
     file->size = e.size;
     file->id = first | ((uint64_t)position << 32);
     file->mtime = fat_time(e.modified);
+    save_hint(fs, file, index, cluster);
     return (int64_t)length;
 
 fail:
     kfree(data);
     /* Keep what was allocated (it is in the chain) and record it, so no
        cluster is lost; the size says how much is valid. */
-    entry_write(position, &e);
+    entry_write(fs, position, &e);
     return -1;
 }
 
 static bool fat_truncate(struct vfs_node *file) {
+    struct fat_fs *fs = file->fs;
     struct dir_entry e;
     uint32_t position = NODE_ENTRY(file);
-    if (position == 0 || !entry_read(position, &e)) return false;
-    free_chain(entry_cluster(&e));
+    if (!begin_change(fs)) return false;
+    if (position == 0 || !entry_read(fs, position, &e)) return false;
+    free_chain(fs, entry_cluster(&e));
     set_cluster(&e, 0);
     e.size = 0;
     fat_now(e.modified);
-    if (!entry_write(position, &e)) return false;
+    if (!entry_write(fs, position, &e)) return false;
     file->size = 0;
     file->id = (uint64_t)position << 32;
+    file->hint = 0;
     return true;
 }
 
-static bool has_entries(const struct vfs_node *entry, void *context) {
-    (void)entry;
+static bool has_entries(const struct found *f, void *context) {
+    (void)f;
     *(bool *)context = true;
     return false;
 }
 
 static bool fat_remove(const struct vfs_node *dir, const char *name, size_t length) {
-    struct vfs_node node;
-    if (!fat_lookup(dir, name, length, &node) || NODE_ENTRY(&node) == 0) return false;
-    if (node.is_directory) {
+    struct fat_fs *fs = dir->fs;
+    if (!begin_change(fs)) return false;
+    struct found f;
+    if (!find(fs, dir, name, length, &f)) return false;
+    if (f.node.is_directory) {
         bool full = false;
-        for_each_entry(dir_cluster(&node), has_entries, &full);
+        walk(fs, dir_cluster(fs, &f.node), has_entries, &full);
         if (full) return false;                 /* only empty directories */
     }
-    if (!delete_entry(NODE_ENTRY(&node))) return false;
-    free_chain(NODE_CLUSTER(&node));
+    if (!delete_entry(fs, f.position)) return false;
+    free_chain(fs, NODE_CLUSTER(&f.node));
     return true;
 }
 
 static bool fat_rename(const struct vfs_node *from, const char *name, size_t length,
                        const struct vfs_node *to, const char *new_name, size_t new_length) {
-    struct vfs_node node;
+    struct fat_fs *fs = from->fs;
+    if (!begin_change(fs)) return false;
+    struct found f;
     struct dir_entry e, renamed;
-    if (!fat_lookup(from, name, length, &node) || NODE_ENTRY(&node) == 0 ||
-        !entry_read(NODE_ENTRY(&node), &e)) {
-        return false;
-    }
+    if (!find(fs, from, name, length, &f) || !entry_read(fs, f.position, &e)) return false;
     renamed = e;
-    if (!make_short_name(new_name, new_length, &renamed)) return false;
     /* The new entry first: if the disk fails in between, the file has two
        names rather than none. */
-    if (add_entry(dir_cluster(to), &renamed) == 0) return false;
-    if (!delete_entry(NODE_ENTRY(&node))) return false;
+    if (add_named(fs, dir_cluster(fs, to), new_name, new_length, &renamed) == 0) return false;
+    if (!delete_entry(fs, f.position)) return false;
     /* A directory that moved: its ".." must point to its new parent. */
-    if (node.is_directory && dir_cluster(from) != dir_cluster(to)) {
+    if (f.node.is_directory && dir_cluster(fs, from) != dir_cluster(fs, to)) {
         struct dir_entry dotdot;
-        uint32_t position = cluster_to_sector(NODE_CLUSTER(&node)) * 16 + 1;
-        if (entry_read(position, &dotdot) && dotdot.name[0] == '.' && dotdot.name[1] == '.') {
-            set_cluster(&dotdot, dir_cluster(to) == root_cluster ? 0 : dir_cluster(to));
-            entry_write(position, &dotdot);
+        uint32_t position = cluster_to_sector(fs, NODE_CLUSTER(&f.node)) * 16 + 1;
+        if (entry_read(fs, position, &dotdot) && dotdot.name[0] == '.' && dotdot.name[1] == '.') {
+            uint32_t parent = dir_cluster(fs, to);
+            set_cluster(&dotdot, parent == fs->root_cluster ? 0 : parent);
+            entry_write(fs, position, &dotdot);
         }
     }
     return true;
@@ -624,4 +1050,7 @@ const struct vfs_ops fat_ops = {
     .truncate = fat_truncate,
     .remove   = fat_remove,
     .rename   = fat_rename,
+    .sync     = fat_sync,
+    .unmount  = fat_unmount,
+    .shared_reads = true,       /* reads use kmalloc buffers; hints are atomic */
 };

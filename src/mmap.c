@@ -51,6 +51,20 @@ static uint64_t page_up(uint64_t x) {
     return (x + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
 }
 
+/* A region that shows a file holds its file system (vfs_hold), so it
+   cannot be unmounted under a running program. A copy (fork, a split)
+   holds it once more; freeing a region lets go. */
+static void area_copied(struct vm_area *a) {
+    if (a->object) mem_object_get(a->object);
+    if (a->has_file) vfs_hold_again(&a->file);
+}
+
+static void area_free(struct vm_area *a) {
+    mem_object_put(a->object);
+    if (a->has_file) vfs_release(&a->file);
+    kfree(a);
+}
+
 static struct vm_area *find_in(struct vm_area *list, uint64_t address) {
     for (struct vm_area *a = list; a; a = a->next) {
         if (address >= a->start && address < a->end) return a;
@@ -334,6 +348,7 @@ bool vm_add_image_segment(struct vm_area **list, const struct vfs_node *file, ui
     a->end = align_up(vaddr + memsz);
     a->image = a->has_file = true;
     a->file = *file;
+    vfs_hold(&a->file);
     a->offset = offset;
     a->seg_vaddr = vaddr;
     a->seg_filesz = filesz;
@@ -361,7 +376,7 @@ bool vm_load_image_now(uint64_t space, struct vm_area *list, uint64_t *pages) {
 void vm_free_list(struct vm_area *list) {
     while (list) {
         struct vm_area *next = list->next;
-        kfree(list);
+        area_free(list);
         list = next;
     }
 }
@@ -601,7 +616,7 @@ static bool split_at(struct thread *t, uint64_t at) {
     *tail = *a;
     tail->start = at;
     if (!a->image) tail->offset = a->offset + (at - a->start);   /* image: offset is at seg_vaddr */
-    if (tail->object) mem_object_get(tail->object);
+    area_copied(tail);
     a->end = at;
     a->next = tail;
     return true;
@@ -631,8 +646,7 @@ static int64_t munmap_locked(uint64_t address, uint64_t length) {
             sync_area(t, a, a->start, a->end);      /* a shared file mapping: write it back */
             unmap_range(t, a->start, a->end);
             *link = a->next;
-            mem_object_put(a->object);
-            kfree(a);
+            area_free(a);
         } else {
             link = &a->next;
         }
@@ -709,6 +723,7 @@ static int64_t mmap_locked(uint64_t address, uint64_t length, int prot, int flag
     a->prot = prot;
     a->shared = sharing == MAP_SHARED;
     a->huge = (flags & MAP_HUGETLB) != 0;
+    if (a->has_file) vfs_hold(&a->file);
     a->next = t->areas;
     t->areas = a;
     if ((flags & MAP_POPULATE) && prot != PROT_NONE) {
@@ -876,7 +891,7 @@ bool vm_copy_areas(const struct thread *from, struct thread *to) {
         if (copy == NULL) return false;           /* the caller frees what was copied */
         *copy = *a;
         copy->next = NULL;
-        if (copy->object) mem_object_get(copy->object);
+        area_copied(copy);
         *tail = copy;
         tail = &copy->next;
     }
@@ -895,8 +910,7 @@ void vm_forget(struct thread *t) {
     while (t->areas) {
         struct vm_area *a = t->areas;
         t->areas = a->next;
-        mem_object_put(a->object);
-        kfree(a);
+        area_free(a);
     }
     t->mmap_next = 0;
 }

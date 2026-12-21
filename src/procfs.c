@@ -1,0 +1,293 @@
+#include "procfs.h"
+#include "blockdev.h"
+#include "bcache.h"
+#include "cpu.h"
+#include "heap.h"
+#include "irq.h"
+#include "mutex.h"
+#include "pmm.h"
+#include "print.h"
+#include "string.h"
+#include "swap.h"
+#include "thread.h"
+#include "timer.h"
+#include "tsc.h"
+
+/* Node ids:
+     1                    the /proc directory
+     2 ..                 its files (files[] below), id = 2 + index
+     (pid + 1) << 8         the directory /proc/PID (pid 0 is the shell)
+     (pid + 1) << 8 | 1 + k the file pid_files[k] in it
+   The text of a file is made when it is looked up (for its size) and
+   again when it is read: it may have changed in between, so a read gives
+   at most the size seen at lookup, which is what cat expects. */
+
+#define ROOT_ID 1
+#define PID_SHIFT 8
+#define PID_ID(pid) ((uint64_t)((pid) + 1) << PID_SHIFT)
+#define ID_PID(id)  ((int)((id) >> PID_SHIFT) - 1)      /* -1: not a pid's */
+
+static int proc_dummy;              /* the instance: /proc has no state */
+
+void *procfs_instance(void) {
+    return &proc_dummy;
+}
+
+/* ---- What the files say ------------------------------------------------- */
+
+static void show_meminfo(int pid) {
+    (void)pid;
+    struct pmm_stats p;
+    pmm_get_stats(&p);
+    uint64_t mapped, returned, areas, pages, whole;
+    heap_stats(&mapped, &returned);
+    vmalloc_stats(&areas, &pages, &whole);
+    kprintf("MemTotal:     %lu kB\n", p.total_frames * 4);
+    kprintf("MemFree:      %lu kB\n", p.free_frames * 4);
+    kprintf("Reserved:     %lu kB\n", p.reserved_frames * 4);
+    kprintf("PageCaches:   %lu kB\n", p.cached * 4);
+    kprintf("HeapMapped:   %lu kB\n", mapped / 1024);
+    kprintf("VmallocPages: %lu\n", pages);
+    if (swap_enabled()) {
+        struct swap_stats s;
+        swap_get_stats(&s);
+        kprintf("SwapTotal:    %lu kB\n", s.slots * 4);
+        kprintf("SwapFree:     %lu kB\n", (s.slots - s.used) * 4);
+    } else {
+        kprintf("SwapTotal:    0 kB\nSwapFree:     0 kB\n");
+    }
+}
+
+static void show_uptime(int pid) {
+    (void)pid;
+    uint64_t t = timer_ticks();
+    kprintf("%lu.%02lu\n", t / 100, t % 100);
+}
+
+static void show_cpuinfo(int pid)    { (void)pid; cpu_list(); }
+static void show_mounts(int pid)     { (void)pid; vfs_list_mounts(); }
+static void show_disks(int pid)      { (void)pid; blockdev_list(); }
+static void show_interrupts(int pid) { (void)pid; irq_list(); }
+static void show_locks(int pid)      { (void)pid; locks_list(); }
+static void show_threads(int pid)    { (void)pid; thread_list(); }
+
+static void show_cache(int pid) {
+    (void)pid;
+    struct bcache_stats s;
+    bcache_get_stats(&s);
+    kprintf("enabled:   %s\nblocks:    %lu of %lu\nhits:      %lu\nmisses:    %lu\n"
+            "evictions: %lu\nwrites:    %lu\ndirty:     %lu\nread-ahead: %lu\n",
+            s.enabled ? "yes" : "no", s.used, s.capacity, s.hits, s.misses, s.evictions,
+            s.writes, s.dirty, s.read_ahead);
+}
+
+static const char *state_name(enum thread_state state) {
+    switch (state) {
+    case THREAD_READY:    return "ready";
+    case THREAD_RUNNING:  return "running";
+    case THREAD_SLEEPING: return "sleeping";
+    case THREAD_BLOCKED:  return "blocked";
+    case THREAD_DEAD:     return "dead";
+    case THREAD_NEW:      return "new";
+    }
+    return "?";
+}
+
+#define SNAPSHOT_MAX 256
+
+/* The facts of thread `pid`, or false if it is gone. */
+static bool info_of(int pid, struct thread_info *out) {
+    struct thread_info *all = kmalloc(SNAPSHOT_MAX * sizeof(*all));
+    if (all == NULL) return false;
+    int n = thread_snapshot(all, SNAPSHOT_MAX);
+    bool found = false;
+    for (int i = 0; i < n && !found; i++) {
+        if (all[i].id == pid) {
+            *out = all[i];
+            found = true;
+        }
+    }
+    kfree(all);
+    return found;
+}
+
+static void show_status(int pid) {
+    struct thread_info t;
+    if (!info_of(pid, &t)) return;
+    kprintf("Name:    %s\nState:   %s\nPid:     %d\nPPid:    %d\nPgid:    %d\n"
+            "Kind:    %s\nCpu:     %d\nNice:    %d\nCpuTime: %lu us\n",
+            t.name, state_name(t.state), t.id, t.parent, t.group,
+            t.program ? "program" : "kernel thread", t.cpu, t.nice, tsc_to_us(t.run_tsc));
+}
+
+struct proc_file {
+    const char *name;
+    void (*show)(int pid);
+};
+
+static const struct proc_file files[] = {
+    { "meminfo",    show_meminfo },
+    { "uptime",     show_uptime },
+    { "cpuinfo",    show_cpuinfo },
+    { "mounts",     show_mounts },
+    { "disks",      show_disks },
+    { "interrupts", show_interrupts },
+    { "locks",      show_locks },
+    { "threads",    show_threads },
+    { "cache",      show_cache },
+};
+#define FILE_COUNT (sizeof(files) / sizeof(files[0]))
+
+static const struct proc_file pid_files[] = {
+    { "status", show_status },
+};
+#define PID_FILE_COUNT (sizeof(pid_files) / sizeof(pid_files[0]))
+
+/* Which file an id names, and for which pid. NULL for a directory. */
+static const struct proc_file *file_of(uint64_t id, int *pid) {
+    *pid = ID_PID(id);
+    uint64_t low = id & ((1u << PID_SHIFT) - 1);
+    if (*pid < 0) return id >= 2 && id - 2 < FILE_COUNT ? &files[id - 2] : NULL;
+    return low >= 1 && low - 1 < PID_FILE_COUNT ? &pid_files[low - 1] : NULL;
+}
+
+/* Make a file's text, from kmalloc (the caller frees it). */
+static struct captured generate(const struct proc_file *f, int pid) {
+    struct captured text = { NULL, 0, 0 };
+    struct captured *before = print_into_start(&text);
+    f->show(pid);
+    print_into_stop(before);
+    return text;
+}
+
+/* ---- The VFS operations -------------------------------------------------- */
+
+static void make_node(const char *name, uint64_t id, bool directory, uint64_t size,
+                      struct vfs_node *out) {
+    memset(out, 0, sizeof(*out));
+    size_t n = strlen(name);
+    if (n >= VFS_NAME_MAX) n = VFS_NAME_MAX - 1;
+    memcpy(out->name, name, n);
+    out->is_directory = directory;
+    out->mode = directory ? VFS_MODE_DIRECTORY | 0555 : VFS_MODE_FILE | 0444;
+    out->links = directory ? 2 : 1;
+    out->id = id;
+    out->size = size;
+    out->ops = &procfs_ops;
+    out->fs = &proc_dummy;
+}
+
+static void file_node(const struct proc_file *f, uint64_t id, int pid, struct vfs_node *out) {
+    struct captured text = generate(f, pid);
+    make_node(f->name, id, false, text.length, out);
+    kfree(text.data);
+}
+
+static void procfs_root(void *instance, struct vfs_node *out) {
+    (void)instance;
+    make_node("/", ROOT_ID, true, 0, out);
+}
+
+static bool parse_pid(const char *name, size_t length, int *pid) {
+    if (length == 0 || length > 9) return false;
+    int value = 0;
+    for (size_t i = 0; i < length; i++) {
+        if (name[i] < '0' || name[i] > '9') return false;
+        value = value * 10 + (name[i] - '0');
+    }
+    *pid = value;
+    return thread_exists(value);
+}
+
+static bool procfs_lookup(const struct vfs_node *dir, const char *name, size_t length,
+                          struct vfs_node *out) {
+    if (dir->id == ROOT_ID) {
+        for (size_t i = 0; i < FILE_COUNT; i++) {
+            if (strlen(files[i].name) == length && memcmp(files[i].name, name, length) == 0) {
+                file_node(&files[i], 2 + i, 0, out);
+                return true;
+            }
+        }
+        int pid;
+        if (length == 4 && memcmp(name, "self", 4) == 0) {
+            pid = process_current()->id;
+            char text[12];
+            int n = 0;
+            for (int v = pid; v > 0 || n == 0; v /= 10) n++;
+            for (int v = pid, i = n; i > 0; v /= 10) text[--i] = (char)('0' + v % 10);
+            text[n] = '\0';
+            make_node(text, PID_ID(pid), true, 0, out);
+            return true;
+        }
+        if (!parse_pid(name, length, &pid)) return false;
+        char text[12];
+        memcpy(text, name, length);
+        text[length] = '\0';
+        make_node(text, PID_ID(pid), true, 0, out);
+        return true;
+    }
+    int pid = ID_PID(dir->id);
+    if (pid < 0 || (dir->id & ((1u << PID_SHIFT) - 1)) != 0 || !thread_exists(pid)) return false;
+    for (size_t i = 0; i < PID_FILE_COUNT; i++) {
+        if (strlen(pid_files[i].name) == length && memcmp(pid_files[i].name, name, length) == 0) {
+            file_node(&pid_files[i], PID_ID(pid) | (1 + i), pid, out);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void procfs_list(const struct vfs_node *dir, vfs_visit visit, void *context) {
+    struct vfs_node node;
+    if (dir->id == ROOT_ID) {
+        for (size_t i = 0; i < FILE_COUNT; i++) {
+            file_node(&files[i], 2 + i, 0, &node);
+            if (!visit(&node, context)) return;
+        }
+        /* One directory per program (kernel threads too). */
+        struct thread_info *all = kmalloc(SNAPSHOT_MAX * sizeof(*all));
+        if (all == NULL) return;
+        int n = thread_snapshot(all, SNAPSHOT_MAX);
+        for (int i = 0; i < n; i++) {
+            char text[12];
+            int digits = 0;
+            for (int v = all[i].id; v > 0 || digits == 0; v /= 10) digits++;
+            for (int v = all[i].id, k = digits; k > 0; v /= 10) text[--k] = (char)('0' + v % 10);
+            text[digits] = '\0';
+            make_node(text, PID_ID(all[i].id), true, 0, &node);
+            if (!visit(&node, context)) break;
+        }
+        kfree(all);
+        return;
+    }
+    int pid = ID_PID(dir->id);
+    for (size_t i = 0; pid >= 0 && i < PID_FILE_COUNT && thread_exists(pid); i++) {
+        file_node(&pid_files[i], PID_ID(pid) | (1 + i), pid, &node);
+        if (!visit(&node, context)) return;
+    }
+}
+
+static int64_t procfs_read(const struct vfs_node *file, uint64_t offset, void *buffer, uint64_t length) {
+    int pid;
+    const struct proc_file *f = file_of(file->id, &pid);
+    if (f == NULL) return -1;
+    struct captured text = generate(f, pid);
+    int64_t result = 0;
+    if (offset < text.length) {
+        uint64_t n = text.length - offset;
+        if (n > length) n = length;
+        memcpy(buffer, text.data + offset, n);
+        result = (int64_t)n;
+    }
+    kfree(text.data);
+    return result;
+}
+
+const struct vfs_ops procfs_ops = {
+    .type   = "proc",
+    .root   = procfs_root,
+    .lookup = procfs_lookup,
+    .list   = procfs_list,
+    .read   = procfs_read,
+    .shared_reads = true,
+};

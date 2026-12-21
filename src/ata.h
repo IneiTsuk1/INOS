@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define SECTOR_SIZE 512
+#include "blockdev.h"     /* SECTOR_SIZE */
 
 /* The two drives an IDE channel can hold. */
 #define ATA_MASTER 0
@@ -22,7 +22,13 @@ uint64_t ata_sector_count(int drive);
 bool ata_read(int drive, uint32_t lba, uint8_t count, void *buffer);
 bool ata_write(int drive, uint32_t lba, uint8_t count, const void *buffer);
 
-/* The same, straight to the disk: only the block cache calls these. */
+/* Register the drives found as block devices "ata0" and "ata1" (after
+   the block cache is ready). ata_blockdev gives one, or NULL. */
+void ata_register(void);
+struct blockdev;
+struct blockdev *ata_blockdev(int drive);
+
+/* The same, straight to the disk: only the driver ops call these. */
 bool ata_read_disk(int drive, uint32_t lba, uint8_t count, void *buffer);
 bool ata_write_disk(int drive, uint32_t lba, uint8_t count, const void *buffer);
 
@@ -32,5 +38,6 @@ bool ata_set_dma(bool on);          /* false if asked for DMA it cannot do */
 
 struct ata_stats {
     uint64_t dma_sectors, pio_sectors;
+    uint64_t resets;                /* after errors (blockdev.c retries) */
 };
 void ata_get_stats(struct ata_stats *out);

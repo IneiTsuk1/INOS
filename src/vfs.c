@@ -4,48 +4,85 @@
 #include "path.h"
 #include "print.h"
 #include "string.h"
+#include "inos/errno.h"
 
-#define MAX_MOUNTS 4
+#define MAX_MOUNTS 8
 #define MOUNT_PATH_MAX 32
+#define SOURCE_MAX 16
 
-struct mount {
+struct vfs_mount {
+    bool used;
     char path[MOUNT_PATH_MAX];      /* "/" or "/fat": no '/' at the end */
     size_t length;
+    char source[SOURCE_MAX];        /* "ata0", "tmpfs" */
     const struct vfs_ops *ops;
+    void *fs;                       /* the driver's instance */
+    /* Item 4: each mount has its own lock, so a slow disk does not hold up
+       the others. Lookups, listings and reads take it shared (if the
+       driver allows that: shared_reads); every change takes it alone. */
+    struct rwmutex lock;
+    int users;                      /* nodes held (open files, mappings) */
 };
 
-static struct mount mounts[MAX_MOUNTS];
-static int mount_count;
+static struct vfs_mount mounts[MAX_MOUNTS];
 
-/* One file system operation at a time: the drivers keep shared buffers,
-   and the shell and user programs can both use files. A disk read can
-   take milliseconds, so this is a mutex (step 36): threads that wait for
-   it sleep, and interrupts stay on while it is held. */
-static struct mutex fs_lock;
-MUTEX_STATS(fs, &fs_lock, "file system");
+/* The table itself: every VFS call holds it shared while it uses a mount;
+   mount and unmount take it alone. Lock order: table, then one mount. */
+static struct rwmutex table_lock;
 
-bool vfs_mount(const char *path, const struct vfs_ops *ops) {
-    size_t length = strlen(path);
-    if (mount_count == MAX_MOUNTS || path[0] != '/' || length >= MOUNT_PATH_MAX) return false;
-    struct mount *m = &mounts[mount_count++];
-    memcpy(m->path, path, length + 1);
-    m->length = length;
-    m->ops = ops;
-    return true;
+MUTEX_STATS(fs_table, &table_lock.stats, "fs mount table");
+MUTEX_STATS(fs0, &mounts[0].lock.stats, "fs mount 0");
+MUTEX_STATS(fs1, &mounts[1].lock.stats, "fs mount 1");
+MUTEX_STATS(fs2, &mounts[2].lock.stats, "fs mount 2");
+MUTEX_STATS(fs3, &mounts[3].lock.stats, "fs mount 3");
+MUTEX_STATS(fs4, &mounts[4].lock.stats, "fs mount 4");
+MUTEX_STATS(fs5, &mounts[5].lock.stats, "fs mount 5");
+MUTEX_STATS(fs6, &mounts[6].lock.stats, "fs mount 6");
+MUTEX_STATS(fs7, &mounts[7].lock.stats, "fs mount 7");
+
+/* ---- Locking a mount ----------------------------------------------------- */
+
+/* A mount locked by the caller, and how. */
+struct held {
+    struct vfs_mount *mount;
+    bool alone;
+};
+
+static void lock_mount(struct held *h, struct vfs_mount *m, bool alone) {
+    h->mount = m;
+    h->alone = alone || !m->ops->shared_reads;
+    if (h->alone) rwmutex_write_lock(&m->lock);
+    else rwmutex_read_lock(&m->lock);
 }
 
-void vfs_list_mounts(void) {
-    for (int i = 0; i < mount_count; i++) {
-        kprintf("  %s  (%s)\n", mounts[i].path, mounts[i].ops->type);
+static void unlock_mount(struct held *h) {
+    if (h->mount == NULL) return;
+    if (h->alone) rwmutex_write_unlock(&h->mount->lock);
+    else rwmutex_read_unlock(&h->mount->lock);
+    h->mount = NULL;
+}
+
+/* The mount a node belongs to, if it is still mounted. Called with the
+   table held. Nodes the VFS gave out know their mount; one made by a
+   driver for a listing is found by its instance. */
+static struct vfs_mount *mount_of(const struct vfs_node *node) {
+    struct vfs_mount *m = node->mount;
+    if (m != NULL) return m->used && m->fs == node->fs ? m : NULL;
+    for (int i = 0; i < MAX_MOUNTS; i++) {
+        if (mounts[i].used && mounts[i].fs == node->fs && mounts[i].ops == node->ops) return &mounts[i];
     }
+    return NULL;
 }
+
+/* ---- The mount table ------------------------------------------------------ */
 
 /* Which mount does `path` (starting with '/') belong to? The longest
    match wins, so "/fat/x" goes to "/fat", not to "/". */
-static struct mount *mount_for(const char *path) {
-    struct mount *best = NULL;
-    for (int i = 0; i < mount_count; i++) {
-        struct mount *m = &mounts[i];
+static struct vfs_mount *mount_for(const char *path) {
+    struct vfs_mount *best = NULL;
+    for (int i = 0; i < MAX_MOUNTS; i++) {
+        struct vfs_mount *m = &mounts[i];
+        if (!m->used) continue;
         bool match;
         if (m->length == 1) {
             match = true;                               /* "/" holds everything */
@@ -58,19 +95,153 @@ static struct mount *mount_for(const char *path) {
     return best;
 }
 
+static struct vfs_mount *mount_at(const char *full) {
+    for (int i = 0; i < MAX_MOUNTS; i++) {
+        if (mounts[i].used && strcmp(mounts[i].path, full) == 0) return &mounts[i];
+    }
+    return NULL;
+}
+
+int vfs_mount(const char *path, const struct vfs_ops *ops, void *fs, const char *source) {
+    char full[PATH_MAX];
+    if (!path_resolve("/", path, full) || strlen(full) >= MOUNT_PATH_MAX) return -EINVAL;
+    rwmutex_write_lock(&table_lock);
+    int result = 0;
+    struct vfs_mount *slot = NULL;
+    for (int i = 0; i < MAX_MOUNTS && slot == NULL; i++) {
+        if (!mounts[i].used) slot = &mounts[i];
+    }
+    if (mount_at(full)) result = -EBUSY;
+    else if (slot == NULL) result = -ENOSPC;
+    else {
+        size_t length = strlen(full);
+        memcpy(slot->path, full, length + 1);
+        slot->length = length;
+        size_t n = strlen(source);
+        if (n >= SOURCE_MAX) n = SOURCE_MAX - 1;
+        memcpy(slot->source, source, n);
+        slot->source[n] = '\0';
+        slot->ops = ops;
+        slot->fs = fs;
+        slot->users = 0;
+        slot->used = true;
+    }
+    rwmutex_write_unlock(&table_lock);
+    return result;
+}
+
+int vfs_unmount(const char *path) {
+    char full[PATH_MAX];
+    if (!path_resolve("/", path, full)) return -EINVAL;
+    if (strcmp(full, "/") == 0) return -EBUSY;          /* everything lives under it */
+    rwmutex_write_lock(&table_lock);
+    struct vfs_mount *m = mount_at(full);
+    int result = 0;
+    if (m == NULL) {
+        result = -EINVAL;
+    } else if (__atomic_load_n(&m->users, __ATOMIC_ACQUIRE) > 0) {
+        result = -EBUSY;
+    } else {
+        /* Another mount inside it ("/mnt/a" inside "/mnt") goes first. */
+        for (int i = 0; i < MAX_MOUNTS; i++) {
+            struct vfs_mount *inner = &mounts[i];
+            if (inner->used && inner != m && strncmp(inner->path, m->path, m->length) == 0 &&
+                inner->path[m->length] == '/') result = -EBUSY;
+        }
+    }
+    if (result == 0) {
+        /* Nobody is inside it: every call holds the table, which we hold. */
+        if (m->ops->unmount) m->ops->unmount(m->fs);
+        m->used = false;
+        m->fs = NULL;
+        m->ops = NULL;
+    }
+    rwmutex_write_unlock(&table_lock);
+    return result;
+}
+
+void vfs_sync(void) {
+    rwmutex_read_lock(&table_lock);
+    for (int i = 0; i < MAX_MOUNTS; i++) {
+        struct vfs_mount *m = &mounts[i];
+        if (!m->used || m->ops->sync == NULL) continue;
+        struct held h;
+        lock_mount(&h, m, true);
+        if (!m->ops->sync(m->fs)) kprintf_error("vfs: could not sync %s\n", m->path);
+        unlock_mount(&h);
+    }
+    rwmutex_read_unlock(&table_lock);
+}
+
+void vfs_each_mount(void (*fn)(const char *path, const char *type, const char *source,
+                               int users, void *context), void *context) {
+    rwmutex_read_lock(&table_lock);
+    for (int i = 0; i < MAX_MOUNTS; i++) {
+        struct vfs_mount *m = &mounts[i];
+        if (m->used) fn(m->path, m->ops->type, m->source, m->users, context);
+    }
+    rwmutex_read_unlock(&table_lock);
+}
+
+static void print_mount(const char *path, const char *type, const char *source, int users,
+                        void *context) {
+    (void)context;
+    kprintf("  %s  (%s on %s", path, type, source);
+    if (users) kprintf(", %d in use", users);
+    kprintf(")\n");
+}
+
+void vfs_list_mounts(void) {
+    vfs_each_mount(print_mount, NULL);
+}
+
+void vfs_hold(struct vfs_node *node) {
+    rwmutex_read_lock(&table_lock);
+    struct vfs_mount *m = mount_of(node);
+    node->mount = m;                    /* release finds it without the table */
+    if (m) __atomic_add_fetch(&m->users, 1, __ATOMIC_ACQ_REL);
+    rwmutex_read_unlock(&table_lock);
+}
+
+void vfs_hold_again(const struct vfs_node *node) {
+    if (node->mount) __atomic_add_fetch(&node->mount->users, 1, __ATOMIC_ACQ_REL);
+}
+
+void vfs_release(const struct vfs_node *node) {
+    /* Held, so still mounted: no table lock needed. */
+    if (node->mount) __atomic_sub_fetch(&node->mount->users, 1, __ATOMIC_ACQ_REL);
+}
+
+/* ---- Finding files -------------------------------------------------------- */
+
 /* Walk `path` one name at a time from the root of its mount. When a name
    is a symbolic link, put the link's text in its place and start again,
-   unless it is the last name and `follow_last` is false. */
-static bool find_unlocked(const char *path, struct vfs_node *out, bool follow_last) {
+   unless it is the last name and `follow_last` is false.
+
+   Called with the table held. With h->mount NULL, it locks the mount the
+   walk is in (alone if `alone`), moving the lock along if a link leads to
+   another mount, and returns with the final one still locked, even on
+   failure (unlock_mount does nothing if none is). With h->mount already
+   set, it stays in that mount and fails if the path leads elsewhere.
+   `resolved` (PATH_MAX bytes, may be NULL) gets the path it ended at. */
+static bool walk(const char *path, struct vfs_node *out, bool follow_last, struct held *h,
+                 bool alone, char *resolved) {
     char full[PATH_MAX];
     /* "docs/x" means "/docs/x"; this also takes out "." and "..". */
     if (!path_resolve("/", path, full)) return false;
+    bool pinned = h->mount != NULL;
 
     int hops = 0;
 restart:;
-    struct mount *m = mount_for(full);
+    struct vfs_mount *m = mount_for(full);
     if (m == NULL) return false;
-    m->ops->root(out);
+    if (h->mount != m) {
+        if (pinned) return false;                       /* another file system */
+        unlock_mount(h);
+        lock_mount(h, m, alone);
+    }
+    m->ops->root(m->fs, out);
+    out->mount = m;
 
     const char *p = full + (m->length == 1 ? 0 : m->length);
     while (*p != '\0') {
@@ -82,6 +253,7 @@ restart:;
         if (!out->is_directory) return false;       /* "hello.txt/x" makes no sense */
         struct vfs_node next;
         if (!out->ops->lookup(out, name, name_length, &next)) return false;
+        next.mount = m;
         p += name_length;
 
         const char *rest = p;
@@ -107,39 +279,100 @@ restart:;
         }
         *out = next;
     }
+    if (resolved) memcpy(resolved, full, PATH_MAX);
     return true;
 }
 
-bool vfs_find(const char *path, struct vfs_node *out) {
-    mutex_lock(&fs_lock);
-    bool found = find_unlocked(path, out, true);
-    mutex_unlock(&fs_lock);
+static bool find(const char *path, struct vfs_node *out, bool follow_last) {
+    rwmutex_read_lock(&table_lock);
+    struct held h = { NULL, false };
+    bool found = walk(path, out, follow_last, &h, false, NULL);
+    unlock_mount(&h);
+    rwmutex_read_unlock(&table_lock);
     return found;
+}
+
+bool vfs_find(const char *path, struct vfs_node *out) {
+    return find(path, out, true);
 }
 
 bool vfs_find_link(const char *path, struct vfs_node *out) {
-    mutex_lock(&fs_lock);
-    bool found = find_unlocked(path, out, false);
-    mutex_unlock(&fs_lock);
-    return found;
+    return find(path, out, false);
+}
+
+/* The last name of "/mnt/usb": "usb". */
+static const char *last_name(const char *path) {
+    const char *name = path;
+    for (const char *p = path; *p; p++) if (*p == '/' && p[1]) name = p + 1;
+    return name;
 }
 
 bool vfs_list(const char *path, vfs_visit visit, void *context) {
-    mutex_lock(&fs_lock);
+    rwmutex_read_lock(&table_lock);
+    struct held h = { NULL, false };
     struct vfs_node dir;
-    bool ok = find_unlocked(path, &dir, true) && dir.is_directory;
+    char full[PATH_MAX];
+    bool ok = walk(path, &dir, true, &h, false, full) && dir.is_directory;
     if (ok) dir.ops->list(&dir, visit, context);
-    mutex_unlock(&fs_lock);
+    /* A mount point inside this directory shows in it even if the file
+       system below has no such directory ("/fat" on the root disk). */
+    size_t length = ok ? strlen(full) : 0;
+    for (int i = 0; ok && i < MAX_MOUNTS; i++) {
+        struct vfs_mount *m = &mounts[i];
+        if (!m->used || m->length <= 1 || m == h.mount) continue;
+        const char *name = last_name(m->path);
+        size_t parent_length = (size_t)(name - m->path) - 1;
+        bool child = parent_length == (length == 1 ? 0 : length) &&
+                     strncmp(m->path, full, parent_length) == 0;
+        if (!child) continue;
+        struct vfs_node existing, root;
+        if (dir.ops->lookup(&dir, name, strlen(name), &existing)) continue;
+        /* Mounts nest from parent to child only, so holding both cannot
+           deadlock with another listing. */
+        struct held inner;
+        lock_mount(&inner, m, false);
+        m->ops->root(m->fs, &root);
+        unlock_mount(&inner);
+        root.mount = m;
+        size_t n = strlen(name);
+        if (n >= VFS_NAME_MAX) n = VFS_NAME_MAX - 1;
+        memcpy(root.name, name, n);
+        root.name[n] = '\0';
+        if (!visit(&root, context)) break;
+    }
+    unlock_mount(&h);
+    rwmutex_read_unlock(&table_lock);
     return ok;
+}
+
+bool vfs_list_node(const struct vfs_node *dir, vfs_visit visit, void *context) {
+    if (!dir->is_directory) return false;
+    rwmutex_read_lock(&table_lock);
+    struct vfs_mount *m = mount_of(dir);
+    if (m) {
+        struct held h;
+        lock_mount(&h, m, false);
+        dir->ops->list(dir, visit, context);
+        unlock_mount(&h);
+    }
+    rwmutex_read_unlock(&table_lock);
+    return m != NULL;
 }
 
 int64_t vfs_read(const struct vfs_node *file, uint64_t offset, void *buffer, uint64_t length) {
     if (file->is_directory) return -1;
     if (offset >= file->size) return 0;                   /* past the end */
     if (length > file->size - offset) length = file->size - offset;
-    mutex_lock(&fs_lock);
-    int64_t result = file->ops->read(file, offset, buffer, length);
-    mutex_unlock(&fs_lock);
+    rwmutex_read_lock(&table_lock);
+    struct vfs_mount *m = mount_of(file);
+    int64_t result = -1;
+    if (m) {
+        struct held h;
+        lock_mount(&h, m, false);
+        result = file->ops->read(file, offset, buffer, length);
+        unlock_mount(&h);
+    }
+    rwmutex_read_unlock(&table_lock);
     return result;
 }
 
@@ -153,6 +386,8 @@ uint8_t *vfs_read_file(const struct vfs_node *file) {
     data[file->size] = '\0';                              /* handy for text files */
     return data;
 }
+
+/* ---- Changing things ------------------------------------------------------ */
 
 /* Split "/docs/notes.txt" into the directory "/docs" (copied into `parent`)
    and the name "notes.txt" (returned, pointing into `path`). */
@@ -174,63 +409,99 @@ static size_t name_length(const char *name) {
     return n;
 }
 
+/* Is `full` (a resolved path) a mount point? Those are not files that can
+   be made, deleted or renamed. */
+static bool is_mount_point(const char *parent_full, const char *name, size_t length) {
+    char full[PATH_MAX];
+    size_t p = strlen(parent_full);
+    if (p + 1 + length >= PATH_MAX) return false;
+    memcpy(full, parent_full, p);
+    if (p > 1) full[p++] = '/';
+    else p = 1;
+    memcpy(full + p, name, length);
+    full[p + length] = '\0';
+    return mount_at(full) != NULL;
+}
+
 bool vfs_create(const char *path, bool directory, struct vfs_node *out) {
-    char parent_path[256];
+    char parent_path[256], full[PATH_MAX];
     const char *name = split_path(path, parent_path, sizeof(parent_path));
     if (name == NULL) return false;
     size_t length = name_length(name);
     if (length == 0 || length >= VFS_NAME_MAX) return false;
 
-    mutex_lock(&fs_lock);
+    rwmutex_read_lock(&table_lock);
+    struct held h = { NULL, false };
     struct vfs_node parent, existing;
-    bool ok = find_unlocked(parent_path, &parent, true) && parent.is_directory &&
+    bool ok = walk(parent_path, &parent, true, &h, true, full) && parent.is_directory &&
               parent.ops->create != NULL &&
+              !is_mount_point(full, name, length) &&
               !parent.ops->lookup(&parent, name, length, &existing) &&
               parent.ops->create(&parent, name, length, directory, out);
-    mutex_unlock(&fs_lock);
+    if (ok) out->mount = h.mount;
+    unlock_mount(&h);
+    rwmutex_read_unlock(&table_lock);
     return ok;
+}
+
+/* Run a change on a node's mount, with the mount to itself. */
+static struct vfs_mount *lock_node_alone(const struct vfs_node *node, struct held *h) {
+    rwmutex_read_lock(&table_lock);
+    struct vfs_mount *m = mount_of(node);
+    if (m == NULL) {
+        rwmutex_read_unlock(&table_lock);
+        return NULL;
+    }
+    lock_mount(h, m, true);
+    return m;
+}
+
+static void unlock_node(struct held *h) {
+    unlock_mount(h);
+    rwmutex_read_unlock(&table_lock);
 }
 
 int64_t vfs_write(struct vfs_node *file, uint64_t offset, const void *buffer, uint64_t length) {
     if (file->is_directory || file->ops->write == NULL) return -1;
-    mutex_lock(&fs_lock);
+    struct held h;
+    if (lock_node_alone(file, &h) == NULL) return -1;
     int64_t result = file->ops->write(file, offset, buffer, length);
-    mutex_unlock(&fs_lock);
+    unlock_node(&h);
     return result;
 }
 
 bool vfs_truncate(struct vfs_node *file) {
     if (file->is_directory || file->ops->truncate == NULL) return false;
-    mutex_lock(&fs_lock);
+    struct held h;
+    if (lock_node_alone(file, &h) == NULL) return false;
     bool ok = file->ops->truncate(file);
-    mutex_unlock(&fs_lock);
+    unlock_node(&h);
     return ok;
 }
 
 bool vfs_remove(const char *path) {
-    char parent_path[256];
+    char parent_path[256], full[PATH_MAX];
     const char *name = split_path(path, parent_path, sizeof(parent_path));
     if (name == NULL) return false;
     size_t length = name_length(name);
     if (length == 0) return false;                     /* "/" cannot be removed */
 
-    mutex_lock(&fs_lock);
+    rwmutex_read_lock(&table_lock);
+    struct held h = { NULL, false };
     struct vfs_node parent, target;
-    bool ok = find_unlocked(parent_path, &parent, true) && parent.is_directory &&
+    bool ok = walk(parent_path, &parent, true, &h, true, full) && parent.is_directory &&
               parent.ops->remove != NULL &&
+              /* A mount point, such as /fat, is not a file that can be deleted. */
+              !is_mount_point(full, name, length) &&
               parent.ops->lookup(&parent, name, length, &target);
-    /* A mount point, such as /fat, is not a file that can be deleted. */
-    for (int i = 0; ok && i < mount_count; i++) {
-        if (strncmp(mounts[i].path, path, mounts[i].length) == 0 &&
-            path[mounts[i].length] == '\0' && mounts[i].length > 1) ok = false;
-    }
     if (ok) ok = parent.ops->remove(&parent, name, length);
-    mutex_unlock(&fs_lock);
+    unlock_mount(&h);
+    rwmutex_read_unlock(&table_lock);
     return ok;
 }
 
 bool vfs_rename(const char *from, const char *to) {
-    char from_parent[256], to_parent[256];
+    char from_parent[256], to_parent[256], from_full[PATH_MAX], to_full[PATH_MAX];
     const char *from_name = split_path(from, from_parent, sizeof(from_parent));
     const char *to_name = split_path(to, to_parent, sizeof(to_parent));
     if (from_name == NULL || to_name == NULL) return false;
@@ -241,66 +512,78 @@ bool vfs_rename(const char *from, const char *to) {
     size_t n = strlen(from);
     if (strncmp(to, from, n) == 0 && to[n] == '/') return false;
 
-    mutex_lock(&fs_lock);
+    rwmutex_read_lock(&table_lock);
+    struct held h = { NULL, false };
     struct vfs_node source_dir, target_dir, existing;
-    bool ok = mount_for(from) == mount_for(to) &&          /* one file system */
-              find_unlocked(from_parent, &source_dir, true) &&
-              find_unlocked(to_parent, &target_dir, true) && target_dir.is_directory &&
+    /* The second walk stays in the mount the first one locked: both ends
+       must be on one file system. */
+    bool ok = walk(from_parent, &source_dir, true, &h, true, from_full) &&
+              walk(to_parent, &target_dir, true, &h, true, to_full) && target_dir.is_directory &&
               source_dir.ops->rename != NULL &&
+              !is_mount_point(from_full, from_name, from_length) &&
+              !is_mount_point(to_full, to_name, to_length) &&
               source_dir.ops->lookup(&source_dir, from_name, from_length, &existing) &&
               !target_dir.ops->lookup(&target_dir, to_name, to_length, &existing) &&
               source_dir.ops->rename(&source_dir, from_name, from_length,
                                      &target_dir, to_name, to_length);
-    mutex_unlock(&fs_lock);
+    unlock_mount(&h);
+    rwmutex_read_unlock(&table_lock);
     return ok;
 }
 
 bool vfs_symlink(const char *target, const char *path) {
-    char parent_path[256];
+    char parent_path[256], full[PATH_MAX];
     const char *name = split_path(path, parent_path, sizeof(parent_path));
     if (name == NULL) return false;
     size_t length = name_length(name), target_length = strlen(target);
     if (length == 0 || length >= VFS_NAME_MAX) return false;
     if (target_length == 0 || target_length >= PATH_MAX) return false;
 
-    mutex_lock(&fs_lock);
+    rwmutex_read_lock(&table_lock);
+    struct held h = { NULL, false };
     struct vfs_node parent, existing, made;
-    bool ok = find_unlocked(parent_path, &parent, true) && parent.is_directory &&
+    bool ok = walk(parent_path, &parent, true, &h, true, full) && parent.is_directory &&
               parent.ops->symlink != NULL &&
+              !is_mount_point(full, name, length) &&
               !parent.ops->lookup(&parent, name, length, &existing) &&
               parent.ops->symlink(&parent, name, length, target, &made);
-    mutex_unlock(&fs_lock);
+    unlock_mount(&h);
+    rwmutex_read_unlock(&table_lock);
     return ok;
 }
 
 bool vfs_link(const char *existing, const char *path) {
-    char parent_path[256];
+    char parent_path[256], full[PATH_MAX];
     const char *name = split_path(path, parent_path, sizeof(parent_path));
     if (name == NULL) return false;
     size_t length = name_length(name);
     if (length == 0 || length >= VFS_NAME_MAX) return false;
 
-    mutex_lock(&fs_lock);
+    rwmutex_read_lock(&table_lock);
+    struct held h = { NULL, false };
     struct vfs_node file, parent, taken;
-    bool ok = find_unlocked(existing, &file, true) && !file.is_directory &&
-              find_unlocked(parent_path, &parent, true) && parent.is_directory &&
-              file.ops == parent.ops &&                  /* one file system */
+    bool ok = walk(existing, &file, true, &h, true, NULL) && !file.is_directory &&
+              walk(parent_path, &parent, true, &h, true, full) && parent.is_directory &&
+              file.fs == parent.fs &&                    /* one file system */
               parent.ops->link != NULL &&
+              !is_mount_point(full, name, length) &&
               !parent.ops->lookup(&parent, name, length, &taken) &&
               parent.ops->link(&parent, name, length, &file);
-    mutex_unlock(&fs_lock);
+    unlock_mount(&h);
+    rwmutex_read_unlock(&table_lock);
     return ok;
 }
 
 int64_t vfs_readlink(const char *path, char *buffer, size_t size) {
-    mutex_lock(&fs_lock);
+    rwmutex_read_lock(&table_lock);
+    struct held h = { NULL, false };
     struct vfs_node link;
     int64_t result = -1;
-    if (find_unlocked(path, &link, false) && vfs_is_link(&link) && link.size < size) {
+    if (walk(path, &link, false, &h, false, NULL) && vfs_is_link(&link) && link.size < size) {
         result = link.ops->read(&link, 0, buffer, link.size);
         if (result >= 0) buffer[result] = '\0';
     }
-    mutex_unlock(&fs_lock);
+    unlock_mount(&h);
+    rwmutex_read_unlock(&table_lock);
     return result;
 }
-
