@@ -3,7 +3,7 @@
    on TCP port 80, one connection at a time, using only system calls:
    socket, bind, listen and accept for connections, read and write_file
    on them, and open and read for the files. */
-#include "syscall.h"
+#include "libc.h"
 #include "net.h"
 
 static char buffer[4096];           /* static: the stack is only 16 KiB */
@@ -70,7 +70,7 @@ static const char *send_file(int c, const char *path) {
     append(full, sizeof(full), "/www");
     append(full, sizeof(full), path);
     if (ends_with(full, "/")) append(full, sizeof(full), "index.html");
-    int file = open(full, OPEN_READ);
+    int file = open(full, O_RDONLY);
     if (file < 0) return send_error(c, "404 Not Found", "No such page.\n");
     send_head(c, "200 OK", content_type(full));
     int64_t n;
@@ -128,7 +128,7 @@ int main(void) {
         struct net_address from;
         int c = accept(server, &from);
         if (c < 0) {                /* out of file numbers or memory: wait a bit */
-            sleep(100);
+            usleep(100 * 1000);
             continue;
         }
         timeout(c, 5000);           /* a client that goes quiet: give up on it */

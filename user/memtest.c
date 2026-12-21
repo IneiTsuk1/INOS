@@ -1,7 +1,7 @@
 /* memtest: grow the heap, use it, give it back, many times (step 44).
    Each time it gives memory back, the kernel must make every TLB forget
    those pages. Run a few at once with start, then look at tlb. */
-#include "syscall.h"
+#include "libc.h"
 
 #define PAGES  64
 #define ROUNDS 200

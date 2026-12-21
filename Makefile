@@ -4,7 +4,7 @@ LD     := ld.lld
 AS     := nasm
 
 # ---- Flags ------------------------------------------------------------------
-CFLAGS := --target=x86_64-unknown-linux-gnu -std=gnu11 -O2 -g \
+CFLAGS := --target=x86_64-unknown-linux-gnu -std=gnu11 -O2 -g -Iinclude \
           -Wall -Wextra \
           -ffreestanding -fstack-protector-strong \
           -mstack-protector-guard=tls -mstack-protector-guard-reg=gs \
@@ -22,7 +22,7 @@ OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES))
 .PHONY: all run debug test clean
 all: myos.iso
 
-build/%.c.o: src/%.c $(wildcard src/*.h)
+build/%.c.o: src/%.c $(wildcard src/*.h) $(wildcard include/inos/*.h)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -80,10 +80,10 @@ QEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -device edu
 USER_CFLAGS := --target=x86_64-unknown-none-elf -std=gnu11 -O2 -Wall -Wextra \
                -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
                -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
-               -ffunction-sections -fdata-sections -Iuser -Iuser/lib
+               -ffunction-sections -fdata-sections -Iuser -Iuser/lib -Iinclude
 USER_PROGRAMS := $(filter-out start,$(basename $(notdir $(wildcard user/*.c))))
 USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
-USER_HEADERS := $(wildcard user/*.h) $(wildcard user/lib/*.h)
+USER_HEADERS := $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
 LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*.c))
 
 user/build/start.o: user/start.c $(USER_HEADERS)

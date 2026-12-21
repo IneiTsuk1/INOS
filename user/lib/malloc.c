@@ -25,7 +25,7 @@ struct block {
 };
 
 static struct block *bins[BINS];
-static char *heap_start;                    /* where SYS_MEMORY put the heap */
+static char *heap_start;                    /* where brk put the heap */
 static uint64_t heap_pages;
 static struct block *end_marker;            /* the 0-sized header at the end */
 static uint64_t bytes_in_use, blocks_in_use;
@@ -81,7 +81,7 @@ static bool grow(uint64_t need) {
     uint64_t pages = (need + 4095) / 4096;
     if (pages < GROW_PAGES) pages = GROW_PAGES;
     if (heap_pages == 0) pages++;                   /* room for the first header */
-    char *start = memory(heap_pages + pages);
+    char *start = sbrk((intptr_t)(pages * 4096));
     if (start == (char *)-1) return false;
     if (heap_pages == 0) {
         heap_start = start;

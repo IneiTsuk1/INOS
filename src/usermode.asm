@@ -22,3 +22,32 @@ enter_user_mode:
     push rdi                ; RIP: where the user code starts
     swapgs                  ; GS: the program's value; the kernel's waits in KERNEL_GS_BASE
     iretq                   ; pops all five and drops to ring 3
+
+; enter_user_frame(const struct interrupt_frame *frame)
+; Return to user mode with every register from `frame`, as the end of an
+; interrupt would: fork's child starts like this, from a copy of its
+; parent's system call frame (with rax = 0). Call it with interrupts off.
+global enter_user_frame
+enter_user_frame:
+    mov ax, USER_DATA
+    mov ds, ax
+    mov es, ax
+    mov rsp, rdi            ; the frame: r15 first, as interrupts.asm pushes it
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    add rsp, 16             ; the vector and error code
+    swapgs                  ; GS: the program's value
+    iretq                   ; RIP, CS, RFLAGS, RSP, SS

@@ -30,15 +30,15 @@ int main(void) {
     uint64_t start = rdtsc(), start_ms = uptime();
     for (int i = 0; i < RUNS; i++) {
         int id = spawn_simple("spawnbench", "exit");
-        if (id < 0 || wait(id, &pages) != id) {
+        if (id < 0 || wait_code(id, &pages) != id) {
             printf("spawnbench: run %d failed\n", i);
             return 1;
         }
     }
     uint64_t cycles = (rdtsc() - start) / RUNS, ms = uptime() - start_ms;
-    struct file_stat st;
+    struct stat st;
     stat("/bin/spawnbench", &st);
     printf("spawn + wait: %lu cycles each (%d runs in %lu ms); each child loaded %d pages "
-           "of its %lu KiB file\n", cycles, RUNS, ms, pages, st.size / 1024);
+           "of its %lu KiB file\n", cycles, RUNS, ms, pages, (uint64_t)st.st_size / 1024);
     return 0;
 }

@@ -1,6 +1,6 @@
 /* where: print where this program's code, data and stack are (step 41).
    Run it a few times: with ASLR on, the stack moves every time. */
-#include "syscall.h"
+#include "libc.h"
 
 static int a_global = 1;
 

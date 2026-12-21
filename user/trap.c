@@ -1,7 +1,7 @@
 /* trap: raise a debug exception from user mode by setting the trap flag
    (step 45). Its stub must swapgs, like any entry from user mode; the
    paranoid entry finds that out by reading the GS base. */
-#include "syscall.h"
+#include "libc.h"
 
 int main(void) {
     print("trap: single-stepping one instruction...\n");

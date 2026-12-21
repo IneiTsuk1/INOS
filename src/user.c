@@ -14,9 +14,10 @@
 #include "tlb.h"
 #include "mmap.h"
 #include "vfs.h"
+#include "inos/errno.h"
 
 /* In usermode.asm. */
-void enter_user_mode(uint64_t rip, uint64_t rsp);
+__attribute__((noreturn)) void enter_user_mode(uint64_t rip, uint64_t rsp);
 
 /* Map `size` bytes of fresh, zeroed memory at `virt` for user mode. */
 static bool map_user_memory(uint64_t space, uint64_t virt, uint64_t size, uint64_t flags) {
@@ -32,7 +33,111 @@ static bool map_user_memory(uint64_t space, uint64_t virt, uint64_t size, uint64
 /* The new thread starts here, in the kernel, then leaves for user mode. */
 static void user_thread_entry(void *arg) {
     uint64_t entry = (uint64_t)arg;      /* each program has its own entry point */
-    enter_user_mode(entry, thread_current()->user_stack_top);
+    enter_user_mode(entry, thread_current()->initial_rsp);
+}
+
+/* ---- Arguments and environment ------------------------------------------ */
+
+bool program_args_from_text(struct program_args *pa, const char *name, const char *args,
+                            const char *env) {
+    size_t length = strlen(name) + 1 + strlen(args) + 1 + strlen(env) + 1;
+    if (length > ARG_MAX) return false;
+    char *out = kmalloc(length);
+    if (out == NULL) return false;
+    pa->strings = out;
+    pa->argc = pa->envc = 0;
+    size_t at = 0;
+    memcpy(out, name, strlen(name) + 1);         /* argv[0]: the program's name */
+    at += strlen(name) + 1;
+    pa->argc = 1;
+    for (const char *c = args; *c;) {            /* then the arguments, split at spaces */
+        while (*c == ' ') c++;
+        if (*c == '\0') break;
+        while (*c && *c != ' ') out[at++] = *c++;
+        out[at++] = '\0';
+        pa->argc++;
+    }
+    for (const char *c = env; *c;) {             /* then "NAME=value" lines */
+        if (*c == '\n') {
+            c++;
+            continue;
+        }
+        while (*c && *c != '\n') out[at++] = *c++;
+        out[at++] = '\0';
+        pa->envc++;
+    }
+    pa->length = (uint32_t)at;
+    return true;
+}
+
+void program_args_free(struct program_args *pa) {
+    kfree(pa->strings);
+    pa->strings = NULL;
+}
+
+/* Put argc, argv and envp on the new program's stack, in its top page
+   (mapped by load_image), as the System V ABI lays them out: at the
+   stack pointer, argc; above it argv[0..argc-1], NULL, envp[...], NULL;
+   the strings above those. Returns the stack pointer, or 0 if it does not
+   fit. */
+static uint64_t place_args(uint64_t space, uint64_t stack_top, const struct program_args *pa) {
+    uint64_t page = stack_top - PAGE_SIZE;
+    uint8_t *base = phys_to_virt(vmm_translate_user(space, page));
+    uint64_t pointers = (uint64_t)(pa->argc + pa->envc + 3) * 8;
+    uint64_t strings_at = (stack_top - pa->length) & ~7ull;
+    uint64_t sp = (strings_at - pointers) & ~15ull;
+    if (sp < page + 128) return 0;               /* E2BIG: leave room for the first call */
+    memcpy(base + (strings_at - page), pa->strings, pa->length);
+    uint64_t *slot = (uint64_t *)(base + (sp - page));
+    *slot++ = pa->argc;
+    uint64_t at = strings_at;
+    const char *s = pa->strings;
+    for (uint32_t i = 0; i < pa->argc + pa->envc; i++) {
+        if (i == pa->argc) *slot++ = 0;          /* the end of argv */
+        *slot++ = at;
+        size_t n = strlen(s) + 1;
+        s += n;
+        at += n;
+    }
+    if (pa->envc == 0) *slot++ = 0;
+    *slot = 0;                                   /* the end of envp */
+    return sp;
+}
+
+/* t->args and t->env, for spawn and for ps: the arguments after argv[0]
+   joined by spaces, and the environment as "NAME=value\n" lines. */
+static void keep_args_text(struct thread *t, const struct program_args *pa) {
+    const char *s = pa->strings;
+    size_t a = 0, e = 0;
+    memset(t->args, 0, ARGS_MAX);
+    memset(t->env, 0, ENV_MAX);
+    for (uint32_t i = 0; i < pa->argc + pa->envc; i++) {
+        size_t n = strlen(s);
+        if (i >= 1 && i < pa->argc && a + n + 2 < ARGS_MAX) {
+            if (a) t->args[a++] = ' ';
+            memcpy(t->args + a, s, n);
+            a += n;
+        } else if (i >= pa->argc && e + n + 2 < ENV_MAX) {
+            memcpy(t->env + e, s, n);
+            e += n;
+            t->env[e++] = '\n';
+        }
+        s += n + 1;
+    }
+}
+
+void user_process_defaults(struct thread *t) {
+    t->uid = t->euid = t->gid = t->egid = 0;     /* root: there are no accounts yet */
+    t->umask = 022;
+    t->sid = t->id;
+    t->brk = USER_HEAP_START;
+    t->heap_limit = USER_HEAP_MAX * PAGE_SIZE;
+    for (int i = 0; i < RLIMIT_NLIMITS; i++) {
+        t->limits[i].rlim_cur = t->limits[i].rlim_max = RLIM_INFINITY;
+    }
+    t->limits[RLIMIT_NOFILE].rlim_cur = t->limits[RLIMIT_NOFILE].rlim_max = MAX_FILES;
+    t->limits[RLIMIT_DATA].rlim_cur = t->limits[RLIMIT_DATA].rlim_max = t->heap_limit;
+    t->limits[RLIMIT_STACK].rlim_cur = t->limits[RLIMIT_STACK].rlim_max = USER_STACK_SIZE;
 }
 
 /* ASLR (step 41): put each program's stack somewhere new, so an attack
@@ -86,12 +191,20 @@ static bool load_image(const struct vfs_node *file, uint64_t *space_out, int *pc
     return true;
 }
 
-void user_exec(struct thread *t, const struct vfs_node *file, const char *args, const char *name) {
+int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct program_args *pa,
+                  const char *name) {
     uint64_t space, entry, stack_top;
     int pcid;
     struct vm_area *areas;
     uint64_t loaded;
-    if (!load_image(file, &space, &pcid, &entry, &stack_top, &areas, &loaded)) return;
+    if (!load_image(file, &space, &pcid, &entry, &stack_top, &areas, &loaded)) return -ENOEXEC;
+    uint64_t sp = place_args(space, stack_top, pa);
+    if (sp == 0) {
+        vm_free_list(areas);
+        vmm_free_address_space(space);
+        if (pcid) pcid_free(pcid);
+        return -E2BIG;
+    }
     memcpy(t->name, name, sizeof(t->name) - 1);
     t->name[sizeof(t->name) - 1] = '\0';
 
@@ -108,25 +221,30 @@ void user_exec(struct thread *t, const struct vfs_node *file, const char *args, 
     vmm_free_address_space(old_space);
     if (old_pcid) pcid_free(old_pcid);
 
-    /* What belonged to the old program's memory is gone with it. */
+    /* What belonged to the old program's memory is gone with it. POSIX:
+       caught signals go back to their default (the handlers are gone);
+       ignored ones stay ignored; the mask and pending signals stay. */
     t->user_stack_top = stack_top;
-    t->heap_pages = 0;
     t->fs_base = t->gs_base = 0;
-    memset(t->signal_handlers, 0, sizeof(t->signal_handlers));
-    t->in_signal_handler = false;
+    for (int sig = 1; sig < NSIG; sig++) {
+        struct signal_action *a = &t->signal_actions[sig];
+        uint64_t keep = a->handler == SIG_IGN ? SIG_IGN : SIG_DFL;
+        memset(a, 0, sizeof(*a));
+        a->handler = keep;
+    }
+    t->signal_depth = 0;
+    t->saved_mask_valid = false;
+    t->altstack_sp = t->altstack_size = 0;
     user_exec_reset(t);
     t->areas = areas;                           /* the new program's segments */
-    t->page_faults = 0;
     t->image_pages = loaded;
-    size_t length = strlen(args);
-    if (length > ARGS_MAX - 1) length = ARGS_MAX - 1;
-    memset(t->args, 0, ARGS_MAX);
-    memcpy(t->args, args, length);
+    keep_args_text(t, pa);
+    syscall_close_on_exec(t);                   /* descriptors marked FD_CLOEXEC */
     /* The program's FS and GS bases start at 0, as for a new program. */
     flags = interrupts_off();
     __asm__ volatile ("wrmsr" : : "c"(0xC0000100), "a"(0), "d"(0));   /* FS base */
     __asm__ volatile ("wrmsr" : : "c"(0xC0000102), "a"(0), "d"(0));   /* the program's GS base */
-    enter_user_mode(entry, stack_top);          /* interrupts go back on with its RFLAGS */
+    enter_user_mode(entry, sp);                 /* interrupts go back on with its RFLAGS */
     (void)flags;
 }
 
@@ -140,39 +258,43 @@ int user_run_program(const char *name, const struct vfs_node *file, const char *
         if (input == NULL) return -1;
         memcpy(input, io->input, io->input_length);
     }
-    uint64_t space, entry, stack_top;
+    struct program_args pa;
+    if (!program_args_from_text(&pa, name, args, io->env)) {
+        kfree(input);
+        return -1;
+    }
+    uint64_t space, entry, stack_top, sp = 0;
     int pcid;
     struct vm_area *areas;
     uint64_t loaded;
     if (!load_image(file, &space, &pcid, &entry, &stack_top, &areas, &loaded)) {
+        program_args_free(&pa);
         kfree(input);
         return -1;
     }
+    sp = place_args(space, stack_top, &pa);
 
     /* Paused, so it cannot start on another CPU before it knows its
        address space. (Turning interrupts off here would only stop this CPU.) */
-    struct thread *t = thread_create_paused(name, user_thread_entry, (void *)entry);
+    struct thread *t = sp ? thread_create_paused(name, user_thread_entry, (void *)entry) : NULL;
     if (t) {
+        t->initial_rsp = sp;
+        keep_args_text(t, &pa);
         t->address_space = space;
         t->areas = areas;                       /* freed with the thread (vm_forget) */
         t->image_pages = loaded;
         t->user_stack_top = stack_top;
         t->pcid = pcid;
-        size_t length = strlen(args);
-        if (length > ARGS_MAX - 1) length = ARGS_MAX - 1;
-        memcpy(t->args, args, length);          /* thread_create zeroed the rest */
-        length = strlen(cwd);
+        size_t length = strlen(cwd);
         if (length > PATH_MAX - 1) length = PATH_MAX - 1;
         memcpy(t->cwd, cwd, length);
-        length = strlen(io->env);
-        if (length > ENV_MAX - 1) length = ENV_MAX - 1;
-        memcpy(t->env, io->env, length);
         t->prints_for = io->prints_for;
         t->input = input;
         t->input_length = io->input_length;
         t->keyboard_input = io->keyboard && input == NULL;
         t->exit_code = io->exit_code;
     }
+    program_args_free(&pa);
     if (t == NULL) {
         kfree(input);
         vm_free_list(areas);
@@ -182,6 +304,7 @@ int user_run_program(const char *name, const struct vfs_node *file, const char *
     }
     int id = t->id;             /* once it runs, it may end and be freed at any time */
     t->group = id;              /* a group of its own, unless spawn changes it */
+    user_process_defaults(t);
     bool ok = syscall_open_standard(t) && (io->setup == NULL || io->setup(t, io->setup_arg));
     if (ok) {
         thread_resume(t);

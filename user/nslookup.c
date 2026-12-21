@@ -1,6 +1,6 @@
 /* nslookup NAME: look a name up with DNS, from user mode (step 51).
    The kernel's "host" command does the same inside the kernel. */
-#include "syscall.h"
+#include "libc.h"
 #include "net.h"
 
 int main(void) {

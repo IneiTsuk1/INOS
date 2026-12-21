@@ -4,7 +4,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-#include "syscall.h"
+#include "libc.h"
 
 static inline uint64_t text_length(const char *text) {
     uint64_t length = 0;
@@ -104,7 +104,7 @@ static inline int split_args(char *text, char **words, int max) {
 /* The DNS server named in /etc/resolv.conf ("nameserver 10.0.2.3"). */
 static inline bool dns_server(uint32_t *out) {
     char text[128];
-    int file = open("/etc/resolv.conf", OPEN_READ);
+    int file = open("/etc/resolv.conf", O_RDONLY);
     if (file < 0) return false;
     int64_t n = read(file, text, sizeof(text) - 1);
     close(file);

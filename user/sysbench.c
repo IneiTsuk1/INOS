@@ -1,7 +1,8 @@
 /* sysbench: how long one system call takes, with int 0x80 and with the
    syscall instruction. Both ask for getpid, which does almost nothing in
    the kernel, so what is measured is the trip in and out. */
-#include "syscall.h"
+#include "libc.h"
+#include "sys/syscall.h"            /* SYS_GETPID: this measures the raw call */
 
 #define CALLS 100000
 

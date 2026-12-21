@@ -170,8 +170,12 @@ static void dispatch(struct interrupt_frame *frame) {
     }
 
     /* A page fault on a page that is promised but not there yet (demand
-       paging, mmap.c): map it, and the instruction runs again. */
-    if (frame->vector == 14 && !(frame->error_code & 1)) {
+       paging), or a write to a copy-on-write page after fork (mmap.c):
+       map or copy it, and the instruction runs again. A present page
+       only for a fault from user mode (bit 2): the kernel checks a user
+       buffer before it writes there, so its own fault on one is a bug
+       (SMAP), reported below. */
+    if (frame->vector == 14 && (!(frame->error_code & 1) || (frame->error_code & 4))) {
         uint64_t cr2;
         __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
         if (vm_fault(cr2, frame->error_code & 2)) return;
@@ -180,6 +184,11 @@ static void dispatch(struct interrupt_frame *frame) {
     /* An exception in user mode is the program's fault, not the kernel's:
        report it and end that thread, but keep the kernel running. */
     if ((frame->cs & 3) == 3) {
+        /* POSIX: the fault is a signal. If the program handles it, its
+           handler runs on the way back (interrupt_dispatch). */
+        int sig = frame->vector == 0 ? SIGFPE : frame->vector == 6 ? SIGILL :
+                  frame->vector == 3 || frame->vector == 1 ? SIGTRAP : SIGSEGV;
+        if (signal_fault(sig)) return;
         /* As errors: if the program's output goes into a pipe, this
            message should still reach the screen. */
         kprintf_error("\n[user] thread %d: %s at %p (error code 0x%lx)\n",
@@ -191,7 +200,7 @@ static void dispatch(struct interrupt_frame *frame) {
             kprintf_error("[user] it touched %p\n", (void *)cr2);
         }
         kprintf_error("[user] ending the thread.\n");
-        thread_exit();
+        exit_program_signal(sig);
     }
 
     /* A page fault in the kernel on a user address (step 39): SMEP or SMAP

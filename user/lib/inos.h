@@ -1,0 +1,82 @@
+/* inos's own calls and helpers: the parts of the C library that POSIX
+   does not have. Windows, spawn, paging counters, and the step-51 socket
+   calls (their POSIX shapes, with struct sockaddr, come next). */
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "sys/types.h"
+#include "inos/abi.h"
+#include "inos/syscalls.h"        /* to read syscall_stats by number */
+
+/* The old short names for the standard descriptors. */
+#define STDIN  0
+#define STDOUT 1
+#define STDERR 2
+
+/* ---- Programs ---- */
+/* Start the program `request->path` as a child (a bare name is looked for
+   in /bin), with its standard files from ours. Returns its id; wait for
+   it with waitpid. (inos/abi.h has the kernel's own form of the request.) */
+struct spawn_request_user {
+    const char *path;               /* "upper", or "/bin/upper", or "./prog" */
+    const char *args;               /* the text after its name (or NULL)     */
+    int fds[3];                     /* the child's stdin, stdout and stderr: */
+                                    /* our file numbers, or -1 for our own   */
+    int nice;                       /* its priority, -10 to 10               */
+};
+#define spawn_request spawn_request_user
+int spawn(const struct spawn_request *request);
+/* The easy case: run `path` with `args`, sharing our input and output. */
+int spawn_simple(const char *path, const char *arguments);
+
+/* Wait for child `id` (or any, for -1) with waitpid, and give its exit
+   code as a shell shows it: 128 + the signal if one ended it (139 for a
+   crash, 130 for Ctrl+C). Returns its id, or -1. */
+int wait_code(int id, int *code);
+
+/* The program's arguments after its name, joined by spaces, as one string
+   (the way inos programs read them before argv). */
+int64_t args(char *buffer, uint64_t size);
+
+/* Milliseconds since the machine started. */
+uint64_t uptime(void);
+
+/* Set this program's priority: -10 runs first, 0 is normal, 10 runs last. */
+int nice(int value);
+
+/* Grow the heap to `pages` pages from its start, the old SYS_MEMORY way
+   (on brk). Returns the heap's start, or (void *)-1. */
+void *memory(uint64_t pages);
+
+/* This program's paging counters (struct vm_stats in inos/abi.h). */
+int vmstat(struct vm_stats *out);
+
+/* How often each system call has run, in all programs: fills `count`
+   entries (SYS_COUNT at most). Returns how many. */
+int syscall_stats(struct syscall_stat *out, int count);
+
+/* ---- Windows (step 56) ---- */
+struct window_event;
+int window_open(int width, int height, const char *title);
+int window_draw(int window, const uint32_t *pixels);
+int window_event(int window, struct window_event *e, uint64_t ms);
+
+/* ---- Sockets (step 51), still in their first shapes ---- */
+int socket(int type);                         /* SOCKET_TCP or SOCKET_UDP */
+int bind(int s, uint16_t port);
+int listen(int s);
+int accept(int s, struct net_address *from);
+int connect(int s, const struct net_address *to);
+ssize_t sendto(int s, const void *data, size_t length, const struct net_address *to);
+ssize_t recvfrom(int s, void *buffer, size_t size, struct net_address *from);
+int timeout(int s, uint64_t ms);              /* reads give up after ms (0: never) */
+
+/* ---- Printing without printf ---- */
+void print(const char *text);
+void print_error(const char *text);
+void print_number(uint64_t value);
+void print_hex(uint64_t value);
+
+/* The old name for write. */
+ssize_t write_file(int fd, const void *data, size_t count);

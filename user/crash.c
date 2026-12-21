@@ -1,4 +1,4 @@
-#include "syscall.h"
+#include "libc.h"
 
 int main(void) {
     print("I am going to write to the kernel's memory...\n");

@@ -108,7 +108,7 @@ static void free_table(uint64_t table_phys, int level) {
         if (!(table[i] & PTE_PRESENT)) continue;
         uint64_t next = table[i] & PTE_ADDRESS_MASK;
         if (level > 1) free_table(next, level - 1);
-        else pmm_free(next);                        /* a user page */
+        else pmm_page_put(next);                    /* a user page: maybe shared (fork) */
     }
     pmm_free(table_phys);
 }
@@ -134,6 +134,69 @@ void vmm_free_address_space(uint64_t space) {
         if (top[i] & PTE_PRESENT) free_table(top[i] & PTE_ADDRESS_MASK, 3);
     }
     pmm_free(space);
+}
+
+uint64_t *vmm_user_pte(uint64_t space, uint64_t virt) {
+    uint64_t *table = phys_to_virt(space);
+    for (int shift = 39; shift > 12; shift -= 9) {          /* walk, but never create */
+        uint64_t entry = table[(virt >> shift) & 511];
+        if (!(entry & PTE_PRESENT)) return NULL;
+        table = phys_to_virt(entry & PTE_ADDRESS_MASK);
+    }
+    uint64_t *pte = &table[(virt >> 12) & 511];
+    return (*pte & PTE_PRESENT) ? pte : NULL;
+}
+
+/* Copy one level of a program's page tables for fork. `level` is 3 for a
+   PDPT, 2 for a page directory, 1 for a page table. False if out of
+   memory (what was copied so far is in `to`, and frees with it). */
+static bool fork_table(uint64_t *from, uint64_t *to, int level) {
+    for (int i = 0; i < 512; i++) {
+        uint64_t entry = from[i];
+        if (!(entry & PTE_PRESENT)) continue;
+        if (level == 1) {
+            /* A page: both now map it. Private writable pages become
+               read-only in both, marked copy-on-write: the first to write
+               gets its own copy (vm_fault). MAP_SHARED pages stay writable:
+               writes are meant to be seen by both. */
+            if ((entry & PTE_WRITABLE) && !(entry & PTE_SHARED)) {
+                entry = (entry & ~PTE_WRITABLE) | PTE_COW;
+                from[i] = entry;
+            }
+            pmm_page_share(entry & PTE_ADDRESS_MASK);
+            to[i] = entry;
+            continue;
+        }
+        uint64_t frame = pmm_alloc();
+        if (frame == 0) return false;
+        memset(phys_to_virt(frame), 0, PAGE_SIZE);
+        to[i] = frame | (entry & ~PTE_ADDRESS_MASK);
+        if (!fork_table(phys_to_virt(entry & PTE_ADDRESS_MASK), phys_to_virt(frame), level - 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+uint64_t vmm_fork_address_space(uint64_t space) {
+    uint64_t child = vmm_create_address_space();
+    if (child == 0) return 0;
+    uint64_t *from = phys_to_virt(space), *to = phys_to_virt(child);
+    for (int i = 0; i < 256; i++) {
+        if (!(from[i] & PTE_PRESENT)) continue;
+        uint64_t frame = pmm_alloc();
+        if (frame == 0) {
+            vmm_free_address_space(child);
+            return 0;
+        }
+        memset(phys_to_virt(frame), 0, PAGE_SIZE);
+        to[i] = frame | (from[i] & ~PTE_ADDRESS_MASK);
+        if (!fork_table(phys_to_virt(from[i] & PTE_ADDRESS_MASK), phys_to_virt(frame), 3)) {
+            vmm_free_address_space(child);
+            return 0;
+        }
+    }
+    return child;
 }
 
 uint64_t vmm_unmap(uint64_t virt) {

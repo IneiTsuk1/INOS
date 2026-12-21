@@ -1,0 +1,441 @@
+/* posixtest: checks the POSIX system calls through the C library: fork
+   and copy-on-write, execve with argv and the environment, waitpid and
+   its status macros, mmap/mprotect/brk, sigaction and signal masks,
+   stopping and continuing, alarm, the clocks, ids, links and errno.
+   Prints what it checks; exits with the number of failures.
+   "posixtest args A B" is the program execve runs: it checks its argv
+   and environment and exits with 33. */
+#include "libc.h"
+
+static int failures;
+
+static void check(bool ok, const char *what) {
+    printf("  %-52s %s\n", what, ok ? "ok" : "FAILED");
+    if (!ok) failures++;
+}
+
+/* Run fn in a child made by fork, and give its wait status. */
+static int in_child(int (*fn)(void)) {
+    pid_t pid = fork();
+    if (pid == 0) _exit(fn());
+    int status = -1;
+    if (pid < 0 || waitpid(pid, &status, 0) != pid) return -1;
+    return status;
+}
+
+/* ---- Processes ---- */
+
+static int child_exits_7(void) { return 7; }
+
+static int child_crashes(void) {
+    *(volatile int *)16 = 1;
+    return 0;
+}
+
+static void test_fork(void) {
+    printf("fork, waitpid, getppid:\n");
+    pid_t me = getpid();
+    int fds[2];
+    pipe(fds);
+    pid_t pid = fork();
+    if (pid == 0) {
+        /* The child: tell the parent what getppid says. */
+        pid_t parent = getppid();
+        write(fds[1], &parent, sizeof(parent));
+        _exit(5);
+    }
+    pid_t told = 0;
+    read(fds[0], &told, sizeof(told));
+    close(fds[0]);
+    close(fds[1]);
+    check(pid > 0 && pid != me, "fork gives the parent the child's id");
+    check(told == me, "the child's getppid is the parent");
+    int status;
+    check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 5,
+          "waitpid: WIFEXITED, WEXITSTATUS 5");
+    status = in_child(child_crashes);
+    check(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV, "a crash: WIFSIGNALED with SIGSEGV");
+    check(waitpid(-1, &status, 0) < 0 && errno == ECHILD, "no children left: ECHILD");
+
+    /* WNOHANG: 0 while it runs, then its id. */
+    pid = fork();
+    if (pid == 0) {
+        usleep(50000);
+        _exit(1);
+    }
+    check(waitpid(pid, &status, WNOHANG) == 0, "WNOHANG gives 0 while it runs");
+    check(waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 1, "then it is collected");
+    check(WEXITSTATUS(in_child(child_exits_7)) == 7, "a forked function's result is its exit code");
+}
+
+/* Copy-on-write: after fork both see the same values; a write is private. */
+static char cow_page[3 * 4096] __attribute__((aligned(4096)));
+
+static void test_cow(void) {
+    printf("Copy-on-write:\n");
+    memset(cow_page, 'p', sizeof(cow_page));
+    int fds[2];
+    pipe(fds);
+    pid_t pid = fork();
+    if (pid == 0) {
+        struct vm_stats before, after;
+        vmstat(&before);
+        bool same = cow_page[0] == 'p' && cow_page[8191] == 'p';
+        cow_page[0] = 'c';                      /* one page copied */
+        cow_page[1] = 'c';                      /* the same page: no second copy */
+        vmstat(&after);
+        char report[2] = { same ? 'y' : 'n', (char)('0' + (after.cow_copies - before.cow_copies)) };
+        write(fds[1], report, 2);
+        _exit(cow_page[0] == 'c' ? 0 : 1);
+    }
+    char report[2] = { 0 };
+    read(fds[0], report, 2);
+    close(fds[0]);
+    close(fds[1]);
+    int status;
+    waitpid(pid, &status, 0);
+    check(report[0] == 'y', "the child sees the parent's memory");
+    check(report[1] == '1', "two writes to one page: one copy");
+    check(WEXITSTATUS(status) == 0 && cow_page[0] == 'p', "the child's write is not seen by the parent");
+    cow_page[4096] = 'q';                       /* our own again: no copy left to share */
+    check(cow_page[4096] == 'q', "the parent writes its pages after the child ends");
+
+    /* MAP_SHARED anonymous memory stays shared across fork. */
+    int *shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    int *private = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    *shared = 1;
+    *private = 1;
+    pid = fork();
+    if (pid == 0) {
+        *shared = 42;
+        *private = 42;
+        _exit(0);
+    }
+    waitpid(pid, &status, 0);
+    check(*shared == 42, "MAP_SHARED: the child's write is seen");
+    check(*private == 1, "MAP_PRIVATE: it is not");
+    munmap(shared, 4096);
+    munmap(private, 4096);
+}
+
+static void test_exec(void) {
+    printf("execve:\n");
+    pid_t pid = fork();
+    if (pid == 0) {
+        char *argv[] = { "posixtest", "args", "A", "B", NULL };
+        char *envp[] = { "POSIXTEST=yes", "OTHER=1", NULL };
+        execve("/bin/posixtest", argv, envp);
+        _exit(100);                             /* execve failed */
+    }
+    int status;
+    waitpid(pid, &status, 0);
+    check(WIFEXITED(status) && WEXITSTATUS(status) == 33, "execve passes argv and envp (child exits 33)");
+    check(execve("/no/such/program", NULL, NULL) < 0 && errno == ENOENT, "execve of a missing file: ENOENT");
+
+    /* FD_CLOEXEC: the descriptor is gone in the new program. */
+    int fds[2];
+    check(pipe2(fds, O_CLOEXEC) == 0 && fcntl(fds[0], F_GETFD) == FD_CLOEXEC, "pipe2(O_CLOEXEC) sets FD_CLOEXEC");
+    pid = fork();
+    if (pid == 0) {
+        char number[8];
+        snprintf(number, sizeof(number), "%d", fds[0]);
+        execl("/bin/posixtest", "posixtest", "closed", number, (char *)NULL);
+        _exit(100);
+    }
+    waitpid(pid, &status, 0);
+    check(WEXITSTATUS(status) == 0, "execve closes FD_CLOEXEC descriptors");
+    close(fds[0]);
+    close(fds[1]);
+}
+
+/* ---- Memory ---- */
+
+static int write_readonly(void) {
+    char *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    p[0] = 1;
+    mprotect(p, 4096, PROT_READ);
+    p[0] = 2;                                   /* must fault */
+    return 0;
+}
+
+static int read_none(void) {
+    char *p = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p[0];                                /* must fault */
+}
+
+static void test_memory(void) {
+    printf("Memory:\n");
+    char *p = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(p != MAP_FAILED, "mmap anonymous memory");
+    p[0] = 'a';
+    p[4096] = 'b';
+    check(mprotect(p + 4096, 4096, PROT_READ) == 0 && p[4096] == 'b', "mprotect the middle page read-only");
+    p[8192] = 'c';                              /* the other parts stay writable */
+    check(mprotect(p + 4096, 4096, PROT_READ | PROT_WRITE) == 0, "and writable again");
+    p[4096] = 'd';
+    check(p[4096] == 'd', "it can be written again");
+    check(WTERMSIG(in_child(write_readonly)) == SIGSEGV, "writing a PROT_READ page: SIGSEGV");
+    check(WTERMSIG(in_child(read_none)) == SIGSEGV, "reading a PROT_NONE page: SIGSEGV");
+    check(munmap(p, 3 * 4096) == 0, "munmap");
+    check(mprotect(p, 4096, PROT_READ) < 0 && errno == ENOMEM, "mprotect of unmapped memory: ENOMEM");
+    check(mmap(NULL, 4096, PROT_READ, MAP_ANONYMOUS, -1, 0) == MAP_FAILED && errno == EINVAL,
+          "mmap without SHARED or PRIVATE: EINVAL");
+    check(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, 99, 0) == MAP_FAILED && errno == EBADF,
+          "mmap of a bad descriptor: EBADF");
+
+    char *start = sbrk(0);
+    check(sbrk(8192) == start && sbrk(0) == start + 8192, "sbrk grows the heap");
+    start[8191] = 1;
+    check(brk(start) == 0 && sbrk(0) == start, "brk shrinks it back");
+    check(mlock(p, 4096) < 0 && errno == ENOMEM, "mlock of unmapped memory: ENOMEM");
+}
+
+/* ---- Signals ---- */
+
+static volatile int got, last;
+
+static void count_signal(int sig) {
+    got++;
+    last = sig;
+}
+
+static void segv_exit(int sig) {
+    _exit(sig == SIGSEGV ? 42 : 1);
+}
+
+static int catch_segv(void) {
+    signal(SIGSEGV, segv_exit);
+    *(volatile int *)16 = 1;
+    return 0;
+}
+
+static int wait_for_signal(void) {
+    got = 0;                                    /* fork copied the parent's count */
+    signal(SIGUSR1, count_signal);
+    pause();
+    return got == 1 ? 0 : 1;
+}
+
+static volatile uint64_t on_alt_stack;
+static char alt_stack[16384];
+
+static void where_am_i(int sig) {
+    (void)sig;
+    char here;
+    on_alt_stack = (uint64_t)&here >= (uint64_t)alt_stack &&
+                   (uint64_t)&here < (uint64_t)alt_stack + sizeof(alt_stack);
+}
+
+static void test_signals(void) {
+    printf("Signals:\n");
+    struct sigaction act = { count_signal, 0, 0 }, old;
+    check(sigaction(SIGUSR1, &act, &old) == 0 && old.sa_handler == SIG_DFL, "sigaction installs a handler");
+    got = 0;
+    raise(SIGUSR1);
+    check(got == 1 && last == SIGUSR1, "raise runs it");
+
+    sigset_t set, pending;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    sigprocmask(SIG_BLOCK, &set, NULL);
+    raise(SIGUSR1);
+    check(got == 1, "a blocked signal waits");
+    check(sigpending(&pending) == 0 && sigismember(&pending, SIGUSR1) == 1, "sigpending shows it");
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+    check(got == 2, "unblocking delivers it");
+
+    act.sa_flags = SA_RESETHAND;
+    sigaction(SIGUSR2, &act, NULL);
+    raise(SIGUSR2);
+    sigaction(SIGUSR2, NULL, &old);
+    check(got == 3 && old.sa_handler == SIG_DFL, "SA_RESETHAND: back to SIG_DFL after one");
+
+    check(sigaction(SIGKILL, &act, NULL) < 0 && errno == EINVAL, "SIGKILL cannot be caught");
+    check(kill(999999, SIGUSR1) < 0 && errno == ESRCH, "kill of no such process: ESRCH");
+    check(kill(getpid(), 0) == 0, "kill with signal 0 checks it exists");
+
+    int status = in_child(catch_segv);
+    check(WIFEXITED(status) && WEXITSTATUS(status) == 42, "a SIGSEGV handler runs on a crash");
+
+    /* pause and a signal from the parent. */
+    pid_t pid = fork();
+    if (pid == 0) _exit(wait_for_signal());
+    usleep(50000);
+    kill(pid, SIGUSR1);
+    check(waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 0, "pause returns after a handler");
+
+    /* SIGSTOP, SIGCONT, and WUNTRACED / WCONTINUED. */
+    pid = fork();
+    if (pid == 0) {
+        for (;;) sched_yield();
+    }
+    kill(pid, SIGSTOP);
+    check(waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP,
+          "SIGSTOP: WIFSTOPPED");
+    kill(pid, SIGCONT);
+    check(waitpid(pid, &status, WCONTINUED) == pid && WIFCONTINUED(status), "SIGCONT: WIFCONTINUED");
+    kill(pid, SIGTERM);
+    check(waitpid(pid, &status, 0) == pid && WTERMSIG(status) == SIGTERM, "SIGTERM ends it");
+
+    /* SIGCHLD comes when a child ends (and is ignored by default). */
+    got = 0;
+    signal(SIGCHLD, count_signal);
+    pid = fork();
+    if (pid == 0) _exit(0);
+    waitpid(pid, &status, 0);
+    check(got == 1 && last == SIGCHLD, "SIGCHLD when a child ends");
+    signal(SIGCHLD, SIG_DFL);
+
+    /* SIGPIPE: ignored, a write to a closed pipe says EPIPE. */
+    int fds[2];
+    pipe(fds);
+    close(fds[0]);
+    signal(SIGPIPE, SIG_IGN);
+    check(write(fds[1], "x", 1) < 0 && errno == EPIPE, "write to a pipe with no reader: EPIPE");
+    close(fds[1]);
+    signal(SIGPIPE, SIG_DFL);
+
+    /* alarm and sigsuspend. */
+    got = 0;
+    signal(SIGALRM, count_signal);
+    sigemptyset(&set);
+    sigaddset(&set, SIGALRM);
+    sigprocmask(SIG_BLOCK, &set, NULL);
+    alarm(1);
+    sigset_t none;
+    sigemptyset(&none);
+    sigsuspend(&none);                          /* unblocked only while it waits */
+    sigset_t now;
+    sigprocmask(SIG_BLOCK, NULL, &now);
+    check(got == 1 && last == SIGALRM, "alarm: SIGALRM comes, sigsuspend wakes");
+    check(sigismember(&now, SIGALRM) == 1, "sigsuspend puts the mask back");
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+    signal(SIGALRM, SIG_DFL);
+
+    stack_t ss = { alt_stack, 0, sizeof(alt_stack) };
+    check(sigaltstack(&ss, NULL) == 0, "sigaltstack");
+    struct sigaction alt = { where_am_i, 0, SA_ONSTACK };
+    sigaction(SIGUSR2, &alt, NULL);
+    raise(SIGUSR2);
+    check(on_alt_stack == 1, "SA_ONSTACK runs the handler there");
+    signal(SIGUSR2, SIG_DFL);
+}
+
+/* ---- Files ---- */
+
+static void test_files(void) {
+    printf("Files and errno:\n");
+    check(open("/no/such/file", O_RDONLY) < 0 && errno == ENOENT, "open of a missing file: ENOENT");
+    check(read(77, NULL, 0) < 0 && errno == EBADF, "read of a bad descriptor: EBADF");
+    check(open("/home", O_WRONLY) < 0 && errno == EISDIR, "opening a directory to write: EISDIR");
+    int f = open("/home/ptx.txt", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    check(f >= 0, "O_CREAT | O_EXCL makes a file");
+    check(open("/home/ptx.txt", O_WRONLY | O_CREAT | O_EXCL, 0644) < 0 && errno == EEXIST,
+          "a second O_EXCL: EEXIST");
+    write(f, "abc", 3);
+    close(f);
+    f = open("/home/ptx.txt", O_WRONLY | O_APPEND);
+    lseek(f, 0, SEEK_SET);
+    write(f, "def", 3);                         /* O_APPEND: at the end anyway */
+    close(f);
+    struct stat st;
+    check(stat("/home/ptx.txt", &st) == 0 && st.st_size == 6 && S_ISREG(st.st_mode), "O_APPEND writes at the end");
+    check(access("/home/ptx.txt", R_OK | W_OK) == 0, "access");
+    check(symlink("/home/ptx.txt", "/home/ptx.lnk") == 0, "symlink");
+    char target[64] = { 0 };
+    check(readlink("/home/ptx.lnk", target, sizeof(target)) == 13 &&
+          strcmp(target, "/home/ptx.txt") == 0, "readlink");
+    check(lstat("/home/ptx.lnk", &st) == 0 && S_ISLNK(st.st_mode), "lstat sees the link");
+    check(stat("/home/ptx.lnk", &st) == 0 && S_ISREG(st.st_mode), "stat follows it");
+    check(link("/home/ptx.txt", "/home/ptx.two") == 0 && stat("/home/ptx.txt", &st) == 0 &&
+          st.st_nlink == 2, "link: two names");
+    check(rename("/home/ptx.two", "/home/ptx.lnk") == 0, "rename replaces an existing name");
+    check(unlink("/home/ptx.lnk") == 0 && unlink("/home/ptx.txt") == 0, "unlink");
+    check(mkdir("/home", 0755) < 0 && errno == EEXIST, "mkdir of an existing name: EEXIST");
+    check(rmdir("/home") < 0 && errno == ENOTEMPTY, "rmdir of a full directory: ENOTEMPTY");
+    mode_t old = umask(077);
+    check(umask(old) == 077, "umask gives the old mask");
+    check(lseek(0, 0, SEEK_CUR) < 0 && errno == ESPIPE, "lseek on the terminal: ESPIPE");
+    int fl = fcntl(1, F_GETFL);
+    check(fl >= 0 && (fl & O_ACCMODE) == O_WRONLY, "fcntl F_GETFL");
+    int d = fcntl(1, F_DUPFD, 10);
+    check(d >= 10, "fcntl F_DUPFD from 10");
+    close(d);
+}
+
+/* ---- Ids, time, the system ---- */
+
+static int become_nobody(void) {
+    if (setuid(1000) != 0 || getuid() != 1000 || geteuid() != 1000) return 1;
+    if (setuid(0) == 0 || errno != EPERM) return 2;     /* no way back */
+    if (reboot(RB_AUTOBOOT) == 0 || errno != EPERM) return 3;
+    return 0;
+}
+
+static int new_session(void) {
+    pid_t sid = setsid();
+    return sid == getpid() && getsid(0) == sid && getpgid(0) == sid ? 0 : 1;
+}
+
+static void test_system(void) {
+    printf("Ids, time and the system:\n");
+    check(getuid() == 0 && geteuid() == 0 && getgid() == 0, "everyone starts as root");
+    check(WEXITSTATUS(in_child(become_nobody)) == 0, "setuid(1000), and no way back to root");
+    check(WEXITSTATUS(in_child(new_session)) == 0, "setsid in a child");
+    check(setsid() < 0 && errno == EPERM, "setsid by a group leader: EPERM");
+
+    struct timespec a, b, res;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    struct timespec nap = { 0, 30 * 1000000 };
+    check(nanosleep(&nap, NULL) == 0, "nanosleep 30 ms");
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    int64_t ns = (b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec);
+    check(ns >= 29000000 && ns < 500000000, "CLOCK_MONOTONIC: about 30 ms went by");
+    check(clock_getres(CLOCK_MONOTONIC, &res) == 0 && res.tv_nsec > 0, "clock_getres");
+    struct timeval tv;
+    check(gettimeofday(&tv, NULL) == 0 && tv.tv_sec > 1700000000, "gettimeofday: after 2023");
+    check(time(NULL) >= tv.tv_sec, "time");
+    check(clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &a) == 0 && (a.tv_sec > 0 || a.tv_nsec > 0),
+          "CLOCK_PROCESS_CPUTIME_ID counts our time");
+    check(clock_gettime(99, &a) < 0 && errno == EINVAL, "an unknown clock: EINVAL");
+
+    struct utsname u;
+    check(uname(&u) == 0 && strcmp(u.sysname, "inos") == 0 && strcmp(u.machine, "x86_64") == 0, "uname");
+    struct sysinfo info;
+    check(sysinfo(&info) == 0 && info.totalram > info.freeram && info.procs > 0, "sysinfo");
+    uint64_t r1 = 0, r2 = 0;
+    check(getrandom(&r1, 8, 0) == 8 && getrandom(&r2, 8, 0) == 8 && r1 != r2, "getrandom");
+    struct rlimit lim;
+    check(getrlimit(RLIMIT_NOFILE, &lim) == 0 && lim.rlim_cur == 32, "getrlimit RLIMIT_NOFILE");
+    check(setpriority(PRIO_PROCESS, 0, 3) == 0 && getpriority(PRIO_PROCESS, 0) == 3, "setpriority / getpriority");
+    setpriority(PRIO_PROCESS, 0, 0);
+    check(sched_yield() == 0, "sched_yield");
+    sync();
+
+    struct syscall_stat stats[SYS_COUNT];
+    check(syscall_stats(stats, SYS_COUNT) == SYS_COUNT && stats[SYS_FORK].calls > 0,
+          "syscall_stats counts forks");
+}
+
+int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "args") == 0) {
+        /* The execve test's child. */
+        bool ok = argc == 4 && strcmp(argv[2], "A") == 0 && strcmp(argv[3], "B") == 0 &&
+                  getenv("POSIXTEST") && strcmp(getenv("POSIXTEST"), "yes") == 0 &&
+                  environ[2] == NULL;
+        return ok ? 33 : 1;
+    }
+    if (argc == 3 && strcmp(argv[1], "closed") == 0) {
+        int fd = atoi(argv[2]);
+        return fcntl(fd, F_GETFD) < 0 && errno == EBADF ? 0 : 1;
+    }
+    test_fork();
+    test_cow();
+    test_exec();
+    test_memory();
+    test_signals();
+    test_files();
+    test_system();
+    printf("posixtest: %d failure%s\n", failures, failures == 1 ? "" : "s");
+    return failures;
+}

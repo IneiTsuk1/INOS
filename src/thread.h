@@ -2,8 +2,9 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "path.h"
+#include "inos/abi.h"
 
-#define MAX_FILES 8              /* open files per thread         */
+#define MAX_FILES 32             /* open files per thread         */
 #define ARGS_MAX  64             /* bytes of arguments, with '\0'  */
 #define ENV_MAX   512            /* bytes of exported variables    */
 
@@ -18,14 +19,15 @@ enum thread_state {
     THREAD_NEW,         /* created, but not allowed to run yet (step 34) */
 };
 
-/* Signal numbers, as on Linux. */
-#define SIGINT   2                  /* Ctrl+C */
-#define SIGKILL  9                  /* cannot be caught */
-#define SIGUSR1 10
-#define SIGUSR2 12
-#define SIGTERM 15
-#define SIG_DFL  0                  /* a handler of 0: the default, which ends it */
-#define SIG_IGN  1                  /* 1: ignore the signal */
+/* Signal numbers and SIG_DFL / SIG_IGN come from inos/abi.h. */
+
+/* What a program asked for one signal (sigaction). */
+struct signal_action {
+    uint64_t handler;               /* SIG_DFL, SIG_IGN, or a user address */
+    uint64_t mask;                  /* blocked while it runs (bit sig-1)    */
+    uint64_t flags;                 /* SA_...                               */
+    uint64_t restorer;              /* the library's code that calls sigreturn */
+};
 
 struct thread {
     uint64_t rsp;               /* saved stack pointer while not running */
@@ -47,14 +49,17 @@ struct thread {
     uint64_t address_space;     /* its CR3 value; 0 means the kernel's */
     uint64_t stack_canary;      /* its own stack canary (step 40) */
     uint64_t user_stack_top;    /* a program's random stack top (step 41) */
+    uint64_t initial_rsp;       /* where its stack pointer starts: at argc */
     int pcid;                   /* its address space's TLB tag; 0: the kernel's (step 44) */
     uint64_t tlb_cpus;          /* CPUs whose TLBs may hold its entries (step 44) */
-    uint64_t heap_pages;        /* pages of memory() it has now (step 44) */
+    uint64_t brk;               /* the end of its heap (brk), from USER_HEAP_START */
+    uint64_t heap_limit;        /* how big the heap may grow (RLIMIT_DATA)          */
     uint64_t fs_base, gs_base;  /* its program's FS and GS bases (step 45) */
     void (*entry)(void *);      /* the function the thread runs */
     void *arg;
     void *stack;                /* its stack, from kmalloc */
     struct open_file *files[MAX_FILES];   /* a user program's open files */
+    uint8_t fd_flags[MAX_FILES];          /* FD_CLOEXEC, per descriptor  */
     char args[ARGS_MAX];        /* the text after the program's name */
     char cwd[PATH_MAX];         /* its working directory, for relative paths */
     /* Standard input and output, for a program the shell runs (step 28). */
@@ -69,18 +74,33 @@ struct thread {
        child): such a wait ends early when the thread is killed or sent a
        signal (thread_block_interruptible). */
     volatile bool interruptible;
-    /* Signals (signal.c): which are waiting to be delivered, and where
-       the program's handlers are (0: the default action). */
+    /* Signals (signal.c): which are waiting to be delivered, which are
+       blocked, and what to do with each. Bit sig-1 stands for signal sig. */
     volatile uint32_t signals_pending;
-    uint64_t signal_handlers[32];
-    uint64_t signal_trampoline; /* the library's code that calls sigreturn */
-    bool in_signal_handler;     /* running a handler: hold further signals */
-    int group;                  /* the program the shell ran, for Ctrl+C: its */
+    volatile uint32_t signal_mask;
+    struct signal_action signal_actions[NSIG];
+    int signal_depth;           /* handlers running now (nested), for sigreturn */
+    uint32_t saved_mask;        /* sigsuspend: the mask to go back to after the handler */
+    bool saved_mask_valid;
+    uint64_t altstack_sp, altstack_size;   /* sigaltstack */
+    bool altstack_disabled;
+    volatile bool stopped;      /* SIGSTOP: waiting for SIGCONT */
+    int kill_signal;            /* why kill_pending was set (SIGKILL, SIGINT ...) */
+    uint64_t alarm_tick;        /* alarm(): when SIGALRM comes; 0 for never */
+    int group;                  /* its process group (pgid): at first, the program */
+                                /* the shell ran, for Ctrl+C: its */
                                 /* id, shared by everything it spawned */
     /* A program started by another one (spawn): where its exit code and
        end are reported, for the parent's wait. And that parent's children. */
     struct child_status *status;
     struct child_status *children[16];
+    /* POSIX process facts: its parent, process group and session, ids,
+       and limits. fork copies them; spawn and the shell start them fresh. */
+    int parent_id;              /* 0: started by the kernel's shell */
+    int sid;                    /* its session (setsid); the process group is `group` */
+    uint32_t uid, euid, gid, egid;
+    uint32_t umask;
+    struct rlimit limits[RLIMIT_NLIMITS];
     struct thread *wait_queue_next;   /* in a wait_queue, while waiting */
     /* Demand paging (mmap.c): its mmap regions, where the next one goes,
        and how many pages it got by touching them. */
@@ -88,6 +108,8 @@ struct thread {
     uint64_t mmap_next;
     uint64_t page_faults;
     uint64_t image_pages;       /* pages of its program loaded on demand */
+    uint64_t cow_copies;        /* pages it copied on write after fork */
+    uint64_t cow_reused;        /* pages it wrote after fork that were its own by then */
     struct thread *next;        /* all threads form a ring */
 };
 
@@ -115,14 +137,30 @@ void thread_block(void);
    a signal). Returns false then: give up what you were waiting for. */
 bool thread_block_interruptible(void);
 
-/* Is a signal waiting for this thread? */
+/* SIGKILL and SIGSTOP cannot be blocked. */
+#define SIG_BIT(sig) (1u << ((sig) - 1))
+#define UNBLOCKABLE  (SIG_BIT(SIGKILL) | SIG_BIT(SIGSTOP))
+
+/* Is a signal waiting for this thread that it does not block? */
 static inline bool thread_signal_pending(const struct thread *t) {
-    return t->signals_pending != 0 && !t->in_signal_handler;
+    return (t->signals_pending & ~(t->signal_mask & ~UNBLOCKABLE)) != 0;
 }
 
-/* Send signal `sig` to program `id`: run its handler, or end it (the
-   default, and always for SIGKILL). False if there is no such program. */
+/* Send signal `sig` to program `id`: run its handler, or take the
+   default action (end it, stop it, continue it, or nothing). False if
+   there is no such program. */
 bool thread_signal(int id, int sig);
+
+/* Program `id`'s process group and session, or -1 if there is no such
+   program. */
+int thread_pgid_of(int id);
+int thread_sid_of(int id);
+
+/* Move program `id` into process group `pgid` (setpgid). */
+bool thread_set_pgid(int id, int pgid);
+
+/* SIGSTOP and friends: stop the running thread until SIGCONT (or a kill). */
+void thread_stop_self(int sig);
 
 /* The same for every program in a group (Ctrl+C). Returns how many got it. */
 int thread_signal_group(int group, int sig);
@@ -180,6 +218,13 @@ bool thread_exists(int id);
 /* Stop the user program running in thread `id` (as Ctrl+C does).
    False if there is no such user thread. */
 bool thread_kill(int id);
+
+/* The same, saying which signal ended it: its exit code is 128 + sig,
+   and a parent's waitpid sees WIFSIGNALED. */
+bool thread_kill_signal(int id, int sig);
+
+/* For getpriority and setpriority: a thread's nice value, or -1000. */
+int thread_get_nice(int id);
 
 /* How many threads have not finished yet. */
 int threads_alive(void);

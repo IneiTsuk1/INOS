@@ -1,4 +1,4 @@
-#include "syscall.h"
+#include "libc.h"
 
 int main(void) {
     print("Hello from a C program in user mode!\n");
@@ -10,7 +10,7 @@ int main(void) {
         print("Counting: ");
         print_number(i);
         print("\n");
-        sleep(500);
+        usleep(500 * 1000);
     }
     print("The system has been up for ");
     print_number(uptime());
