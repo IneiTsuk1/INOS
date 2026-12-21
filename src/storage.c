@@ -1,5 +1,8 @@
 #include "storage.h"
 #include "ata.h"
+#include "ahci.h"
+#include "nvme.h"
+#include "virtio_blk.h"
 #include "bcache.h"
 #include "blockdev.h"
 #include "ext2.h"
@@ -16,6 +19,9 @@
 int storage_init(void) {
     int disks = ata_init();
     ata_register();                             /* "ata0", "ata1", and partitions */
+    disks += virtio_blk_init();                 /* "vda", ...  */
+    disks += ahci_init();                       /* "sda", ...  */
+    disks += nvme_init();                       /* "nvme0", ... */
     return disks;
 }
 

@@ -35,6 +35,7 @@ struct vfs_node {
     void *fs;                       /* which mounted instance of the driver: the
                                        driver sets it, from its own state  */
     struct vfs_mount *mount;        /* where it is mounted: the VFS sets it */
+    uint32_t mount_generation;      /* which mounting of that slot it is from */
     /* The driver may keep a note here about where the last read of this
        node ended (FAT: the cluster it reached), to start the next one
        there. It is only a hint: the driver checks it, and 0 means none.

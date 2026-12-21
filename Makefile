@@ -133,6 +133,18 @@ debug: myos.iso root.img disk.img
 # Boots test.iso with no window; the kernel runs root/tests/selftest.sh and
 # ends QEMU through the isa-debug-exit device. The disks are copies, so the
 # test never changes root.img or disk.img. The log is kept in build/test.log.
+
+# Three more disks for the storage self-test, one per other disk driver,
+# each holding the small ext2 file system build/part.img:
+#   virtio-blk (vda): an MBR partition table, so it is vda1
+#   AHCI (sda), on the q35 machine's own SATA controller: GPT, so sda1
+#   NVMe (nvme0): no partition table, the file system fills the disk
+TESTDISKFLAGS := -drive id=vd,file=build/test-vdisk.img,format=raw,if=none \
+                 -device virtio-blk-pci,drive=vd,disable-legacy=off,disable-modern=on \
+                 -drive id=sd,file=build/test-sdisk.img,format=raw,if=none \
+                 -device ide-hd,drive=sd,bus=ide.0 \
+                 -drive id=nv,file=build/test-ndisk.img,format=raw,if=none \
+                 -device nvme,serial=inos0,drive=nv
 TESTQEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -device edu \
                  -nic user,model=e1000e -m 256M -cdrom test.iso -serial stdio \
                  -display none -no-reboot -boot d \
@@ -141,11 +153,20 @@ TESTQEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -device
                  -drive id=root,file=build/test-root.img,format=raw,if=none \
                  -device ide-hd,drive=root,bus=piix.0,unit=0 \
                  -drive id=disk,file=build/test-disk.img,format=raw,if=none \
-                 -device ide-hd,drive=disk,bus=piix.0,unit=1
+                 -device ide-hd,drive=disk,bus=piix.0,unit=1 \
+                 $(TESTDISKFLAGS)
 
-test: test.iso root.img disk.img
+build/part.img:
+	rm -rf build/part && mkdir -p build/part
+	echo "found on an extra disk" > build/part/hello.txt
+	$(MKE2FS) -q -t ext2 -b 1024 -L extra -d build/part build/part.img 4M
+
+test: test.iso root.img disk.img build/part.img
 	cp root.img build/test-root.img
 	cp disk.img build/test-disk.img
+	python3 tools/make_disk.py build/test-vdisk.img 8 mbr build/part.img
+	python3 tools/make_disk.py build/test-sdisk.img 8 gpt build/part.img
+	python3 tools/make_disk.py build/test-ndisk.img 4 none build/part.img
 	./tests/run-selftest.sh build/test.log $(TESTQEMUFLAGS)
 	@echo "Checking the FAT32 disk the test wrote to:"
 	fsck.fat -n build/test-disk.img

@@ -1,6 +1,8 @@
 #include "pci.h"
 #include "io.h"
 #include "print.h"
+#include "memory.h"
+#include "vmm.h"
 
 /* Configuration space is reached through two I/O ports: write the address
    of the register you want to 0xCF8, then read or write it at 0xCFC. */
@@ -152,4 +154,37 @@ uint64_t pci_bar_address(const struct pci_device *d, int n) {
         address |= (uint64_t)pci_read32(d->bus, d->device, d->function, offset + 4) << 32;
     }
     return address;
+}
+
+void pci_enable(const struct pci_device *d) {
+    uint32_t command = pci_read32(d->bus, d->device, d->function, 0x04);
+    /* bit 0: I/O ports, bit 1: memory BARs, bit 2: bus master (DMA) */
+    pci_write32(d->bus, d->device, d->function, 0x04, (command & 0xFFFF) | 0x7);
+}
+
+void *pci_map_mmio(uint64_t phys, uint64_t size) {
+    if (phys == 0 || size == 0) return NULL;
+    for (uint64_t page = phys & ~0xFFFull; page < phys + size; page += PAGE_SIZE) {
+        uint64_t virt = page + hhdm_offset;
+        if (vmm_translate(virt) == page) continue;          /* mapped already */
+        if (!vmm_map(virt, page, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE)) return NULL;
+    }
+    return (void *)(phys + hhdm_offset);
+}
+
+uint16_t pci_bar_port(const struct pci_device *d, int n) {
+    uint32_t bar = pci_read32(d->bus, d->device, d->function, 0x10 + 4 * n);
+    return (bar & 1) ? (uint16_t)(bar & 0xFFFC) : 0;
+}
+
+bool pci_find_nth(uint8_t class_code, uint8_t subclass, uint8_t prog_if, int index,
+                  struct pci_device *out) {
+    for (int i = 0; i < device_count; i++) {
+        if (devices[i].class_code == class_code && devices[i].subclass == subclass &&
+            devices[i].prog_if == prog_if && index-- == 0) {
+            *out = devices[i];
+            return true;
+        }
+    }
+    return false;
 }

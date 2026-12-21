@@ -375,10 +375,11 @@ static void flusher(void *arg) {
     (void)arg;
     for (;;) {
         thread_sleep(FLUSH_SECONDS * 1000);
-        if (__atomic_load_n(&dirty_blocks, __ATOMIC_RELAXED) > 0) {
-            vfs_sync();
-            bcache_flush_all();
-        }
+        /* Even with nothing waiting here (write-through), a file system
+           that changed is marked "not clean" until a sync: do one. A
+           file system with no changes returns at once. */
+        vfs_sync();
+        bcache_flush_all();
     }
 }
 

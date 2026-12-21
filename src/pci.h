@@ -31,3 +31,19 @@ uint8_t pci_find_capability(const struct pci_device *d, uint8_t id);
 
 /* The memory address in BAR n (0-5), or 0 if it is not a memory BAR. */
 uint64_t pci_bar_address(const struct pci_device *d, int n);
+
+/* For drivers: switch on the device's I/O ports, memory BARs and bus
+   mastering (DMA), with interrupts left as they are. */
+void pci_enable(const struct pci_device *d);
+
+/* Map `size` bytes of device memory at physical `phys` (from a BAR),
+   uncached, and return where the kernel sees it; NULL on failure. */
+void *pci_map_mmio(uint64_t phys, uint64_t size);
+
+/* The I/O port base in BAR n, or 0 if it is not an I/O BAR. */
+uint16_t pci_bar_port(const struct pci_device *d, int n);
+
+/* Find the `index`-th function (0, 1, ...) with this class, subclass and
+   programming interface. */
+bool pci_find_nth(uint8_t class_code, uint8_t subclass, uint8_t prog_if, int index,
+                  struct pci_device *out);

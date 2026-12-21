@@ -22,7 +22,16 @@ struct vfs_mount {
        driver allows that: shared_reads); every change takes it alone. */
     struct rwmutex lock;
     int users;                      /* nodes held (open files, mappings) */
+    uint32_t generation;            /* new for every mount in this slot */
 };
+
+static uint32_t next_generation = 1;
+
+/* Note in a node which mount it came from. */
+static void stamp(struct vfs_node *node, struct vfs_mount *m) {
+    node->mount = m;
+    node->mount_generation = m ? m->generation : 0;
+}
 
 static struct vfs_mount mounts[MAX_MOUNTS];
 
@@ -67,7 +76,11 @@ static void unlock_mount(struct held *h) {
    driver for a listing is found by its instance. */
 static struct vfs_mount *mount_of(const struct vfs_node *node) {
     struct vfs_mount *m = node->mount;
-    if (m != NULL) return m->used && m->fs == node->fs ? m : NULL;
+    /* The generation catches a node kept (not held) past an unmount, when
+       the slot has been used again. */
+    if (m != NULL) {
+        return m->used && m->fs == node->fs && m->generation == node->mount_generation ? m : NULL;
+    }
     for (int i = 0; i < MAX_MOUNTS; i++) {
         if (mounts[i].used && mounts[i].fs == node->fs && mounts[i].ops == node->ops) return &mounts[i];
     }
@@ -124,6 +137,7 @@ int vfs_mount(const char *path, const struct vfs_ops *ops, void *fs, const char 
         slot->ops = ops;
         slot->fs = fs;
         slot->users = 0;
+        slot->generation = next_generation++;
         slot->used = true;
     }
     rwmutex_write_unlock(&table_lock);
@@ -198,7 +212,7 @@ void vfs_list_mounts(void) {
 void vfs_hold(struct vfs_node *node) {
     rwmutex_read_lock(&table_lock);
     struct vfs_mount *m = mount_of(node);
-    node->mount = m;                    /* release finds it without the table */
+    stamp(node, m);                     /* release finds it without the table */
     if (m) __atomic_add_fetch(&m->users, 1, __ATOMIC_ACQ_REL);
     rwmutex_read_unlock(&table_lock);
 }
@@ -241,7 +255,7 @@ restart:;
         lock_mount(h, m, alone);
     }
     m->ops->root(m->fs, out);
-    out->mount = m;
+    stamp(out, m);
 
     const char *p = full + (m->length == 1 ? 0 : m->length);
     while (*p != '\0') {
@@ -253,7 +267,7 @@ restart:;
         if (!out->is_directory) return false;       /* "hello.txt/x" makes no sense */
         struct vfs_node next;
         if (!out->ops->lookup(out, name, name_length, &next)) return false;
-        next.mount = m;
+        stamp(&next, m);
         p += name_length;
 
         const char *rest = p;
@@ -333,7 +347,7 @@ bool vfs_list(const char *path, vfs_visit visit, void *context) {
         lock_mount(&inner, m, false);
         m->ops->root(m->fs, &root);
         unlock_mount(&inner);
-        root.mount = m;
+        stamp(&root, m);
         size_t n = strlen(name);
         if (n >= VFS_NAME_MAX) n = VFS_NAME_MAX - 1;
         memcpy(root.name, name, n);
@@ -438,7 +452,7 @@ bool vfs_create(const char *path, bool directory, struct vfs_node *out) {
               !is_mount_point(full, name, length) &&
               !parent.ops->lookup(&parent, name, length, &existing) &&
               parent.ops->create(&parent, name, length, directory, out);
-    if (ok) out->mount = h.mount;
+    if (ok) stamp(out, h.mount);
     unlock_mount(&h);
     rwmutex_read_unlock(&table_lock);
     return ok;

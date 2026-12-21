@@ -51,6 +51,27 @@ cat /mnt/scratch/x.txt 2> /tmp/e.txt; grep "no such file" /tmp/e.txt
 mount ata1 /mnt/again 2> /tmp/e.txt; grep "mounted already" /tmp/e.txt
 umount / 2> /tmp/e.txt; grep "in use" /tmp/e.txt
 
+# The other disk drivers and partition tables: virtio-blk with MBR,
+# AHCI with GPT, NVMe with none; each holds a small ext2 file system
+disk | grep "vda1 "
+disk | grep "sda1 "
+disk | grep "nvme0 "
+cat /mnt/vda1/hello.txt | grep "extra disk"
+cat /mnt/sda1/hello.txt | grep "extra disk"
+cat /mnt/nvme0/hello.txt | grep "extra disk"
+save /mnt/vda1/new.txt written to virtio
+save /mnt/sda1/new.txt written to AHCI
+save /mnt/nvme0/new.txt written to NVMe
+sync
+cache drop
+cat /mnt/vda1/new.txt | grep "to virtio"
+cat /mnt/sda1/new.txt | grep "to AHCI"
+cat /mnt/nvme0/new.txt | grep "to NVMe"
+umount /mnt/nvme0
+mount nvme0 /mnt/again
+cat /mnt/again/new.txt | grep "to NVMe"
+umount /mnt/again
+
 # Disk errors: a failed transfer is tried again (the cache is off, so
 # the read goes to the disk); then three failures in a row fail the read
 cache off
@@ -61,6 +82,10 @@ disk fail ata0 3
 cat /home/welcome.txt 2> /tmp/e.txt; disk | grep "retries 4  failed 1"
 disk fail ata0 0
 cache on
+
+# A big file written and read in 4 KiB pieces, every byte checked
+run diskbench /tmp 1
+run diskbench /fat 1
 
 # Write-back: changes wait in the cache, and sync puts them on the disk
 save /wb-test.txt written back later
