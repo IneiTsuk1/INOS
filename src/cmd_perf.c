@@ -3,6 +3,7 @@
    bench           measure memory copies and reading every program in /bin
    bench mem       only the memory part
    bench disk      only the disk part
+   bench alloc     time kmalloc and kfree, with and without the slab caches
    bench check     check memset, memcpy and memmove give the right bytes
 
    Memory tests repeat until they have run for MIN_MS milliseconds of PIT
@@ -18,6 +19,9 @@
 #include "ata.h"
 #include "profile.h"
 #include "ksyms.h"
+#include "random.h"
+#include "thread.h"
+#include "cpu.h"
 
 #define MS_PER_TICK 10
 #define MIN_MS      300
@@ -134,6 +138,81 @@ static bool check_memory(void) {
     return true;
 }
 
+/* ---- bench alloc: kmalloc and kfree ----------------------------------------
+
+   Each worker keeps LIVE objects alive (sizes 16 to 1024 bytes, picked
+   by a cheap random number), and ALLOC_ROUNDS times frees one at random
+   and allocates a new one in its place: the heap ends up fragmented, as a
+   kernel's does. Run with 1 worker, then one per CPU at once. */
+
+#define LIVE         256
+#define ALLOC_ROUNDS 20000
+
+struct alloc_worker {
+    volatile bool done;
+    bool failed;
+    uint32_t seed;
+};
+
+static uint32_t next_random(uint32_t *seed) {
+    *seed = *seed * 1103515245u + 12345u;      /* a simple LCG is enough here */
+    return *seed >> 8;
+}
+
+static void alloc_work(void *arg) {
+    struct alloc_worker *w = arg;
+    void **live = kmalloc(LIVE * sizeof(void *));
+    if (live == NULL) {
+        w->failed = true;
+        w->done = true;
+        return;
+    }
+    for (int i = 0; i < LIVE; i++) live[i] = kmalloc(16 + next_random(&w->seed) % 1009);
+    for (int round = 0; round < ALLOC_ROUNDS; round++) {
+        int i = (int)(next_random(&w->seed) % LIVE);
+        kfree(live[i]);
+        live[i] = kmalloc(16 + next_random(&w->seed) % 1009);
+        if (live[i] == NULL) w->failed = true;
+    }
+    for (int i = 0; i < LIVE; i++) kfree(live[i]);
+    kfree(live);
+    __atomic_store_n(&w->done, true, __ATOMIC_RELEASE);
+}
+
+/* Run `workers` threads at once; nanoseconds per kmalloc+kfree pair. */
+static uint64_t alloc_run(int workers) {
+    static struct alloc_worker w[MAX_CPUS];
+    uint64_t rate = tsc_per_ms();
+    for (int i = 0; i < workers; i++) w[i] = (struct alloc_worker){ false, false, 12345u + (uint32_t)i };
+    uint64_t start = rdtsc();
+    for (int i = 0; i < workers; i++) {
+        if (thread_create("allocbench", alloc_work, &w[i]) < 0) {
+            w[i].failed = true;
+            w[i].done = true;
+        }
+    }
+    bool failed = false;
+    for (int i = 0; i < workers; i++) {
+        while (!__atomic_load_n(&w[i].done, __ATOMIC_ACQUIRE)) thread_sleep(1);
+        failed |= w[i].failed;
+    }
+    uint64_t ns = (rdtsc() - start) * 1000000 / rate;
+    if (failed) shell_error("bench: kmalloc failed\n");
+    return ns / ((uint64_t)workers * ALLOC_ROUNDS);
+}
+
+static void bench_alloc(void) {
+    bool was = slab_enabled();
+    for (int on = 0; on <= 1; on++) {
+        slab_enable(on);
+        uint64_t one = alloc_run(1);
+        uint64_t all = alloc_run(cpu_count);
+        kprintf("  kmalloc+kfree, %s:  %5lu ns a pair on 1 CPU, %5lu ns a pair with %d CPUs at once\n",
+                on ? "slab caches" : "heap only  ", one, all, cpu_count);
+    }
+    slab_enable(was);
+}
+
 struct names {
     char name[BIN_MAX][VFS_NAME_MAX];
     int count;
@@ -202,6 +281,10 @@ static void cmd_bench(int argc, char **argv) {
     bool mem = argc == 1, disk = argc == 1;
     if (argc == 2 && strcmp(argv[1], "check") == 0) {
         if (check_memory()) kprintf("memset, memcpy and memmove are correct\n");
+        return;
+    }
+    if (argc == 2 && strcmp(argv[1], "alloc") == 0) {
+        bench_alloc();
         return;
     }
     if (argc == 2 && strcmp(argv[1], "mem") == 0) mem = true;
@@ -309,9 +392,24 @@ static void cmd_dma(int argc, char **argv) {
     kprintf("  %lu sectors moved by DMA, %lu by PIO\n", s.dma_sectors, s.pio_sectors);
 }
 
+/* slabs [on|off]: list the slab caches, or switch them. */
+static void cmd_slabs(int argc, char **argv) {
+    if (argc == 2 && (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "off") == 0)) {
+        slab_enable(argv[1][1] == 'n');
+        kprintf("Slab caches %s.\n", argv[1]);
+        return;
+    }
+    if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    slab_list();
+}
+
 const struct command perf_commands[] = {
-    { "bench", "bench [mem|disk|check]", "measure memory copies and disk reads",  NEEDS_NOTHING, cmd_bench },
+    { "bench", "bench [mem|disk|alloc|check]", "measure memory copies and disk reads",  NEEDS_NOTHING, cmd_bench },
     { "cache", "cache [drop|on|off]", "show, empty or switch the disk block cache", NEEDS_NOTHING, cmd_cache },
+    { "slabs", "slabs [on|off]",   "list the kmalloc slab caches, or switch them", NEEDS_NOTHING, cmd_slabs },
     { "dma",   "dma [on|off]",     "show or switch DMA for disk transfers", NEEDS_DISK, cmd_dma },
     { "prof",  "prof start|stop|[TOP]", "profile the kernel: where the CPUs spend their time", NEEDS_NOTHING, cmd_prof },
     { "addr",  "addr ADDRESS",     "name the kernel function at a hex address", NEEDS_NOTHING, cmd_addr },
