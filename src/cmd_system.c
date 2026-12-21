@@ -32,6 +32,10 @@
 #include "msix.h"
 #include "balance.h"
 #include "lapic.h"
+#include "swap.h"
+#include "inos/errno.h"
+#include "mmap.h"
+#include "path.h"
 
 /* Read a decimal number. False if `text` is not one. */
 static bool parse_number(const char *text, uint32_t *out) {
@@ -81,6 +85,42 @@ static void cmd_mem(int argc, char **argv) {
     kprintf("%lu KiB of RAM free\n", pmm_free_frames() * 4);
     kprintf("Heap: %lu KiB mapped, %lu pages given back, %lu TLB shootdowns\n",
             mapped / 1024, returned, tlb_shootdown_count());
+    uint64_t areas, pages, whole;
+    vmalloc_stats(&areas, &pages, &whole);
+    kprintf("Big allocations: %lu single pages, %lu vmalloc areas of %lu pages in all\n",
+            whole, areas, pages);
+    if (swap_enabled()) {
+        struct swap_stats s;
+        swap_get_stats(&s);
+        kprintf("Swap: %lu of %lu KiB in use (%s)\n", s.used * 4, s.slots * 4, swap_path());
+    }
+}
+
+/* swapon [PATH [MiB]]: swap to a file (made, or grown, to MiB: 16 if not
+   given), or show how swap is doing. */
+static void cmd_swapon(int argc, char **argv) {
+    if (argc == 1) {
+        if (!swap_enabled()) {
+            kprintf("Swap is off. Turn it on with: swapon PATH [MiB]\n");
+            return;
+        }
+        struct swap_stats s;
+        swap_get_stats(&s);
+        kprintf("Swap file %s: %lu of %lu pages in use\n", swap_path(), s.used, s.slots);
+        kprintf("  %lu pages written out, %lu read back, %lu writes failed (full); "
+                "%lu times memory ran low\n", s.outs, s.ins, s.failed, vm_reclaim_runs());
+        return;
+    }
+    uint32_t mib = 16;
+    char path[PATH_MAX];
+    if (argc > 3 || (argc == 3 && !parse_number(argv[2], &mib)) || !shell_path(argv[1], path)) {
+        shell_usage(argv[0]);
+        return;
+    }
+    int error = swap_enable(path, mib);
+    if (error == -EBUSY) shell_error("swapon: swap is on already (%s)\n", swap_path());
+    else if (error) shell_error("swapon: cannot use %s (error %d)\n", path, -error);
+    else kprintf("Swapping to %s: %u MiB\n", path, mib);
 }
 
 static void cmd_lspci(int argc, char **argv) {
@@ -348,12 +388,19 @@ static void cmd_readers(int argc, char **argv) {
     for (int i = 0; i < 4; i++) thread_create("reader", reader, NULL);
 }
 
+/* locks [reset]: how often each named spinlock and mutex was taken, how
+   often someone had to wait for it, and for how long. */
 static void cmd_locks(int argc, char **argv) {
-    (void)argc; (void)argv;
-    uint64_t taken, waited;
-    vfs_lock_stats(&taken, &waited);
-    kprintf("  file system mutex: taken %lu times, %lu of them had to sleep and wait\n",
-            taken, waited);
+    if (argc == 2 && strcmp(argv[1], "reset") == 0) {
+        locks_reset();
+        kprintf("Lock statistics reset.\n");
+        return;
+    }
+    if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    locks_list();
 }
 
 static void cmd_irqs(int argc, char **argv) {
@@ -482,7 +529,7 @@ static void cmd_tlbdemo(int argc, char **argv) {
         shell_error("tlbdemo: needs a second CPU\n");
         return;
     }
-    uint64_t a = pmm_alloc(), b = pmm_alloc();
+    uint64_t a = pmm_alloc_page(), b = pmm_alloc_page();
     memset(phys_to_virt(a), 'A', PAGE_SIZE);
     memset(phys_to_virt(b), 'B', PAGE_SIZE);
     char seen;
@@ -504,8 +551,8 @@ static void cmd_tlbdemo(int argc, char **argv) {
 
     vmm_unmap(DEMO_ADDRESS);
     tlb_shootdown(DEMO_ADDRESS, DEMO_ADDRESS + PAGE_SIZE);
-    pmm_free(a);
-    pmm_free(b);
+    pmm_free_page(a);
+    pmm_free_page(b);
 }
 
 /* overflow: a kernel thread that calls itself until its stack runs out
@@ -588,6 +635,50 @@ static void cmd_aslr(int argc, char **argv) {
     }
     kprintf("ASLR: %s\n", user_aslr() ? "on, each program gets its stack at a random place"
                                        : "off, every program gets the same stack");
+}
+
+/* watchdog [on|off|test]: the lockup detector (nmi.c). */
+static void cmd_watchdog(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "test") == 0) {
+        if (cpu_count < 2) {
+            shell_error("watchdog: the test needs a second CPU\n");
+            return;
+        }
+        kprintf("A thread spins with interrupts off for 1.5 seconds...\n");
+        if (watchdog_test()) kprintf("The watchdog reported it.\n");
+        else shell_error("watchdog: it was not reported\n");
+        return;
+    }
+    if (argc == 2 && (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "off") == 0)) {
+        watchdog_enable(strcmp(argv[1], "on") == 0);
+    } else if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    kprintf("Lockup watchdog: %s\n", watchdog_enabled()
+            ? "on, reports a CPU with interrupts off for over a second" : "off");
+}
+
+/* ulimit [-v KiB|unlimited]: the address-space limit (RLIMIT_AS) of
+   programs started from now on. mmap and brk past it fail with ENOMEM. */
+static void cmd_ulimit(int argc, char **argv) {
+    if (argc == 3 && strcmp(argv[1], "-v") == 0) {
+        uint32_t kib;
+        if (strcmp(argv[2], "unlimited") == 0) {
+            user_set_memory_limit(RLIM_INFINITY);
+        } else if (parse_number(argv[2], &kib) && kib > 0) {
+            user_set_memory_limit((uint64_t)kib * 1024);
+        } else {
+            shell_usage(argv[0]);
+            return;
+        }
+    } else if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    uint64_t limit = user_memory_limit();
+    if (limit == RLIM_INFINITY) kprintf("Programs' memory: unlimited\n");
+    else kprintf("Programs' memory: at most %lu KiB of address space each\n", limit / 1024);
 }
 
 /* protect [on|off]: show SMEP and SMAP, or switch them on every CPU (step 39). */
@@ -701,7 +792,7 @@ const struct command system_commands[] = {
     { "kill",   "kill [-SIGNAL] ID", "send a signal (9: stop) to the program running as thread ID", NEEDS_NOTHING, cmd_kill },
     { "cpus",   "cpus",              "list the processors",                      NEEDS_NOTHING, cmd_cpus },
     { "readers", "readers",          "four threads read a file at once",         NEEDS_FILES,   cmd_readers },
-    { "locks",  "locks",             "how busy the file system mutex is",        NEEDS_NOTHING, cmd_locks },
+    { "locks",  "locks [reset]",     "how often each lock was taken and waited for", NEEDS_NOTHING, cmd_locks },
     { "irqs",   "irqs [IRQ CPU]",    "show IRQs, or send IRQ to another CPU",    NEEDS_NOTHING, cmd_irqs },
     { "heapdemo", "heapdemo",        "grow and shrink the heap",                 NEEDS_NOTHING, cmd_heapdemo },
     { "tlbdemo", "tlbdemo",          "show a stale TLB entry on another CPU",    NEEDS_NOTHING, cmd_tlbdemo },
@@ -709,6 +800,9 @@ const struct command system_commands[] = {
     { "smash",  "smash NAME",        "overflow a buffer on a kernel stack",      NEEDS_NOTHING, cmd_smash },
     { "canary", "canary",            "show each thread's stack canary",          NEEDS_NOTHING, cmd_canary },
     { "aslr",   "aslr [on|off]",     "show or switch stack randomisation",       NEEDS_NOTHING, cmd_aslr },
+    { "watchdog", "watchdog [on|off|test]", "the lockup detector: CPUs with interrupts off too long", NEEDS_NOTHING, cmd_watchdog },
+    { "swapon", "swapon [PATH [MiB]]", "swap to a file when RAM runs low, or show how swap is doing", NEEDS_NOTHING, cmd_swapon },
+    { "ulimit", "ulimit [-v KiB|unlimited]", "limit the memory of programs started from now on", NEEDS_NOTHING, cmd_ulimit },
     { "msi",    "msi [CPU]",         "raise the edu card's MSI on each CPU",     NEEDS_NOTHING, cmd_msi },
     { "queues", "queues [QUEUE CPU]", "raise the network card's MSI-X interrupts", NEEDS_NOTHING, cmd_queues },
     { "irqbalance", "irqbalance [on|off]", "spread interrupts over the CPUs",    NEEDS_NOTHING, cmd_irqbalance },

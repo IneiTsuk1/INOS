@@ -71,6 +71,7 @@ static bool pcid_used[MAX_PCIDS];
 static uint32_t pcid_gen[MAX_PCIDS];                /* bumped when its entries go stale */
 static uint32_t pcid_seen[MAX_CPUS][MAX_PCIDS];     /* the generation each CPU has */
 static struct lock pcid_lock;
+LOCK_STATS(pcid, &pcid_lock, "pcids");
 
 /* Counters for the tlb command. */
 static uint64_t loads_kept, loads_flushed;
@@ -169,6 +170,14 @@ void tlb_user_flush(struct thread *t, uint64_t start, uint64_t end) {
     if (have_pcid) lazy_cpus += __builtin_popcountll(others);
     broadcast_ipis += cpu_count - 1;                /* what step 38's way would send */
     interrupts_restore(flags);
+}
+
+void tlb_flush_other(struct thread *t, uint64_t start, uint64_t end) {
+    /* CPUs that ran it before keep its entries under its PCID: a new
+       generation makes them drop them when they load it again. One that
+       runs it now gets the shootdown (its current PCID is t's). */
+    if (have_pcid && t->pcid) __atomic_add_fetch(&pcid_gen[t->pcid], 1, __ATOMIC_RELEASE);
+    tlb_shootdown(start, end);
 }
 
 void tlb_stats(void) {

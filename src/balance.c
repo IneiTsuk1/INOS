@@ -110,10 +110,13 @@ static void rebalance(void) {
     }
 }
 
+/* Threads are balanced every quarter second, interrupts every second. */
 static void balance_thread(void *arg) {
     (void)arg;
-    for (;;) {
-        thread_sleep(1000);
+    for (int round = 1;; round++) {
+        thread_sleep(250);
+        thread_balance();
+        if (round % 4) continue;
         measure();
         if (enabled) rebalance();
     }

@@ -52,7 +52,9 @@ static uint64_t extra;                      /* interrupts that came without bein
 /* Map `size` bytes of device memory at physical `phys`, uncached. */
 static void *map_device(uint64_t phys, uint64_t size) {
     for (uint64_t page = phys & ~0xFFFull; page < phys + size; page += PAGE_SIZE) {
-        vmm_map(page + hhdm_offset, page, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE);
+        if (!vmm_map(page + hhdm_offset, page, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE)) {
+            return NULL;
+        }
     }
     return (void *)(phys + hhdm_offset);
 }
@@ -91,6 +93,7 @@ bool msix_init(void) {
        far past the first page (step 46). */
     regs = map_device(bar0, 0x20000);
     table = map_device(table_bar + (table_info & ~7u), entries * sizeof(struct msix_entry));
+    if (regs == NULL || table == NULL) return false;
 
     /* Reset the card: the firmware may have used it. */
     regs[REG_CTRL / 4] |= CTRL_RESET;

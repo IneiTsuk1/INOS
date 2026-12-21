@@ -66,6 +66,26 @@ static void test_fork(void) {
     check(waitpid(pid, &status, WNOHANG) == 0, "WNOHANG gives 0 while it runs");
     check(waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 1, "then it is collected");
     check(WEXITSTATUS(in_child(child_exits_7)) == 7, "a forked function's result is its exit code");
+
+    /* System calls run with interrupts on, and a kill that comes during
+       one waits for its end: a child that does nothing but make calls
+       (getppid, and stat, which takes the file system's mutex) dies
+       cleanly, holding nothing. */
+    for (int sig = SIGTERM, round = 0; round < 2; round++, sig = SIGKILL) {
+        pid = fork();
+        if (pid == 0) {
+            for (;;) {
+                getppid();
+                struct stat st;
+                stat("/bin/posixtest", &st);
+            }
+        }
+        usleep(30000);
+        kill(pid, sig);
+        check(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == sig,
+              sig == SIGTERM ? "SIGTERM ends a child busy in system calls" :
+                               "SIGKILL ends a child busy in system calls");
+    }
 }
 
 /* Copy-on-write: after fork both see the same values; a write is private. */
@@ -79,6 +99,10 @@ static void test_cow(void) {
     pid_t pid = fork();
     if (pid == 0) {
         struct vm_stats before, after;
+        /* Write both first: if they lie on a stack page the child has not
+           written yet, vmstat's copy-out would be a copy too. */
+        memset(&after, 0, sizeof(after));
+        memset(&before, 0, sizeof(before));
         vmstat(&before);
         bool same = cow_page[0] == 'p' && cow_page[8191] == 'p';
         cow_page[0] = 'c';                      /* one page copied */
@@ -96,6 +120,7 @@ static void test_cow(void) {
     waitpid(pid, &status, 0);
     check(report[0] == 'y', "the child sees the parent's memory");
     check(report[1] == '1', "two writes to one page: one copy");
+    if (report[1] != '1') printf("    (the child counted %c copies)\n", report[1]);
     check(WEXITSTATUS(status) == 0 && cow_page[0] == 'p', "the child's write is not seen by the parent");
     cow_page[4096] = 'q';                       /* our own again: no copy left to share */
     check(cow_page[4096] == 'q', "the parent writes its pages after the child ends");
@@ -163,6 +188,18 @@ static int read_none(void) {
     return p[0];                                /* must fault */
 }
 
+/* Recurse with a big frame until the 1 MiB stack runs out. */
+static int deeper(int n) {
+    volatile char frame[4096];
+    frame[0] = (char)n;
+    if (n < 0) return 0;                        /* never: keeps the compiler quiet */
+    return deeper(n + 1) + frame[0];
+}
+
+static int overflow_stack(void) {
+    return deeper(0);
+}
+
 static void test_memory(void) {
     printf("Memory:\n");
     char *p = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -176,6 +213,7 @@ static void test_memory(void) {
     check(p[4096] == 'd', "it can be written again");
     check(WTERMSIG(in_child(write_readonly)) == SIGSEGV, "writing a PROT_READ page: SIGSEGV");
     check(WTERMSIG(in_child(read_none)) == SIGSEGV, "reading a PROT_NONE page: SIGSEGV");
+    check(WTERMSIG(in_child(overflow_stack)) == SIGSEGV, "running off the stack: SIGSEGV (stack overflow)");
     check(munmap(p, 3 * 4096) == 0, "munmap");
     check(mprotect(p, 4096, PROT_READ) < 0 && errno == ENOMEM, "mprotect of unmapped memory: ENOMEM");
     check(mmap(NULL, 4096, PROT_READ, MAP_ANONYMOUS, -1, 0) == MAP_FAILED && errno == EINVAL,
@@ -391,6 +429,20 @@ static void test_system(void) {
     clock_gettime(CLOCK_MONOTONIC, &b);
     int64_t ns = (b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec);
     check(ns >= 29000000 && ns < 500000000, "CLOCK_MONOTONIC: about 30 ms went by");
+    /* Short sleeps wake on time, not at the next 10 ms tick (best of 5:
+       QEMU on a busy host can be late now and then). */
+    int64_t best = -1;
+    for (int i = 0; i < 5; i++) {
+        struct timespec short_nap = { 0, 2 * 1000000 };
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        nanosleep(&short_nap, NULL);
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        int64_t took = (b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec);
+        if (took < 2000000) { best = -1; break; }   /* short: wrong */
+        if (best < 0 || took < best) best = took;
+    }
+    printf("  (2 ms sleep took %d us at best)\n", (int)(best / 1000));
+    check(best >= 2000000 && best < 6000000, "nanosleep 2 ms: at least 2 ms, and not to the next tick");
     check(clock_getres(CLOCK_MONOTONIC, &res) == 0 && res.tv_nsec > 0, "clock_getres");
     struct timeval tv;
     check(gettimeofday(&tv, NULL) == 0 && tv.tv_sec > 1700000000, "gettimeofday: after 2023");
@@ -417,7 +469,179 @@ static void test_system(void) {
           "syscall_stats counts forks");
 }
 
+/* ---- Address space layout randomisation ---- */
+
+/* Run "posixtest where" and read what it prints: where its code, heap,
+   mmap memory and stack are. */
+static bool where(char *out, size_t size) {
+    int fds[2];
+    if (pipe(fds) != 0) return false;
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(fds[1], 1);
+        close(fds[0]);
+        close(fds[1]);
+        execl("/bin/posixtest", "posixtest", "where", (char *)NULL);
+        _exit(1);
+    }
+    close(fds[1]);
+    ssize_t n = 0, got;
+    while (n < (ssize_t)size - 1 && (got = read(fds[0], out + n, size - 1 - (size_t)n)) > 0) n += got;
+    out[n] = '\0';
+    close(fds[0]);
+    int status;
+    waitpid(pid, &status, 0);
+    return n > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static void test_aslr(void) {
+    printf("ASLR:\n");
+    char a[128], b[128];
+    check(where(a, sizeof(a)) && where(b, sizeof(b)), "a program reports its layout");
+    /* code heap mmap stack: each must move (by chance the same: 1 in 16384 or less) */
+    char *pa = a, *pb = b;
+    const char *names[] = { "code (PIE)", "heap", "mmap", "stack" };
+    for (int i = 0; i < 4; i++) {
+        unsigned long x = strtoul(pa, &pa, 16), y = strtoul(pb, &pb, 16);
+        char what[64];
+        snprintf(what, sizeof(what), "two runs put the %s in different places", names[i]);
+        check(x != 0 && y != 0 && x != y, what);
+    }
+}
+
+/* ---- CPU affinity ---- */
+
+/* Pinned to `cpu`: does every look over a while find us there? */
+static bool stays_on(int cpu) {
+    for (int i = 0; i < 200; i++) {
+        if (sched_getcpu() != cpu) return false;
+        if (i % 20 == 0) sched_yield();
+    }
+    return true;
+}
+
+static int child_affinity(void) {
+    cpu_set_t set;
+    return sched_getaffinity(0, sizeof(set), &set) == 0 && CPU_COUNT(&set) == 1 &&
+           CPU_ISSET(1, &set) && stays_on(1) ? 0 : 1;
+}
+
+static void test_affinity(void) {
+    printf("CPU affinity:\n");
+    cpu_set_t all, set;
+    check(sched_getaffinity(0, sizeof(all), &all) == 0 && CPU_ISSET(0, &all),
+          "sched_getaffinity: CPU 0 is in it");
+    int cpus = CPU_COUNT(&all);
+    check(sched_getcpu() >= 0 && sched_getcpu() < 64, "sched_getcpu gives a CPU");
+    CPU_ZERO(&set);
+    CPU_SET(63, &set);
+    check(sched_setaffinity(0, sizeof(set), &set) < 0 && errno == EINVAL,
+          "no running CPU in the set: EINVAL");
+    check(sched_setaffinity(99999, sizeof(all), &all) < 0 && errno == ESRCH, "no such process: ESRCH");
+    if (cpus < 2) {
+        printf("  (one CPU: skipping the moves)\n");
+        return;
+    }
+    CPU_ZERO(&set);
+    CPU_SET(1, &set);
+    check(sched_setaffinity(0, sizeof(set), &set) == 0 && stays_on(1), "pinned to CPU 1, it runs there");
+    check(WEXITSTATUS(in_child(child_affinity)) == 0, "a forked child keeps the affinity");
+    CPU_ZERO(&set);
+    CPU_SET(0, &set);
+    check(sched_setaffinity(0, sizeof(set), &set) == 0 && stays_on(0), "moved to CPU 0, it runs there");
+    check(sched_setaffinity(0, sizeof(all), &all) == 0, "back to every CPU");
+}
+
+/* ---- Shared memory and shared file mappings ---- */
+
+static void test_shared(void) {
+    printf("Shared memory:\n");
+    shm_unlink("/posixtest");                   /* left over from an earlier run? */
+    int fd = shm_open("/posixtest", O_RDWR | O_CREAT | O_EXCL, 0600);
+    check(fd >= 0 && (fcntl(fd, F_GETFD) & FD_CLOEXEC), "shm_open creates it (FD_CLOEXEC set)");
+    check(shm_open("/posixtest", O_RDWR | O_CREAT | O_EXCL, 0600) < 0 && errno == EEXIST,
+          "O_EXCL on an existing name: EEXIST");
+    check(ftruncate(fd, 3 * 4096) == 0, "ftruncate sizes it");
+    struct stat st;
+    check(fstat(fd, &st) == 0 && st.st_size == 3 * 4096, "fstat gives the size");
+    int *shared = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    check(shared != MAP_FAILED && shared[0] == 0, "mmap MAP_SHARED: zeroed");
+    pid_t pid = fork();
+    if (pid == 0) {
+        shared[0] = 1234;                       /* the parent must see these */
+        shared[2048] = 5678;
+        _exit(0);
+    }
+    int status;
+    waitpid(pid, &status, 0);
+    check(shared[0] == 1234 && shared[2048] == 5678, "a child's writes are seen by the parent");
+
+    /* Another program opens it by name. */
+    int child = spawn_simple("posixtest", "shm");
+    int code = -1;
+    check(child > 0 && wait_code(child, &code) == child && code == 0 && shared[1] == 99,
+          "another program opens it by name and writes");
+    close(fd);
+    check(shared[0] == 1234, "the mapping outlives the descriptor");
+    check(shm_unlink("/posixtest") == 0, "shm_unlink");
+    check(shm_open("/posixtest", O_RDWR, 0) < 0 && errno == ENOENT, "then the name is gone");
+    check(shared[2048] == 5678, "but the memory stays while mapped");
+    munmap(shared, 3 * 4096);
+    check(shm_open("bad", O_RDWR | O_CREAT, 0600) < 0 && errno == EINVAL, "a name without '/': EINVAL");
+
+    printf("Shared file mappings:\n");
+    const char *path = "/posixtest-map.txt";
+    int f = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    char text[6000];
+    for (int i = 0; i < (int)sizeof(text); i++) text[i] = (char)('a' + i % 26);
+    check(f >= 0 && write(f, text, sizeof(text)) == (ssize_t)sizeof(text), "a 6000-byte file");
+    char *map = mmap(NULL, sizeof(text), PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+    check(map != MAP_FAILED && map[0] == 'a' && map[5999] == text[5999], "mmap MAP_SHARED shows it");
+    map[1] = 'X';
+    map[5000] = 'Y';
+    check(msync(map, sizeof(text), MS_SYNC) == 0, "msync");
+    char back[6000];
+    lseek(f, 0, SEEK_SET);
+    check(read(f, back, sizeof(back)) == (ssize_t)sizeof(back) && back[1] == 'X' && back[5000] == 'Y' &&
+          back[2] == 'c', "read sees what was written through the mapping");
+    pid = fork();
+    if (pid == 0) {
+        map[2] = 'Z';                           /* written back when the child ends */
+        _exit(0);
+    }
+    waitpid(pid, &status, 0);
+    check(map[2] == 'Z', "a child's write is seen in the parent's mapping");
+    munmap(map, sizeof(text));
+    lseek(f, 0, SEEK_SET);
+    check(read(f, back, sizeof(back)) == (ssize_t)sizeof(back) && back[2] == 'Z' && back[1] == 'X',
+          "and is in the file after munmap");
+    struct stat fs;
+    check(fstat(f, &fs) == 0 && fs.st_size == (off_t)sizeof(text), "the file keeps its size");
+    int ro = open(path, O_RDONLY);
+    check(mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, ro, 0) == MAP_FAILED && errno == EACCES,
+          "MAP_SHARED + PROT_WRITE of a read-only descriptor: EACCES");
+    close(ro);
+    close(f);
+    unlink(path);
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "where") == 0) {
+        void *m = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        int local;
+        printf("%lx %lx %lx %lx\n", (unsigned long)(uintptr_t)&main, (unsigned long)(uintptr_t)sbrk(0),
+               (unsigned long)(uintptr_t)m, (unsigned long)(uintptr_t)&local);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "shm") == 0) {
+        /* The shared memory test's other program. */
+        int fd = shm_open("/posixtest", O_RDWR, 0);
+        if (fd < 0) return 1;
+        int *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (p == MAP_FAILED || p[0] != 1234) return 2;
+        p[1] = 99;
+        return 0;
+    }
     if (argc >= 2 && strcmp(argv[1], "args") == 0) {
         /* The execve test's child. */
         bool ok = argc == 4 && strcmp(argv[2], "A") == 0 && strcmp(argv[3], "B") == 0 &&
@@ -435,6 +659,9 @@ int main(int argc, char **argv) {
     test_memory();
     test_signals();
     test_files();
+    test_shared();
+    test_aslr();
+    test_affinity();
     test_system();
     printf("posixtest: %d failure%s\n", failures, failures == 1 ? "" : "s");
     return failures;

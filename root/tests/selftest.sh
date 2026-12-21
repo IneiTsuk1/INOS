@@ -71,6 +71,9 @@ run libctest
 run libctest bench
 run sigtest
 run mmaptest
+swapon /swapfile 16
+run mmaptest swap
+swapon | grep "read back"
 # POSIX calls through the C library: fork, execve, waitpid, mprotect, signals ...
 run posixtest
 syscalls | grep fork
@@ -85,8 +88,8 @@ prof start; run sysbench; bench disk; prof stop
 prof | grep "samples at"
 
 # kmalloc's slab caches: churn, then check memory still copies right
-bench alloc
-bench pages
+bench alloc | grep "all memory back"
+bench pages | grep "exact size"
 pmm | grep "in the CPUs"
 slabs flush
 slabs | grep "returned"
@@ -105,6 +108,12 @@ ps
 # Tickless idle: with nothing to run, idle CPUs stop their timers
 sleep 1
 cpus | grep "(stopped)"
+
+# The lockup watchdog: a CPU with interrupts off for 1.5 s is reported
+watchdog test
+locks | grep "pmm zone"
+balance | grep "balancer is on"
+syscalls | grep "interrupts on"
 
 # tar
 tar -cf /selftest.tar /home

@@ -8,6 +8,7 @@
 #include "string.h"
 #include "syscall.h"
 #include "thread.h"
+#include "cpu.h"
 #include "user.h"
 #include "timer.h"
 #include "inos/abi.h"
@@ -97,6 +98,36 @@ int64_t sys_sched_yield(struct interrupt_frame *f) {
 static int64_t priority_target(uint64_t which, uint64_t who) {
     if (which != PRIO_PROCESS) return -EINVAL;  /* groups and users: not yet */
     return who == 0 ? thread_current()->id : (int64_t)who;
+}
+
+/* sched_setaffinity(pid, size, mask): as Linux, the mask is a bit array
+   in memory, CPU n in bit n; inos reads its first 8 bytes (64 CPUs).
+   pid 0 is the caller. */
+int64_t sys_sched_setaffinity(struct interrupt_frame *f) {
+    int id = ARG1 == 0 ? thread_current()->id : (int)ARG1;
+    if (ARG2 < sizeof(uint64_t)) return -EINVAL;
+    uint64_t mask;
+    if (!copy_from_user(&mask, ARG3, sizeof(mask))) return -EFAULT;
+    return thread_set_affinity(id, mask);
+}
+
+/* sched_getaffinity(pid, size, mask): returns the bytes written (8). */
+int64_t sys_sched_getaffinity(struct interrupt_frame *f) {
+    int id = ARG1 == 0 ? thread_current()->id : (int)ARG1;
+    if (ARG2 < sizeof(uint64_t)) return -EINVAL;
+    uint64_t mask = thread_get_affinity(id);
+    if (mask == 0) return -ESRCH;
+    if (!copy_to_user(ARG3, &mask, sizeof(mask))) return -EFAULT;
+    return sizeof(mask);
+}
+
+/* getcpu(&cpu, &node, 0): the CPU the caller runs on now (it may have
+   moved by the time it looks). Either pointer may be 0. */
+int64_t sys_getcpu(struct interrupt_frame *f) {
+    unsigned cpu = (unsigned)cpu_current()->index, node = 0;
+    if (ARG1 && !copy_to_user(ARG1, &cpu, sizeof(cpu))) return -EFAULT;
+    if (ARG2 && !copy_to_user(ARG2, &node, sizeof(node))) return -EFAULT;
+    return 0;
 }
 
 int64_t sys_getpriority(struct interrupt_frame *f) {
@@ -223,11 +254,17 @@ int64_t sys_msync(struct interrupt_frame *f) {
 int64_t sys_madvise(struct interrupt_frame *f) {
     switch (ARG3) {
     case MADV_NORMAL: case MADV_RANDOM: case MADV_SEQUENTIAL:
-        return vm_range_call(ARG1, ARG2, VM_MUNLOCK);    /* only checks the range */
+        return vm_range_call(ARG1, ARG2, VM_ADVICE);     /* nothing to do */
     case MADV_WILLNEED:
         return vm_range_call(ARG1, ARG2, VM_WILLNEED);
     case MADV_DONTNEED:
         return vm_range_call(ARG1, ARG2, VM_DONTNEED);
+    case MADV_HUGEPAGE:
+        return vm_range_call(ARG1, ARG2, VM_HUGEPAGE);
+    case MADV_NOHUGEPAGE:
+        return vm_range_call(ARG1, ARG2, VM_NOHUGEPAGE);
+    case MADV_PAGEOUT:
+        return vm_range_call(ARG1, ARG2, VM_PAGEOUT);
     }
     return -EINVAL;
 }
@@ -292,7 +329,7 @@ int64_t sys_alarm(struct interrupt_frame *f) {
     struct thread *t = thread_current();
     uint64_t now = timer_ticks();
     uint64_t left = t->alarm_tick > now ? (t->alarm_tick - now + 99) / 100 : 0;   /* seconds */
-    t->alarm_tick = ARG1 ? now + ARG1 * 100 : 0;    /* 100 ticks a second */
+    thread_set_alarm(t, ARG1 ? now + ARG1 * 100 : 0);   /* 100 ticks a second */
     return (int64_t)left;
 }
 

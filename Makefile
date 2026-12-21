@@ -78,7 +78,7 @@ QEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -device edu
 # its own section, and --gc-sections drops the ones a program never calls.
 # They go on the ext2 disk as /bin/NAME.
 USER_CFLAGS := --target=x86_64-unknown-none-elf -std=gnu11 -O2 -Wall -Wextra \
-               -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
+               -ffreestanding -fno-stack-protector -fPIE \
                -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
                -ffunction-sections -fdata-sections -Iuser -Iuser/lib -Iinclude
 USER_PROGRAMS := $(filter-out start,$(basename $(notdir $(wildcard user/*.c))))
@@ -99,7 +99,7 @@ user/build/%.o: user/%.c $(USER_HEADERS)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 user/build/%.elf: user/build/%.o user/build/start.o $(LIBC_OBJECTS) user/linker.ld
-	$(LD) -nostdlib -static --gc-sections -T user/linker.ld \
+	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
 	      user/build/start.o $< $(LIBC_OBJECTS) -o $@
 
 DISK_FILES := $(shell find disk -type f)

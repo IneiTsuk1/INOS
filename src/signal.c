@@ -186,8 +186,9 @@ void signal_return(struct interrupt_frame *frame) {
     frame->rflags = (sf.saved.rflags & USER_FLAGS) | FLAG_IF | 0x2;
     t->signal_mask = (uint32_t)sf.saved_mask & ~UNBLOCKABLE;
     t->signal_depth--;
-    /* RCX and R11 are part of what came back: sysret would overwrite them. */
-    cpu_current()->syscall_iretq = 1;
+    /* RCX and R11 are part of what came back, so sysret (which would
+       overwrite them) must not be used: syscall_dispatch tells the
+       syscall instruction's exit, once it can no longer move CPUs. */
 }
 
 bool signal_fault(int sig) {

@@ -41,6 +41,7 @@ struct window {
 };
 
 static struct mutex wm_lock;        /* guards the list, and every window's x and y */
+MUTEX_STATS(wm, &wm_lock, "windows");
 static struct window *bottom;       /* the list, bottom window first; the last one is
                                        on top, and gets the keys                  */
 static struct window *terminal;     /* where the shell is                         */

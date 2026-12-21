@@ -17,6 +17,7 @@
 
 /* Guards every child_status, and every thread's children[]. */
 static struct lock process_lock;
+LOCK_STATS(process, &process_lock, "processes");
 /* Parents waiting for a child: woken whenever any program ends. */
 static struct wait_queue waiting_parents;
 
@@ -73,6 +74,7 @@ static void inherit_process(const struct thread *parent, struct thread *child,
     child->gid = parent->gid;
     child->egid = parent->egid;
     child->umask = parent->umask;
+    child->affinity = parent->affinity;         /* as Linux: fork and spawn keep it */
     memcpy(child->limits, parent->limits, sizeof(child->limits));
     child->status = st;
     child->exit_code = &st->code;
@@ -218,6 +220,7 @@ static int wait_status(const struct child_status *st) {
 int64_t process_waitpid(int64_t id, int *status, int options) {
     struct thread *me = thread_current();
     if (options & ~(WNOHANG | WUNTRACED | WCONTINUED)) return -EINVAL;
+    bool interrupted = false;
     lock_acquire(&process_lock);
     for (;;) {
         bool have_child = false;
@@ -254,16 +257,20 @@ int64_t process_waitpid(int64_t id, int *status, int options) {
             lock_release(&process_lock);
             return 0;
         }
+        /* A signal ended the last sleep, and no child is ready: EINTR. (A
+           child that ended along with the signal, as SIGCHLD does, is
+           reported first.) */
+        if (interrupted) {
+            lock_release(&process_lock);
+            return -EINTR;
+        }
         /* Not yet: sleep until some program ends, then look again. */
         wait_queue_add(&waiting_parents, me);
         lock_release(&process_lock);
         bool ok = thread_block_interruptible();
         lock_acquire(&process_lock);
         wait_queue_remove(&waiting_parents, me);
-        if (!ok) {
-            lock_release(&process_lock);
-            return -EINTR;
-        }
+        if (!ok) interrupted = true;
     }
 }
 
@@ -275,14 +282,18 @@ int64_t process_wait(int64_t id, int *code) {
 }
 
 /* Wake the parents and send SIGCHLD to this child's parent. */
+/* With process_lock held (and released here). SIGCHLD is posted before
+   the lock is let go, so a parent's waitpid that sees the change also has
+   the signal pending, and its handler runs before waitpid returns (as on
+   Unix). The lock order process_lock -> threads_lock is the only one. */
 static void tell_parent(struct child_status *st, bool stop_or_continue) {
     int parent = st->parent_id;
-    wait_queue_wake_all(&waiting_parents);
-    lock_release(&process_lock);
     if (parent > 0) {
         (void)stop_or_continue;                  /* SA_NOCLDSTOP: see signal.c */
         thread_signal(parent, SIGCHLD);
     }
+    wait_queue_wake_all(&waiting_parents);
+    lock_release(&process_lock);
 }
 
 void process_ended(struct child_status *st) {

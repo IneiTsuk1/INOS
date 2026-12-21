@@ -22,10 +22,13 @@ __attribute__((noreturn)) void enter_user_mode(uint64_t rip, uint64_t rsp);
 /* Map `size` bytes of fresh, zeroed memory at `virt` for user mode. */
 static bool map_user_memory(uint64_t space, uint64_t virt, uint64_t size, uint64_t flags) {
     for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE) {
-        uint64_t frame = pmm_alloc();
+        uint64_t frame = pmm_alloc_page();
         if (frame == 0) return false;
         memset(phys_to_virt(frame), 0, PAGE_SIZE);
-        vmm_map_user(space, virt + offset, frame, flags | PTE_USER);
+        if (!vmm_map_user(space, virt + offset, frame, flags | PTE_USER)) {
+            pmm_free_page(frame);
+            return false;
+        }
     }
     return true;
 }
@@ -126,11 +129,21 @@ static void keep_args_text(struct thread *t, const struct program_args *pa) {
     }
 }
 
+static uint64_t memory_limit = RLIM_INFINITY;
+
+void user_set_memory_limit(uint64_t bytes) {
+    memory_limit = bytes;
+}
+
+uint64_t user_memory_limit(void) {
+    return memory_limit;
+}
+
 void user_process_defaults(struct thread *t) {
     t->uid = t->euid = t->gid = t->egid = 0;     /* root: there are no accounts yet */
     t->umask = 022;
     t->sid = t->id;
-    t->brk = USER_HEAP_START;
+    vm_new_layout(t);
     t->heap_limit = USER_HEAP_MAX * PAGE_SIZE;
     for (int i = 0; i < RLIMIT_NLIMITS; i++) {
         t->limits[i].rlim_cur = t->limits[i].rlim_max = RLIM_INFINITY;
@@ -138,6 +151,7 @@ void user_process_defaults(struct thread *t) {
     t->limits[RLIMIT_NOFILE].rlim_cur = t->limits[RLIMIT_NOFILE].rlim_max = MAX_FILES;
     t->limits[RLIMIT_DATA].rlim_cur = t->limits[RLIMIT_DATA].rlim_max = t->heap_limit;
     t->limits[RLIMIT_STACK].rlim_cur = t->limits[RLIMIT_STACK].rlim_max = USER_STACK_SIZE;
+    t->limits[RLIMIT_AS].rlim_cur = t->limits[RLIMIT_AS].rlim_max = memory_limit;
 }
 
 /* ASLR (step 41): put each program's stack somewhere new, so an attack
@@ -210,6 +224,7 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
 
     /* Switch this thread to the new address space, with interrupts off so
        no switch comes in between; then the old one can go. */
+    vm_sync_all(t);                             /* the old program's shared file mappings */
     uint64_t old_space = t->address_space;
     int old_pcid = t->pcid;
     uint64_t flags = interrupts_off();
@@ -238,6 +253,7 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
     user_exec_reset(t);
     t->areas = areas;                           /* the new program's segments */
     t->image_pages = loaded;
+    t->resident_pages = loaded + 1;             /* and the stack's top page */
     keep_args_text(t, pa);
     syscall_close_on_exec(t);                   /* descriptors marked FD_CLOEXEC */
     /* The program's FS and GS bases start at 0, as for a new program. */
@@ -283,6 +299,7 @@ int user_run_program(const char *name, const struct vfs_node *file, const char *
         t->address_space = space;
         t->areas = areas;                       /* freed with the thread (vm_forget) */
         t->image_pages = loaded;
+        t->resident_pages = loaded + 1;         /* and the stack's top page */
         t->user_stack_top = stack_top;
         t->pcid = pcid;
         size_t length = strlen(cwd);

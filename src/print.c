@@ -11,6 +11,7 @@
 
 /* One kprintf at a time, so lines from different threads do not mix. */
 static struct lock print_lock;
+LOCK_STATS(print, &print_lock, "print");
 
 /* Where a capturing thread's output and errors go, and which thread
    that is. */
@@ -183,4 +184,8 @@ static void kvprint(enum stream stream, const char *format, va_list args) {
 
     printing_to = TO_OUTPUT;
     lock_release(&print_lock);
+}
+
+bool print_busy(void) {
+    return __atomic_load_n(&print_lock.locked, __ATOMIC_ACQUIRE) != 0;
 }

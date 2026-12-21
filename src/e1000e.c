@@ -67,6 +67,7 @@ static uint8_t *rx_buffers[RING_SIZE], *tx_buffers[RING_SIZE];
 static uint32_t rx_next;            /* the next descriptor the card fills   */
 static uint32_t tx_next;            /* the next descriptor we fill          */
 static struct lock tx_lock;
+LOCK_STATS(e1000e_tx, &tx_lock, "e1000e send");
 static uint64_t sent, received, dropped;
 
 static uint32_t reg_read(uint32_t reg) { return regs[reg / 4]; }
@@ -75,7 +76,7 @@ static void reg_write(uint32_t reg, uint32_t value) { regs[reg / 4] = value; }
 /* A frame of memory for the card: its physical address, and where the
    kernel can reach it. */
 static uint64_t dma_frame(void **virt) {
-    uint64_t phys = pmm_alloc();
+    uint64_t phys = pmm_alloc_page();
     if (phys == 0) return 0;
     *virt = phys_to_virt(phys);
     memset(*virt, 0, PAGE_SIZE);

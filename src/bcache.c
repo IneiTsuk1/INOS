@@ -10,7 +10,7 @@
 struct entry {
     int drive;
     uint32_t block;                     /* sector / BCACHE_BLOCK_SECTORS */
-    uint8_t *data;                      /* one page, from pmm_alloc */
+    uint8_t *data;                      /* one page, from pmm_alloc_page */
     struct entry *hash_next;            /* the next entry in its hash chain */
     struct entry *newer, *older;        /* the LRU list, or the free list (older) */
 };
@@ -27,6 +27,7 @@ static struct bcache_stats stats;
 /* One lock for everything: a miss holds it while the disk reads, but the
    disk can only do one thing at a time anyway. */
 static struct mutex cache_lock;
+MUTEX_STATS(bcache, &cache_lock, "block cache");
 
 static struct entry **chain(int drive, uint32_t block) {
     uint32_t h = (block * 2654435761u) ^ (uint32_t)drive;   /* Knuth's multiplier */
@@ -75,7 +76,7 @@ static struct entry *take_entry(void) {
         return e;
     }
     if (never_used < BCACHE_CAPACITY) {
-        uint64_t page = pmm_alloc();
+        uint64_t page = pmm_alloc_page();
         if (page) {
             e = &entries[never_used++];
             e->data = phys_to_virt(page);

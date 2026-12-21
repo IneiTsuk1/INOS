@@ -66,7 +66,8 @@ int64_t sys_clock_getres(struct interrupt_frame *f) {
     int64_t error = clock_ns(ARG1, &ns);
     if (error) return error;
     if (ARG2 == 0) return 0;
-    /* A clock reads to one TSC tick, but sleeping goes by 10 ms timer ticks. */
+    /* A clock reads to one TSC tick (sleeps wake on time too, by the
+       local APIC timer, give or take an interrupt's latency). */
     int64_t res = tsc_per_ms ? (int64_t)(1000000 / tsc_per_ms) : 10000000;
     struct timespec ts = { 0, res > 0 ? res : 1 };
     return copy_to_user(ARG2, &ts, sizeof(ts)) ? 0 : -EFAULT;
@@ -79,11 +80,11 @@ int64_t sys_gettimeofday(struct interrupt_frame *f) {
     return copy_to_user(ARG1, &tv, sizeof(tv)) ? 0 : -EFAULT;
 }
 
-/* Sleep `ns` nanoseconds, in whole 10 ms ticks. POSIX says at least that
-   long: the next tick may be a moment away, so one tick more. Not woken
-   by signals yet: they are taken when it ends. */
+/* Sleep `ns` nanoseconds: at least that long, as POSIX says, and not much
+   more (the CPU's timer is armed for that moment). Not woken by signals
+   yet: they are taken when it ends. */
 static int64_t sleep_ns(int64_t ns, uint64_t rem_address) {
-    if (ns > 0) thread_sleep((uint64_t)(ns + 999999) / 1000000 + 10);
+    if (ns > 0) thread_sleep_ns((uint64_t)ns);
     if (rem_address) {
         struct timespec zero = { 0, 0 };
         if (!copy_to_user(rem_address, &zero, sizeof(zero))) return -EFAULT;

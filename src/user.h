@@ -11,6 +11,9 @@ struct thread;
 /* The stack may grow to 1 MiB, a page at a time as the program touches
    it (demand paging, mmap.c); only its top page is there at the start. */
 #define USER_STACK_SIZE (1024 * 1024)
+/* Below every stack, this much is never mapped (mmap stops at MMAP_END,
+   further down): a fault there is reported as a stack overflow. */
+#define USER_STACK_GUARD (1024 * 1024)
 /* The heap (SYS_MEMORY): up to 256 MiB, also mapped as it is touched. */
 #define USER_HEAP_START 0x10000000ull
 #define USER_HEAP_MAX   65536ull                 /* pages */
@@ -79,6 +82,12 @@ void user_exec_reset(struct thread *t);
    program could not be loaded. */
 /* Switch stack randomisation on or off for programs started from now on. */
 void user_set_aslr(bool on);
+
+/* The memory limit (RLIMIT_AS, bytes) programs started from the shell get
+   (ulimit -v); RLIM_INFINITY for none. Programs pass theirs on to their
+   children (fork and spawn). */
+void user_set_memory_limit(uint64_t bytes);
+uint64_t user_memory_limit(void);
 bool user_aslr(void);
 
 /* Its pages are read from `file` as it runs (demand loading, mmap.c). */

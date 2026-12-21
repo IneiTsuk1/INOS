@@ -5,6 +5,7 @@
 
 volatile bool smp_calls_ready;
 static struct lock call_lock;          /* one cross-CPU call at a time */
+LOCK_STATS(smpcall, &call_lock, "cross-CPU calls");
 static volatile int calls_done;        /* how many CPUs have finished it */
 
 void smp_call_poll(void) {

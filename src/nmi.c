@@ -6,6 +6,8 @@
 #include "string.h"
 #include "lock.h"
 #include "shell.h"
+#include "ksyms.h"
+#include "tsc.h"
 
 #define CR4_FSGSBASE (1ull << 16)
 
@@ -39,6 +41,19 @@ struct nmi_report {
 
 static struct nmi_report reports[MAX_CPUS];
 
+/* The lockup watchdog's question to one CPU, and its answer. */
+struct lockup {
+    volatile bool wanted;       /* asked, by NMI                         */
+    volatile bool done;         /* answered by the NMI handler            */
+    bool reported;              /* printed: wait for it to recover first  */
+    uint64_t since;             /* its last heartbeat when it was asked   */
+    uint64_t rip;
+    bool user_mode;
+    int thread_id;
+    char thread_name[16];
+};
+static struct lockup lockups[MAX_CPUS];
+
 void fsgsbase_init_cpu(bool use) {
     uint32_t eax, ebx, ecx, edx;
     __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7), "c"(0));
@@ -59,7 +74,6 @@ static struct {
     volatile bool second_waited;   /* did the second NMI wait for the first? */
 } nested_test = { .cpu = -1 };
 
-static uint64_t tsc_per_ms;
 static uint64_t rdtsc(void);
 
 static void nested_test_step(struct cpu *c) {
@@ -96,6 +110,16 @@ void nmi_handler(struct nmi_frame *frame, uint64_t gs_before) {
     if (nested_test.cpu == c->index && nested_test.stage != 0) {
         nested_test_step(c);
         return;
+    }
+    struct lockup *l = &lockups[c->index];
+    if (l->wanted) {
+        l->rip = frame->rip;
+        l->user_mode = (frame->cs & 3) == 3;
+        struct thread *t = c->current;
+        l->thread_id = t ? t->id : -1;
+        memcpy(l->thread_name, t ? t->name : "?", sizeof(l->thread_name));
+        l->wanted = false;
+        __atomic_store_n(&l->done, true, __ATOMIC_RELEASE);
     }
     struct nmi_report *r = &reports[c->index];
     if (!r->wanted) return;     /* not ours to report (QEMU's monitor can send them too) */
@@ -323,8 +347,8 @@ void machine_check_handler(struct nmi_frame *frame, uint64_t gs_before) {
 void traps_report(void) {
     for (int i = 0; i < cpu_count; i++) {
         struct trap_record *t = &traps[i];
-        kprintf("  CPU %d: %lu NMIs, %lu debug exceptions, %lu machine checks\n",
-                i, cpus[i].nmis, t->debug_count, t->mce_count);
+        kprintf("  CPU %d: %lu NMIs, %lu debug exceptions, %lu machine checks, %lu lockups\n",
+                i, cpus[i].nmis, t->debug_count, t->mce_count, cpus[i].lockups);
         if (t->debug_count) {
             kprintf("         last debug exception: %s at %p, GS base was %p\n",
                     t->debug_user ? "user mode" : "kernel", (void *)t->debug_rip,
@@ -335,4 +359,94 @@ void traps_report(void) {
                     t->mce_bank, t->mce_status, t->mcg_status);
         }
     }
+}
+
+/* ---- The lockup watchdog ------------------------------------------------------ */
+
+#define WATCHDOG_LIMIT_MS 1000              /* interrupts off for longer: report it */
+#define WATCHDOG_EVERY_MS 100
+
+static bool watchdog_on = true;
+static uint64_t last_poll;
+
+bool watchdog_needs_tick(int cpu) {
+    return watchdog_on && cpu < 2 && cpu_count > 1;
+}
+
+void watchdog_enable(bool on) {
+    watchdog_on = on;
+}
+
+bool watchdog_enabled(void) {
+    return watchdog_on;
+}
+
+/* In a timer interrupt (interrupts off). Cheap: one compare, and at most
+   every 100 ms a look at each CPU. */
+void watchdog_poll(void) {
+    if (!watchdog_on || tsc_per_ms == 0) return;
+    uint64_t now = tsc_now();
+    uint64_t last = __atomic_load_n(&last_poll, __ATOMIC_RELAXED);
+    if (now - last < WATCHDOG_EVERY_MS * tsc_per_ms) return;
+    /* One CPU polls at a time: whoever moves last_poll on. */
+    if (!__atomic_compare_exchange_n(&last_poll, &last, now, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
+    struct cpu *me = cpu_current();
+    for (int i = 0; i < cpu_count; i++) {
+        struct cpu *c = &cpus[i];
+        struct lockup *l = &lockups[i];
+        if (c == me || !c->online) continue;
+        uint64_t beat = __atomic_load_n(&c->heartbeat_tsc, __ATOMIC_ACQUIRE);
+        bool stuck = !c->timer_stopped && beat != 0 && now > beat &&
+                     now - beat > WATCHDOG_LIMIT_MS * tsc_per_ms;
+        if (!stuck) {
+            l->reported = false;                /* (again) fine */
+            continue;
+        }
+        if (l->reported) continue;
+        if (!l->wanted && !l->done) {
+            l->since = beat;
+            l->wanted = true;
+            lapic_send_nmi(c->lapic_id);        /* its answer comes at once */
+            continue;                           /* printed at a later poll */
+        }
+        if (l->done && !print_busy()) {
+            l->done = false;
+            l->reported = true;
+            c->lockups++;
+            uint64_t offset = 0;
+            const char *name = l->user_mode ? NULL : ksyms_lookup(l->rip, NULL, &offset);
+            kprintf_error("\nwatchdog: CPU %d has had interrupts off for %lu ms: ", i,
+                          tsc_to_us(now - l->since) / 1000);
+            if (l->user_mode) kprintf_error("in user mode at %p", (void *)l->rip);
+            else if (name) kprintf_error("at %s+0x%lx", name, offset);
+            else kprintf_error("at %p", (void *)l->rip);
+            if (l->thread_id < 0) kprintf_error(" (idle)\n");
+            else kprintf_error(" (thread %d, %s)\n", l->thread_id, l->thread_name);
+        }
+    }
+}
+
+/* watchdog test: spin with interrupts off for 1.5 s on another CPU, and
+   see that the watchdog reported it. */
+static volatile bool spin_started;
+
+static void spin_thread(void *arg) {
+    (void)arg;
+    __asm__ volatile ("cli");
+    spin_started = true;
+    uint64_t start = rdtsc();
+    while (rdtsc() - start < 1500 * tsc_per_ms) { }
+    __asm__ volatile ("sti");
+}
+
+bool watchdog_test(void) {
+    if (cpu_count < 2) return false;
+    uint64_t before = 0;
+    for (int i = 0; i < cpu_count; i++) before += cpus[i].lockups;
+    spin_started = false;
+    thread_create("stuck", spin_thread, NULL);
+    thread_sleep(2500);                     /* it spins, the watchdog notices */
+    uint64_t after = 0;
+    for (int i = 0; i < cpu_count; i++) after += cpus[i].lockups;
+    return spin_started && after > before;
 }

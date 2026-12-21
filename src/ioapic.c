@@ -88,7 +88,10 @@ bool ioapic_init(void) {
     if (io_apic_phys == 0) return false;
 
     uint64_t virt = io_apic_phys + hhdm_offset;
-    vmm_map(virt, io_apic_phys, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE);
+    if (!vmm_map(virt, io_apic_phys, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE)) {
+        kprintf("IOAPIC: out of memory for page tables\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     ioapic = (volatile uint32_t *)virt;
     inputs = ((ioapic_read(IOAPIC_VERSION) >> 16) & 0xFF) + 1;
 

@@ -1,5 +1,7 @@
 #include "mutex.h"
 #include "thread.h"
+#include "print.h"
+#include "string.h"
 
 void mutex_lock(struct mutex *m) {
     struct thread *me = thread_current();
@@ -15,6 +17,7 @@ void mutex_lock(struct mutex *m) {
            before we block, thread_block returns at once (step 34), and
            the loop checks again. */
         m->waited++;
+        uint64_t start = tsc_now();
         me->wait_next = NULL;
         if (m->last_waiter) m->last_waiter->wait_next = me;
         else m->first_waiter = me;
@@ -26,6 +29,7 @@ void mutex_lock(struct mutex *m) {
             lock_acquire(&m->guard);
         }
         me->waiting_for_mutex = false;
+        m->wait_tsc += tsc_now() - start;
     }
     me->mutexes_held++;
     lock_release(&m->guard);
@@ -48,4 +52,37 @@ void mutex_unlock(struct mutex *m) {
         m->owner = NULL;
     }
     lock_release(&m->guard);
+}
+
+/* ---- Lock statistics ----------------------------------------------------- */
+
+extern const struct lock_name __start_lock_names[], __stop_lock_names[];
+
+void locks_list(void) {
+    kprintf("  spinlocks          taken   contended     cycles waited (avg)\n");
+    for (const struct lock_name *n = __start_lock_names; n < __stop_lock_names; n++) {
+        if (!n->lock) continue;
+        struct lock *l = n->lock;
+        uint64_t avg = l->contended ? l->wait_tsc / l->contended : 0;
+        kprintf("  %s", n->name);
+        for (int pad = 16 - (int)strlen(n->name); pad > 0; pad--) kprintf(" ");
+        kprintf(" %9lu  %9lu (%2lu%%)  %12lu (%lu)\n", l->acquired, l->contended,
+                l->acquired ? l->contended * 100 / l->acquired : 0, l->wait_tsc, avg);
+    }
+    kprintf("  mutexes            taken      waited  microseconds slept\n");
+    for (const struct lock_name *n = __start_lock_names; n < __stop_lock_names; n++) {
+        if (!n->mutex) continue;
+        struct mutex *m = n->mutex;
+        kprintf("  %s", n->name);
+        for (int pad = 16 - (int)strlen(n->name); pad > 0; pad--) kprintf(" ");
+        kprintf(" %9lu  %9lu (%2lu%%)  %12lu\n", m->taken, m->waited,
+                m->taken ? m->waited * 100 / m->taken : 0, tsc_to_us(m->wait_tsc));
+    }
+}
+
+void locks_reset(void) {
+    for (const struct lock_name *n = __start_lock_names; n < __stop_lock_names; n++) {
+        if (n->lock) n->lock->acquired = n->lock->contended = n->lock->wait_tsc = 0;
+        if (n->mutex) n->mutex->taken = n->mutex->waited = n->mutex->wait_tsc = 0;
+    }
 }

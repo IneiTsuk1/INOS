@@ -39,20 +39,24 @@ struct thread {
     int nice;                   /* priority: -10 (first) to 10 (last); 0 normally */
     int passed_over;            /* times it was ready but another was picked (aging) */
     int cpu;                    /* its CPU: where it runs, or whose queue it is on (step 35) */
+    uint64_t affinity;          /* the CPUs it may run on: bit n is CPU n          */
     struct thread *queue_next;  /* the next thread in that CPU's run queue (step 35) */
     bool wakeup_pending;        /* unblocked before it got to block (step 34) */
     bool kill_pending;          /* killed while running on another CPU (step 34) */
     int mutexes_held;           /* sleeping locks it holds now (step 36) */
+    int in_syscall;             /* inside a system call: a kill waits for its end */
     bool waiting_for_mutex;     /* asleep in mutex_lock (step 36) */
     struct thread *wait_next;   /* the next waiter for the same mutex (step 36) */
-    uint64_t wake_tick;         /* when a sleeping thread wakes up */
+    uint64_t wake_tsc;          /* when a sleeping thread wakes up (TSC) */
+    struct thread *sleep_next;  /* the next sleeper on its CPU (sorted by wake_tsc) */
     uint64_t address_space;     /* its CR3 value; 0 means the kernel's */
     uint64_t stack_canary;      /* its own stack canary (step 40) */
     uint64_t user_stack_top;    /* a program's random stack top (step 41) */
     uint64_t initial_rsp;       /* where its stack pointer starts: at argc */
     int pcid;                   /* its address space's TLB tag; 0: the kernel's (step 44) */
     uint64_t tlb_cpus;          /* CPUs whose TLBs may hold its entries (step 44) */
-    uint64_t brk;               /* the end of its heap (brk), from USER_HEAP_START */
+    uint64_t heap_base;         /* where its heap starts (random with ASLR)        */
+    uint64_t brk;               /* the end of its heap (brk), from heap_base        */
     uint64_t heap_limit;        /* how big the heap may grow (RLIMIT_DATA)          */
     uint64_t fs_base, gs_base;  /* its program's FS and GS bases (step 45) */
     void (*entry)(void *);      /* the function the thread runs */
@@ -110,8 +114,25 @@ struct thread {
     uint64_t image_pages;       /* pages of its program loaded on demand */
     uint64_t cow_copies;        /* pages it copied on write after fork */
     uint64_t cow_reused;        /* pages it wrote after fork that were its own by then */
+    uint64_t huge_faults;       /* 2 MiB pages it got by touching memory */
+    uint64_t resident_pages;    /* 4 KiB pages mapped in its address space now (ps) */
+    bool out_of_memory;         /* its last page fault failed for lack of memory */
+    /* Swap (mmap.c, swap.c). */
+    uint64_t swapped_pages;     /* its pages in swap now                           */
+    uint64_t swap_ins;          /* pages it read back from swap                    */
+    bool no_swap;               /* mlock of its heap or stack: keep everything in  */
+    int in_fault;               /* inside vm_fault: its page tables may change     */
+    volatile int reclaim_busy;  /* another thread is taking its pages: wait        */
     struct thread *next;        /* all threads form a ring */
+    struct thread *id_next;     /* the next in its bucket of the table by id */
 };
+
+/* Idle: find out whether the CPU has MONITOR/MWAIT (once, at boot), and
+   switch between mwait and hlt (false if there is no mwait). */
+void idle_init(void);
+bool idle_set_mwait(bool on);
+bool idle_mwait(void);
+bool idle_have_mwait(void);
 
 /* Turn the code that is running now (kmain) into thread 0, "main",
    and give this CPU (the BSP) an idle thread. */
@@ -126,6 +147,22 @@ struct thread *thread_current(void);
 
 /* Let other threads run for at least `ms` milliseconds. */
 void thread_sleep(uint64_t ms);
+/* Sleep at least `ns` nanoseconds, woken by this CPU's timer on time. */
+void thread_sleep_ns(uint64_t ns);
+/* From a CPU's timer interrupt: wake its sleepers that are due. */
+void thread_wake_sleepers(uint64_t now);
+/* Swap: the next user program after thread `after` (round robin) whose
+   pages may be taken now, marked so that until thread_reclaim_end it
+   neither starts a system call or page fault (they wait) nor is freed.
+   Never the caller. NULL if there is none. */
+struct thread *thread_reclaim_next(int after);
+void thread_reclaim_end(struct thread *t);
+/* The owner's side: call after counting itself into in_syscall or
+   in_fault; it waits while another thread takes its pages. */
+void thread_reclaim_wait(struct thread *t);
+
+/* Set t's alarm() time, in PIT ticks (0: none). */
+void thread_set_alarm(struct thread *t, uint64_t tick);
 
 /* Stop running until thread_unblock is called, after recording somewhere
    that this thread is waiting. If thread_unblock already came (from another
@@ -249,6 +286,20 @@ struct thread_info {
 /* Fill `out` with up to `max` live threads (idle threads not included).
    Returns how many. */
 int thread_snapshot(struct thread_info *out, int max);
+
+/* CPU affinity: the CPUs a thread may run on, bit n for CPU n. Setting
+   it moves the thread at once if it is waiting or running on a CPU it
+   may no longer use. Returns 0, -ESRCH (no such thread) or -EINVAL (no
+   online CPU in the mask). Get returns 0 for no such thread. */
+int thread_set_affinity(int id, uint64_t mask);
+uint64_t thread_get_affinity(int id);
+uint64_t cpus_online_mask(void);
+
+/* The thread balancer (called every 250 ms by balance.c): moves threads
+   off CPUs they may not run on, and evens out busy CPUs. */
+void thread_balance(void);
+void thread_balance_set(bool on);
+bool thread_balance_on(void);
 
 /* Time CPU `cpu` has spent idle, in TSC ticks, up to now. */
 uint64_t cpu_idle_tsc(int cpu);

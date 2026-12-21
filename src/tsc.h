@@ -14,6 +14,11 @@ static inline uint64_t tsc_now(void) {
 /* Time stamp counter ticks per millisecond (0 until measured). */
 extern uint64_t tsc_per_ms;
 
+/* A time in nanoseconds as TSC ticks, without overflow for long ones. */
+static inline uint64_t ns_to_tsc(uint64_t ns) {
+    return ns / 1000000 * tsc_per_ms + ns % 1000000 * tsc_per_ms / 1000000;
+}
+
 /* A TSC difference in microseconds. */
 static inline uint64_t tsc_to_us(uint64_t ticks) {
     return tsc_per_ms ? ticks * 1000 / tsc_per_ms : 0;

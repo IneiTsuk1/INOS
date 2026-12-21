@@ -57,9 +57,20 @@ __attribute__((noreturn)) void exit_program_signal(int sig);
 /* How often each call has run (SYS_COUNT entries), and its name. */
 void syscall_get_stats(struct syscall_stat *out);
 void syscall_reset_stats(void);
+
+/* Whether system calls run with interrupts on (the default), for the
+   syscalls command: off brings back the old way, to compare. */
+void syscall_set_irqs(bool on);
+bool syscall_irqs(void);
 const char *syscall_name(int number);
 
 /* For mmap (mmap.c): the disk file open as `fd` in the running program.
    0, or -EBADF / -EACCES. */
 struct vfs_node;
 int64_t syscall_file_node(int fd, struct vfs_node *node);
+
+/* The memory object behind descriptor `fd` for a MAP_SHARED mapping: a
+   shm object, or a file's (shm.c). A new reference, or -errno: EACCES if
+   it is not open for reading (or for writing, with `write`). */
+struct mem_object;
+int64_t syscall_shared_object(int fd, bool write, struct mem_object **out);

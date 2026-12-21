@@ -65,6 +65,9 @@ enum syscall_number {
     SYS_GETSID      = 54,
     SYS_SETPGID     = 55,
     SYS_GETPGID     = 56,
+    SYS_SCHED_SETAFFINITY = 57,
+    SYS_SCHED_GETAFFINITY = 58,
+    SYS_GETCPU      = 59,
 
     /* Memory (70-89) */
     SYS_MMAP        = 70,
@@ -115,6 +118,10 @@ enum syscall_number {
     SYS_SENDTO      = 155,
     SYS_RECVFROM    = 156,
     SYS_SOCKTIMEOUT = 157,
+
+    /* IPC (180-199) */
+    SYS_SHM_OPEN    = 180,
+    SYS_SHM_UNLINK  = 181,
 
     /* inos's own calls (200-249): no POSIX equivalent */
     SYS_SPAWN       = 200,  /* start a program as a child, with its standard files */

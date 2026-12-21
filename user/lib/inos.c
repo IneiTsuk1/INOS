@@ -34,10 +34,13 @@ int nice(int value) {
     return setpriority(PRIO_PROCESS, 0, value);
 }
 
+/* Where the heap starts: random with ASLR, so __libc_start asks the
+   kernel before anything has moved the end. */
+static uintptr_t heap_start;
+
 void *memory(uint64_t pages) {
-    uint64_t base = 0x10000000ull;              /* USER_HEAP_START */
-    if (brk((void *)(base + pages * 4096)) < 0) return (void *)-1;
-    return (void *)base;
+    if (brk((void *)(heap_start + pages * 4096)) < 0) return (void *)-1;
+    return (void *)heap_start;
 }
 
 int vmstat(struct vm_stats *out) {
@@ -112,5 +115,6 @@ __attribute__((noreturn)) void __libc_start(int argc, char **argv, char **envp) 
     __argc = argc;
     __argv = argv;
     environ = envp;
+    heap_start = (uintptr_t)sbrk(0);
     exit(main(argc, argv, envp));
 }

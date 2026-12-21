@@ -95,6 +95,7 @@ static struct tcp_connection connections[MAX_CONNECTIONS];
 static uint16_t listening[4];
 static uint16_t next_port = 49152;  /* ports for tcp_connect: 49152 and up */
 static struct lock tcp_lock;        /* guards everything above */
+LOCK_STATS(tcp, &tcp_lock, "tcp");
 static uint64_t timeouts, fast_retransmits, out_of_order;
 
 /* Sequence numbers wrap around at 2^32, so compare them by difference. */

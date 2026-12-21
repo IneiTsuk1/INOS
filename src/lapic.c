@@ -7,6 +7,8 @@
 #include "print.h"
 #include "thread.h"
 #include "tsc.h"
+#include "lock.h"
+#include "nmi.h"
 
 /* Local APIC registers: offsets from its base address. Each is 32 bits,
    on a 16-byte boundary. Every CPU sees ITS OWN local APIC at the same address. */
@@ -23,6 +25,8 @@
 
 #define LVT_MASKED       (1u << 16)
 #define TIMER_PERIODIC   (1u << 17)  /* reload and repeat, like the PIT      */
+#define TIMER_TSC_DEADLINE (2u << 17) /* fire when the TSC reaches an MSR    */
+#define MSR_TSC_DEADLINE 0x6E0
 #define TIMER_DIVIDE_16  0x3
 #define ICR_PENDING      (1u << 12)  /* "still being sent"                   */
 #define ICR_ASSERT       (1u << 14)  /* level "assert": needed for fixed IPIs */
@@ -30,6 +34,7 @@
 static volatile uint32_t *lapic;
 uint64_t tsc_per_ms;                    /* tsc.h */
 static uint32_t counts_per_tick;     /* timer counts in 10 ms (one 100 Hz tick) */
+static bool tsc_deadline;            /* CPUID.1:ECX bit 24: the TSC-deadline mode */
 
 static uint32_t lapic_read(uint32_t reg) {
     return lapic[reg / 4];
@@ -45,10 +50,17 @@ static uint64_t read_msr(uint32_t msr) {
     return ((uint64_t)high << 32) | low;
 }
 
+static void write_msr(uint32_t msr, uint64_t value) {
+    __asm__ volatile ("wrmsr" : : "c"(msr), "a"((uint32_t)value), "d"((uint32_t)(value >> 32)));
+}
+
 void lapic_init_bsp(void) {
     uint64_t lapic_phys = read_msr(0x1B) & 0xFFFFF000;   /* IA32_APIC_BASE */
     uint64_t lapic_virt = lapic_phys + hhdm_offset;
-    vmm_map(lapic_virt, lapic_phys, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE);
+    if (!vmm_map(lapic_virt, lapic_phys, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE)) {
+        kprintf("LAPIC: out of memory for page tables\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     lapic = (volatile uint32_t *)lapic_virt;
 
     lapic_enable();
@@ -89,14 +101,56 @@ void lapic_timer_init(void) {
     lapic_write(LAPIC_TIMER_INITIAL, 0);                 /* stop it */
 
     counts_per_tick = (0xFFFFFFFF - left) / 10;
-    kprintf("Local APIC timer: %u counts per 10 ms; TSC: %lu MHz\n", counts_per_tick, tsc_per_ms / 1000);
+    uint32_t eax, ebx, ecx, edx;
+    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+    tsc_deadline = (ecx >> 24) & 1;
+    kprintf("Local APIC timer: %u counts per 10 ms; TSC: %lu MHz; %s\n", counts_per_tick,
+            tsc_per_ms / 1000, tsc_deadline ? "TSC-deadline mode" : "one-shot mode");
     lapic_timer_start();
 }
 
+/* The timer fires once per arming, at the next thing this CPU must do:
+   its next time-slice tick (while it runs threads), or the moment its
+   first sleeping thread is due. With neither, it is off. In TSC-deadline
+   mode we give it that TSC value itself; otherwise we convert the time
+   left into timer counts (at most a second's worth: it fires, finds
+   nothing due, and arms again). Interrupts are off: only this CPU
+   touches its own timer. */
+static uint64_t tick_period(const struct cpu *c) {
+    return tsc_per_ms * 10 / (c->timer_speedup ? c->timer_speedup : 1);
+}
+
+void lapic_timer_arm(void) {
+    struct cpu *c = cpu_current();
+    uint64_t when = c->timer_stopped ? 0 : c->next_tick_tsc;
+    uint64_t wake = c->queue.next_wake_tsc;
+    if (wake && (when == 0 || wake < when)) when = wake;
+    if (tsc_deadline) {
+        write_msr(MSR_TSC_DEADLINE, when);      /* 0 disarms it; a past time fires at once */
+        return;
+    }
+    if (when == 0) {
+        lapic_write(LAPIC_TIMER_INITIAL, 0);    /* 0 stops it */
+        return;
+    }
+    uint64_t now = tsc_now();
+    uint64_t left = when > now ? when - now : 0;
+    if (left > tsc_per_ms * 1000) left = tsc_per_ms * 1000;
+    uint64_t counts = left * counts_per_tick / (tsc_per_ms * 10);
+    lapic_write(LAPIC_TIMER_INITIAL, counts ? (uint32_t)counts : 1);
+}
+
 void lapic_timer_start(void) {
+    struct cpu *c = cpu_current();
     lapic_write(LAPIC_TIMER_DIVIDE, TIMER_DIVIDE_16);
-    lapic_write(LAPIC_LVT_TIMER, LAPIC_TIMER_VECTOR | TIMER_PERIODIC);
-    lapic_write(LAPIC_TIMER_INITIAL, counts_per_tick);   /* writing this starts it */
+    lapic_write(LAPIC_LVT_TIMER, LAPIC_TIMER_VECTOR | (tsc_deadline ? TIMER_TSC_DEADLINE : 0));
+    /* The SDM asks for a fence between the switch to TSC-deadline mode
+       and the first write of the deadline. */
+    __asm__ volatile ("mfence" ::: "memory");
+    if (c->timer_speedup == 0) c->timer_speedup = 1;
+    c->timer_stopped = false;
+    c->next_tick_tsc = tsc_now() + tick_period(c);
+    lapic_timer_arm();
 }
 
 /* Tickless idle. An idle CPU has nothing to time-slice, so its timer
@@ -110,53 +164,73 @@ void lapic_timer_start(void) {
 void lapic_timer_stop(void) {
     struct cpu *c = cpu_current();
     if (c->timer_stopped) return;
-    lapic_write(LAPIC_TIMER_INITIAL, 0);         /* 0 stops it */
     c->timer_stopped = true;
     c->tickless_sleeps++;
+    lapic_timer_arm();                          /* only for sleepers now, if any */
 }
 
 void lapic_timer_resume(void) {
     struct cpu *c = cpu_current();
     if (!c->timer_stopped) return;
     c->timer_stopped = false;
+    c->heartbeat_tsc = tsc_now();               /* the watchdog counts from now */
     c->timer_speedup = profile_running() ? PROFILE_SPEEDUP : 1;
     c->timer_subtick = 0;
-    lapic_write(LAPIC_TIMER_INITIAL, counts_per_tick / c->timer_speedup);
+    c->next_tick_tsc = tsc_now() + tick_period(c);
+    lapic_timer_arm();
 }
 
 void lapic_timer_tick(void) {
     struct cpu *c = cpu_current();
+    uint64_t now = tsc_now();
     c->timer_interrupts++;
-    /* The profiler wants samples more often than 100 Hz: each CPU speeds
-       its own timer up (or back down) at its next interrupt, and passes
-       only every PROFILE_SPEEDUP-th one on to the scheduler. */
-    uint32_t want = profile_running() ? PROFILE_SPEEDUP : 1;
-    if (c->timer_speedup != want) {
-        c->timer_speedup = want;
-        c->timer_subtick = 0;
-        lapic_write(LAPIC_TIMER_INITIAL, counts_per_tick / want);
+    c->heartbeat_tsc = now;                     /* interrupts reach this CPU */
+    watchdog_poll();
+    if (!c->timer_stopped && now >= c->next_tick_tsc) {
+        /* The profiler wants samples more often than 100 Hz: each CPU
+           speeds its own ticks up (or back down) at its next one, and
+           passes only every PROFILE_SPEEDUP-th on to the scheduler. */
+        uint32_t want = profile_running() ? PROFILE_SPEEDUP : 1;
+        if (c->timer_speedup != want) {
+            c->timer_speedup = want;
+            c->timer_subtick = 0;
+        }
+        /* The next tick: one period after this one was due, so ticks keep
+           their rate; or a period from now, if we fell far behind. */
+        c->next_tick_tsc += tick_period(c);
+        if (c->next_tick_tsc <= now) c->next_tick_tsc = now + tick_period(c);
+        if (++c->timer_subtick >= c->timer_speedup) {
+            c->timer_subtick = 0;
+            c->timer_ticks++;
+            scheduler_tick_cpu();   /* this CPU's time slice (thread.c) */
+        }
     }
-    if (++c->timer_subtick >= c->timer_speedup) {
-        c->timer_subtick = 0;
-        c->timer_ticks++;
-        scheduler_tick_cpu();   /* this CPU's time slice (thread.c) */
-    }
+    uint64_t wake = c->queue.next_wake_tsc;
+    if (wake && now >= wake) thread_wake_sleepers(now);
+    lapic_timer_arm();
     lapic_eoi();
 }
 
+/* The ICR is written in two halves: an interrupt in between that sends an
+   IPI of its own (the lockup watchdog does, from the timer) would change
+   the destination under us. So interrupts are off while we write it. */
 void lapic_send_ipi(uint32_t lapic_id, uint8_t vector) {
+    uint64_t flags = interrupts_off();
     /* Wait for the last IPI from this CPU to go out. */
     while (lapic_read(LAPIC_ICR_LOW) & ICR_PENDING) __asm__ volatile ("pause");
     lapic_write(LAPIC_ICR_HIGH, lapic_id << 24);         /* destination: bits 24-31 */
     lapic_write(LAPIC_ICR_LOW, vector | ICR_ASSERT);     /* writing the low half sends it */
+    interrupts_restore(flags);
 }
 
 void lapic_send_nmi(uint32_t lapic_id) {
+    uint64_t flags = interrupts_off();
     while (lapic_read(LAPIC_ICR_LOW) & ICR_PENDING) __asm__ volatile ("pause");
     lapic_write(LAPIC_ICR_HIGH, lapic_id << 24);
     /* Delivery mode 4 (bits 8-10) is NMI: the vector is ignored, and
        the CPU runs IDT entry 2 even with interrupts off. */
     lapic_write(LAPIC_ICR_LOW, (4u << 8) | ICR_ASSERT);
+    interrupts_restore(flags);
 }
 
 void ipi_received(void) {

@@ -4,6 +4,7 @@
 #include "limine.h"
 #include "memory.h"
 #include "vmm.h"
+#include "print.h"
 #include "string.h"
 
 /* Ask Limine where the RSDP is: the "root system description pointer"
@@ -29,7 +30,11 @@ struct __attribute__((packed)) rsdp {
 static void *map_physical(uint64_t phys, uint64_t length) {
     uint64_t first = phys & ~(uint64_t)(PAGE_SIZE - 1);
     for (uint64_t page = first; page < phys + length; page += PAGE_SIZE) {
-        vmm_map(page + hhdm_offset, page, PTE_WRITABLE | PTE_NO_EXECUTE);   /* as the rest of the HHDM */
+        if (vmm_translate(page + hhdm_offset)) continue;     /* already in the direct map */
+        if (!vmm_map(page + hhdm_offset, page, PTE_WRITABLE | PTE_NO_EXECUTE)) {
+            kprintf("ACPI: out of memory for page tables\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     return phys_to_virt(phys);
 }

@@ -103,7 +103,7 @@ of [`root/tests/selftest.sh`](root/tests/selftest.sh) (files, FAT32 reading
 and writing, user programs, processes, signals, the C library, demand
 paging, tar, the network, the block cache and benchmarks), prints
 `selftest: PASS` or `FAIL` on the serial port, and ends QEMU through its
-`isa-debug-exit` device. It runs on copies of the disks, takes a few seconds,
+`isa-debug-exit` device. It runs on copies of the disks, takes about a minute,
 and needs no window. The log is kept in `build/test.log`. GitHub Actions runs
 it on every push and pull request (`.github/workflows/selftest.yml`).
 Afterwards `make test` checks the FAT32 disk the test wrote to with
@@ -136,8 +136,10 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
   `addr ADDRESS` names the function at a kernel address, for crash reports.
 - `kmalloc` serves sizes up to 1 KiB from slab caches: one free list per
   power-of-two size, and in front of it a small stack of free objects on
-  each CPU, used without a lock. Bigger sizes still come from the heap.
-  `slabs` lists the caches; `bench alloc` times both ways. A slab page whose
+  each CPU, used without a lock. Sizes up to 4 KiB get a whole page of
+  their own, and bigger ones come from `vmalloc`: pages mapped one by one
+  in a region of their own, with a guard page after each (`mem` counts
+  them). `slabs` lists the caches; `bench alloc` times both ways. A slab page whose
   objects are all free goes back to the page allocator (one empty page per
   size is kept); `slabs flush` empties the per-CPU stacks first.
 - The scheduler has priorities: `nice VALUE ID|NAME` (-10 runs first, 10
@@ -149,10 +151,24 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 - The page allocator is a buddy allocator: free memory sits in blocks of
   1 to 1024 pages with a free list per size, split when taken and merged
   with their buddy when given back, so nothing is ever searched for. A
-  bitmap marks reserved memory, and single pages go through a 64-page
-  cache on each CPU. `pmm` lists the free blocks; `bench pages` times it
-  (in "churn", the case the old bitmap search was worst at, it is about
-  150 times faster).
+  bitmap marks reserved memory. It has three ways in: `pmm_alloc_page()`
+  for one page, through a 64-page cache on each CPU; `pmm_alloc_pages(order)`
+  for 2^order contiguous pages from the buddy lists; and
+  `pmm_alloc_contiguous(count, alignment)` for any number of contiguous
+  pages at any power-of-two alignment (for DMA and drivers; it carves the
+  run out of the free blocks and gives back the rest). `pmm` lists the free
+  blocks; `bench pages` times it (in "churn", the case the old bitmap search
+  was worst at, it is about 150 times faster).
+- 2 MiB pages: the kernel's direct map uses them wherever it can, and
+  programs get them for anonymous memory marked with `MAP_HUGETLB` or
+  `MADV_HUGEPAGE` (`hugepages never|madvise|always` sets the policy).
+  They are split when `fork`, `mprotect` or `munmap` need 4 KiB pages.
+- Swap: `swapon /swapfile 16` swaps to a 16 MiB file when free memory runs
+  low, and `swapon` shows how much went out and came back. `mem` shows it
+  too. A program that wants more memory than there is (even with swap) is
+  killed with `SIGKILL`; `ulimit -v KiB` limits programs' address space.
+- Shared memory: `shm_open` objects and `MAP_SHARED` file mappings share
+  their pages between every process that maps them; `shm` lists them.
 - Programs load page by page: starting one reads only its ELF headers, and
   each page comes from the file the first time the program touches it.
   `loader eager` reads every page at start instead, to compare; `run
@@ -163,7 +179,23 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
   front, and `run libctest bench` times `malloc`/`free`.
 - Tickless idle: an idle CPU stops its local APIC timer instead of waking
   100 times a second for nothing. `cpus` shows each CPU's timer interrupts
-  and whether its timer is stopped.
+  and whether its timer is stopped. The timer is one-shot (TSC-deadline
+  where the CPU has it): it fires for the next time-slice tick or the next
+  sleeping thread's wake-up time, so sleeps end on time instead of at the
+  next 10 ms tick.
+- Idle CPUs wait with `mwait` where the CPU has it (`idle hlt|mwait`
+  switches), and `cpus` shows how much of the time each spent halted (C1).
+- CPU affinity: `taskset CPUS ID|NAME` pins a thread (`sched_setaffinity`
+  in programs). Idle CPUs steal waiting threads, and every quarter second
+  a balancer evens out busy CPUs (`balance on|off`).
+- System calls run with interrupts on, so the timer, IPIs and devices are
+  not held off by a long one (`syscalls irqs off` brings back the old way,
+  to compare).
+- `locks` shows how often each named spinlock and mutex was taken, how
+  often someone had to wait, and for how long (`locks reset` starts over).
+- A lockup watchdog: every CPU's timer proves it still gets interrupts; one
+  that has had them off for a second is sent an NMI, which reports where it
+  is stuck (`watchdog test` shows it).
 
 ## Layout
 

@@ -32,3 +32,7 @@ void tlb_user_flush(struct thread *t, uint64_t start, uint64_t end);
 
 /* Print what the TLB code has done. */
 void tlb_stats(void);
+
+/* Flush [start, end) of another thread's address space, wherever it may
+   be cached: it may be running on another CPU right now (swap). */
+void tlb_flush_other(struct thread *t, uint64_t start, uint64_t end);

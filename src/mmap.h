@@ -21,6 +21,10 @@ struct thread;
    False if not (a real fault: SIGSEGV). */
 bool vm_fault(uint64_t address, bool write);
 
+/* Is `address` in the never-mapped gap just below t's stack? A fault
+   there is a stack overflow. */
+bool vm_is_stack_guard(const struct thread *t, uint64_t address);
+
 /* The same, for the kernel checking a user buffer before it copies:
    map the page now if it is promised but not there yet. */
 bool vm_populate(uint64_t address, bool write);
@@ -37,7 +41,20 @@ int64_t vm_mprotect(uint64_t address, uint64_t length, int prot);
 int64_t vm_brk(uint64_t end);
 
 /* mlock, munlock, msync and madvise: one call over a page range. */
-enum { VM_MLOCK, VM_MUNLOCK, VM_MSYNC, VM_WILLNEED, VM_DONTNEED };
+enum { VM_MLOCK, VM_MUNLOCK, VM_MSYNC, VM_WILLNEED, VM_DONTNEED, VM_HUGEPAGE, VM_NOHUGEPAGE, VM_PAGEOUT, VM_ADVICE };
+
+/* Swap: write up to `want` pages of programs to swap to make room (other
+   programs first). Returns how many went. May sleep. */
+uint64_t vm_reclaim(uint64_t want);
+uint64_t vm_reclaim_runs(void);
+
+/* 2 MiB pages for anonymous memory (like Linux's transparent huge pages):
+   never; only where the program asked (MAP_HUGETLB, MADV_HUGEPAGE: the
+   default); or always. A 2 MiB page is used for a fault only if the whole
+   aligned 2 MiB is in one region and nothing there is mapped yet. */
+enum huge_mode { HUGE_NEVER, HUGE_MADVISE, HUGE_ALWAYS };
+void vm_set_huge_mode(enum huge_mode mode);
+enum huge_mode vm_huge_mode(void);
 int64_t vm_range_call(uint64_t address, uint64_t length, int what);
 
 /* fork (process.c): map every page of MAP_SHARED regions, so both
@@ -57,6 +74,14 @@ bool vm_load_image_now(uint64_t space, struct vm_area *list, uint64_t *pages);
 void vm_free_list(struct vm_area *list);
 void vm_set_lazy_loading(bool on);
 bool vm_lazy_loading(void);
+
+/* Write back every page that shared file mappings wrote. Before an
+   address space goes (exit, exec): it may sleep. */
+void vm_sync_all(struct thread *t);
+
+/* Pick where a new program's heap and mmap regions start (randomly, with
+   ASLR on). */
+void vm_new_layout(struct thread *t);
 
 /* Forget every region (exec, or a program that has ended). */
 void vm_forget(struct thread *t);

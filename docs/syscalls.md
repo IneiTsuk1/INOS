@@ -17,6 +17,11 @@ same three headers, so they cannot disagree:
 
 ## Calling convention
 
+System calls run with interrupts on, so a long one can be preempted like
+user code. A signal or kill that comes during a call takes effect when the
+call ends (or, for a sleeping call, when it is woken).
+
+
 | Register | Use |
 | --- | --- |
 | `rax` | The call number on the way in, the result on the way out |
@@ -105,11 +110,13 @@ A process can have 32 descriptors open (`RLIMIT_NOFILE`).
 | 44, 45 | `getpid`, `getppid` | yes | `getppid` is 0 for a program the kernel's shell started. An orphan keeps its parent's old id |
 | 46 | `kill(pid, sig)` | yes | `pid` 0 or < -1 sends to a process group. Signal 0 only checks that the process exists |
 | 47 | `sched_yield()` | yes | |
-| 48 | `nanosleep(req, rem)` | partial | Sleeps in 10 ms ticks, and at least as long as asked. Signals do not cut it short yet; they arrive when it ends |
+| 48 | `nanosleep(req, rem)` | partial | At least as long as asked, and woken on time: the CPU's local APIC timer is armed for the moment (one-shot, or TSC-deadline mode where the CPU has it), so 2 ms takes about 2.1 ms. Signals do not cut it short yet; they arrive when it ends |
 | 49, 50 | `getpriority`, `setpriority` | partial | `PRIO_PROCESS` only. Nice values run from -10 to 10 (others are clamped) |
-| 51, 52 | `getrlimit`, `setrlimit` | partial | Kept for all limits. Enforced: `RLIMIT_NOFILE`, and `RLIMIT_DATA` (the heap) |
+| 51, 52 | `getrlimit`, `setrlimit` | partial | Kept for all limits. Enforced: `RLIMIT_NOFILE`, `RLIMIT_DATA` (the heap) and `RLIMIT_AS` (all of `mmap` and the heap; the shell's `ulimit -v` sets it) |
 | 53, 54 | `setsid`, `getsid` | yes | |
 | 55, 56 | `setpgid`, `getpgid` | yes | The process group is also what Ctrl+C signals |
+| 57, 58 | `sched_setaffinity(pid, size, mask)`, `sched_getaffinity` | yes | A bit per CPU (`cpu_set_t`, `CPU_SET` ... in `sched.h`); inos reads the first 8 bytes. `pid` 0 is the caller. A mask with no running CPU gives `EINVAL`. Kept across `fork` and `spawn`. The shell's `taskset` sets it too |
+| 59 | `getcpu(cpu, node, 0)` | yes | The CPU the caller runs on now (`sched_getcpu` in the library). `node` is always 0 |
 | 200 | `spawn(request)` | yes | inos's own: start a program as a child, choosing its standard files. Wait for it with `waitpid` |
 
 **Exit codes.** A process that ended by signal S has wait status S
@@ -131,17 +138,30 @@ child, and no alarm is set.
 
 | # | Call | Status | Notes |
 | --- | --- | --- | --- |
-| 70 | `mmap(addr, len, prot, flags, fd, off)` | partial | `MAP_PRIVATE` or `MAP_SHARED`, plus `MAP_ANONYMOUS`, `MAP_FIXED` and `MAP_POPULATE`. `addr` without `MAP_FIXED` is a hint. `MAP_SHARED` with `PROT_WRITE` works for anonymous memory only, because nothing writes pages back to files yet (`ENOTSUP`) |
+| 70 | `mmap(addr, len, prot, flags, fd, off)` | yes | `MAP_PRIVATE` or `MAP_SHARED`, plus `MAP_ANONYMOUS`, `MAP_FIXED`, `MAP_POPULATE` and `MAP_HUGETLB` (2 MiB pages where they fit). `addr` without `MAP_FIXED` is a hint; without one, mappings of 2 MiB or more are 2 MiB aligned. `MAP_SHARED` of a file or a `shm_open` object maps the object's own pages, so every mapping sees the same bytes; what is written goes back to the file at `msync`, `munmap`, `exec` and exit. Past `RLIMIT_AS`: `ENOMEM` |
 | 71 | `munmap(addr, len)` | yes | Can split a region. Unmapping nothing is not an error |
 | 72 | `mprotect(addr, len, prot)` | yes | For `mmap` regions and the program's own segments. `PROT_NONE` pages stay mapped but out of reach. Gives `ENOMEM` if part of the range is not mapped |
-| 73 | `brk(end)` | yes | Returns the new end, or the old one if it cannot move (as Linux does). `brk` and `sbrk` in the library. The heap starts at 0x10000000 and grows to 256 MiB |
-| 74, 75 | `mlock`, `munlock` | yes | Nothing is ever paged out, so `mlock` maps the range now |
-| 76 | `msync` | yes | Nothing to write back |
-| 77 | `madvise` | yes | `MADV_DONTNEED` drops the private pages, which read back as zero (or from the file). `MADV_WILLNEED` maps the pages now. Other advice is accepted |
-| 204 | `vmstat(stats)` | yes | inos's own: page faults, image pages, and copy-on-write copies |
+| 73 | `brk(end)` | yes | Returns the new end, or the old one if it cannot move (as Linux does). `brk` and `sbrk` in the library. The heap starts at a random place (ASLR) and grows to 256 MiB |
+| 74, 75 | `mlock`, `munlock` | yes | `mlock` maps the range now and keeps it out of swap. Locking part of the heap or stack keeps the whole process in RAM |
+| 76 | `msync` | yes | Writes back what shared file mappings in the range wrote |
+| 77 | `madvise` | yes | `MADV_DONTNEED` drops the private pages, which read back as zero (or from the file). `MADV_WILLNEED` maps the pages now. `MADV_HUGEPAGE` and `MADV_NOHUGEPAGE` choose 2 MiB pages for later faults (with the shell's `hugepages madvise`, the default). `MADV_PAGEOUT` writes the private pages to swap now, if swap is on. Other advice is accepted |
+| 204 | `vmstat(stats)` | yes | inos's own: page faults, image pages, copy-on-write copies, 2 MiB pages, resident pages, pages in swap and swap-ins |
 
 Pages are mapped on first touch (demand paging), so a 64 MiB `mmap` costs
-nothing until it is used.
+nothing until it is used. A program that touches more than there is gets
+`SIGKILL` (exit code 137); the rest of the system goes on.
+
+**Swap.** With `swapon PATH [MiB]` in the shell, pages of programs go to a
+swap file when free memory falls below 2 MiB: private 4 KiB pages (heap,
+stack, private mappings), recently used ones last; never shared, locked or
+2 MiB pages. A page in swap is a non-present entry with `PTE_SWAP` (bit 11)
+and its slot number. `fork` shares slots; whichever process touches the page
+first reads its own copy back.
+
+**ASLR.** Programs are position independent (`-fPIE`, linked with
+`-static -pie`): the kernel loads each at a random base, and `_start`
+applies its own `R_X86_64_RELATIVE` relocations. The heap, the `mmap` area
+and the stack start at random places too.
 
 ### Signals
 
@@ -197,6 +217,15 @@ effective user id; file access does not check ids yet.
 | 136 | `getrandom(buf, n, flags)` | yes | RDRAND when the CPU has it. At most 256 bytes per call |
 | 137 | `reboot(cmd)` | yes | `RB_AUTOBOOT` or `RB_POWER_OFF`, for root only |
 
+### Shared memory
+
+| # | Call | Status | Notes |
+| --- | --- | --- | --- |
+| 180 | `shm_open(name, flags, mode)` | yes | `O_RDWR` or `O_RDONLY`, with `O_CREAT`, `O_EXCL` and `O_TRUNC`. The descriptor has `FD_CLOEXEC` set. Size it with `ftruncate` (up to 256 MiB), map it with `mmap(MAP_SHARED)`. `fstat` gives its size; `read` and `write` give `EINVAL` |
+| 181 | `shm_unlink(name)` | yes | The name goes at once; the memory when its last mapping and descriptor do |
+
+The shell's `shm` lists the objects and the shared file mappings.
+
 ### Networking
 
 | # | Call | Status | Notes |
@@ -206,8 +235,7 @@ effective user id; file access does not check ids yet.
 **Next:** the POSIX shapes (`socket(AF_INET, SOCK_STREAM, 0)`, `struct
 sockaddr_in`, `send`, `recv`, `shutdown`, `getsockopt`, `setsockopt`,
 `getsockname`, `getpeername`), Unix domain sockets and `socketpair`, and
-then the rest of IPC: `shm_open`, `shm_unlink`, the `sem_` calls and
-`eventfd`.
+then the rest of IPC: the `sem_` calls and `eventfd`.
 
 ### inos's own calls
 

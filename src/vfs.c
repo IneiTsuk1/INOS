@@ -22,6 +22,7 @@ static int mount_count;
    take milliseconds, so this is a mutex (step 36): threads that wait for
    it sleep, and interrupts stay on while it is held. */
 static struct mutex fs_lock;
+MUTEX_STATS(fs, &fs_lock, "file system");
 
 bool vfs_mount(const char *path, const struct vfs_ops *ops) {
     size_t length = strlen(path);
@@ -303,7 +304,3 @@ int64_t vfs_readlink(const char *path, char *buffer, size_t size) {
     return result;
 }
 
-void vfs_lock_stats(uint64_t *taken, uint64_t *waited) {
-    *taken = fs_lock.taken;
-    *waited = fs_lock.waited;
-}

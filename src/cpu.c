@@ -144,6 +144,7 @@ void smp_init(void) {
 }
 
 void cpu_list(void) {
+    kprintf("Idle CPUs wait with %s.\n", idle_mwait() ? "mwait" : "hlt");
     for (int i = 0; i < cpu_count; i++) {
         char running[16];
         thread_running_on(i, running);
@@ -153,9 +154,14 @@ void cpu_list(void) {
         uint64_t total = tsc_now() - cpus[i].start_tsc;
         uint64_t idle = cpu_idle_tsc(i);
         uint64_t busy = total && idle < total ? 100 - idle * 100 / total : 0;
-        kprintf("  CPU %d  %s  %3lu%% busy  %4lu IPIs  %2d waiting  %3lu stolen  %6lu timer irqs%s  running %s\n",
-                i, i == 0 ? "BSP" : "AP ", busy, cpus[i].ipis,
-                cpus[i].queue.length, cpus[i].steals, cpus[i].timer_interrupts,
+        uint64_t halted_tsc = cpus[i].halted_tsc;
+        uint64_t since = cpus[i].halt_start;           /* halted right now: count that too */
+        if (since && tsc_now() > since) halted_tsc += tsc_now() - since;
+        uint64_t halted = total ? halted_tsc * 100 / total : 0;
+        if (halted > 100) halted = 100;
+        kprintf("  CPU %d  %s  %3lu%% busy  %3lu%% halted (C1)  %4lu IPIs  %2d waiting  %3lu stolen  %3lu moved in  %6lu timer irqs%s  running %s\n",
+                i, i == 0 ? "BSP" : "AP ", busy, halted, cpus[i].ipis,
+                cpus[i].queue.length, cpus[i].steals, cpus[i].moved_in, cpus[i].timer_interrupts,
                 cpus[i].timer_stopped ? " (stopped)" : "", running);
     }
 }

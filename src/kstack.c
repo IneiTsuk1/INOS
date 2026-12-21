@@ -21,6 +21,7 @@ static bool in_use[MAX_STACKS];
 /* Guards in_use, and the page tables of this area: vmm_map may add a
    page table, and two CPUs must not both add the same one. */
 static struct lock kstack_lock;
+LOCK_STATS(kstack, &kstack_lock, "kernel stacks");
 
 static uint64_t slot_stack(int n) {
     return KSTACK_AREA + (uint64_t)n * SLOT_SIZE + PAGE_SIZE;
@@ -37,7 +38,7 @@ static void release(int n, uint64_t pages) {
     /* Every CPU must forget the old mappings before the frames, or the
        slot, can be used again (step 38). */
     tlb_shootdown(stack, stack + pages * PAGE_SIZE);
-    for (uint64_t i = 0; i < pages; i++) pmm_free(frames[i]);
+    for (uint64_t i = 0; i < pages; i++) pmm_free_page(frames[i]);
     lock_acquire(&kstack_lock);
     in_use[n] = false;
     lock_release(&kstack_lock);
@@ -57,9 +58,12 @@ void *kstack_alloc(void) {
     if (n >= 0) {
         uint64_t stack = slot_stack(n);
         for (; mapped < KSTACK_SIZE / PAGE_SIZE; mapped++) {
-            uint64_t frame = pmm_alloc();
+            uint64_t frame = pmm_alloc_page();
             if (frame == 0) break;              /* out of memory */
-            vmm_map(stack + mapped * PAGE_SIZE, frame, PTE_WRITABLE | PTE_NO_EXECUTE);
+            if (!vmm_map(stack + mapped * PAGE_SIZE, frame, PTE_WRITABLE | PTE_NO_EXECUTE)) {
+                pmm_free_page(frame);
+                break;
+            }
         }
     }
     lock_release(&kstack_lock);

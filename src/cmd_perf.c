@@ -14,6 +14,7 @@
 #include "heap.h"
 #include "pmm.h"
 #include "mmap.h"
+#include "shm.h"
 #include "memory.h"
 #include "string.h"
 #include "timer.h"
@@ -198,6 +199,32 @@ static void bench_alloc(void) {
                 on ? "slab caches" : "heap only  ", one, all, cpu_count);
     }
     slab_enable(was);
+
+    /* Big sizes: whole pages up to 4 KiB, vmalloc above. Every byte must
+       be writable and keep its value, and every page must come back. */
+    static const size_t sizes[] = { 1500, 4096, 4097, 20000, 300000 };
+    void *big[sizeof(sizes) / sizeof(sizes[0])];
+    /* Once first: vmalloc may add a page table, which stays. */
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) big[i] = kmalloc(sizes[i]);
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) kfree(big[i]);
+    uint64_t free_before = pmm_free_frames();
+    bool ok = true;
+    uint64_t start = tsc_now();
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        big[i] = kmalloc(sizes[i]);
+        if (big[i] == NULL) ok = false;
+        else memset(big[i], (int)i + 1, sizes[i]);
+    }
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        uint8_t *p = big[i];
+        if (p && (p[0] != i + 1 || p[sizes[i] - 1] != i + 1)) ok = false;
+        kfree(p);
+    }
+    uint64_t cycles = (tsc_now() - start) / (sizeof(sizes) / sizeof(sizes[0]));
+    /* The PMM's per-CPU caches may hold the pages; the count includes them. */
+    ok = ok && pmm_free_frames() == free_before;
+    kprintf("  big kmalloc (1.5 KiB to 300 KiB) %lu cycles an alloc+free: %s\n", cycles,
+            ok ? "pages and vmalloc, all memory back" : "WRONG");
 }
 
 struct names {
@@ -242,31 +269,31 @@ static void bench_pages(void) {
     }
     uint64_t rate = tsc_per_ms ? tsc_per_ms : 1;
     uint64_t start = tsc_now();
-    for (int i = 0; i < 100000; i++) pmm_free(pmm_alloc());
+    for (int i = 0; i < 100000; i++) pmm_free_page(pmm_alloc_page());
     uint64_t pair = (tsc_now() - start) / 100000;
 
     start = tsc_now();
     int count = 0;
-    while (count < PAGE_BENCH_HELD && (held[count] = pmm_alloc()) != 0) count++;
+    while (count < PAGE_BENCH_HELD && (held[count] = pmm_alloc_page()) != 0) count++;
     uint64_t take = (tsc_now() - start) / (count ? count : 1);
     start = tsc_now();
-    for (int i = 0; i < count; i++) pmm_free(held[i]);
+    for (int i = 0; i < count; i++) pmm_free_page(held[i]);
     uint64_t give = (tsc_now() - start) / (count ? count : 1);
 
     count = 0;
-    while (count < PAGE_BENCH_HELD && (held[count] = pmm_alloc()) != 0) count++;
+    while (count < PAGE_BENCH_HELD && (held[count] = pmm_alloc_page()) != 0) count++;
     start = tsc_now();
     uint64_t seed = 12345;
     for (int round = 0; round < 20000 && count > 0; round++) {
         seed = seed * 6364136223846793005ull + 1442695040888963407ull;
         int i = (int)((seed >> 33) % (uint64_t)count);
-        pmm_free(held[i]);
-        held[i] = pmm_alloc();
-        uint64_t extra = pmm_alloc();
-        if (extra) pmm_free(extra);
+        pmm_free_page(held[i]);
+        held[i] = pmm_alloc_page();
+        uint64_t extra = pmm_alloc_page();
+        if (extra) pmm_free_page(extra);
     }
     uint64_t churn = (tsc_now() - start) / 20000;
-    for (int i = 0; i < count; i++) if (held[i]) pmm_free(held[i]);
+    for (int i = 0; i < count; i++) if (held[i]) pmm_free_page(held[i]);
     kfree(held);
     kprintf("  page alloc+free         %5lu TSC cycles a pair\n", pair);
     kprintf("  take %d, give back    %5lu / %lu cycles a page\n", count, take, give);
@@ -297,6 +324,35 @@ static void bench_pages(void) {
     ok = ok && pmm_free_frames() == before;
     kprintf("  blocks of 1 to %d pages %5lu cycles a block: %s\n", 1 << MAX_ORDER,
             contiguous / (MAX_ORDER + 1), ok ? "aligned, and every page came back" : "WRONG");
+
+    /* Runs of any length and alignment: odd sizes (the tail goes back),
+       and one bigger than the biggest buddy block (the carving path). */
+    static const struct { uint64_t count, alignment; } runs[] = {
+        { 3, 0 }, { 5, 65536 }, { 1000, 0 }, { 1, 1 << 20 }, { (1u << MAX_ORDER) + 300, 1 << 21 },
+    };
+    before = pmm_free_frames();
+    ok = true;
+    start = tsc_now();
+    uint64_t got[sizeof(runs) / sizeof(runs[0])];
+    for (size_t i = 0; i < sizeof(runs) / sizeof(runs[0]); i++) {
+        got[i] = pmm_alloc_contiguous(runs[i].count, runs[i].alignment);
+        uint64_t align = runs[i].alignment ? runs[i].alignment : PAGE_SIZE;
+        if (got[i] == 0 || got[i] % align != 0) {
+            ok = false;
+            continue;
+        }
+        uint8_t *p = phys_to_virt(got[i]);
+        memset(p, 0x5A, runs[i].count * PAGE_SIZE);
+    }
+    uint64_t runs_cycles = tsc_now() - start;
+    if (pmm_free_frames() + 3 + 5 + 1000 + 1 + (1u << MAX_ORDER) + 300 != before) ok = false;
+    for (size_t i = 0; i < sizeof(runs) / sizeof(runs[0]); i++) {
+        if (got[i]) pmm_free_contiguous(got[i], runs[i].count);
+    }
+    ok = ok && pmm_free_frames() == before;
+    kprintf("  runs of 3 to %u pages   %5lu cycles a run: %s\n", (1u << MAX_ORDER) + 300,
+            runs_cycles / (sizeof(runs) / sizeof(runs[0])),
+            ok ? "aligned, exact size, and every page came back" : "WRONG");
 }
 
 /* loader [lazy|eager]: read programs' pages as they are touched (lazy,
@@ -313,12 +369,63 @@ static void cmd_loader(int argc, char **argv) {
             : "eagerly: every page is read when the program starts");
 }
 
+/* hugepages [never|madvise|always]: when programs' anonymous memory may
+   use 2 MiB pages (madvise: only where they ask, the default). */
+static void cmd_hugepages(int argc, char **argv) {
+    static const char *names[] = { "never", "madvise", "always" };
+    if (argc == 2) {
+        int mode = -1;
+        for (int i = 0; i < 3; i++) if (strcmp(argv[1], names[i]) == 0) mode = i;
+        if (mode < 0) {
+            shell_usage(argv[0]);
+            return;
+        }
+        vm_set_huge_mode((enum huge_mode)mode);
+    } else if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    static const char *what[] = {
+        "never: programs get 4 KiB pages only",
+        "madvise: 2 MiB pages where a program asks (MAP_HUGETLB, MADV_HUGEPAGE)",
+        "always: 2 MiB pages wherever a whole 2 MiB of anonymous memory is touched",
+    };
+    kprintf("Huge pages: %s\n", what[vm_huge_mode()]);
+}
+
+/* idle [hlt|mwait]: how idle CPUs wait (mwait only if the CPU has it). */
+static void cmd_idle(int argc, char **argv) {
+    if (argc == 2 && (strcmp(argv[1], "hlt") == 0 || strcmp(argv[1], "mwait") == 0)) {
+        if (!idle_set_mwait(argv[1][0] == 'm')) {
+            shell_error("idle: this CPU has no MONITOR/MWAIT\n");
+            return;
+        }
+    } else if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    kprintf("Idle CPUs wait with %s%s.\n", idle_mwait() ? "mwait" : "hlt",
+            idle_have_mwait() ? "" : " (the CPU has no MONITOR/MWAIT)");
+}
+
+/* shm: the shared memory objects, and files mapped MAP_SHARED. */
+static void cmd_shm(int argc, char **argv) {
+    (void)argc; (void)argv;
+    shm_list();
+}
+
 /* syscalls [reset]: how often programs made each system call, how often
    it failed, and what it cost on average (the dispatcher counts these). */
 static void cmd_syscalls(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "reset") == 0) {
         syscall_reset_stats();
         kprintf("System call counts reset.\n");
+        return;
+    }
+    if (argc == 3 && strcmp(argv[1], "irqs") == 0 &&
+        (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
+        syscall_set_irqs(argv[2][1] == 'n');
+        kprintf("System calls now run with interrupts %s.\n", argv[2]);
         return;
     }
     if (argc != 1) {
@@ -343,7 +450,7 @@ static void cmd_syscalls(int argc, char **argv) {
                 all[n].errors, all[n].tsc / all[n].calls);
         total += all[n].calls;
     }
-    kprintf("%lu calls in all\n", total);
+    kprintf("%lu calls in all; they run with interrupts %s\n", total, syscall_irqs() ? "on" : "off");
 }
 
 /* pmm: the page allocator's free blocks, by size. */
@@ -635,6 +742,94 @@ static void cmd_nice(int argc, char **argv) {
     else kprintf("%d thread%s now at nice %d\n", n, n == 1 ? "" : "s", value);
 }
 
+/* Parse a CPU list such as "1", "0,2" or "0-2" into a mask. */
+static bool parse_cpu_list(const char *text, uint64_t *mask) {
+    *mask = 0;
+    const char *p = text;
+    while (*p) {
+        int first = 0, last;
+        if (*p < '0' || *p > '9') return false;
+        while (*p >= '0' && *p <= '9') first = first * 10 + (*p++ - '0');
+        last = first;
+        if (*p == '-') {
+            p++;
+            if (*p < '0' || *p > '9') return false;
+            last = 0;
+            while (*p >= '0' && *p <= '9') last = last * 10 + (*p++ - '0');
+        }
+        if (first > last || last >= MAX_CPUS) return false;
+        for (int c = first; c <= last; c++) *mask |= (uint64_t)1 << c;
+        if (*p == ',') p++;
+        else if (*p) return false;
+    }
+    return *mask != 0;
+}
+
+static void print_cpu_list(uint64_t mask) {
+    bool any = false;
+    for (int c = 0; c < MAX_CPUS; c++) {
+        if (!((mask >> c) & 1)) continue;
+        int last = c;
+        while (last + 1 < MAX_CPUS && ((mask >> (last + 1)) & 1)) last++;
+        kprintf(any ? ",%d" : "%d", c);
+        if (last > c) kprintf("-%d", last);
+        any = true;
+        c = last;
+    }
+}
+
+static bool show_affinity(int id, int arg) {
+    (void)arg;
+    uint64_t mask = thread_get_affinity(id);
+    if (mask == 0) return false;
+    kprintf("  thread %d may run on CPU%s ", id, (mask & (mask - 1)) ? "s" : "");
+    print_cpu_list(mask);
+    kprintf("\n");
+    return true;
+}
+
+static bool set_affinity(int id, int arg) {
+    return thread_set_affinity(id, (uint64_t)(uint32_t)arg) == 0;
+}
+
+/* taskset ID|NAME: which CPUs a thread may run on.
+   taskset CPUS ID|NAME: pin it to CPUS ("1", "0,2", "0-1"). */
+static void cmd_taskset(int argc, char **argv) {
+    if (argc == 2) {
+        if (for_threads(argv[1], show_affinity, 0) == 0) shell_error("taskset: no thread %s\n", argv[1]);
+        return;
+    }
+    uint64_t mask;
+    if (argc != 3 || !parse_cpu_list(argv[1], &mask)) {
+        shell_usage(argv[0]);
+        return;
+    }
+    if ((mask & cpus_online_mask()) == 0) {
+        shell_error("taskset: none of CPUs %s is running\n", argv[1]);
+        return;
+    }
+    int n = for_threads(argv[2], set_affinity, (int)(uint32_t)mask);
+    if (n == 0) shell_error("taskset: no thread %s\n", argv[2]);
+    else for_threads(argv[2], show_affinity, 0);
+}
+
+/* balance [on|off]: the thread balancer, which evens out busy CPUs. */
+static void cmd_balance(int argc, char **argv) {
+    if (argc == 2 && (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "off") == 0)) {
+        thread_balance_set(argv[1][1] == 'n');
+    } else if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    uint64_t moved = 0;
+    for (int c = 0; c < cpu_count; c++) moved += cpus[c].moved_in;
+    kprintf("The thread balancer is %s. Threads moved between CPUs so far: %lu", thread_balance_on() ? "on" : "off", moved);
+    kprintf(" (stolen by idle CPUs: ");
+    uint64_t stolen = 0;
+    for (int c = 0; c < cpu_count; c++) stolen += cpus[c].steals;
+    kprintf("%lu)\n", stolen);
+}
+
 static bool kill_one(int id, int arg) {
     (void)arg;
     return thread_kill(id);
@@ -653,13 +848,18 @@ static void cmd_killall(int argc, char **argv) {
 
 const struct command perf_commands[] = {
     { "bench", "bench [mem|disk|alloc|pages|check]", "measure memory copies, disk reads and allocators", NEEDS_NOTHING, cmd_bench },
+    { "idle",   "idle [hlt|mwait]",  "how idle CPUs wait", NEEDS_NOTHING, cmd_idle },
+    { "shm",    "shm",               "list shared memory objects and shared file mappings", NEEDS_NOTHING, cmd_shm },
+    { "hugepages", "hugepages [never|madvise|always]", "when programs get 2 MiB pages", NEEDS_NOTHING, cmd_hugepages },
     { "loader", "loader [lazy|eager]", "load programs page by page as they run, or all at once", NEEDS_NOTHING, cmd_loader },
     { "pmm",   "pmm",                "the page allocator's free blocks by size", NEEDS_NOTHING, cmd_pmm },
-    { "syscalls", "syscalls [reset]", "how often programs made each system call, and its cost", NEEDS_NOTHING, cmd_syscalls },
+    { "syscalls", "syscalls [reset|irqs on|irqs off]", "how often programs made each system call, and its cost", NEEDS_NOTHING, cmd_syscalls },
     { "cache", "cache [drop|on|off]", "show, empty or switch the disk block cache", NEEDS_NOTHING, cmd_cache },
     { "top",   "top [SECONDS]",    "which threads used the CPUs, over 1 second or SECONDS", NEEDS_NOTHING, cmd_top },
     { "nice",  "nice VALUE ID|NAME", "set a thread's priority: -10 first, 0 normal, 10 last", NEEDS_NOTHING, cmd_nice },
     { "killall", "killall NAME",   "stop every program called NAME",       NEEDS_NOTHING, cmd_killall },
+    { "taskset", "taskset [CPUS] ID|NAME", "show or set which CPUs a thread may run on (CPUS: 1, 0,2 or 0-1)", NEEDS_NOTHING, cmd_taskset },
+    { "balance", "balance [on|off]", "the thread balancer, which evens out busy CPUs", NEEDS_NOTHING, cmd_balance },
     { "slabs", "slabs [on|off|flush]", "list the kmalloc slab caches, switch them, or flush them", NEEDS_NOTHING, cmd_slabs },
     { "dma",   "dma [on|off]",     "show or switch DMA for disk transfers", NEEDS_DISK, cmd_dma },
     { "prof",  "prof start|stop|[TOP]", "profile the kernel: where the CPUs spend their time", NEEDS_NOTHING, cmd_prof },

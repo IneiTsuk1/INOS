@@ -3,6 +3,7 @@
 #include <stdarg.h>
 #include "libc.h"
 #include "sys/syscall.h"
+#include "sched.h"
 
 #define CALL0(n)          __syscall_ret(__syscall0(n))
 #define CALL1(n, a)       __syscall_ret(__syscall1(n, a))
@@ -107,6 +108,20 @@ int setpriority(int which, int who, int value) {
 
 int sched_yield(void) { return (int)CALL0(SYS_SCHED_YIELD); }
 
+int sched_setaffinity(int pid, size_t size, const cpu_set_t *set) {
+    return (int)CALL3(SYS_SCHED_SETAFFINITY, pid, size, set);
+}
+
+int sched_getaffinity(int pid, size_t size, cpu_set_t *set) {
+    long r = CALL3(SYS_SCHED_GETAFFINITY, pid, size, set);
+    return r < 0 ? -1 : 0;                      /* the kernel gives the size, as Linux */
+}
+
+int sched_getcpu(void) {
+    unsigned cpu;
+    return CALL3(SYS_GETCPU, &cpu, 0, 0) < 0 ? -1 : (int)cpu;
+}
+
 /* ---- Time ---- */
 int clock_gettime(clockid_t clock, struct timespec *out) {
     return (int)CALL2(SYS_CLOCK_GETTIME, clock, out);
@@ -164,6 +179,8 @@ void *mmap(void *address, size_t length, int prot, int flags, int fd, off_t offs
     return (void *)r;
 }
 int munmap(void *address, size_t length) { return (int)CALL2(SYS_MUNMAP, address, length); }
+int shm_open(const char *name, int flags, mode_t mode) { return (int)CALL3(SYS_SHM_OPEN, name, flags, mode); }
+int shm_unlink(const char *name) { return (int)CALL1(SYS_SHM_UNLINK, name); }
 int mprotect(void *address, size_t length, int prot) {
     return (int)CALL3(SYS_MPROTECT, address, length, prot);
 }
