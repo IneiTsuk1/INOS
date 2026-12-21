@@ -21,6 +21,7 @@ static bool in_use[MAX_STACKS];
 /* Guards in_use, and the page tables of this area: vmm_map may add a
    page table, and two CPUs must not both add the same one. */
 static struct lock kstack_lock;
+LOCK_STATS(kstack, &kstack_lock, "kernel stacks");
 
 static uint64_t slot_stack(int n) {
     return KSTACK_AREA + (uint64_t)n * SLOT_SIZE + PAGE_SIZE;

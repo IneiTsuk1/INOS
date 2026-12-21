@@ -67,6 +67,7 @@ static uint8_t *rx_buffers[RING_SIZE], *tx_buffers[RING_SIZE];
 static uint32_t rx_next;            /* the next descriptor the card fills   */
 static uint32_t tx_next;            /* the next descriptor we fill          */
 static struct lock tx_lock;
+LOCK_STATS(e1000e_tx, &tx_lock, "e1000e send");
 static uint64_t sent, received, dropped;
 
 static uint32_t reg_read(uint32_t reg) { return regs[reg / 4]; }

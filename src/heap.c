@@ -13,6 +13,7 @@
 
 /* Threads share the heap: only one may change the block list at a time. */
 static struct lock heap_lock;
+LOCK_STATS(heap, &heap_lock, "heap");
 
 /* The heap lives at its own virtual address, far from everything else,
    and grows upwards one page at a time. */
@@ -379,6 +380,7 @@ static uint64_t vm_last[VMALLOC_PAGES / 64];
 static uint64_t vm_hint;                            /* where the next search starts */
 static uint64_t vm_areas, vm_pages, page_allocs;    /* now in use */
 static struct lock vmalloc_lock;
+LOCK_STATS(vmalloc, &vmalloc_lock, "vmalloc");
 
 static bool bit_get(const uint64_t *map, uint64_t i) { return map[i / 64] & (1ull << (i % 64)); }
 static void bit_set(uint64_t *map, uint64_t i)       { map[i / 64] |= 1ull << (i % 64); }

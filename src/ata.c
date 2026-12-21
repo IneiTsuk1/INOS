@@ -49,6 +49,7 @@ static struct drive_info drives[2];
 /* Both drives sit on one channel, and a command is several port writes and
    reads in a row, so only one thread at a time may talk to it (step 36). */
 static struct mutex ata_lock;
+MUTEX_STATS(ata, &ata_lock, "ata disk");
 
 static void dma_init(void);     /* bus master DMA, below */
 

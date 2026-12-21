@@ -11,6 +11,7 @@
 
 /* One kprintf at a time, so lines from different threads do not mix. */
 static struct lock print_lock;
+LOCK_STATS(print, &print_lock, "print");
 
 /* Where a capturing thread's output and errors go, and which thread
    that is. */

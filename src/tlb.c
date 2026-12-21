@@ -71,6 +71,7 @@ static bool pcid_used[MAX_PCIDS];
 static uint32_t pcid_gen[MAX_PCIDS];                /* bumped when its entries go stale */
 static uint32_t pcid_seen[MAX_CPUS][MAX_PCIDS];     /* the generation each CPU has */
 static struct lock pcid_lock;
+LOCK_STATS(pcid, &pcid_lock, "pcids");
 
 /* Counters for the tlb command. */
 static uint64_t loads_kept, loads_flushed;

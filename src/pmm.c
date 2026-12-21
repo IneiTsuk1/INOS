@@ -66,6 +66,7 @@ struct page_cache {
 };
 
 static struct zone zone;
+LOCK_STATS(pmm_zone, &zone.lock, "pmm zone");
 static struct page_cache caches[MAX_CPUS];
 static uint8_t *state;              /* one byte per frame (see above)       */
 static uint64_t *reserved;          /* one bit per frame: never ours to use */

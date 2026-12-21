@@ -61,6 +61,7 @@ static struct arp_entry {
 } arp_table[ARP_ENTRIES];
 static int arp_oldest;              /* replace entries round-robin when full */
 static struct lock arp_lock;
+LOCK_STATS(arp, &arp_lock, "arp");
 
 /* An entry is only trusted for ARP_LIFETIME: the machine may have gone,
    or a new card may now have its address. Then we ask again. */

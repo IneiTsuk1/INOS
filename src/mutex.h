@@ -16,7 +16,8 @@ struct mutex {
     struct thread *owner;
     struct thread *first_waiter, *last_waiter;   /* sleeping until it is free */
     uint64_t taken;             /* statistics, for the locks command */
-    uint64_t waited;
+    uint64_t waited;            /* times a thread had to sleep for it */
+    uint64_t wait_tsc;          /* TSC time threads slept waiting for it */
 };
 
 void mutex_lock(struct mutex *m);

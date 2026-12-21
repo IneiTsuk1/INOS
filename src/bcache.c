@@ -27,6 +27,7 @@ static struct bcache_stats stats;
 /* One lock for everything: a miss holds it while the disk reads, but the
    disk can only do one thing at a time anyway. */
 static struct mutex cache_lock;
+MUTEX_STATS(bcache, &cache_lock, "block cache");
 
 static struct entry **chain(int drive, uint32_t block) {
     uint32_t h = (block * 2654435761u) ^ (uint32_t)drive;   /* Knuth's multiplier */

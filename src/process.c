@@ -17,6 +17,7 @@
 
 /* Guards every child_status, and every thread's children[]. */
 static struct lock process_lock;
+LOCK_STATS(process, &process_lock, "processes");
 /* Parents waiting for a child: woken whenever any program ends. */
 static struct wait_queue waiting_parents;
 

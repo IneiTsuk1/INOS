@@ -32,6 +32,7 @@ struct mem_object {
 
 static struct mem_object *objects;
 static struct lock objects_lock;
+LOCK_STATS(shm, &objects_lock, "shm objects");
 
 static uint64_t pages_for(uint64_t bytes) {
     return (bytes + PAGE_SIZE - 1) / PAGE_SIZE;

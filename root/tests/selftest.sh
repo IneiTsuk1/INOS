@@ -108,6 +108,7 @@ cpus | grep "(stopped)"
 
 # The lockup watchdog: a CPU with interrupts off for 1.5 s is reported
 watchdog test
+locks | grep "pmm zone"
 
 # tar
 tar -cf /selftest.tar /home

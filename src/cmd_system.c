@@ -352,12 +352,19 @@ static void cmd_readers(int argc, char **argv) {
     for (int i = 0; i < 4; i++) thread_create("reader", reader, NULL);
 }
 
+/* locks [reset]: how often each named spinlock and mutex was taken, how
+   often someone had to wait for it, and for how long. */
 static void cmd_locks(int argc, char **argv) {
-    (void)argc; (void)argv;
-    uint64_t taken, waited;
-    vfs_lock_stats(&taken, &waited);
-    kprintf("  file system mutex: taken %lu times, %lu of them had to sleep and wait\n",
-            taken, waited);
+    if (argc == 2 && strcmp(argv[1], "reset") == 0) {
+        locks_reset();
+        kprintf("Lock statistics reset.\n");
+        return;
+    }
+    if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    locks_list();
 }
 
 static void cmd_irqs(int argc, char **argv) {
@@ -749,7 +756,7 @@ const struct command system_commands[] = {
     { "kill",   "kill [-SIGNAL] ID", "send a signal (9: stop) to the program running as thread ID", NEEDS_NOTHING, cmd_kill },
     { "cpus",   "cpus",              "list the processors",                      NEEDS_NOTHING, cmd_cpus },
     { "readers", "readers",          "four threads read a file at once",         NEEDS_FILES,   cmd_readers },
-    { "locks",  "locks",             "how busy the file system mutex is",        NEEDS_NOTHING, cmd_locks },
+    { "locks",  "locks [reset]",     "how often each lock was taken and waited for", NEEDS_NOTHING, cmd_locks },
     { "irqs",   "irqs [IRQ CPU]",    "show IRQs, or send IRQ to another CPU",    NEEDS_NOTHING, cmd_irqs },
     { "heapdemo", "heapdemo",        "grow and shrink the heap",                 NEEDS_NOTHING, cmd_heapdemo },
     { "tlbdemo", "tlbdemo",          "show a stale TLB entry on another CPU",    NEEDS_NOTHING, cmd_tlbdemo },

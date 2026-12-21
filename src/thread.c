@@ -38,6 +38,7 @@ void switch_context(uint64_t *old_rsp, uint64_t new_rsp);
    the order of their CPU numbers. Taking them in one order everywhere
    means two CPUs can never each hold one and wait for the other. */
 static struct lock threads_lock;
+LOCK_STATS(threads, &threads_lock, "threads");
 static struct thread *first;    /* main: the list starts here, and it never ends */
 static struct thread *last;     /* the newest thread in the list */
 
