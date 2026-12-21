@@ -147,6 +147,8 @@ test: test.iso root.img disk.img
 	cp root.img build/test-root.img
 	cp disk.img build/test-disk.img
 	./tests/run-selftest.sh build/test.log $(TESTQEMUFLAGS)
+	@echo "Checking the FAT32 disk the test wrote to:"
+	fsck.fat -n build/test-disk.img
 
 clean:
 	rm -rf build myos.iso test.iso user/build

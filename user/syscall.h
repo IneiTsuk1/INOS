@@ -56,6 +56,7 @@
 #define SYS_MMAP       43              /* memory mappings */
 #define SYS_MUNMAP     44
 #define SYS_VMSTAT     45
+#define SYS_RENAME     46
 
 /* Every program starts with these three open (step 28). */
 #define STDIN  0                    /* standard input: a pipe, or the keyboard */
@@ -217,6 +218,11 @@ static inline int pipe(int fds[2]) {
 
 static inline int unlink(const char *path) {
     return (int)syscall2(SYS_UNLINK, (uint64_t)path, 0);
+}
+
+/* Move or rename a file or directory (on the same disk). */
+static inline int rename(const char *from, const char *to) {
+    return (int)syscall2(SYS_RENAME, (uint64_t)from, (uint64_t)to);
 }
 
 static inline int mkdir(const char *path) {

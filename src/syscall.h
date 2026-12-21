@@ -58,6 +58,7 @@
 #define SYS_MMAP       43   /* mmap(address or 0, length, flags, file) -> address */
 #define SYS_MUNMAP     44   /* munmap(address, length)                   */
 #define SYS_VMSTAT     45   /* vmstat(struct vm_stats *)                 */
+#define SYS_RENAME     46   /* rename(from, to)                          */
 
 /* What stat and fstat fill in. */
 struct file_stat {

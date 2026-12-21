@@ -25,6 +25,13 @@ rm -r /tmp-selftest
 
 # FAT32
 cat /fat/HELLO.TXT | grep FAT32
+# FAT32 writing (the Makefile runs fsck.fat on the disk afterwards)
+echo "written on FAT32" > /fat/new.txt
+cat /fat/new.txt | grep "written on FAT32"
+run fattest /fat
+run fattest /home
+cache drop
+run fattest verify /fat
 
 # The block cache: what was written must read back the same, from the
 # cache, from the disk after the cache is emptied, and with it off

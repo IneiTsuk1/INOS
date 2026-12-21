@@ -455,6 +455,12 @@ static int64_t sys_unlink(uint64_t path_address) {
     return user_path(path_address, path) && vfs_remove(path) ? 0 : -1;
 }
 
+static int64_t sys_rename(uint64_t from_address, uint64_t to_address) {
+    char from[PATH_MAX], to[PATH_MAX];
+    return user_path(from_address, from) && user_path(to_address, to) &&
+           vfs_rename(from, to) ? 0 : -1;
+}
+
 static int64_t sys_mkdir(uint64_t path_address) {
     char path[PATH_MAX];
     struct vfs_node n;
@@ -902,6 +908,9 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         break;
     case SYS_MKDIR:
         result = sys_mkdir(frame->rdi);
+        break;
+    case SYS_RENAME:
+        result = sys_rename(frame->rdi, frame->rsi);
         break;
     case SYS_CHDIR:
         result = sys_chdir(frame->rdi);
