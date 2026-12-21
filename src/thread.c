@@ -80,6 +80,7 @@ static bool started;            /* has threads_init run? */
 static void idle_main(void *arg);
 static uint64_t running_for(const struct thread *t);
 static void finish_move(void);
+static void add_times(struct thread *t, uint64_t run);
 
 #define ALL_CPUS (~(uint64_t)0)
 
@@ -982,6 +983,7 @@ static void reap_dead_threads(void) {
         vm_forget(dead);                        /* its mmap regions */
         process_ended(dead->status);            /* ended before it ever ran (discarded) */
         kfree(dead->input);                     /* piped input it did not read */
+        cpu_times_put(dead->times);             /* never ran to its end */
         kstack_free(dead->stack);
         kfree(dead);
         dead = following;
@@ -1107,6 +1109,12 @@ void thread_exit(void) {
         if (me->exit_code) *me->exit_code = 128 + sig;
         if (me->status) me->status->signal = sig;
     }
+    {
+        uint64_t flags = interrupts_off();      /* running_for reads this CPU */
+        uint64_t run = me->run_tsc + running_for(me);
+        interrupts_restore(flags);
+        add_times(me, run);
+    }
     struct child_status *status = me->status;
     me->status = NULL;
     if (status) status->pgid = me->group;
@@ -1160,6 +1168,7 @@ bool thread_kill_signal(int id, int sig) {
             if (t->state == THREAD_READY) queue_remove(q, t);
             if (t->state == THREAD_SLEEPING) sleepers_remove(q, t);
             t->state = THREAD_DEAD;          /* the idle thread frees it */
+            add_times(t, t->run_tsc);
             if (t->exit_code) *t->exit_code = 128 + sig;   /* 130 for SIGINT */
             ended = t->status;               /* tell its parent, below */
             t->status = NULL;
@@ -1315,12 +1324,21 @@ int threads_alive(void) {
     return count;
 }
 
+/* Write `value` right-aligned in `width` characters at `out` (no '\0'). */
+static void write_number(char *out, int width, int value) {
+    char digits[12];
+    int n = 0;
+    unsigned v = value < 0 ? 0 : (unsigned)value;
+    do digits[n++] = (char)('0' + v % 10); while ((v /= 10) && n < 11);
+    for (int i = 0; i < width; i++) out[i] = i < width - n ? ' ' : digits[width - 1 - i];
+}
+
 void thread_list(void) {
     /* Padded by hand to the width of "running on CPU N": kprintf has no %-16s. */
     static const char *names[] = { "ready on CPU ", "running on CPU ", "sleeping        ",
                                    "blocked         ", "dead            ", "new             " };
     lock_acquire(&threads_lock);        /* keep the list still while we walk it */
-    kprintf("  id  state                 CPU time  priority    memory  name\n");
+    kprintf("  id  parent group  state                 CPU time  priority    memory  name\n");
     struct thread *t = first;
     do {
         uint64_t ms = tsc_to_us(t->run_tsc + running_for(t)) / 1000;
@@ -1337,12 +1355,16 @@ void thread_list(void) {
             while (n > 0) mem[at++] = digits[--n];
             memcpy(mem + at, " KiB", 5);
         }
+        /* Parent and group: "-" for kernel threads and what the shell started. */
+        char family[16] = "     -     -";
+        if (t->parent_id > 0) write_number(family, 6, t->parent_id);
+        if (t->address_space) write_number(family + 6, 6, t->group);
         if (t->state == THREAD_RUNNING || t->state == THREAD_READY) {
-            kprintf("  %2d  %s%d%s  %6lu ms  nice %3d  %s  %s\n", t->id, names[t->state], t->cpu,
-                    t->state == THREAD_READY ? "  " : "", ms, t->nice, mem, t->name);
+            kprintf("  %2d  %s  %s%d%s  %6lu ms  nice %3d  %s  %s\n", t->id, family, names[t->state],
+                    t->cpu, t->state == THREAD_READY ? "  " : "", ms, t->nice, mem, t->name);
         } else {
-            kprintf("  %2d  %s  %6lu ms  nice %3d  %s  %s\n", t->id, names[t->state], ms, t->nice,
-                    mem, t->name);
+            kprintf("  %2d  %s  %s  %6lu ms  nice %3d  %s  %s\n", t->id, family, names[t->state], ms,
+                    t->nice, mem, t->name);
         }
         t = t->next;
     } while (t != first);
@@ -1398,6 +1420,9 @@ int thread_snapshot(struct thread_info *out, int max) {
             i->cpu = t->cpu;
             i->nice = t->nice;
             i->run_tsc = t->run_tsc + running_for(t);
+            i->parent = t->parent_id;
+            i->group = t->address_space ? t->group : 0;
+            i->program = t->address_space != 0;
         }
         t = t->next;
     } while (t != first);
@@ -1414,6 +1439,32 @@ uint64_t cpu_idle_tsc(int cpu) {
     spin_unlock(&c->queue.lock);
     interrupts_restore(flags);
     return idle;
+}
+
+void cpu_times_get(struct cpu_times *c) {
+    if (c) __atomic_add_fetch(&c->refs, 1, __ATOMIC_ACQ_REL);
+}
+
+void cpu_times_put(struct cpu_times *c) {
+    if (c && __atomic_sub_fetch(&c->refs, 1, __ATOMIC_ACQ_REL) == 0) kfree(c);
+}
+
+/* A program has ended: add its times to its time command's total. */
+static void add_times(struct thread *t, uint64_t run) {
+    struct cpu_times *c = t->times;
+    if (c == NULL) return;
+    t->times = NULL;
+    __atomic_add_fetch(&c->run_tsc, run, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&c->sys_tsc, t->sys_tsc, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&c->programs, 1, __ATOMIC_RELEASE);
+    cpu_times_put(c);
+}
+
+void thread_orphan(int id, int parent) {
+    lock_acquire(&threads_lock);
+    struct thread *t = find_locked(id);
+    if (t && t->parent_id == parent) t->parent_id = 0;
+    lock_release(&threads_lock);
 }
 
 bool thread_set_nice(int id, int nice) {

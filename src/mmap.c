@@ -12,6 +12,7 @@
 #include "random.h"
 #include "shm.h"
 #include "swap.h"
+#include "tsc.h"
 #include "inos/abi.h"
 #include "inos/errno.h"
 
@@ -495,10 +496,12 @@ bool vm_fault(uint64_t address, bool write) {
     if (t->address_space == 0 || address >= USER_SPACE_END) return false;
     /* Our page tables may change from here: swap must keep out (and we
        wait if it is taking our pages right now). */
+    uint64_t start = tsc_now();
     __atomic_add_fetch(&t->in_fault, 1, __ATOMIC_SEQ_CST);
     thread_reclaim_wait(t);
     bool ok = fault(t, address, write);
     __atomic_sub_fetch(&t->in_fault, 1, __ATOMIC_SEQ_CST);
+    t->sys_tsc += tsc_now() - start;            /* kernel time (time command) */
     return ok;
 }
 

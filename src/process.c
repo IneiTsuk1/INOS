@@ -75,6 +75,8 @@ static void inherit_process(const struct thread *parent, struct thread *child,
     child->egid = parent->egid;
     child->umask = parent->umask;
     child->affinity = parent->affinity;         /* as Linux: fork and spawn keep it */
+    child->times = parent->times;               /* a time command counts children too */
+    cpu_times_get(child->times);
     memcpy(child->limits, parent->limits, sizeof(child->limits));
     child->status = st;
     child->exit_code = &st->code;
@@ -107,7 +109,7 @@ int64_t process_spawn(const char *path, const char *args, const int fds[3], int 
 
     struct spawn_setup setup = { me, fds, nice, st };
     struct program_io io = { me->prints_for, NULL, 0, me->keyboard_input, me->env, NULL,
-                             setup_child, &setup };
+                             setup_child, &setup, NULL };
     int id = user_run_program(file.name, &file, args, me->cwd, &io);
     if (id < 0) {
         kfree(st);
@@ -323,6 +325,13 @@ void process_forget_children(struct thread *t) {
         lock_acquire(&process_lock);
         struct child_status *st = t->children[i];
         t->children[i] = NULL;
+        /* Still running: an orphan now. Nobody waits for it, its end
+           signals nobody, and its getppid is 0 (adopted by the kernel,
+           which collects it, as init does on Unix). */
+        if (st && !st->done && st->parent_id == t->id) {
+            st->parent_id = 0;
+            thread_orphan(st->id, t->id);       /* process_lock -> threads_lock */
+        }
         lock_release(&process_lock);
         status_put(st);
     }

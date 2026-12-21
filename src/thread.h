@@ -29,6 +29,19 @@ struct signal_action {
     uint64_t restorer;              /* the library's code that calls sigreturn */
 };
 
+/* For the shell's time command: the CPU time of a program and everything
+   it starts, added up as each ends. Counted references: a program it
+   started may outlive the wait. */
+struct cpu_times {
+    int refs;
+    uint64_t run_tsc, sys_tsc;  /* TSC ticks, all of them / in the kernel */
+    int programs;               /* how many have ended so far */
+};
+
+/* Take and drop a reference (NULL is fine). */
+void cpu_times_get(struct cpu_times *c);
+void cpu_times_put(struct cpu_times *c);
+
 struct thread {
     uint64_t rsp;               /* saved stack pointer while not running */
     int id;
@@ -36,6 +49,8 @@ struct thread {
     enum thread_state state;
     uint64_t cpu_ticks;         /* timer ticks spent running */
     uint64_t run_tsc;           /* exact CPU time, in TSC ticks, until its last switch */
+    uint64_t sys_tsc;           /* of that, time in system calls and page faults */
+    struct cpu_times *times;    /* where its times go when it ends (time), or NULL */
     int nice;                   /* priority: -10 (first) to 10 (last); 0 normally */
     int passed_over;            /* times it was ready but another was picked (aging) */
     int cpu;                    /* its CPU: where it runs, or whose queue it is on (step 35) */
@@ -281,6 +296,9 @@ struct thread_info {
     int cpu;
     int nice;
     uint64_t run_tsc;
+    int parent;                 /* the parent's id; 0 if the kernel started it */
+    int group;                  /* a program's process group; 0 for kernel threads */
+    bool program;               /* a user program (not a kernel thread) */
 };
 
 /* Fill `out` with up to `max` live threads (idle threads not included).
@@ -300,6 +318,10 @@ uint64_t cpus_online_mask(void);
 void thread_balance(void);
 void thread_balance_set(bool on);
 bool thread_balance_on(void);
+
+/* Thread `id`'s parent `parent` has ended: it has no parent now (its
+   getppid is 0, as for programs the shell starts). */
+void thread_orphan(int id, int parent);
 
 /* Time CPU `cpu` has spent idle, in TSC ticks, up to now. */
 uint64_t cpu_idle_tsc(int cpu);

@@ -67,6 +67,29 @@ static void test_fork(void) {
     check(waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 1, "then it is collected");
     check(WEXITSTATUS(in_child(child_exits_7)) == 7, "a forked function's result is its exit code");
 
+    /* An orphan: its parent ends first, and its getppid becomes 0 (the
+       kernel adopts it). It reports through a pipe. */
+    int report[2];
+    pipe(report);
+    pid = fork();
+    if (pid == 0) {
+        if (fork() == 0) {
+            char got = 'n';
+            for (int i = 0; i < 100 && got == 'n'; i++) {
+                if (getppid() == 0) got = 'y';
+                else usleep(10000);
+            }
+            write(report[1], &got, 1);
+            _exit(0);
+        }
+        _exit(0);                               /* the parent goes first */
+    }
+    close(report[1]);
+    waitpid(pid, &status, 0);
+    char got = 0;
+    check(read(report[0], &got, 1) == 1 && got == 'y', "an orphan's getppid becomes 0");
+    close(report[0]);
+
     /* System calls run with interrupts on, and a kill that comes during
        one waits for its end: a child that does nothing but make calls
        (getppid, and stat, which takes the file system's mutex) dies

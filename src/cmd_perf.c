@@ -830,6 +830,52 @@ static void cmd_balance(int argc, char **argv) {
     kprintf("%lu)\n", stolen);
 }
 
+/* pstree: programs by parent. A program whose parent is the kernel's
+   shell (or has ended) is a root; kernel threads are listed after. */
+static struct thread_info tree[TOP_MAX];
+static int tree_count;
+
+static bool alive(int id) {
+    for (int i = 0; i < tree_count; i++) {
+        if (tree[i].id == id) return true;
+    }
+    return false;
+}
+
+static void print_branch(int at, int depth) {
+    kprintf("  ");
+    for (int d = 0; d < depth; d++) kprintf(d == depth - 1 ? "`- " : "   ");
+    kprintf("%s (%d", tree[at].name, tree[at].id);
+    if (tree[at].group != tree[at].id) kprintf(", group %d", tree[at].group);
+    kprintf(")\n");
+    if (depth >= 16) return;                    /* deep enough to read */
+    for (int i = 0; i < tree_count; i++) {
+        if (tree[i].program && tree[i].parent == tree[at].id) print_branch(i, depth + 1);
+    }
+}
+
+static void cmd_pstree(int argc, char **argv) {
+    (void)argv;
+    if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    tree_count = thread_snapshot(tree, TOP_MAX);
+    kprintf("Programs:\n");
+    int programs = 0;
+    for (int i = 0; i < tree_count; i++) {
+        if (!tree[i].program) continue;
+        programs++;
+        if (tree[i].parent == 0 || !alive(tree[i].parent)) print_branch(i, 0);
+    }
+    if (programs == 0) kprintf("  (none)\n");
+    kprintf("Kernel threads:");
+    for (int i = 0; i < tree_count; i++) {
+        if (!tree[i].program) kprintf(" %s(%d)", tree[i].name, tree[i].id);
+    }
+    kprintf("\n");
+}
+
 static bool kill_one(int id, int arg) {
     (void)arg;
     return thread_kill(id);
@@ -857,6 +903,7 @@ const struct command perf_commands[] = {
     { "cache", "cache [drop|on|off]", "show, empty or switch the disk block cache", NEEDS_NOTHING, cmd_cache },
     { "top",   "top [SECONDS]",    "which threads used the CPUs, over 1 second or SECONDS", NEEDS_NOTHING, cmd_top },
     { "nice",  "nice VALUE ID|NAME", "set a thread's priority: -10 first, 0 normal, 10 last", NEEDS_NOTHING, cmd_nice },
+    { "pstree", "pstree",            "programs as a tree, by who started whom", NEEDS_NOTHING, cmd_pstree },
     { "killall", "killall NAME",   "stop every program called NAME",       NEEDS_NOTHING, cmd_killall },
     { "taskset", "taskset [CPUS] ID|NAME", "show or set which CPUs a thread may run on (CPUS: 1, 0,2 or 0-1)", NEEDS_NOTHING, cmd_taskset },
     { "balance", "balance [on|off]", "the thread balancer, which evens out busy CPUs", NEEDS_NOTHING, cmd_balance },

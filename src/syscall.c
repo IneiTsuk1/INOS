@@ -1291,6 +1291,7 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         __asm__ volatile ("cli" ::: "memory");
         __atomic_sub_fetch(&me->in_syscall, 1, __ATOMIC_SEQ_CST);
     }
+    me->sys_tsc += tsc_now() - start;   /* kernel time, for the time command */
     if (number < SYS_COUNT) {       /* perhaps on another CPU now: count it there */
         struct syscall_stat *s = &stats[cpu_current()->index][number];
         s->tsc += tsc_now() - start;

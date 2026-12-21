@@ -74,6 +74,8 @@ run mmaptest
 swapon /swapfile 16
 run mmaptest swap
 swapon | grep "read back"
+time run hello | grep "program ended"
+pstree | grep "Kernel threads"
 # POSIX calls through the C library: fork, execve, waitpid, mprotect, signals ...
 run posixtest
 syscalls | grep fork

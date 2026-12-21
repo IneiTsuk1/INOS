@@ -274,6 +274,9 @@ static const char *environment(void) {
     return env_text;
 }
 
+/* Set by the time command while it runs a program. */
+static struct cpu_times *timing;
+
 static void run_program(int argc, char **argv, bool wait) {
     if (argc < 2) {
         shell_usage(argv[0]);
@@ -304,7 +307,8 @@ static void run_program(int argc, char **argv, bool wait) {
     /* If the program crashes, exit() never runs and the code stays 139:
        Unix shells report a crash as 128 + 11, the number of SIGSEGV. */
     int exit_code = 139;
-    struct program_io io = { NULL, NULL, 0, false, environment(), wait ? &exit_code : NULL, NULL, NULL };
+    struct program_io io = { NULL, NULL, 0, false, environment(), wait ? &exit_code : NULL, NULL, NULL,
+                             wait ? timing : NULL };
     if (wait) {
         io.prints_for = thread_current();
         io.keyboard = !shell_piped_input(&io.input, &io.input_length);
@@ -339,6 +343,40 @@ static void run_program(int argc, char **argv, bool wait) {
         thread_sleep(20);
     }
     if (exit_code != 0) shell_exit_status(exit_code);
+}
+
+/* time run PROGRAM [ARGS]: how long it took, and the CPU time it and the
+   programs it started used, in user mode and in the kernel. */
+static void print_seconds(const char *label, uint64_t tsc) {
+    uint64_t us = tsc_to_us(tsc);
+    kprintf("%s %lu.%03lus\n", label, us / 1000000, us / 1000 % 1000);
+}
+
+static void cmd_time(int argc, char **argv) {
+    if (argc < 3 || (strcmp(argv[1], "run") != 0)) {
+        shell_usage(argv[0]);
+        return;
+    }
+    struct cpu_times *c = kmalloc(sizeof(*c));
+    if (c == NULL) {
+        shell_error("time: out of memory\n");
+        return;
+    }
+    memset(c, 0, sizeof(*c));
+    c->refs = 1;                                /* ours */
+    timing = c;
+    uint64_t start = tsc_now();
+    run_program(argc - 1, argv + 1, true);
+    uint64_t real = tsc_now() - start;
+    timing = NULL;
+    uint64_t run = __atomic_load_n(&c->run_tsc, __ATOMIC_ACQUIRE);
+    uint64_t sys = __atomic_load_n(&c->sys_tsc, __ATOMIC_ACQUIRE);
+    int programs = __atomic_load_n(&c->programs, __ATOMIC_ACQUIRE);
+    cpu_times_put(c);
+    print_seconds("real", real);
+    print_seconds("user", run > sys ? run - sys : 0);
+    print_seconds("sys ", sys);
+    kprintf("(%d program%s ended)\n", programs, programs == 1 ? "" : "s");
 }
 
 static void cmd_run(int argc, char **argv) {
@@ -788,6 +826,7 @@ const struct command system_commands[] = {
     { "sleep",  "sleep N",           "wait N seconds",                           NEEDS_NOTHING, cmd_sleep },
     { "race",   "race [lock]",       "show a race between two threads",          NEEDS_NOTHING, cmd_race },
     { "run",    "run PROGRAM [ARGS]", "run a program and wait (Ctrl+C stops it)", NEEDS_FILES,  cmd_run },
+    { "time",   "time run PROGRAM [ARGS]", "run a program and show its real, user and kernel time", NEEDS_FILES, cmd_time },
     { "start",  "start PROGRAM [ARGS]", "run a program in the background",       NEEDS_FILES,   cmd_start },
     { "kill",   "kill [-SIGNAL] ID", "send a signal (9: stop) to the program running as thread ID", NEEDS_NOTHING, cmd_kill },
     { "cpus",   "cpus",              "list the processors",                      NEEDS_NOTHING, cmd_cpus },

@@ -310,6 +310,8 @@ int user_run_program(const char *name, const struct vfs_node *file, const char *
         t->input_length = io->input_length;
         t->keyboard_input = io->keyboard && input == NULL;
         t->exit_code = io->exit_code;
+        t->times = io->times;
+        cpu_times_get(t->times);
     }
     program_args_free(&pa);
     if (t == NULL) {

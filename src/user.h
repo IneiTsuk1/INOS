@@ -36,6 +36,7 @@ struct program_io {
        pass on files): false stops it from running at all. Optional. */
     bool (*setup)(struct thread *t, void *arg);
     void *setup_arg;
+    struct cpu_times *times;        /* add its CPU time here when it ends (time), or NULL */
 };
 
 /* A program's arguments and environment, as its main(argc, argv, envp)
