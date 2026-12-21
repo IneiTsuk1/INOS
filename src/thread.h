@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include "path.h"
 #include "inos/abi.h"
+#include "lock.h"
+#include "mutex.h"
 
 #define MAX_FILES 32             /* open files per thread         */
 #define ARGS_MAX  64             /* bytes of arguments, with '\0'  */
@@ -29,6 +31,19 @@ struct signal_action {
     uint64_t restorer;              /* the library's code that calls sigreturn */
 };
 
+/* For the shell's time command: the CPU time of a program and everything
+   it starts, added up as each ends. Counted references: a program it
+   started may outlive the wait. */
+struct cpu_times {
+    int refs;
+    uint64_t run_tsc, sys_tsc;  /* TSC ticks, all of them / in the kernel */
+    int programs;               /* how many have ended so far */
+};
+
+/* Take and drop a reference (NULL is fine). */
+void cpu_times_get(struct cpu_times *c);
+void cpu_times_put(struct cpu_times *c);
+
 struct thread {
     uint64_t rsp;               /* saved stack pointer while not running */
     int id;
@@ -36,6 +51,8 @@ struct thread {
     enum thread_state state;
     uint64_t cpu_ticks;         /* timer ticks spent running */
     uint64_t run_tsc;           /* exact CPU time, in TSC ticks, until its last switch */
+    uint64_t sys_tsc;           /* of that, time in system calls and page faults */
+    struct cpu_times *times;    /* where its times go when it ends (time), or NULL */
     int nice;                   /* priority: -10 (first) to 10 (last); 0 normally */
     int passed_over;            /* times it was ready but another was picked (aging) */
     int cpu;                    /* its CPU: where it runs, or whose queue it is on (step 35) */
@@ -49,6 +66,8 @@ struct thread {
     struct thread *wait_next;   /* the next waiter for the same mutex (step 36) */
     uint64_t wake_tsc;          /* when a sleeping thread wakes up (TSC) */
     struct thread *sleep_next;  /* the next sleeper on its CPU (sorted by wake_tsc) */
+    bool on_sleepers;           /* in its CPU's sleepers (a sleep, or a timed block) */
+    bool timed_out;             /* thread_block_timeout: the time ran out           */
     uint64_t address_space;     /* its CR3 value; 0 means the kernel's */
     uint64_t stack_canary;      /* its own stack canary (step 40) */
     uint64_t user_stack_top;    /* a program's random stack top (step 41) */
@@ -123,9 +142,33 @@ struct thread {
     bool no_swap;               /* mlock of its heap or stack: keep everything in  */
     int in_fault;               /* inside vm_fault: its page tables may change     */
     volatile int reclaim_busy;  /* another thread is taking its pages: wait        */
+    /* Threads in programs (sys_thread.c). A program's first thread holds
+       its process: the address space and memory map, the descriptors,
+       the signal handlers, ids, children, limits and working directory.
+       Its other threads point at it with `owner` and use its copies of
+       all those (thread_process); each has only its own registers, kernel
+       stack, TLS (fs_base), signal mask and pending signals. The first
+       thread's record stays until every other one is freed. */
+    struct thread *owner;       /* NULL: this is the process's first thread */
+    int extra_threads;          /* on the first: its other threads not yet freed */
+    struct mutex vm_mutex;      /* on the first: its memory map, page faults included */
+    struct lock files_lock;     /* on the first: files[] and fd_flags[] */
+    bool threads_ending;        /* on the first: its threads are being ended: no new ones */
+    bool group_exiting;         /* on the first: exit() in some thread ends them all */
+    int group_exit_code;        /*   with this code                                 */
+    uint64_t clear_tid;         /* a thread's user word: 0 and a futex wake when it ends */
+    /* Open files a system call is using (get_file): each holds a reference
+       until the call ends, so another thread's close cannot free it. */
+    struct open_file *borrowed[4];
+    int borrowed_count;
     struct thread *next;        /* all threads form a ring */
     struct thread *id_next;     /* the next in its bucket of the table by id */
 };
+
+/* The thread that holds t's process: t itself, or its program's first. */
+static inline struct thread *thread_process(struct thread *t) {
+    return t->owner ? t->owner : t;
+}
 
 /* Idle: find out whether the CPU has MONITOR/MWAIT (once, at boot), and
    switch between mwait and hlt (false if there is no mwait). */
@@ -145,8 +188,22 @@ __attribute__((noreturn)) void threads_run_ap(void);
 /* The thread that is running now. */
 struct thread *thread_current(void);
 
+/* The process of the thread running now (thread_process). */
+struct thread *process_current(void);
+
+/* Threads in programs: a new thread in the running program's process,
+   created paused (thread_resume starts it). NULL if there is no memory. */
+struct thread *thread_create_member(void (*entry)(void *), void *arg);
+
+/* End every other thread of process p (SIGKILL), without waiting. */
+void thread_kill_members(struct thread *p);
+
 /* Let other threads run for at least `ms` milliseconds. */
 void thread_sleep(uint64_t ms);
+/* thread_block, but for at most `ns` nanoseconds: false if the time ran
+   out, true if thread_unblock (or a signal, when interruptible) came. */
+bool thread_block_timeout(uint64_t ns);
+
 /* Sleep at least `ns` nanoseconds, woken by this CPU's timer on time. */
 void thread_sleep_ns(uint64_t ns);
 /* From a CPU's timer interrupt: wake its sleepers that are due. */
@@ -281,6 +338,9 @@ struct thread_info {
     int cpu;
     int nice;
     uint64_t run_tsc;
+    int parent;                 /* the parent's id; 0 if the kernel started it */
+    int group;                  /* a program's process group; 0 for kernel threads */
+    bool program;               /* a user program (not a kernel thread) */
 };
 
 /* Fill `out` with up to `max` live threads (idle threads not included).
@@ -300,6 +360,10 @@ uint64_t cpus_online_mask(void);
 void thread_balance(void);
 void thread_balance_set(bool on);
 bool thread_balance_on(void);
+
+/* Thread `id`'s parent `parent` has ended: it has no parent now (its
+   getppid is 0, as for programs the shell starts). */
+void thread_orphan(int id, int parent);
 
 /* Time CPU `cpu` has spent idle, in TSC ticks, up to now. */
 uint64_t cpu_idle_tsc(int cpu);

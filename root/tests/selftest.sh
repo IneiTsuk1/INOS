@@ -64,6 +64,8 @@ rm /dma-test.txt
 run hello | grep Goodbye
 run upper < /home/welcome.txt | grep "HOME DIRECTORY"
 run sysbench | grep "times as fast"
+run sysbench | grep "faster than the system call"
+run pipebench
 
 # Processes, pipes and file calls; the C library; signals
 run proctest
@@ -74,8 +76,12 @@ run mmaptest
 swapon /swapfile 16
 run mmaptest swap
 swapon | grep "read back"
+time run hello | grep "program ended"
+pstree | grep "Kernel threads"
 # POSIX calls through the C library: fork, execve, waitpid, mprotect, signals ...
 run posixtest
+# Threads in programs: pthreads, futexes, and what ends them all
+run threadtest
 syscalls | grep fork
 # Programs load page by page: time spawning both ways
 loader eager

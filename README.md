@@ -19,7 +19,7 @@ part of it is explained step by step there.
 | Memory | Buddy page allocator with per-CPU page caches, its own 4-level page tables, kernel heap with slab caches, guarded kernel stacks, SMEP/SMAP, PCIDs, TLB shootdowns, demand paging and `mmap` for programs |
 | Interrupts and time | Local APIC timer on each CPU, I/O APIC routing, MSI and MSI-X, interrupt balancing, RTC clock |
 | Tasks | Kernel threads, preemptive scheduling with a run queue per CPU, sleep, spinlocks and mutexes |
-| Programs | User mode, ELF programs loaded from disk, each with its own address space; a table-driven system call layer with POSIX-style calls and error numbers ([docs/syscalls.md](docs/syscalls.md)): `fork` with copy-on-write, `execve` with `argv` and `envp`, `waitpid`, `mmap`/`mprotect`/`brk`, pipes, `sigaction` with masks, stop and continue; and a C library with POSIX headers (`unistd.h`, `fcntl.h`, `sys/wait.h`, `signal.h` ...) plus `printf`, `malloc` and strings |
+| Programs | User mode, ELF programs loaded from disk, each with its own address space; a table-driven system call layer with POSIX-style calls and error numbers ([docs/syscalls.md](docs/syscalls.md)): `fork` with copy-on-write, `execve` with `argv` and `envp`, `waitpid`, `mmap`/`mprotect`/`brk`, pipes, `poll`, `sigaction` with masks, stop and continue, threads with futexes; and a C library with POSIX headers (`unistd.h`, `fcntl.h`, `sys/wait.h`, `signal.h` ...) plus `printf`, `malloc` and strings |
 | Storage | PCI, ATA disks (DMA), a block cache, read/write FAT32 (8.3 names) and ext2, a virtual file system, file descriptors, tar |
 | Shell | Line editing and history, pipes, redirection, variables, `man`, a full-screen text editor |
 | Power | `shutdown` switches the machine off through ACPI (S5) |
@@ -76,9 +76,10 @@ set.
 
 | Headers | What they have |
 | --- | --- |
-| `unistd.h`, `fcntl.h`, `sys/stat.h`, `dirent.h` | `open`, `read`, `write`, `close`, `lseek`, `stat`, `lstat`, `fstat`, `access`, `dup`, `dup2`, `pipe`, `pipe2`, `fcntl`, `mkdir`, `rmdir`, `unlink`, `rename`, `link`, `symlink`, `readlink`, `chdir`, `getcwd`, `umask`, `opendir`, `readdir` |
+| `unistd.h`, `fcntl.h`, `sys/stat.h`, `dirent.h`, `poll.h` | `open`, `read`, `write`, `close`, `lseek`, `stat`, `lstat`, `fstat`, `access`, `dup`, `dup2`, `pipe`, `pipe2`, `poll`, `fcntl`, `mkdir`, `rmdir`, `unlink`, `rename`, `link`, `symlink`, `readlink`, `chdir`, `getcwd`, `umask`, `opendir`, `readdir` |
 | `unistd.h`, `sys/wait.h`, `sys/resource.h` | `fork`, `execve` and the other `exec` functions, `wait`, `waitpid`, `getpid`, `getppid`, `setsid`, `setpgid`, ids, `getrlimit`, `setpriority` |
 | `sys/mman.h`, `unistd.h` | `mmap`, `munmap`, `mprotect`, `mlock`, `msync`, `madvise`, `brk`, `sbrk` |
+| `pthread.h` | `pthread_create`, `pthread_join`, `pthread_exit`, `pthread_self`, mutexes, condition variables, `gettid`, `futex` |
 | `signal.h` | `sigaction`, `signal`, `kill`, `raise`, `sigprocmask`, `sigpending`, `sigsuspend`, `sigaltstack`, `pause`, `alarm` |
 | `time.h`, `sys/time.h`, `sys/utsname.h`, `sys/sysinfo.h`, `sys/random.h` | `clock_gettime`, `nanosleep`, `gettimeofday`, `time`, `uname`, `sysinfo`, `getrandom` |
 | `inos.h` | inos's own: `spawn` (start a program with chosen standard files), windows, `vmstat`, `syscall_stats`, and the step-51 sockets |
@@ -88,7 +89,7 @@ numbers, the error convention, the start-up stack, and what each call does
 and does not do yet. The `syscalls` shell command shows how often programs
 made each call and what it cost.
 
-`posixtest`, `proctest`, `sigtest`, `libctest`, `mmaptest` and `fattest` show them in use
+`posixtest`, `threadtest`, `proctest`, `sigtest`, `libctest`, `mmaptest` and `fattest` show them in use
 (the self-test runs them all).
 
 ## Self-test
@@ -196,6 +197,15 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 - A lockup watchdog: every CPU's timer proves it still gets interrupts; one
   that has had them off for a second is sent an NMI, which reports where it
   is stuck (`watchdog test` shows it).
+- `time run PROGRAM` shows a program's real, user and system time
+  (children included), `pstree` the programs by parent, and `ps` each one's
+  parent and process group. A program whose parent ends is adopted by the
+  kernel (`getppid` gives 0).
+- Pipes hold 64 KiB and copy in two `memcpy`s (`run pipebench`: about
+  80-115 MB/s under QEMU, up from 27-54); `poll` waits on pipes, sockets
+  and the keyboard.
+- `clock_gettime` reads a time page mapped into every program, with no
+  system call (`run sysbench`).
 
 ## Layout
 

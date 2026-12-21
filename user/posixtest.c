@@ -6,6 +6,7 @@
    "posixtest args A B" is the program execve runs: it checks its argv
    and environment and exits with 33. */
 #include "libc.h"
+#include "sys/syscall.h"            /* syscall(): the kernel's own answer */
 
 static int failures;
 
@@ -66,6 +67,36 @@ static void test_fork(void) {
     check(waitpid(pid, &status, WNOHANG) == 0, "WNOHANG gives 0 while it runs");
     check(waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 1, "then it is collected");
     check(WEXITSTATUS(in_child(child_exits_7)) == 7, "a forked function's result is its exit code");
+
+    /* getpid is kept by the library: fork's child must get its own. */
+    pid_t self = getpid();
+    pid = fork();
+    if (pid == 0) _exit(getpid() != self && getpid() == (pid_t)syscall(SYS_GETPID) ? 0 : 1);
+    check(pid > 0 && waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 0,
+          "fork's child has its own getpid");
+
+    /* An orphan: its parent ends first, and its getppid becomes 0 (the
+       kernel adopts it). It reports through a pipe. */
+    int report[2];
+    pipe(report);
+    pid = fork();
+    if (pid == 0) {
+        if (fork() == 0) {
+            char got = 'n';
+            for (int i = 0; i < 100 && got == 'n'; i++) {
+                if (getppid() == 0) got = 'y';
+                else usleep(10000);
+            }
+            write(report[1], &got, 1);
+            _exit(0);
+        }
+        _exit(0);                               /* the parent goes first */
+    }
+    close(report[1]);
+    waitpid(pid, &status, 0);
+    char got = 0;
+    check(read(report[0], &got, 1) == 1 && got == 'y', "an orphan's getppid becomes 0");
+    close(report[0]);
 
     /* System calls run with interrupts on, and a kill that comes during
        one waits for its end: a child that does nothing but make calls
@@ -447,6 +478,12 @@ static void test_system(void) {
     struct timeval tv;
     check(gettimeofday(&tv, NULL) == 0 && tv.tv_sec > 1700000000, "gettimeofday: after 2023");
     check(time(NULL) >= tv.tv_sec, "time");
+    struct timespec page, kernel;
+    clock_gettime(CLOCK_REALTIME, &page);
+    syscall(SYS_CLOCK_GETTIME, CLOCK_REALTIME, &kernel);
+    long apart = (kernel.tv_sec - page.tv_sec) * 1000 + (kernel.tv_nsec - page.tv_nsec) / 1000000;
+    check(page.tv_sec > 1000000000 && apart >= 0 && apart < 50,
+          "CLOCK_REALTIME: the time page agrees with the kernel");
     check(clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &a) == 0 && (a.tv_sec > 0 || a.tv_nsec > 0),
           "CLOCK_PROCESS_CPUTIME_ID counts our time");
     check(clock_gettime(99, &a) < 0 && errno == EINVAL, "an unknown clock: EINVAL");
@@ -554,6 +591,63 @@ static void test_affinity(void) {
 
 /* ---- Shared memory and shared file mappings ---- */
 
+/* poll: pipes say when they are ready, the time limit holds, a signal
+   ends the wait. */
+static long ms_between(const struct timespec *a, const struct timespec *b) {
+    return (b->tv_sec - a->tv_sec) * 1000 + (b->tv_nsec - a->tv_nsec) / 1000000;
+}
+
+static void test_poll(void) {
+    printf("poll:\n");
+    int fds[2];
+    pipe(fds);
+    struct pollfd p[3] = { { fds[0], POLLIN, 0 }, { fds[1], POLLOUT, 0 }, { -1, POLLIN, 0 } };
+    check(poll(p, 3, 0) == 1 && p[0].revents == 0 && p[1].revents == POLLOUT && p[2].revents == 0,
+          "an empty pipe: writable, not readable");
+
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    int n = poll(p, 1, 50);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    check(n == 0 && ms_between(&a, &b) >= 40, "nothing comes: 0 after the time limit");
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        usleep(30000);
+        write(fds[1], "x", 1);
+        _exit(0);
+    }
+    check(poll(p, 1, -1) == 1 && p[0].revents == POLLIN, "a write wakes a poll that waits for ever");
+    char c;
+    read(fds[0], &c, 1);
+    int status;
+    waitpid(pid, &status, 0);
+
+    close(fds[1]);
+    check(poll(p, 1, 1000) == 1 && (p[0].revents & POLLHUP), "the writer closed: POLLHUP");
+    close(fds[0]);
+    struct pollfd bad = { 50, POLLIN, 0 };
+    check(poll(&bad, 1, 0) == 1 && bad.revents == POLLNVAL, "a closed descriptor: POLLNVAL");
+
+    /* A signal ends the wait. */
+    pipe(fds);
+    got = 0;
+    signal(SIGUSR1, count_signal);
+    pid = fork();
+    if (pid == 0) {
+        usleep(30000);
+        kill(getppid(), SIGUSR1);
+        _exit(0);
+    }
+    struct pollfd in = { fds[0], POLLIN, 0 };
+    n = poll(&in, 1, 5000);
+    check(n < 0 && errno == EINTR && got == 1, "a signal: EINTR, and the handler ran");
+    waitpid(pid, &status, 0);
+    signal(SIGUSR1, SIG_DFL);
+    close(fds[0]);
+    close(fds[1]);
+}
+
 static void test_shared(void) {
     printf("Shared memory:\n");
     shm_unlink("/posixtest");                   /* left over from an earlier run? */
@@ -659,6 +753,7 @@ int main(int argc, char **argv) {
     test_memory();
     test_signals();
     test_files();
+    test_poll();
     test_shared();
     test_aslr();
     test_affinity();

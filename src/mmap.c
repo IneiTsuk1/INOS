@@ -12,6 +12,8 @@
 #include "random.h"
 #include "shm.h"
 #include "swap.h"
+#include "tsc.h"
+#include "mutex.h"
 #include "inos/abi.h"
 #include "inos/errno.h"
 
@@ -54,6 +56,23 @@ static struct vm_area *find_in(struct vm_area *list, uint64_t address) {
         if (address >= a->start && address < a->end) return a;
     }
     return NULL;
+}
+
+/* A program's threads share its memory map (sys_thread.c): one at a time
+   may change it, or fault, holding its process's vm_mutex. A program
+   with one thread needs no lock: nothing else uses its map (swap keeps
+   out by reclaim_busy). The holder may come back in (a fault inside
+   mmap's own work, a copy to user memory): it goes straight on. */
+bool vm_enter(struct thread *p) {
+    struct thread *me = thread_current();
+    if (me == p && __atomic_load_n(&p->extra_threads, __ATOMIC_SEQ_CST) == 0) return false;
+    if (__atomic_load_n(&p->vm_mutex.owner, __ATOMIC_ACQUIRE) == me) return false;
+    mutex_lock(&p->vm_mutex);
+    return true;
+}
+
+void vm_leave(struct thread *p, bool locked) {
+    if (locked) mutex_unlock(&p->vm_mutex);
 }
 
 static struct vm_area *find_area(struct thread *t, uint64_t address) {
@@ -199,6 +218,7 @@ static uint64_t pageout_thread(struct thread *t, bool self, uint64_t want) {
 uint64_t vm_reclaim(uint64_t want) {
     struct thread *me = thread_current();
     if (!swap_enabled() || me == NULL || me->mutexes_held > 0) return 0;
+    me = thread_process(me);                    /* our own pages: our process's */
     __atomic_add_fetch(&reclaim_runs, 1, __ATOMIC_RELAXED);
     uint64_t done = 0;
     for (int tries = 0; tries < 8 && done < want; tries++) {
@@ -440,9 +460,12 @@ static int64_t sync_area(struct thread *t, struct vm_area *a, uint64_t start, ui
 }
 
 void vm_sync_all(struct thread *t) {
+    t = thread_process(t);
+    bool locked = vm_enter(t);
     for (struct vm_area *a = t->areas; a; a = a->next) {
         if (a->object) sync_area(t, a, a->start, a->end);
     }
+    vm_leave(t, locked);
 }
 
 /* A write to a copy-on-write page (fork). If nobody else maps the frame
@@ -490,15 +513,20 @@ static bool fault(struct thread *t, uint64_t address, bool write) {
 }
 
 bool vm_fault(uint64_t address, bool write) {
-    struct thread *t = thread_current();
+    struct thread *me = thread_current();
+    struct thread *t = thread_process(me);      /* the memory map is the process's */
     t->out_of_memory = false;
     if (t->address_space == 0 || address >= USER_SPACE_END) return false;
     /* Our page tables may change from here: swap must keep out (and we
        wait if it is taking our pages right now). */
+    uint64_t start = tsc_now();
     __atomic_add_fetch(&t->in_fault, 1, __ATOMIC_SEQ_CST);
     thread_reclaim_wait(t);
+    bool locked = vm_enter(t);
     bool ok = fault(t, address, write);
+    vm_leave(t, locked);
     __atomic_sub_fetch(&t->in_fault, 1, __ATOMIC_SEQ_CST);
+    me->sys_tsc += tsc_now() - start;           /* kernel time (time command) */
     return ok;
 }
 
@@ -589,8 +617,8 @@ static bool covered(struct thread *t, uint64_t start, uint64_t end) {
     return true;
 }
 
-int64_t vm_munmap(uint64_t address, uint64_t length) {
-    struct thread *t = thread_current();
+static int64_t munmap_locked(uint64_t address, uint64_t length) {
+    struct thread *t = process_current();
     if ((address & (PAGE_SIZE - 1)) || length == 0 || address + length < address ||
         address + length > USER_SPACE_END) {
         return -EINVAL;
@@ -612,8 +640,8 @@ int64_t vm_munmap(uint64_t address, uint64_t length) {
     return 0;                       /* POSIX: unmapping nothing is not an error */
 }
 
-int64_t vm_mmap(uint64_t address, uint64_t length, int prot, int flags, int fd, uint64_t offset) {
-    struct thread *t = thread_current();
+static int64_t mmap_locked(uint64_t address, uint64_t length, int prot, int flags, int fd, uint64_t offset) {
+    struct thread *t = process_current();
     int sharing = flags & (MAP_SHARED | MAP_PRIVATE);
     if (length == 0 || length > (1ull << 40) || (offset & (PAGE_SIZE - 1)) ||
         (prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) ||
@@ -697,8 +725,8 @@ int64_t vm_mmap(uint64_t address, uint64_t length, int prot, int flags, int fd, 
     return (int64_t)address;
 }
 
-int64_t vm_mprotect(uint64_t address, uint64_t length, int prot) {
-    struct thread *t = thread_current();
+static int64_t mprotect_locked(uint64_t address, uint64_t length, int prot) {
+    struct thread *t = process_current();
     if ((address & (PAGE_SIZE - 1)) || (prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) ||
         address + length < address) {
         return -EINVAL;
@@ -727,8 +755,8 @@ int64_t vm_mprotect(uint64_t address, uint64_t length, int prot) {
     return 0;
 }
 
-int64_t vm_brk(uint64_t new_end) {
-    struct thread *t = thread_current();
+static int64_t brk_locked(uint64_t new_end) {
+    struct thread *t = process_current();
     if (t->brk < t->heap_base) t->brk = t->heap_base;
     if (new_end == 0) return (int64_t)t->brk;       /* where is it? */
     if (new_end < t->heap_base || new_end > t->heap_base + t->heap_limit ||
@@ -740,8 +768,8 @@ int64_t vm_brk(uint64_t new_end) {
     return (int64_t)new_end;
 }
 
-int64_t vm_range_call(uint64_t address, uint64_t length, int what) {
-    struct thread *t = thread_current();
+static int64_t range_call_locked(uint64_t address, uint64_t length, int what) {
+    struct thread *t = process_current();
     if ((address & (PAGE_SIZE - 1)) || address + length < address) return -EINVAL;
     uint64_t end = page_up(address + length);
     if (what == VM_MSYNC) {
@@ -882,7 +910,8 @@ void user_exec_reset(struct thread *t) {
 }
 
 void vm_stats(struct vm_stats *out) {
-    struct thread *t = thread_current();
+    struct thread *t = process_current();
+    bool locked = vm_enter(t);
     memset(out, 0, sizeof(*out));
     out->faults = t->page_faults;
     out->image_pages = t->image_pages;
@@ -899,4 +928,45 @@ void vm_stats(struct vm_stats *out) {
         }
     }
     out->free_pages = pmm_free_frames();
+    vm_leave(t, locked);
+}
+
+int64_t vm_munmap(uint64_t address, uint64_t length) {
+    struct thread *p = process_current();
+    bool locked = vm_enter(p);
+    int64_t result = munmap_locked(address, length);
+    vm_leave(p, locked);
+    return result;
+}
+
+int64_t vm_mmap(uint64_t address, uint64_t length, int prot, int flags, int fd, uint64_t offset) {
+    struct thread *p = process_current();
+    bool locked = vm_enter(p);
+    int64_t result = mmap_locked(address, length, prot, flags, fd, offset);
+    vm_leave(p, locked);
+    return result;
+}
+
+int64_t vm_mprotect(uint64_t address, uint64_t length, int prot) {
+    struct thread *p = process_current();
+    bool locked = vm_enter(p);
+    int64_t result = mprotect_locked(address, length, prot);
+    vm_leave(p, locked);
+    return result;
+}
+
+int64_t vm_brk(uint64_t new_end) {
+    struct thread *p = process_current();
+    bool locked = vm_enter(p);
+    int64_t result = brk_locked(new_end);
+    vm_leave(p, locked);
+    return result;
+}
+
+int64_t vm_range_call(uint64_t address, uint64_t length, int what) {
+    struct thread *p = process_current();
+    bool locked = vm_enter(p);
+    int64_t result = range_call_locked(address, length, what);
+    vm_leave(p, locked);
+    return result;
 }

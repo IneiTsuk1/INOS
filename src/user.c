@@ -14,6 +14,7 @@
 #include "tlb.h"
 #include "mmap.h"
 #include "vfs.h"
+#include "vdata.h"
 #include "inos/errno.h"
 
 /* In usermode.asm. */
@@ -193,7 +194,8 @@ static bool load_image(const struct vfs_node *file, uint64_t *space_out, int *pc
     *areas = NULL;
     if (!elf_load(space, file, entry, areas, loaded) ||
         !map_user_memory(space, stack_top - PAGE_SIZE, PAGE_SIZE,
-                         PTE_WRITABLE | PTE_NO_EXECUTE)) {
+                         PTE_WRITABLE | PTE_NO_EXECUTE) ||
+        !vdata_map(space)) {
         vm_free_list(*areas);
         vmm_free_address_space(space);
         if (pcid) pcid_free(pcid);
@@ -255,6 +257,7 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
     t->image_pages = loaded;
     t->resident_pages = loaded + 1;             /* and the stack's top page */
     keep_args_text(t, pa);
+    syscall_put_borrowed(t);                    /* this call never returns to give them back */
     syscall_close_on_exec(t);                   /* descriptors marked FD_CLOEXEC */
     /* The program's FS and GS bases start at 0, as for a new program. */
     flags = interrupts_off();
@@ -310,6 +313,8 @@ int user_run_program(const char *name, const struct vfs_node *file, const char *
         t->input_length = io->input_length;
         t->keyboard_input = io->keyboard && input == NULL;
         t->exit_code = io->exit_code;
+        t->times = io->times;
+        cpu_times_get(t->times);
     }
     program_args_free(&pa);
     if (t == NULL) {

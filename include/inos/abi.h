@@ -252,6 +252,42 @@ struct vm_stats {
     uint64_t swap_ins;          /* pages it read back from swap                        */
 };
 
+/* poll: what to wait for on each descriptor, and what happened. */
+struct pollfd {
+    int fd;                     /* negative: ignored (revents 0) */
+    short events;
+    short revents;
+};
+#define POLLIN    0x001         /* there is something to read (or end of file) */
+#define POLLPRI   0x002
+#define POLLOUT   0x004         /* a write would not wait                       */
+#define POLLERR   0x008         /* the other end is gone: a write fails         */
+#define POLLHUP   0x010         /* hung up: no more will come                   */
+#define POLLNVAL  0x020         /* not an open descriptor                       */
+typedef unsigned long nfds_t;
+
+/* The time page (like Linux's vDSO data): one read-only page that the
+   kernel maps into every program at INOS_VDATA_ADDRESS, the page just
+   above the highest stack. The C library reads the clocks from it with
+   rdtsc, with no system call:
+       ns = tsc / tsc_per_ms * 1000000 + tsc % tsc_per_ms * 1000000 / tsc_per_ms
+   is CLOCK_MONOTONIC, and that plus realtime_offset_ns is CLOCK_REALTIME.
+   tsc_per_ms 0 (or a wrong magic) means: use the system call. Each field
+   is one aligned 64-bit word, written whole by the kernel. */
+#define INOS_VDATA_ADDRESS 0x00007FFFFFFFF000ull
+#define INOS_VDATA_MAGIC   0x41544144534f4e49ull       /* "INOSDATA" */
+struct inos_vdata {
+    uint64_t magic;
+    uint64_t tsc_per_ms;        /* TSC ticks per millisecond, the same on every CPU */
+    int64_t realtime_offset_ns; /* CLOCK_REALTIME - CLOCK_MONOTONIC               */
+};
+
+/* futex operations (Linux's numbers). Every futex is private to its
+   process; FUTEX_PRIVATE_FLAG is accepted and changes nothing. */
+#define FUTEX_WAIT          0
+#define FUTEX_WAKE          1
+#define FUTEX_PRIVATE_FLAG  128
+
 /* syscall_stats: one of these per call number, SYS_COUNT of them. */
 struct syscall_stat {
     uint64_t calls;

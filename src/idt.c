@@ -182,7 +182,7 @@ static void dispatch(struct interrupt_frame *frame) {
         /* No memory for the page it needs: the program cannot go on, and
            a handler could not run either (it would need memory too). End
            it with SIGKILL, as Linux's out-of-memory killer does. */
-        struct thread *t = thread_current();
+        struct thread *t = process_current();  /* its memory: its process's */
         if ((frame->cs & 3) == 3 && t->out_of_memory) {
             kprintf_error("\n[user] thread %d (%s): out of memory at %p (it needed a page at %p, "
                           "and %lu KiB are mapped for it)\n", t->id, t->name, (void *)frame->rip,

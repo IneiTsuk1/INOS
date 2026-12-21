@@ -16,6 +16,12 @@ struct thread;
    gets a copy of its own (vm_fault). MAP_SHARED anonymous memory stays
    shared, writable, between the two. */
 
+/* Threads (sys_thread.c): hold process p's memory map while using it.
+   vm_enter says whether it took the lock; give that to vm_leave. The
+   memory calls below take it themselves. */
+bool vm_enter(struct thread *p);
+void vm_leave(struct thread *p, bool locked);
+
 /* A page fault at `address` by the running program: map the page if a
    region promises it, or copy a copy-on-write page that was written.
    False if not (a real fault: SIGSEGV). */

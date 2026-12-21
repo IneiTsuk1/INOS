@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include "vdata.h"
 #include "limine.h"
 #include "print.h"
 #include "serial.h"
@@ -229,6 +230,7 @@ __attribute__((no_stack_protector)) void kmain(void) {
     __asm__ volatile ("sti");               /* let interrupts in */
     kprintf("Timer started at 100 Hz.\n");
     lapic_timer_init();                     /* this CPU's own timer, measured against the PIT */
+    vdata_init();                           /* the time page programs read the clocks from */
     if (!mouse_init((int)fb->width, (int)fb->height)) kprintf("No PS/2 mouse answered.\n");   /* step 53 */
     else if (mouse_absolute()) kprintf("Mouse ready (QEMU's absolute pointer).\n");
     else kprintf("Mouse ready.\n");

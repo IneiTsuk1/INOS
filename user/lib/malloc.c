@@ -101,7 +101,7 @@ static bool grow(uint64_t need) {
     return true;
 }
 
-void *malloc(size_t n) {
+static void *malloc_locked(size_t n) {
     if (n > (1ull << 40)) return NULL;
     uint64_t need = (n + 8 + 15) & ~15ull;
     if (need < MIN_BLOCK) need = MIN_BLOCK;
@@ -139,7 +139,7 @@ void *malloc(size_t n) {
     return (char *)b + 8;
 }
 
-void free(void *p) {
+static void free_locked(void *p) {
     if (p == NULL) return;
     struct block *b = (struct block *)((char *)p - 8);
     if (!(b->header & USED)) {
@@ -159,10 +159,10 @@ void *calloc(size_t count, size_t size) {
     return p;
 }
 
-void *realloc(void *p, size_t n) {
-    if (p == NULL) return malloc(n);
+static void *realloc_locked(void *p, size_t n) {
+    if (p == NULL) return malloc_locked(n);
     if (n == 0) {
-        free(p);
+        free_locked(p);
         return NULL;
     }
     struct block *b = (struct block *)((char *)p - 8);
@@ -178,10 +178,35 @@ void *realloc(void *p, size_t n) {
         after(b)->header |= PREV_USED;
         return p;
     }
-    void *q = malloc(n);
+    void *q = malloc_locked(n);
     if (q == NULL) return NULL;
     memcpy(q, p, size_of(b) - 8);
-    free(p);
+    free_locked(p);
+    return q;
+}
+
+/* Threads share the heap: one at a time (pthread.h). Uncontended, the
+   lock is one atomic instruction each way. */
+static pthread_mutex_t heap_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void *malloc(size_t n) {
+    pthread_mutex_lock(&heap_lock);
+    void *p = malloc_locked(n);
+    pthread_mutex_unlock(&heap_lock);
+    return p;
+}
+
+void free(void *p) {
+    if (p == NULL) return;
+    pthread_mutex_lock(&heap_lock);
+    free_locked(p);
+    pthread_mutex_unlock(&heap_lock);
+}
+
+void *realloc(void *p, size_t n) {
+    pthread_mutex_lock(&heap_lock);
+    void *q = realloc_locked(p, n);
+    pthread_mutex_unlock(&heap_lock);
     return q;
 }
 

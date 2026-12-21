@@ -2,7 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* A pipe: a 4 KiB buffer between programs. What one writes, another
+/* A pipe: a 64 KiB buffer between programs. What one writes, another
    reads, in order. A read waits while the pipe is empty (and returns 0,
    end of file, once every writer has closed it); a write waits while it
    is full (and fails once every reader has closed it). Both waits end
@@ -24,3 +24,6 @@ void pipe_close(struct pipe *p, bool writer);
    once every reader has gone. */
 int64_t pipe_read(struct pipe *p, void *buffer, uint64_t length, bool nonblock);
 int64_t pipe_write(struct pipe *p, const void *data, uint64_t length, bool nonblock);
+
+/* For poll: POLLIN / POLLOUT / POLLHUP / POLLERR, as this end sees it. */
+int pipe_poll(struct pipe *p, bool writer);

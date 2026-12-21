@@ -31,6 +31,9 @@ int keyboard_getchar(void);
 /* Like keyboard_getchar, but returns -1 at once if no key is waiting. */
 int keyboard_poll(void);
 
+/* A key is waiting (keyboard_poll would return one). For poll. */
+bool keyboard_has_key(void);
+
 /* Was Ctrl+C pressed since the last call? Clears it. The shell checks
    this while a program runs, without taking keys the program may read. */
 bool keyboard_interrupted(void);

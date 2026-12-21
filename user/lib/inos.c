@@ -112,6 +112,7 @@ void print_hex(uint64_t value) {
 int main(int argc, char **argv, char **envp);
 
 __attribute__((noreturn)) void __libc_start(int argc, char **argv, char **envp) {
+    __pthread_init();                           /* the first thread's block: errno lives there */
     __argc = argc;
     __argv = argv;
     environ = envp;

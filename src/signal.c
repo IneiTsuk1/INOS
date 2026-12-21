@@ -37,7 +37,7 @@ static bool default_stops(int sig) {
 int64_t signal_action(int sig, const struct inos_sigaction *act, struct inos_sigaction *old) {
     struct thread *t = thread_current();
     if (sig <= 0 || sig >= NSIG) return -EINVAL;
-    struct signal_action *a = &t->signal_actions[sig];
+    struct signal_action *a = &thread_process(t)->signal_actions[sig];
     if (old) {
         old->handler = a->handler;
         old->mask = a->mask;
@@ -78,7 +78,7 @@ int64_t signal_procmask(int how, const uint64_t *set, uint64_t *old) {
 
 int64_t signal_kill(int64_t id, uint64_t sig) {
     if (sig >= NSIG) return -EINVAL;
-    struct thread *me = thread_current();
+    struct thread *me = process_current();
     if (id == 0 || id < -1) {                   /* a process group: ours, or -id */
         int group = id == 0 ? me->group : (int)-id;
         if (sig == 0) return thread_pgid_of(group) >= 0 || group == me->group ? 0 : -ESRCH;
@@ -117,7 +117,7 @@ int64_t signal_altstack(const struct inos_stack *ss, struct inos_stack *old, uin
 
 /* Make `frame` enter the handler for `sig`. False if the stack is bad. */
 static bool enter_handler(struct thread *t, struct interrupt_frame *frame, int sig) {
-    struct signal_action *a = &t->signal_actions[sig];
+    struct signal_action *a = &thread_process(t)->signal_actions[sig];
     uint64_t saved_mask = t->signal_mask;
     if (t->saved_mask_valid) {                  /* sigsuspend: give back the mask from before */
         saved_mask = t->saved_mask;
@@ -152,7 +152,7 @@ void signal_deliver(struct interrupt_frame *frame) {
         uint32_t ready = t->signals_pending & ~(t->signal_mask & ~UNBLOCKABLE);
         int sig = __builtin_ctz(ready) + 1;
         __atomic_and_fetch(&t->signals_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
-        uint64_t handler = t->signal_actions[sig].handler;
+        uint64_t handler = thread_process(t)->signal_actions[sig].handler;
         if (sig == SIGKILL) exit_program_signal(SIGKILL);
         if (handler == SIG_IGN && sig != SIGSTOP) continue;
         if (handler == SIG_DFL || sig == SIGSTOP) {
@@ -193,7 +193,7 @@ void signal_return(struct interrupt_frame *frame) {
 
 bool signal_fault(int sig) {
     struct thread *t = thread_current();
-    uint64_t handler = t->signal_actions[sig].handler;
+    uint64_t handler = thread_process(t)->signal_actions[sig].handler;
     if (handler <= SIG_IGN || (t->signal_mask & SIG_BIT(sig))) return false;
     /* Run the handler on the way back to user mode (interrupt_dispatch
        calls signal_deliver). If it returns, the instruction runs again. */

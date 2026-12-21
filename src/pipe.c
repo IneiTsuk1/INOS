@@ -4,12 +4,17 @@
 #include "lock.h"
 #include "string.h"
 #include "thread.h"
+#include "poll.h"
+#include "inos/abi.h"
 
-#define PIPE_SIZE 4096
+/* 64 KiB, as Linux: a writer can put a whole IO_MAX write in at once, and
+   reader and writer take turns far less often. A power of two, so the
+   ring wraps with a mask. */
+#define PIPE_SIZE 65536u
 
 struct pipe {
     struct lock lock;               /* guards everything below */
-    uint8_t buffer[PIPE_SIZE];      /* a ring: `count` bytes from `head` on */
+    uint8_t *buffer;                /* a ring of PIPE_SIZE: `count` bytes from `head` on */
     uint32_t head, count;
     int readers, writers;           /* open ends of each kind */
     struct wait_queue wait_read;    /* waiting for bytes */
@@ -20,6 +25,11 @@ struct pipe *pipe_create(void) {
     struct pipe *p = kmalloc(sizeof(*p));
     if (p == NULL) return NULL;
     memset(p, 0, sizeof(*p));
+    p->buffer = kmalloc(PIPE_SIZE);             /* vmalloc'd: 16 pages, mapped one by one */
+    if (p->buffer == NULL) {
+        kfree(p);
+        return NULL;
+    }
     p->readers = p->writers = 1;
     return p;
 }
@@ -41,7 +51,11 @@ void pipe_close(struct pipe *p, bool writer) {
     wait_queue_wake_all(writer ? &p->wait_read : &p->wait_write);
     bool unused = p->readers == 0 && p->writers == 0;
     lock_release(&p->lock);
-    if (unused) kfree(p);
+    poll_notify();                                  /* a hang-up, for poll */
+    if (unused) {
+        kfree(p->buffer);
+        kfree(p);
+    }
 }
 
 /* Wait on `q` with the lock held; returns with it held. False if interrupted. */
@@ -73,11 +87,15 @@ int64_t pipe_read(struct pipe *p, void *buffer, uint64_t length, bool nonblock) 
         }
     }
     uint64_t n = length < p->count ? length : p->count;
-    for (uint64_t i = 0; i < n; i++) out[i] = p->buffer[(p->head + i) % PIPE_SIZE];
-    p->head = (uint32_t)((p->head + n) % PIPE_SIZE);
+    /* At most two pieces: up to the end of the ring, then from its start. */
+    uint64_t first = PIPE_SIZE - p->head < n ? PIPE_SIZE - p->head : n;
+    memcpy(out, p->buffer + p->head, first);
+    memcpy(out + first, p->buffer, n - first);
+    p->head = (uint32_t)((p->head + n) & (PIPE_SIZE - 1));
     p->count -= (uint32_t)n;
     wait_queue_wake_all(&p->wait_write);           /* there is room now */
     lock_release(&p->lock);
+    poll_notify();
     return (int64_t)n;
 }
 
@@ -104,12 +122,29 @@ int64_t pipe_write(struct pipe *p, const void *data, uint64_t length, bool nonbl
         }
         uint64_t room = PIPE_SIZE - p->count;
         uint64_t n = length - done < room ? length - done : room;
-        uint32_t tail = (p->head + p->count) % PIPE_SIZE;
-        for (uint64_t i = 0; i < n; i++) p->buffer[(tail + i) % PIPE_SIZE] = in[done + i];
+        uint32_t tail = (p->head + p->count) & (PIPE_SIZE - 1);
+        uint64_t first = PIPE_SIZE - tail < n ? PIPE_SIZE - tail : n;
+        memcpy(p->buffer + tail, in + done, first);
+        memcpy(p->buffer, in + done + first, n - first);
         p->count += (uint32_t)n;
         done += n;
         wait_queue_wake_all(&p->wait_read);        /* there are bytes now */
     }
     lock_release(&p->lock);
+    if (done > 0) poll_notify();
     return done > 0 ? (int64_t)done : error;
+}
+
+int pipe_poll(struct pipe *p, bool writer) {
+    lock_acquire(&p->lock);
+    int r = 0;
+    if (writer) {
+        if (p->readers == 0) r |= POLLERR;
+        else if (p->count < PIPE_SIZE) r |= POLLOUT;
+    } else {
+        if (p->count > 0) r |= POLLIN;
+        if (p->writers == 0) r |= POLLHUP | (p->count == 0 ? POLLIN : 0);   /* read gives 0: EOF */
+    }
+    lock_release(&p->lock);
+    return r;
 }
