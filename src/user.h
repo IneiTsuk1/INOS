@@ -11,6 +11,9 @@ struct thread;
 /* The stack may grow to 1 MiB, a page at a time as the program touches
    it (demand paging, mmap.c); only its top page is there at the start. */
 #define USER_STACK_SIZE (1024 * 1024)
+/* Below every stack, this much is never mapped (mmap stops at MMAP_END,
+   further down): a fault there is reported as a stack overflow. */
+#define USER_STACK_GUARD (1024 * 1024)
 /* The heap (SYS_MEMORY): up to 256 MiB, also mapped as it is touched. */
 #define USER_HEAP_START 0x10000000ull
 #define USER_HEAP_MAX   65536ull                 /* pages */

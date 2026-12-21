@@ -163,6 +163,18 @@ static int read_none(void) {
     return p[0];                                /* must fault */
 }
 
+/* Recurse with a big frame until the 1 MiB stack runs out. */
+static int deeper(int n) {
+    volatile char frame[4096];
+    frame[0] = (char)n;
+    if (n < 0) return 0;                        /* never: keeps the compiler quiet */
+    return deeper(n + 1) + frame[0];
+}
+
+static int overflow_stack(void) {
+    return deeper(0);
+}
+
 static void test_memory(void) {
     printf("Memory:\n");
     char *p = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -176,6 +188,7 @@ static void test_memory(void) {
     check(p[4096] == 'd', "it can be written again");
     check(WTERMSIG(in_child(write_readonly)) == SIGSEGV, "writing a PROT_READ page: SIGSEGV");
     check(WTERMSIG(in_child(read_none)) == SIGSEGV, "reading a PROT_NONE page: SIGSEGV");
+    check(WTERMSIG(in_child(overflow_stack)) == SIGSEGV, "running off the stack: SIGSEGV (stack overflow)");
     check(munmap(p, 3 * 4096) == 0, "munmap");
     check(mprotect(p, 4096, PROT_READ) < 0 && errno == ENOMEM, "mprotect of unmapped memory: ENOMEM");
     check(mmap(NULL, 4096, PROT_READ, MAP_ANONYMOUS, -1, 0) == MAP_FAILED && errno == EINVAL,

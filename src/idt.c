@@ -191,13 +191,17 @@ static void dispatch(struct interrupt_frame *frame) {
         if (signal_fault(sig)) return;
         /* As errors: if the program's output goes into a pipe, this
            message should still reach the screen. */
-        kprintf_error("\n[user] thread %d: %s at %p (error code 0x%lx)\n",
-                thread_current()->id, exception_names[frame->vector],
-                (void *)frame->rip, frame->error_code);
-        if (frame->vector == 14) {
-            uint64_t cr2;
-            __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
-            kprintf_error("[user] it touched %p\n", (void *)cr2);
+        uint64_t cr2 = 0;
+        if (frame->vector == 14) __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+        if (frame->vector == 14 && vm_is_stack_guard(thread_current(), cr2)) {
+            kprintf_error("\n[user] thread %d: stack overflow at %p: it ran past the bottom of "
+                          "its %d KiB stack (touched %p)\n", thread_current()->id,
+                          (void *)frame->rip, USER_STACK_SIZE / 1024, (void *)cr2);
+        } else {
+            kprintf_error("\n[user] thread %d: %s at %p (error code 0x%lx)\n",
+                    thread_current()->id, exception_names[frame->vector],
+                    (void *)frame->rip, frame->error_code);
+            if (frame->vector == 14) kprintf_error("[user] it touched %p\n", (void *)cr2);
         }
         kprintf_error("[user] ending the thread.\n");
         exit_program_signal(sig);

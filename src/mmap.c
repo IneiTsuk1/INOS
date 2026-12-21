@@ -33,7 +33,7 @@ static bool lazy_loading = true;
 
 /* mmap regions go here, upward, when the program names no address. */
 #define MMAP_BASE 0x0000100000000000ull           /* 16 TiB */
-#define MMAP_END  (USER_STACK_LOWEST - USER_STACK_SIZE)
+#define MMAP_END  (USER_STACK_LOWEST - USER_STACK_GUARD)
 
 static uint64_t page_up(uint64_t x) {
     return (x + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
@@ -201,6 +201,11 @@ bool vm_fault(uint64_t address, bool write) {
         return false;
     }
     return map_page(t, page, flags, a);
+}
+
+bool vm_is_stack_guard(const struct thread *t, uint64_t address) {
+    uint64_t bottom = t->user_stack_top - USER_STACK_SIZE;
+    return t->user_stack_top != 0 && address < bottom && address >= bottom - USER_STACK_GUARD;
 }
 
 bool vm_populate(uint64_t address, bool write) {

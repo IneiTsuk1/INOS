@@ -21,6 +21,10 @@ struct thread;
    False if not (a real fault: SIGSEGV). */
 bool vm_fault(uint64_t address, bool write);
 
+/* Is `address` in the never-mapped gap just below t's stack? A fault
+   there is a stack overflow. */
+bool vm_is_stack_guard(const struct thread *t, uint64_t address);
+
 /* The same, for the kernel checking a user buffer before it copies:
    map the page now if it is promised but not there yet. */
 bool vm_populate(uint64_t address, bool write);
