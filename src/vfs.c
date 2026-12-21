@@ -304,7 +304,3 @@ int64_t vfs_readlink(const char *path, char *buffer, size_t size) {
     return result;
 }
 
-void vfs_lock_stats(uint64_t *taken, uint64_t *waited) {
-    *taken = fs_lock.taken;
-    *waited = fs_lock.waited;
-}
