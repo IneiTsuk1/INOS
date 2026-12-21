@@ -24,6 +24,9 @@ struct thread {
     char name[16];
     enum thread_state state;
     uint64_t cpu_ticks;         /* timer ticks spent running */
+    uint64_t run_tsc;           /* exact CPU time, in TSC ticks, until its last switch */
+    int nice;                   /* priority: -10 (first) to 10 (last); 0 normally */
+    int passed_over;            /* times it was ready but another was picked (aging) */
     int cpu;                    /* its CPU: where it runs, or whose queue it is on (step 35) */
     struct thread *queue_next;  /* the next thread in that CPU's run queue (step 35) */
     bool wakeup_pending;        /* unblocked before it got to block (step 34) */
@@ -126,6 +129,27 @@ void thread_list(void);
 
 /* List every thread's stack canary, for the canary command (step 40). */
 void thread_list_canaries(void);
+
+/* For top: a copy of one thread's facts. run_tsc includes the time it
+   has been running since its last switch. */
+struct thread_info {
+    int id;
+    char name[16];
+    enum thread_state state;
+    int cpu;
+    int nice;
+    uint64_t run_tsc;
+};
+
+/* Fill `out` with up to `max` live threads (idle threads not included).
+   Returns how many. */
+int thread_snapshot(struct thread_info *out, int max);
+
+/* Time CPU `cpu` has spent idle, in TSC ticks, up to now. */
+uint64_t cpu_idle_tsc(int cpu);
+
+/* Set thread `id`'s nice value (-10 to 10). False if there is no such thread. */
+bool thread_set_nice(int id, int nice);
 
 /* Copy the name of the thread running on `cpu` into `name` (16 bytes). */
 void thread_running_on(int cpu, char *name);

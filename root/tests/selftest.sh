@@ -62,6 +62,25 @@ run sysbench | grep "times as fast"
 prof start; run sysbench; bench disk; prof stop
 prof | grep "samples at"
 
+# kmalloc's slab caches: churn, then check memory still copies right
+bench alloc
+slabs | grep "1024"
+bench check
+
+# The scheduler: priorities, top, and stopping programs by name
+start spin 10
+start spin
+sleep 1
+nice -3 spin | grep "now at nice -3"
+top 1 | grep spin
+killall spin
+sleep 1
+ps
+
+# Tickless idle: with nothing to run, idle CPUs stop their timers
+sleep 1
+cpus | grep "(stopped)"
+
 # tar
 tar -cf /selftest.tar /home
 tar -tf /selftest.tar | grep welcome.txt

@@ -5,6 +5,7 @@
 #include "cpu.h"
 #include "thread.h"
 #include "print.h"
+#include "tsc.h"
 
 /* Every interrupt the balancer can move, whatever kind it is: an I/O APIC
    input, an MSI, or one MSI-X queue. */
@@ -22,7 +23,7 @@ struct source {
 static struct source sources[MAX_SOURCES];
 static int source_count;
 static volatile bool enabled;
-static uint64_t last_ticks[MAX_CPUS], last_idle[MAX_CPUS];
+static uint64_t last_tsc[MAX_CPUS], last_idle[MAX_CPUS];
 static uint64_t busy[MAX_CPUS];     /* percent, over the last second */
 static uint64_t moves;
 
@@ -59,10 +60,11 @@ static void add(const char *name, int n, uint64_t (*count)(int), int (*target)(i
 /* Measure the last second: each CPU's busy share, each source's rate. */
 static void measure(void) {
     for (int c = 0; c < cpu_count; c++) {
-        uint64_t ticks = cpus[c].timer_ticks, idle = cpus[c].idle_ticks;
-        uint64_t dt = ticks - last_ticks[c], di = idle - last_idle[c];
-        busy[c] = dt ? 100 - di * 100 / dt : 0;
-        last_ticks[c] = ticks;
+        /* From the TSC: an idle CPU may have its timer stopped. */
+        uint64_t now = tsc_now(), idle = cpu_idle_tsc(c);
+        uint64_t dt = now - last_tsc[c], di = idle - last_idle[c];
+        busy[c] = dt && di < dt ? 100 - di * 100 / dt : 0;
+        last_tsc[c] = now;
         last_idle[c] = idle;
     }
     for (int i = 0; i < source_count; i++) {

@@ -35,6 +35,7 @@
 #define SYS_WINDOW     22              /* windows: step 56 */
 #define SYS_DRAW       23
 #define SYS_EVENT      24
+#define SYS_NICE       25              /* priorities */
 
 /* Every program starts with these three open (step 28). */
 #define STDIN  0                    /* standard input: a pipe, or the keyboard */
@@ -116,6 +117,11 @@ static inline int close(int file) {
 }
 
 /* Copy the program's arguments (the text after its name) into `buffer`. */
+/* Set this program's priority: -10 runs first, 0 is normal, 10 runs last. */
+static inline int nice(int value) {
+    return (int)syscall2(SYS_NICE, (uint64_t)(int64_t)value, 0);
+}
+
 static inline int64_t args(char *buffer, uint64_t size) {
     return syscall2(SYS_ARGS, (uint64_t)buffer, size);
 }

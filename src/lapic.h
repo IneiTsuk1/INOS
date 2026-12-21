@@ -28,6 +28,10 @@ void lapic_timer_init(void);
 /* Start this CPU's local APIC timer at 100 Hz (after lapic_timer_init). */
 void lapic_timer_start(void);
 
+/* Tickless idle: stop this CPU's timer, or start it again (interrupts off). */
+void lapic_timer_stop(void);
+void lapic_timer_resume(void);
+
 /* Called for LAPIC_TIMER_VECTOR. */
 void lapic_timer_tick(void);
 

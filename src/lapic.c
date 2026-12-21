@@ -6,6 +6,7 @@
 #include "timer.h"
 #include "print.h"
 #include "thread.h"
+#include "tsc.h"
 
 /* Local APIC registers: offsets from its base address. Each is 32 bits,
    on a 16-byte boundary. Every CPU sees ITS OWN local APIC at the same address. */
@@ -27,6 +28,7 @@
 #define ICR_ASSERT       (1u << 14)  /* level "assert": needed for fixed IPIs */
 
 static volatile uint32_t *lapic;
+uint64_t tsc_per_ms;                    /* tsc.h */
 static uint32_t counts_per_tick;     /* timer counts in 10 ms (one 100 Hz tick) */
 
 static uint32_t lapic_read(uint32_t reg) {
@@ -79,13 +81,15 @@ void lapic_timer_init(void) {
     uint64_t start = timer_ticks();
     while (timer_ticks() == start) __asm__ volatile ("hlt");   /* line up with a tick */
     lapic_write(LAPIC_TIMER_INITIAL, 0xFFFFFFFF);
+    uint64_t tsc_start = tsc_now();             /* the TSC's rate, in the same 100 ms */
     start = timer_ticks();
     while (timer_ticks() < start + 10) __asm__ volatile ("hlt");  /* 10 ticks = 100 ms */
     uint32_t left = lapic_read(LAPIC_TIMER_CURRENT);
+    tsc_per_ms = (tsc_now() - tsc_start) / 100;
     lapic_write(LAPIC_TIMER_INITIAL, 0);                 /* stop it */
 
     counts_per_tick = (0xFFFFFFFF - left) / 10;
-    kprintf("Local APIC timer: %u counts per 10 ms\n", counts_per_tick);
+    kprintf("Local APIC timer: %u counts per 10 ms; TSC: %lu MHz\n", counts_per_tick, tsc_per_ms / 1000);
     lapic_timer_start();
 }
 
@@ -95,8 +99,34 @@ void lapic_timer_start(void) {
     lapic_write(LAPIC_TIMER_INITIAL, counts_per_tick);   /* writing this starts it */
 }
 
+/* Tickless idle. An idle CPU has nothing to time-slice, so its timer
+   would only wake it 100 times a second to find nothing to do. The idle
+   thread stops it before it halts; anything that gives the CPU work
+   reaches it another way (an IPI from the CPU that made a thread ready,
+   or a device's interrupt), and the scheduler starts the timer again
+   when it switches to a real thread. The PIT's IRQ 0 keeps the clock and
+   wakes sleeping threads, so time does not stop. Interrupts are off in
+   both functions: only this CPU changes its own timer. */
+void lapic_timer_stop(void) {
+    struct cpu *c = cpu_current();
+    if (c->timer_stopped) return;
+    lapic_write(LAPIC_TIMER_INITIAL, 0);         /* 0 stops it */
+    c->timer_stopped = true;
+    c->tickless_sleeps++;
+}
+
+void lapic_timer_resume(void) {
+    struct cpu *c = cpu_current();
+    if (!c->timer_stopped) return;
+    c->timer_stopped = false;
+    c->timer_speedup = profile_running() ? PROFILE_SPEEDUP : 1;
+    c->timer_subtick = 0;
+    lapic_write(LAPIC_TIMER_INITIAL, counts_per_tick / c->timer_speedup);
+}
+
 void lapic_timer_tick(void) {
     struct cpu *c = cpu_current();
+    c->timer_interrupts++;
     /* The profiler wants samples more often than 100 Hz: each CPU speeds
        its own timer up (or back down) at its next interrupt, and passes
        only every PROFILE_SPEEDUP-th one on to the scheduler. */

@@ -33,6 +33,9 @@ struct cpu {
     uint64_t timer_ticks;       /* its local APIC timer's ticks (step 33)      */
     uint32_t timer_speedup;     /* its timer runs this many times 100 Hz (prof) */
     uint32_t timer_subtick;     /* interrupts since the last 100 Hz tick       */
+    bool timer_stopped;         /* tickless idle: its timer is off until it has work */
+    uint64_t timer_interrupts;  /* every local APIC timer interrupt, at any speed */
+    uint64_t tickless_sleeps;   /* times its idle thread stopped the timer     */
     uint64_t ipis;              /* IPIs it has received (step 33)              */
     /* The scheduler's per-CPU part (step 34). Only this CPU changes them;
        current changes in schedule(), under this CPU's queue lock (step 35). */
@@ -41,6 +44,10 @@ struct cpu {
     int slice_left;             /* ticks left in current's time slice          */
     volatile bool need_switch;  /* switch threads at the end of this interrupt */
     uint64_t idle_ticks;        /* ticks spent in the idle thread              */
+    /* Exact time, from the TSC: kept up to date at every thread switch. */
+    uint64_t start_tsc;         /* when it started running threads             */
+    uint64_t switch_tsc;        /* when its current thread got the CPU         */
+    uint64_t idle_tsc;          /* time its idle thread has had, until switch_tsc */
     struct run_queue queue;     /* its ready threads (step 35)                 */
     uint64_t steals;            /* threads it took from busier CPUs (step 35)  */
     /* A function another CPU asked this one to run (step 38). */

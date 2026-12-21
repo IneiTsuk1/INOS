@@ -6,6 +6,7 @@
 #include "print.h"
 #include "string.h"
 #include "thread.h"
+#include "lapic.h"
 
 #define MAX_SAMPLES  65536          /* kernel addresses: 512 KiB, a minute on 1 busy CPU */
 #define MAX_PROGRAMS 16
@@ -32,6 +33,12 @@ void profile_start(void) {
     program_count = 0;
     lock_release(&programs_lock);
     __atomic_store_n(&running, true, __ATOMIC_SEQ_CST);
+    /* Idle CPUs may have stopped their timers (tickless idle): wake them,
+       so their idle loops start them again, at the profiler's speed. */
+    struct cpu *me = cpu_current();
+    for (int i = 0; i < cpu_count; i++) {
+        if (&cpus[i] != me && cpus[i].online) lapic_send_ipi(cpus[i].lapic_id, IPI_VECTOR);
+    }
 }
 
 void profile_stop(void) {

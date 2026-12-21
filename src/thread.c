@@ -12,6 +12,8 @@
 #include "canary.h"
 #include "tlb.h"
 #include "syscall.h"
+#include "tsc.h"
+#include "profile.h"
 
 #define STACK_SIZE KSTACK_SIZE        /* 16 KiB, with a guard page below (step 40) */
 #define TIME_SLICE 5            /* ticks: 50 ms at 100 Hz */
@@ -40,6 +42,7 @@ static uint64_t now_tick;       /* the PIT's tick count */
 static bool started;            /* has threads_init run? */
 
 static void idle_main(void *arg);
+static uint64_t running_for(const struct thread *t);
 
 struct thread *thread_current(void) {
     /* kprintf asks before GS is set up: don't read through it then. */
@@ -62,13 +65,29 @@ static void queue_add(struct run_queue *q, struct thread *t) {
     q->length++;
 }
 
-static struct thread *queue_take_first(struct run_queue *q) {
-    struct thread *t = q->head;
-    if (t == NULL) return NULL;
-    q->head = t->queue_next;
-    if (q->head == NULL) q->tail = NULL;
-    q->length--;
-    return t;
+/* Priorities: take the ready thread with the lowest nice value, but age
+   the others. Each time a thread is passed over, it counts as one point
+   nicer, so a thread at nice 10 behind one at nice 0 still gets a turn
+   after 10 of the other's: low priority waits longer, but never forever.
+   Among equals the one that has waited longest (nearest the head) wins,
+   so threads of one priority still take turns as before. */
+static void queue_remove(struct run_queue *q, struct thread *t);
+
+static struct thread *queue_take_best(struct run_queue *q) {
+    struct thread *best = NULL;
+    int best_score = 0;
+    for (struct thread *t = q->head; t; t = t->queue_next) {
+        int score = t->nice - t->passed_over;
+        if (best == NULL || score < best_score) {
+            best = t;
+            best_score = score;
+        }
+    }
+    if (best == NULL) return NULL;
+    queue_remove(q, best);
+    for (struct thread *t = q->head; t; t = t->queue_next) t->passed_over++;
+    best->passed_over = 0;
+    return best;
 }
 
 static void queue_remove(struct run_queue *q, struct thread *t) {
@@ -119,12 +138,32 @@ static void poke_cpu(int n) {
     else lapic_send_ipi(c->lapic_id, IPI_VECTOR);
 }
 
+/* CPU n is busy and now has a thread waiting. An idle CPU would steal
+   it at its next timer tick, but with its timer stopped (tickless idle)
+   that never comes: wake one idle CPU so it looks now. */
+static void wake_a_thief(int n) {
+    struct cpu *busy = &cpus[n];
+    if (busy->current == busy->idle) return;    /* n will run it itself */
+    /* Pairs with the fence in idle_main: either we see its timer_stopped,
+       or it sees our queue's new length and does not halt. */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    for (int i = 0; i < cpu_count; i++) {
+        struct cpu *c = &cpus[i];
+        if (c != busy && c->online && c->idle && c->current == c->idle && c->timer_stopped) {
+            if (c == cpu_current()) c->need_switch = true;
+            else lapic_send_ipi(c->lapic_id, IPI_VECTOR);
+            return;
+        }
+    }
+}
+
 /* Make t ready on its own CPU. Its queue lock must be held. Waking a
    thread where it ran before keeps its data in that CPU's caches. */
 static void make_ready(struct thread *t) {
     t->state = THREAD_READY;
     queue_add(&cpus[t->cpu].queue, t);
     poke_cpu(t->cpu);
+    wake_a_thief(t->cpu);
 }
 
 /* The CPU with the fewest threads: running ones count too. */
@@ -206,6 +245,7 @@ void threads_init(void) {
     c->idle = new_thread("idle", idle_main, NULL);
     c->idle->id = -1;
     c->slice_left = TIME_SLICE;
+    c->start_tsc = c->switch_tsc = tsc_now();
     c->current = t;             /* from now on, the scheduler is working */
     started = true;
 }
@@ -217,6 +257,7 @@ void threads_run_ap(void) {
     struct thread *t = thread_for_running_code("idle", -1);
     c->idle = t;
     c->slice_left = TIME_SLICE;
+    c->start_tsc = c->switch_tsc = tsc_now();
     c->current = t;
     idle_main(NULL);
     __builtin_unreachable();
@@ -297,15 +338,22 @@ static void schedule(void) {
         old->state = THREAD_READY;
         queue_add(&c->queue, old);
     }
-    struct thread *next = queue_take_first(&c->queue);
+    struct thread *next = queue_take_best(&c->queue);
     if (next == NULL) next = (old->state == THREAD_RUNNING) ? old : c->idle;
     if (next == old) {
         old->state = THREAD_RUNNING;
         return;
     }
 
+    /* Charge the old thread for its time on this CPU. */
+    uint64_t now = tsc_now();
+    old->run_tsc += now - c->switch_tsc;
+    if (old == c->idle) c->idle_tsc += now - c->switch_tsc;
+    c->switch_tsc = now;
+
     next->state = THREAD_RUNNING;
     c->current = next;
+    if (next != c->idle) lapic_timer_resume();  /* tickless idle is over: time-slice again */
     /* If this thread is interrupted in user mode, this CPU will switch to
        the top of its own kernel stack. */
     if (next->stack) tss_set_rsp0((uint64_t)next->stack + STACK_SIZE);
@@ -482,6 +530,15 @@ static void reap_dead_threads(void) {
     }
 }
 
+/* Is a thread waiting in any other CPU's queue? */
+static bool work_elsewhere(void) {
+    struct cpu *me = cpu_current();
+    for (int i = 0; i < cpu_count; i++) {
+        if (&cpus[i] != me && __atomic_load_n(&cpus[i].queue.length, __ATOMIC_RELAXED) > 0) return true;
+    }
+    return false;
+}
+
 /* The idle thread: tidy up, look for work, and sleep until an interrupt. */
 static void idle_main(void *arg) {
     (void)arg;
@@ -489,6 +546,23 @@ static void idle_main(void *arg) {
         reap_dead_threads();
         if (cpu_current()->queue.length > 0 || steal_a_thread()) {
             thread_yield();             /* run what is in our queue now */
+            continue;
+        }
+        /* Nothing to do: stop the timer (lapic.c, tickless idle) and halt
+           until an interrupt. Interrupts are off from the last check until
+           hlt, and "sti; hlt" lets none in between: an IPI that comes
+           after the check wakes the hlt instead of being missed. The
+           profiler wants idle samples, so the timer runs while it does. */
+        __asm__ volatile ("cli");
+        if (cpu_current()->queue.length == 0) {
+            if (profile_running()) lapic_timer_resume();
+            else lapic_timer_stop();
+        }
+        /* A thread made ready on a busy CPU just now, before it could
+           see our timer stopped? Then look again instead of halting. */
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (work_elsewhere()) {
+            __asm__ volatile ("sti");
             continue;
         }
         __asm__ volatile ("sti; hlt");
@@ -571,11 +645,12 @@ void thread_list(void) {
     lock_acquire(&threads_lock);        /* keep the list still while we walk it */
     struct thread *t = first;
     do {
+        uint64_t ms = tsc_to_us(t->run_tsc + running_for(t)) / 1000;
         if (t->state == THREAD_RUNNING || t->state == THREAD_READY) {
-            kprintf("  %2d  %s%d%s  %5lu ticks  %s\n", t->id, names[t->state], t->cpu,
-                    t->state == THREAD_READY ? "  " : "", t->cpu_ticks, t->name);
+            kprintf("  %2d  %s%d%s  %6lu ms  nice %3d  %s\n", t->id, names[t->state], t->cpu,
+                    t->state == THREAD_READY ? "  " : "", ms, t->nice, t->name);
         } else {
-            kprintf("  %2d  %s  %5lu ticks  %s\n", t->id, names[t->state], t->cpu_ticks, t->name);
+            kprintf("  %2d  %s  %6lu ms  nice %3d  %s\n", t->id, names[t->state], ms, t->nice, t->name);
         }
         t = t->next;
     } while (t != first);
@@ -604,4 +679,64 @@ void thread_running_on(int cpu, char *name) {
     size_t length = strlen(from);
     memcpy(name, from, length + 1);     /* names are at most 15 characters */
     lock_release(&cpus[cpu].queue.lock);
+}
+
+/* ---- For top --------------------------------------------------------------- */
+
+/* Time since `t` last got its CPU, if it is running now. */
+static uint64_t running_for(const struct thread *t) {
+    if (t->state != THREAD_RUNNING) return 0;
+    const struct cpu *c = &cpus[t->cpu];
+    uint64_t since = __atomic_load_n(&c->switch_tsc, __ATOMIC_RELAXED);
+    if (c->current != t) return 0;
+    uint64_t now = tsc_now();
+    return now > since ? now - since : 0;
+}
+
+int thread_snapshot(struct thread_info *out, int max) {
+    int n = 0;
+    lock_acquire(&threads_lock);
+    struct thread *t = first;
+    do {
+        if (t->state != THREAD_DEAD && n < max) {
+            struct thread_info *i = &out[n++];
+            i->id = t->id;
+            memcpy(i->name, t->name, sizeof(i->name));
+            i->state = t->state;
+            i->cpu = t->cpu;
+            i->nice = t->nice;
+            i->run_tsc = t->run_tsc + running_for(t);
+        }
+        t = t->next;
+    } while (t != first);
+    lock_release(&threads_lock);
+    return n;
+}
+
+uint64_t cpu_idle_tsc(int cpu) {
+    struct cpu *c = &cpus[cpu];
+    uint64_t flags = interrupts_off();
+    spin_lock(&c->queue.lock);
+    uint64_t idle = c->idle_tsc;
+    if (c->current == c->idle) idle += tsc_now() - c->switch_tsc;
+    spin_unlock(&c->queue.lock);
+    interrupts_restore(flags);
+    return idle;
+}
+
+bool thread_set_nice(int id, int nice) {
+    if (nice < -10) nice = -10;
+    if (nice > 10) nice = 10;
+    bool found = false;
+    lock_acquire(&threads_lock);
+    struct thread *t = first;
+    do {
+        if (t->id == id && t->state != THREAD_DEAD) {
+            t->nice = nice;         /* the scheduler reads it at its next pick */
+            found = true;
+        }
+        t = t->next;
+    } while (t != first);
+    lock_release(&threads_lock);
+    return found;
 }
