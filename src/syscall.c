@@ -1155,6 +1155,9 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_GETSID, sys_getsid, "getsid"),
     CALL(SYS_SETPGID, sys_setpgid, "setpgid"),
     CALL(SYS_GETPGID, sys_getpgid, "getpgid"),
+    CALL(SYS_SCHED_SETAFFINITY, sys_sched_setaffinity, "sched_setaffinity"),
+    CALL(SYS_SCHED_GETAFFINITY, sys_sched_getaffinity, "sched_getaffinity"),
+    CALL(SYS_GETCPU, sys_getcpu, "getcpu"),
     /* Memory */
     CALL(SYS_MMAP, sys_mmap, "mmap"),
     CALL(SYS_MUNMAP, sys_munmap, "munmap"),

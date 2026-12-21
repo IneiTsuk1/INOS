@@ -17,6 +17,7 @@
 #include "process.h"
 #include "mmap.h"
 #include "nmi.h"
+#include "inos/errno.h"
 
 #define STACK_SIZE KSTACK_SIZE        /* 16 KiB, with a guard page below (step 40) */
 #define TIME_SLICE 5            /* ticks: 50 ms at 100 Hz */
@@ -77,6 +78,14 @@ static bool started;            /* has threads_init run? */
 
 static void idle_main(void *arg);
 static uint64_t running_for(const struct thread *t);
+static void finish_move(void);
+
+#define ALL_CPUS (~(uint64_t)0)
+
+/* May thread t run on CPU `cpu` (its affinity)? */
+static bool allowed_on(const struct thread *t, int cpu) {
+    return (t->affinity >> cpu) & 1;
+}
 
 struct thread *thread_current(void) {
     /* kprintf asks before GS is set up: don't read through it then. */
@@ -105,12 +114,15 @@ static void queue_add(struct run_queue *q, struct thread *t) {
    after 10 of the other's: low priority waits longer, but never forever.
    Among equals the one that has waited longest (nearest the head) wins,
    so threads of one priority still take turns as before. */
-static void queue_remove(struct run_queue *q, struct thread *t);
+static bool queue_remove(struct run_queue *q, struct thread *t);
 
-static struct thread *queue_take_best(struct run_queue *q) {
+static struct thread *queue_take_best(struct run_queue *q, int cpu) {
     struct thread *best = NULL;
     int best_score = 0;
     for (struct thread *t = q->head; t; t = t->queue_next) {
+        /* One that may not run here waits for a CPU it may use to take
+           it (steal_a_thread, thread_balance). */
+        if (!allowed_on(t, cpu)) continue;
         int score = t->nice - t->passed_over;
         if (best == NULL || score < best_score) {
             best = t;
@@ -124,17 +136,19 @@ static struct thread *queue_take_best(struct run_queue *q) {
     return best;
 }
 
-static void queue_remove(struct run_queue *q, struct thread *t) {
+/* Take t out of q. False if it was not in it. */
+static bool queue_remove(struct run_queue *q, struct thread *t) {
     struct thread **link = &q->head;
     struct thread *previous = NULL;
     while (*link && *link != t) {
         previous = *link;
         link = &(*link)->queue_next;
     }
-    if (*link == NULL) return;
+    if (*link == NULL) return false;
     *link = t->queue_next;
     if (q->tail == t) q->tail = previous;
     q->length--;
+    return true;
 }
 
 /* Lock the queue that owns thread t's state. t->cpu may change while we
@@ -199,21 +213,41 @@ static void wake_a_thief(int n) {
     }
 }
 
+static int least_busy_cpu(uint64_t allowed);
+
 /* Make t ready on its own CPU. Its queue lock must be held. Waking a
-   thread where it ran before keeps its data in that CPU's caches. */
+   thread where it ran before keeps its data in that CPU's caches.
+   If it may not run there any more (its affinity changed), put it on a
+   CPU it may use instead: that takes the other queue's lock too, so only
+   if it is free now (taking it in the wrong order could deadlock with a
+   CPU doing the same the other way round). If not, it waits where it is,
+   and steal_a_thread or thread_balance soon moves it. */
 static void make_ready(struct thread *t) {
     t->state = THREAD_READY;
-    queue_add(&cpus[t->cpu].queue, t);
-    poke_cpu(t->cpu);
-    wake_a_thief(t->cpu);
+    int to = t->cpu;
+    if (!allowed_on(t, to)) {
+        int other = least_busy_cpu(t->affinity);
+        if (other != to && spin_trylock(&cpus[other].queue.lock)) {
+            __atomic_store_n(&t->cpu, other, __ATOMIC_RELEASE);
+            queue_add(&cpus[other].queue, t);
+            cpus[other].moved_in++;
+            spin_unlock(&cpus[other].queue.lock);
+            poke_cpu(other);
+            return;
+        }
+    }
+    queue_add(&cpus[to].queue, t);
+    poke_cpu(to);
+    wake_a_thief(to);
 }
 
-/* The CPU with the fewest threads: running ones count too. */
-static int least_busy_cpu(void) {
+/* The CPU with the fewest threads, of those in `allowed`: running ones
+   count too. */
+static int least_busy_cpu(uint64_t allowed) {
     int best = 0, best_load = 1 << 30;
     for (int i = 0; i < cpu_count; i++) {
         struct cpu *c = &cpus[i];
-        if (!c->online || c->idle == NULL) continue;
+        if (!c->online || c->idle == NULL || !((allowed >> i) & 1)) continue;
         int load = __atomic_load_n(&c->queue.length, __ATOMIC_RELAXED) + (c->current != c->idle);
         if (load < best_load) { best = i; best_load = load; }
     }
@@ -226,6 +260,7 @@ static int least_busy_cpu(void) {
 static void thread_entry(void) {
     /* We arrive from schedule(), holding this CPU's queue lock with
        interrupts off: the old thread's switch is done, so let it go. */
+    finish_move();
     spin_unlock(&cpu_current()->queue.lock);
     __asm__ volatile ("sti");
     struct thread *t = thread_current();
@@ -250,6 +285,7 @@ static struct thread *new_thread(const char *name, void (*entry)(void *), void *
     t->arg = arg;
     t->stack = stack;
     t->cpu = cpu_current()->index;
+    t->affinity = ALL_CPUS;
     t->stack_canary = canary_new();       /* its own secret (step 40) */
 
     /* Build the stack so that switch_context's pops and ret "return" into
@@ -271,6 +307,7 @@ static struct thread *thread_for_running_code(const char *name, int id) {
     memcpy(t->name, name, strlen(name) + 1);
     t->state = THREAD_RUNNING;
     t->cpu = cpu_current()->index;
+    t->affinity = ALL_CPUS;
     /* Its functions already put the CPU's canary on the stack: keep it. */
     t->stack_canary = cpu_current()->stack_canary;
     return t;
@@ -326,7 +363,7 @@ void thread_resume(struct thread *t) {
     /* A NEW thread is in no queue, so no CPU can steal it: only we
        change its cpu, and we can read it without a lock. */
     int from = t->cpu;
-    int to = least_busy_cpu();
+    int to = least_busy_cpu(t->affinity);
     lock_pair(from, to);
     if (t->state == THREAD_NEW && t->cpu == from) {
         t->cpu = to;
@@ -380,9 +417,16 @@ static void schedule(void) {
        there before we let go of the lock, after its registers are saved. */
     if (old->state == THREAD_RUNNING && old != c->idle) {
         old->state = THREAD_READY;
-        queue_add(&c->queue, old);
+        if (allowed_on(old, c->index)) {
+            queue_add(&c->queue, old);
+        } else {
+            /* It may not run here any more. Its registers are not saved
+               yet, so no other CPU may see it: park it, and the thread we
+               switch to moves it (finish_move). */
+            c->moving = old;
+        }
     }
-    struct thread *next = queue_take_best(&c->queue);
+    struct thread *next = queue_take_best(&c->queue, c->index);
     if (next == NULL) next = (old->state == THREAD_RUNNING) ? old : c->idle;
     if (next == old) {
         old->state = THREAD_RUNNING;
@@ -422,6 +466,30 @@ static void schedule(void) {
     c->stack_canary = next->stack_canary;
     switch_context(&old->rsp, next->rsp);
     /* Back in `old`, perhaps on another CPU: `c` may be the wrong CPU now. */
+    finish_move();
+}
+
+/* After a switch, with this CPU's queue lock held and interrupts off:
+   if schedule() parked the thread we switched away from (it may not run
+   here), its registers are saved now, so put it on a CPU it may use.
+   That needs two queue locks, taken in order, so let go of ours first. */
+static void finish_move(void) {
+    struct cpu *c = cpu_current();
+    struct thread *t = c->moving;
+    if (t == NULL) return;
+    c->moving = NULL;
+    int here = c->index;
+    spin_unlock(&c->queue.lock);
+    int to = least_busy_cpu(t->affinity);
+    lock_pair(here, to);
+    /* Still parked? (Killed meanwhile, it is dead and stays in no queue.) */
+    if (t->cpu == here && t->state == THREAD_READY) {
+        __atomic_store_n(&t->cpu, to, __ATOMIC_RELEASE);
+        if (to != here) cpus[to].moved_in++;
+        make_ready(t);
+    }
+    unlock_pair(here, to);
+    spin_lock(&c->queue.lock);
 }
 
 /* Take this CPU's queue lock, with interrupts off (saved in *flags). */
@@ -562,29 +630,196 @@ void thread_unblock(struct thread *t) {
 
 /* If another CPU has threads waiting while we have none, take one. Only
    an idle CPU does this, so a busy CPU never stops to look. */
+/* With both queues locked: the thread nearest the tail of `from`'s queue
+   that may run on CPU `to`. The tail first: the thread that would wait
+   longest there, and whose data has probably left that CPU's caches. */
+static struct thread *movable_thread(int from, int to) {
+    struct thread *pick = NULL;
+    for (struct thread *t = cpus[from].queue.head; t; t = t->queue_next) {
+        if (allowed_on(t, to)) pick = t;
+    }
+    return pick;
+}
+
+/* With both queues locked: move t from `from`'s queue to `to`'s. */
+static void move_queued(struct thread *t, int from, int to) {
+    queue_remove(&cpus[from].queue, t);
+    __atomic_store_n(&t->cpu, to, __ATOMIC_RELEASE);
+    queue_add(&cpus[to].queue, t);
+}
+
 static bool steal_a_thread(void) {
     struct cpu *me = cpu_current();
+    /* The busiest CPU first; if none of its threads may run here, any
+       other with threads waiting. */
     int busiest = -1, most = 0;
     for (int i = 0; i < cpu_count; i++) {
         int waiting = __atomic_load_n(&cpus[i].queue.length, __ATOMIC_RELAXED);
         if (&cpus[i] != me && waiting > most) { busiest = i; most = waiting; }
     }
     if (busiest < 0) return false;
-
-    bool stolen = false;
-    lock_pair(me->index, busiest);
-    /* Take from the tail: the thread that would wait longest there, and
-       whose data has probably left that CPU's caches anyway. */
-    struct thread *t = cpus[busiest].queue.tail;
-    if (t && me->queue.length == 0) {
-        queue_remove(&cpus[busiest].queue, t);
-        __atomic_store_n(&t->cpu, me->index, __ATOMIC_RELEASE);
-        queue_add(&me->queue, t);
-        me->steals++;
-        stolen = true;
+    for (int round = -1; round < cpu_count; round++) {
+        int from = round < 0 ? busiest : round;
+        if (from == me->index || (round >= 0 && from == busiest)) continue;
+        if (__atomic_load_n(&cpus[from].queue.length, __ATOMIC_RELAXED) == 0) continue;
+        bool stolen = false;
+        lock_pair(me->index, from);
+        struct thread *t = me->queue.length == 0 ? movable_thread(from, me->index) : NULL;
+        if (t) {
+            move_queued(t, from, me->index);
+            me->steals++;
+            stolen = true;
+        }
+        unlock_pair(me->index, from);
+        if (stolen || me->queue.length > 0) return true;
     }
-    unlock_pair(me->index, busiest);
-    return stolen;
+    return false;
+}
+
+/* ---- Load balancing: busy CPUs are evened out ------------------------- */
+
+/* A CPU's load: its waiting threads, and the one running (if not idle). */
+static int cpu_load(int i) {
+    struct cpu *c = &cpus[i];
+    return __atomic_load_n(&c->queue.length, __ATOMIC_RELAXED) + (c->current != c->idle);
+}
+
+static bool balance_threads = true;
+static int imbalance_rounds;
+
+void thread_balance_set(bool on) {
+    balance_threads = on;
+}
+
+bool thread_balance_on(void) {
+    return balance_threads;
+}
+
+/* Idle CPUs steal, but a CPU running one thread never looks at a CPU with
+   three waiting. Every quarter second the balancer (balance.c) calls
+   this: first it moves threads that wait on a CPU they may not run on,
+   then, if the busiest CPU has had 2 threads more than the least busy
+   for two rounds in a row (so a short burst is left alone), it moves
+   one thread between them. */
+void thread_balance(void) {
+    for (int from = 0; from < cpu_count; from++) {
+        struct thread *stuck = NULL;
+        for (int tries = 0; tries < 4; tries++) {
+            /* Look without the lock; check again under it. */
+            stuck = NULL;
+            uint64_t flags;
+            flags = interrupts_off();
+            spin_lock(&cpus[from].queue.lock);
+            for (struct thread *t = cpus[from].queue.head; t; t = t->queue_next) {
+                if (!allowed_on(t, from)) { stuck = t; break; }
+            }
+            uint64_t mask = stuck ? stuck->affinity : 0;
+            spin_unlock(&cpus[from].queue.lock);
+            interrupts_restore(flags);
+            if (stuck == NULL) break;
+            int to = least_busy_cpu(mask);
+            if (to == from) break;
+            lock_pair(from, to);
+            /* The same thread, still waiting here, and still unable to? */
+            for (struct thread *t = cpus[from].queue.head; t; t = t->queue_next) {
+                if (t == stuck && !allowed_on(t, from) && allowed_on(t, to)) {
+                    move_queued(t, from, to);
+                    cpus[to].moved_in++;
+                    poke_cpu(to);
+                    break;
+                }
+            }
+            unlock_pair(from, to);
+        }
+    }
+
+    if (!balance_threads) return;
+    int busiest = -1, idlest = -1;
+    for (int i = 0; i < cpu_count; i++) {
+        if (!cpus[i].online || cpus[i].idle == NULL) continue;
+        if (busiest < 0 || cpu_load(i) > cpu_load(busiest)) busiest = i;
+        if (idlest < 0 || cpu_load(i) < cpu_load(idlest)) idlest = i;
+    }
+    if (busiest < 0 || cpu_load(busiest) - cpu_load(idlest) < 2) {
+        imbalance_rounds = 0;
+        return;
+    }
+    if (++imbalance_rounds < 2) return;
+    imbalance_rounds = 0;
+    lock_pair(busiest, idlest);
+    struct thread *t = cpus[busiest].queue.length > 0 ? movable_thread(busiest, idlest) : NULL;
+    if (t) {
+        move_queued(t, busiest, idlest);
+        cpus[idlest].moved_in++;
+        poke_cpu(idlest);
+    }
+    unlock_pair(busiest, idlest);
+}
+
+/* ---- CPU affinity ------------------------------------------------------- */
+
+uint64_t cpus_online_mask(void) {
+    uint64_t mask = 0;
+    for (int i = 0; i < cpu_count; i++) {
+        if (cpus[i].online && cpus[i].idle) mask |= (uint64_t)1 << i;
+    }
+    return mask;
+}
+
+int thread_set_affinity(int id, uint64_t mask) {
+    mask &= cpus_online_mask();
+    if (mask == 0) return -EINVAL;
+    bool yield = false;
+    lock_acquire(&threads_lock);
+    struct thread *t = find_locked(id);
+    if (t == NULL || t->state == THREAD_DEAD || t->id < 0) {
+        lock_release(&threads_lock);
+        return -ESRCH;
+    }
+    /* The threads lock keeps t from being freed; its queue lock guards
+       where it is. Waiting in a queue it may no longer use: move it now. */
+    for (;;) {
+        int from = __atomic_load_n(&t->cpu, __ATOMIC_ACQUIRE);
+        int to = least_busy_cpu(mask);
+        lock_pair(from, to);
+        if (t->cpu != from) {               /* stolen meanwhile: again */
+            unlock_pair(from, to);
+            continue;
+        }
+        t->affinity = mask;
+        if (!allowed_on(t, from)) {
+            if (t->state == THREAD_READY && queue_remove(&cpus[from].queue, t)) {
+                __atomic_store_n(&t->cpu, to, __ATOMIC_RELEASE);
+                queue_add(&cpus[to].queue, t);
+                cpus[to].moved_in++;
+                poke_cpu(to);
+            } else if (t->state == THREAD_RUNNING) {
+                /* Running on a CPU it may not use: switch it out, and
+                   schedule() sends it on (finish_move). */
+                if (t == cpu_current()->current) {
+                    yield = true;
+                } else {
+                    cpus[from].need_switch = true;
+                    lapic_send_ipi(cpus[from].lapic_id, IPI_VECTOR);
+                }
+            }
+            /* Asleep or blocked: make_ready moves it when it wakes. */
+        }
+        unlock_pair(from, to);
+        break;
+    }
+    lock_release(&threads_lock);
+    if (yield) thread_yield();
+    return 0;
+}
+
+uint64_t thread_get_affinity(int id) {
+    uint64_t mask = 0;
+    lock_acquire(&threads_lock);
+    struct thread *t = find_locked(id);
+    if (t && t->state != THREAD_DEAD && t->id >= 0) mask = t->affinity & cpus_online_mask();
+    lock_release(&threads_lock);
+    return mask;
 }
 
 /* ---- Ending threads ----------------------------------------------------- */

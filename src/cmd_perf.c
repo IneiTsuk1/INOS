@@ -736,6 +736,94 @@ static void cmd_nice(int argc, char **argv) {
     else kprintf("%d thread%s now at nice %d\n", n, n == 1 ? "" : "s", value);
 }
 
+/* Parse a CPU list such as "1", "0,2" or "0-2" into a mask. */
+static bool parse_cpu_list(const char *text, uint64_t *mask) {
+    *mask = 0;
+    const char *p = text;
+    while (*p) {
+        int first = 0, last;
+        if (*p < '0' || *p > '9') return false;
+        while (*p >= '0' && *p <= '9') first = first * 10 + (*p++ - '0');
+        last = first;
+        if (*p == '-') {
+            p++;
+            if (*p < '0' || *p > '9') return false;
+            last = 0;
+            while (*p >= '0' && *p <= '9') last = last * 10 + (*p++ - '0');
+        }
+        if (first > last || last >= MAX_CPUS) return false;
+        for (int c = first; c <= last; c++) *mask |= (uint64_t)1 << c;
+        if (*p == ',') p++;
+        else if (*p) return false;
+    }
+    return *mask != 0;
+}
+
+static void print_cpu_list(uint64_t mask) {
+    bool any = false;
+    for (int c = 0; c < MAX_CPUS; c++) {
+        if (!((mask >> c) & 1)) continue;
+        int last = c;
+        while (last + 1 < MAX_CPUS && ((mask >> (last + 1)) & 1)) last++;
+        kprintf(any ? ",%d" : "%d", c);
+        if (last > c) kprintf("-%d", last);
+        any = true;
+        c = last;
+    }
+}
+
+static bool show_affinity(int id, int arg) {
+    (void)arg;
+    uint64_t mask = thread_get_affinity(id);
+    if (mask == 0) return false;
+    kprintf("  thread %d may run on CPU%s ", id, (mask & (mask - 1)) ? "s" : "");
+    print_cpu_list(mask);
+    kprintf("\n");
+    return true;
+}
+
+static bool set_affinity(int id, int arg) {
+    return thread_set_affinity(id, (uint64_t)(uint32_t)arg) == 0;
+}
+
+/* taskset ID|NAME: which CPUs a thread may run on.
+   taskset CPUS ID|NAME: pin it to CPUS ("1", "0,2", "0-1"). */
+static void cmd_taskset(int argc, char **argv) {
+    if (argc == 2) {
+        if (for_threads(argv[1], show_affinity, 0) == 0) shell_error("taskset: no thread %s\n", argv[1]);
+        return;
+    }
+    uint64_t mask;
+    if (argc != 3 || !parse_cpu_list(argv[1], &mask)) {
+        shell_usage(argv[0]);
+        return;
+    }
+    if ((mask & cpus_online_mask()) == 0) {
+        shell_error("taskset: none of CPUs %s is running\n", argv[1]);
+        return;
+    }
+    int n = for_threads(argv[2], set_affinity, (int)(uint32_t)mask);
+    if (n == 0) shell_error("taskset: no thread %s\n", argv[2]);
+    else for_threads(argv[2], show_affinity, 0);
+}
+
+/* balance [on|off]: the thread balancer, which evens out busy CPUs. */
+static void cmd_balance(int argc, char **argv) {
+    if (argc == 2 && (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "off") == 0)) {
+        thread_balance_set(argv[1][1] == 'n');
+    } else if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    uint64_t moved = 0;
+    for (int c = 0; c < cpu_count; c++) moved += cpus[c].moved_in;
+    kprintf("The thread balancer is %s. Threads moved between CPUs so far: %lu", thread_balance_on() ? "on" : "off", moved);
+    kprintf(" (stolen by idle CPUs: ");
+    uint64_t stolen = 0;
+    for (int c = 0; c < cpu_count; c++) stolen += cpus[c].steals;
+    kprintf("%lu)\n", stolen);
+}
+
 static bool kill_one(int id, int arg) {
     (void)arg;
     return thread_kill(id);
@@ -764,6 +852,8 @@ const struct command perf_commands[] = {
     { "top",   "top [SECONDS]",    "which threads used the CPUs, over 1 second or SECONDS", NEEDS_NOTHING, cmd_top },
     { "nice",  "nice VALUE ID|NAME", "set a thread's priority: -10 first, 0 normal, 10 last", NEEDS_NOTHING, cmd_nice },
     { "killall", "killall NAME",   "stop every program called NAME",       NEEDS_NOTHING, cmd_killall },
+    { "taskset", "taskset [CPUS] ID|NAME", "show or set which CPUs a thread may run on (CPUS: 1, 0,2 or 0-1)", NEEDS_NOTHING, cmd_taskset },
+    { "balance", "balance [on|off]", "the thread balancer, which evens out busy CPUs", NEEDS_NOTHING, cmd_balance },
     { "slabs", "slabs [on|off|flush]", "list the kmalloc slab caches, switch them, or flush them", NEEDS_NOTHING, cmd_slabs },
     { "dma",   "dma [on|off]",     "show or switch DMA for disk transfers", NEEDS_DISK, cmd_dma },
     { "prof",  "prof start|stop|[TOP]", "profile the kernel: where the CPUs spend their time", NEEDS_NOTHING, cmd_prof },

@@ -52,6 +52,11 @@ struct cpu {
     uint64_t idle_tsc;          /* time its idle thread has had, until switch_tsc */
     struct run_queue queue;     /* its ready threads (step 35)                 */
     uint64_t steals;            /* threads it took from busier CPUs (step 35)  */
+    uint64_t moved_in;          /* threads the balancer or affinity moved here */
+    /* A thread that may not run here any more (its affinity changed while
+       it ran): schedule() parks it here, and once its registers are saved
+       the next thread puts it on a CPU it may use (finish_move). */
+    struct thread *moving;
     /* A function another CPU asked this one to run (step 38). */
     void (*call_fn)(void *);
     void *call_arg;

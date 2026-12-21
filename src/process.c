@@ -74,6 +74,7 @@ static void inherit_process(const struct thread *parent, struct thread *child,
     child->gid = parent->gid;
     child->egid = parent->egid;
     child->umask = parent->umask;
+    child->affinity = parent->affinity;         /* as Linux: fork and spawn keep it */
     memcpy(child->limits, parent->limits, sizeof(child->limits));
     child->status = st;
     child->exit_code = &st->code;

@@ -159,9 +159,9 @@ void cpu_list(void) {
         if (since && tsc_now() > since) halted_tsc += tsc_now() - since;
         uint64_t halted = total ? halted_tsc * 100 / total : 0;
         if (halted > 100) halted = 100;
-        kprintf("  CPU %d  %s  %3lu%% busy  %3lu%% halted (C1)  %4lu IPIs  %2d waiting  %3lu stolen  %6lu timer irqs%s  running %s\n",
+        kprintf("  CPU %d  %s  %3lu%% busy  %3lu%% halted (C1)  %4lu IPIs  %2d waiting  %3lu stolen  %3lu moved in  %6lu timer irqs%s  running %s\n",
                 i, i == 0 ? "BSP" : "AP ", busy, halted, cpus[i].ipis,
-                cpus[i].queue.length, cpus[i].steals, cpus[i].timer_interrupts,
+                cpus[i].queue.length, cpus[i].steals, cpus[i].moved_in, cpus[i].timer_interrupts,
                 cpus[i].timer_stopped ? " (stopped)" : "", running);
     }
 }

@@ -65,6 +65,9 @@ enum syscall_number {
     SYS_GETSID      = 54,
     SYS_SETPGID     = 55,
     SYS_GETPGID     = 56,
+    SYS_SCHED_SETAFFINITY = 57,
+    SYS_SCHED_GETAFFINITY = 58,
+    SYS_GETCPU      = 59,
 
     /* Memory (70-89) */
     SYS_MMAP        = 70,

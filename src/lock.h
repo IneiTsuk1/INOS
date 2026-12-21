@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stdbool.h>
 #include "tsc.h"
 
 /* Switch interrupts off, and return the old flags so they can be restored. */
@@ -68,6 +69,13 @@ static inline void spin_lock(struct lock *lock) {
         lock->wait_tsc += tsc_now() - start;
     }
     lock->acquired++;
+}
+
+/* Take the lock only if it is free right now. */
+static inline bool spin_trylock(struct lock *lock) {
+    if (__atomic_exchange_n(&lock->locked, 1, __ATOMIC_ACQUIRE)) return false;
+    lock->acquired++;
+    return true;
 }
 
 static inline void spin_unlock(struct lock *lock) {

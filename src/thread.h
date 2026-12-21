@@ -39,6 +39,7 @@ struct thread {
     int nice;                   /* priority: -10 (first) to 10 (last); 0 normally */
     int passed_over;            /* times it was ready but another was picked (aging) */
     int cpu;                    /* its CPU: where it runs, or whose queue it is on (step 35) */
+    uint64_t affinity;          /* the CPUs it may run on: bit n is CPU n          */
     struct thread *queue_next;  /* the next thread in that CPU's run queue (step 35) */
     bool wakeup_pending;        /* unblocked before it got to block (step 34) */
     bool kill_pending;          /* killed while running on another CPU (step 34) */
@@ -261,6 +262,20 @@ struct thread_info {
 /* Fill `out` with up to `max` live threads (idle threads not included).
    Returns how many. */
 int thread_snapshot(struct thread_info *out, int max);
+
+/* CPU affinity: the CPUs a thread may run on, bit n for CPU n. Setting
+   it moves the thread at once if it is waiting or running on a CPU it
+   may no longer use. Returns 0, -ESRCH (no such thread) or -EINVAL (no
+   online CPU in the mask). Get returns 0 for no such thread. */
+int thread_set_affinity(int id, uint64_t mask);
+uint64_t thread_get_affinity(int id);
+uint64_t cpus_online_mask(void);
+
+/* The thread balancer (called every 250 ms by balance.c): moves threads
+   off CPUs they may not run on, and evens out busy CPUs. */
+void thread_balance(void);
+void thread_balance_set(bool on);
+bool thread_balance_on(void);
 
 /* Time CPU `cpu` has spent idle, in TSC ticks, up to now. */
 uint64_t cpu_idle_tsc(int cpu);

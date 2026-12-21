@@ -475,6 +475,49 @@ static void test_aslr(void) {
     }
 }
 
+/* ---- CPU affinity ---- */
+
+/* Pinned to `cpu`: does every look over a while find us there? */
+static bool stays_on(int cpu) {
+    for (int i = 0; i < 200; i++) {
+        if (sched_getcpu() != cpu) return false;
+        if (i % 20 == 0) sched_yield();
+    }
+    return true;
+}
+
+static int child_affinity(void) {
+    cpu_set_t set;
+    return sched_getaffinity(0, sizeof(set), &set) == 0 && CPU_COUNT(&set) == 1 &&
+           CPU_ISSET(1, &set) && stays_on(1) ? 0 : 1;
+}
+
+static void test_affinity(void) {
+    printf("CPU affinity:\n");
+    cpu_set_t all, set;
+    check(sched_getaffinity(0, sizeof(all), &all) == 0 && CPU_ISSET(0, &all),
+          "sched_getaffinity: CPU 0 is in it");
+    int cpus = CPU_COUNT(&all);
+    check(sched_getcpu() >= 0 && sched_getcpu() < 64, "sched_getcpu gives a CPU");
+    CPU_ZERO(&set);
+    CPU_SET(63, &set);
+    check(sched_setaffinity(0, sizeof(set), &set) < 0 && errno == EINVAL,
+          "no running CPU in the set: EINVAL");
+    check(sched_setaffinity(99999, sizeof(all), &all) < 0 && errno == ESRCH, "no such process: ESRCH");
+    if (cpus < 2) {
+        printf("  (one CPU: skipping the moves)\n");
+        return;
+    }
+    CPU_ZERO(&set);
+    CPU_SET(1, &set);
+    check(sched_setaffinity(0, sizeof(set), &set) == 0 && stays_on(1), "pinned to CPU 1, it runs there");
+    check(WEXITSTATUS(in_child(child_affinity)) == 0, "a forked child keeps the affinity");
+    CPU_ZERO(&set);
+    CPU_SET(0, &set);
+    check(sched_setaffinity(0, sizeof(set), &set) == 0 && stays_on(0), "moved to CPU 0, it runs there");
+    check(sched_setaffinity(0, sizeof(all), &all) == 0, "back to every CPU");
+}
+
 /* ---- Shared memory and shared file mappings ---- */
 
 static void test_shared(void) {
@@ -584,6 +627,7 @@ int main(int argc, char **argv) {
     test_files();
     test_shared();
     test_aslr();
+    test_affinity();
     test_system();
     printf("posixtest: %d failure%s\n", failures, failures == 1 ? "" : "s");
     return failures;
