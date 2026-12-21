@@ -18,6 +18,10 @@ const char *ata_model(int drive);
 uint64_t ata_sector_count(int drive);
 
 /* Read or write `count` sectors starting at sector `lba` of `drive`.
-   Returns false on error. */
+   Returns false on error. These go through the block cache (bcache.h). */
 bool ata_read(int drive, uint32_t lba, uint8_t count, void *buffer);
 bool ata_write(int drive, uint32_t lba, uint8_t count, const void *buffer);
+
+/* The same, straight to the disk: only the block cache calls these. */
+bool ata_read_disk(int drive, uint32_t lba, uint8_t count, void *buffer);
+bool ata_write_disk(int drive, uint32_t lba, uint8_t count, const void *buffer);

@@ -67,6 +67,28 @@ static volatile struct limine_hhdm_request hhdm_request = {
     .revision = 0,
 };
 
+/* Ask for the command line from limine.conf: "selftest" runs the tests
+   in /tests/selftest.sh instead of the shell (make test). */
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_executable_cmdline_request cmdline_request = {
+    .id = LIMINE_EXECUTABLE_CMDLINE_REQUEST_ID,
+    .revision = 0,
+};
+
+/* Is `word` one of the space-separated words on the command line? */
+static bool cmdline_has(const char *word) {
+    if (cmdline_request.response == NULL || cmdline_request.response->cmdline == NULL) return false;
+    const char *p = cmdline_request.response->cmdline;
+    size_t length = strlen(word);
+    while (*p) {
+        while (*p == ' ') p++;
+        const char *start = p;
+        while (*p && *p != ' ') p++;
+        if ((size_t)(p - start) == length && strncmp(start, word, length) == 0) return true;
+    }
+    return false;
+}
+
 /* Ask where in physical memory Limine loaded the kernel. */
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_executable_address_request kernel_address_request = {
@@ -236,6 +258,7 @@ __attribute__((no_stack_protector)) void kmain(void) {
     /* Tell user programs where the DNS server is (step 51). */
     if (have_files && dns_save_config()) kprintf("dns: wrote /etc/resolv.conf\n");
 
+    if (cmdline_has("selftest")) shell_selftest(have_disk, have_files);
     shell_run(have_disk, have_files);
 
     halt();

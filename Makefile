@@ -19,7 +19,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES))
 
-.PHONY: all run debug clean
+.PHONY: all run debug test clean
 all: myos.iso
 
 build/%.c.o: src/%.c $(wildcard src/*.h)
@@ -33,19 +33,30 @@ build/%.asm.o: src/%.asm
 build/kernel: $(OBJECTS) linker.ld
 	$(LD) $(LDFLAGS) $(OBJECTS) -o $@
 
-myos.iso: build/kernel limine.conf
-	rm -rf iso_root
-	mkdir -p iso_root/boot/limine iso_root/EFI/BOOT
-	cp build/kernel iso_root/boot/kernel
-	cp limine.conf limine-binary/limine-bios.sys limine-binary/limine-bios-cd.bin \
-	   limine-binary/limine-uefi-cd.bin iso_root/boot/limine/
-	cp limine-binary/BOOTX64.EFI iso_root/EFI/BOOT/
+# $(call make_iso,CONFIG,ISO): a bootable CD image of the kernel, with
+# CONFIG as its limine.conf. Works in its own folder, so two can be made at once.
+define make_iso
+	rm -rf $(2).root
+	mkdir -p $(2).root/boot/limine $(2).root/EFI/BOOT
+	cp build/kernel $(2).root/boot/kernel
+	cp $(1) $(2).root/boot/limine/limine.conf
+	cp limine-binary/limine-bios.sys limine-binary/limine-bios-cd.bin \
+	   limine-binary/limine-uefi-cd.bin $(2).root/boot/limine/
+	cp limine-binary/BOOTX64.EFI $(2).root/EFI/BOOT/
 	xorriso -as mkisofs -R -r -J -b boot/limine/limine-bios-cd.bin \
 	   -no-emul-boot -boot-load-size 4 -boot-info-table \
 	   --efi-boot boot/limine/limine-uefi-cd.bin -efi-boot-part --efi-boot-image \
-	   --protective-msdos-label iso_root -o $@
-	./limine-binary/limine bios-install $@
-	rm -rf iso_root
+	   --protective-msdos-label $(2).root -o $(2)
+	./limine-binary/limine bios-install $(2)
+	rm -rf $(2).root
+endef
+
+myos.iso: build/kernel limine.conf
+	$(call make_iso,limine.conf,$@)
+
+# The same kernel, booted with "selftest" on its command line (make test).
+test.iso: build/kernel tests/limine.conf
+	$(call make_iso,tests/limine.conf,$@)
 
 # Two disks on one IDE channel:
 #   disk 0 (master): root.img, a 32 MiB ext2 image of root/ plus the programs
@@ -103,5 +114,24 @@ run: myos.iso root.img disk.img
 debug: myos.iso root.img disk.img
 	qemu-system-x86_64 $(QEMUFLAGS) -d int,cpu_reset -no-shutdown
 
+# ---- Self-test --------------------------------------------------------------
+# Boots test.iso with no window; the kernel runs root/tests/selftest.sh and
+# ends QEMU through the isa-debug-exit device. The disks are copies, so the
+# test never changes root.img or disk.img. The log is kept in build/test.log.
+TESTQEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -device edu \
+                 -nic user,model=e1000e -m 256M -cdrom test.iso -serial stdio \
+                 -display none -no-reboot -boot d \
+                 -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+                 -device piix3-ide,id=piix \
+                 -drive id=root,file=build/test-root.img,format=raw,if=none \
+                 -device ide-hd,drive=root,bus=piix.0,unit=0 \
+                 -drive id=disk,file=build/test-disk.img,format=raw,if=none \
+                 -device ide-hd,drive=disk,bus=piix.0,unit=1
+
+test: test.iso root.img disk.img
+	cp root.img build/test-root.img
+	cp disk.img build/test-disk.img
+	./tests/run-selftest.sh build/test.log $(TESTQEMUFLAGS)
+
 clean:
-	rm -rf build myos.iso iso_root user/build
+	rm -rf build myos.iso test.iso user/build

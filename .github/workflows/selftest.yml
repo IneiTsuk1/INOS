@@ -1,0 +1,39 @@
+# Build inos and boot it in QEMU with "selftest" on the kernel command line.
+# The kernel runs root/tests/selftest.sh and ends QEMU with its verdict.
+name: Self-test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  selftest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld nasm xorriso qemu-system-x86 \
+            dosfstools mtools e2fsprogs curl
+
+      - name: Download Limine and the font
+        run: ./get-deps.sh
+
+      - name: Build
+        run: make -j"$(nproc)" MKE2FS=/sbin/mke2fs myos.iso test.iso root.img disk.img
+
+      - name: Boot and run the self-test
+        run: make MKE2FS=/sbin/mke2fs test
+
+      - name: Keep the serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-log
+          path: build/test.log
+          if-no-files-found: ignore

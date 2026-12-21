@@ -1,0 +1,241 @@
+/* Performance measurements: the bench command.
+
+   bench           measure memory copies and reading every program in /bin
+   bench mem       only the memory part
+   bench disk      only the disk part
+   bench check     check memset, memcpy and memmove give the right bytes
+
+   Memory tests repeat until they have run for MIN_MS milliseconds of PIT
+   ticks (100 Hz) and report the average. Disk passes are short, so they
+   are timed with the CPU's time stamp counter, measured against the PIT. */
+#include "shell.h"
+#include "print.h"
+#include "heap.h"
+#include "string.h"
+#include "timer.h"
+#include "vfs.h"
+#include "bcache.h"
+
+#define MS_PER_TICK 10
+#define MIN_MS      300
+#define MEM_SIZE    (1024 * 1024)       /* bytes copied per round */
+#define BUFFER_GAP  (5 * 4096 + 64)    /* between the two buffers: see bench_memory */
+#define BIN_MAX     64                  /* programs read by the disk test */
+
+static uint64_t now_ms(void) { return timer_ticks() * MS_PER_TICK; }
+
+/* Wait for the next tick, so a test starts at the beginning of one. */
+static uint64_t start_clock(void) {
+    uint64_t t = timer_ticks();
+    while (timer_ticks() == t) __asm__ volatile ("pause");
+    return now_ms();
+}
+
+static uint64_t rdtsc(void) {
+    uint32_t low, high;
+    __asm__ volatile ("rdtsc" : "=a"(low), "=d"(high));
+    return ((uint64_t)high << 32) | low;
+}
+
+/* Time stamp counter ticks per millisecond, measured over 100 ms once. */
+static uint64_t tsc_per_ms(void) {
+    static uint64_t rate;
+    if (rate == 0) {
+        uint64_t start = start_clock(), tsc = rdtsc();
+        while (now_ms() - start < 100) __asm__ volatile ("pause");
+        rate = (rdtsc() - tsc) / 100;
+        if (rate == 0) rate = 1;
+    }
+    return rate;
+}
+
+/* MiB per second for `rounds` rounds of MEM_SIZE bytes in `ms` ms. */
+static uint64_t mib_per_s(uint64_t rounds, uint64_t ms) {
+    return ms ? rounds * 1000 / ms : 0;
+}
+
+static void bench_memory(void) {
+    /* One allocation, with b an odd number of pages after a. Exactly 1 MiB
+       apart, a's and b's pages share slots in QEMU's direct-mapped software
+       TLB, and under emulation every access then misses: memcpy looked 15
+       times slower than it is. Real CPUs' TLBs are set-associative. */
+    uint8_t *buffer = kmalloc(2 * MEM_SIZE + BUFFER_GAP + 64);
+    if (buffer == NULL) {
+        shell_error("bench: out of memory\n");
+        return;
+    }
+    uint8_t *a = buffer, *b = buffer + MEM_SIZE + BUFFER_GAP;
+    /* 64 spare bytes after each, for the unaligned and overlapping tests. */
+    memset(a, 0x5A, MEM_SIZE + 64);
+    memcpy(b, a, MEM_SIZE);                 /* warm up: touch every page first */
+
+    uint64_t rounds = 0, start = start_clock();
+    while (now_ms() - start < MIN_MS) { memcpy(b, a, MEM_SIZE); rounds++; }
+    kprintf("  memcpy           %5lu MiB/s\n", mib_per_s(rounds, now_ms() - start));
+
+    rounds = 0, start = start_clock();
+    while (now_ms() - start < MIN_MS) { memcpy(b + 3, a + 1, MEM_SIZE); rounds++; }
+    kprintf("  memcpy unaligned %5lu MiB/s\n", mib_per_s(rounds, now_ms() - start));
+
+    rounds = 0, start = start_clock();
+    while (now_ms() - start < MIN_MS) { memset(b, (int)rounds, MEM_SIZE); rounds++; }
+    kprintf("  memset           %5lu MiB/s\n", mib_per_s(rounds, now_ms() - start));
+
+    rounds = 0, start = start_clock();
+    while (now_ms() - start < MIN_MS) { memmove(a + 64, a, MEM_SIZE); rounds++; }
+    kprintf("  memmove overlap  %5lu MiB/s\n", mib_per_s(rounds, now_ms() - start));
+
+    kfree(buffer);
+}
+
+/* Check memset, memcpy and memmove against byte-at-a-time copies, for
+   every length up to 70 and every alignment up to 15, overlaps included.
+   Returns false (and says where) on the first wrong byte. */
+#define CHECK_SIZE 128
+static bool check_memory(void) {
+    static uint8_t buffer[CHECK_SIZE], expected[CHECK_SIZE];
+    for (size_t length = 0; length <= 70; length++) {
+        for (size_t from = 0; from < 16; from++) {
+            for (size_t to = 0; to < 16; to++) {
+                for (int op = 0; op < 3; op++) {
+                    for (size_t i = 0; i < CHECK_SIZE; i++) buffer[i] = expected[i] = (uint8_t)(i * 7 + 1);
+                    uint8_t *d = buffer + to + (op == 2 ? 0 : 40);    /* memmove overlaps */
+                    uint8_t *e = expected + (d - buffer);
+                    const uint8_t *s = buffer + from + (op == 2 ? 8 : 0);
+                    const uint8_t *es = expected + (s - buffer);
+                    if (op == 0) {
+                        memset(d, 0xA5, length);
+                        for (size_t i = 0; i < length; i++) e[i] = 0xA5;
+                    } else if (op == 1) {
+                        memcpy(d, s, length);
+                        for (size_t i = 0; i < length; i++) e[i] = es[i];
+                    } else {
+                        memmove(d, s, length);
+                        uint8_t copy[CHECK_SIZE];
+                        for (size_t i = 0; i < length; i++) copy[i] = es[i];
+                        for (size_t i = 0; i < length; i++) e[i] = copy[i];
+                    }
+                    for (size_t i = 0; i < CHECK_SIZE; i++) {
+                        if (buffer[i] != expected[i]) {
+                            static const char *const names[] = { "memset", "memcpy", "memmove" };
+                            shell_error("bench: %s wrong at byte %lu (length %lu, from %lu, to %lu)\n",
+                                        names[op], (uint64_t)i, (uint64_t)length,
+                                        (uint64_t)from, (uint64_t)to);
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+struct names {
+    char name[BIN_MAX][VFS_NAME_MAX];
+    int count;
+};
+
+static bool add_name(const struct vfs_node *entry, void *context) {
+    struct names *n = context;
+    if (entry->is_directory || n->count == BIN_MAX) return true;
+    memcpy(n->name[n->count++], entry->name, VFS_NAME_MAX);
+    return true;
+}
+
+/* Read every program in /bin once. Returns the bytes read, or 0 on error. */
+static uint64_t read_programs(const struct names *n) {
+    uint64_t total = 0;
+    char path[VFS_NAME_MAX + 8];
+    for (int i = 0; i < n->count; i++) {
+        memcpy(path, "/bin/", 5);
+        memcpy(path + 5, n->name[i], strlen(n->name[i]) + 1);
+        struct vfs_node file;
+        if (!vfs_find(path, &file)) return 0;
+        uint8_t *data = vfs_read_file(&file);
+        if (data == NULL) return 0;
+        total += file.size;
+        kfree(data);
+    }
+    return total;
+}
+
+static void bench_disk(void) {
+    struct names *n = kmalloc(sizeof(*n));
+    if (n == NULL) {
+        shell_error("bench: out of memory\n");
+        return;
+    }
+    n->count = 0;
+    if (!vfs_list("/bin", add_name, n) || n->count == 0) {
+        shell_error("bench: nothing to read in /bin\n");
+        kfree(n);
+        return;
+    }
+    bcache_drop();                              /* the first pass starts cold */
+    struct bcache_stats before;
+    bcache_get_stats(&before);
+    uint64_t rate = tsc_per_ms();
+    for (int pass = 1; pass <= 3; pass++) {
+        uint64_t start = rdtsc();
+        uint64_t bytes = read_programs(n);
+        uint64_t us = (rdtsc() - start) * 1000 / rate;
+        if (bytes == 0) {
+            shell_error("bench: could not read /bin\n");
+            break;
+        }
+        kprintf("  read /bin pass %d  %lu programs, %lu KiB in %lu.%02lu ms%s\n", pass,
+                (uint64_t)n->count, bytes / 1024, us / 1000, us % 1000 / 10,
+                pass == 1 ? " (cold)" : "");
+    }
+    struct bcache_stats after;
+    bcache_get_stats(&after);
+    kprintf("  block cache      %lu hits, %lu misses\n",
+            after.hits - before.hits, after.misses - before.misses);
+    kfree(n);
+}
+
+static void cmd_bench(int argc, char **argv) {
+    bool mem = argc == 1, disk = argc == 1;
+    if (argc == 2 && strcmp(argv[1], "check") == 0) {
+        if (check_memory()) kprintf("memset, memcpy and memmove are correct\n");
+        return;
+    }
+    if (argc == 2 && strcmp(argv[1], "mem") == 0) mem = true;
+    else if (argc == 2 && strcmp(argv[1], "disk") == 0) disk = true;
+    else if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    if (mem) bench_memory();
+    if (disk) bench_disk();
+}
+
+static void cmd_cache(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "drop") == 0) {
+        bcache_drop();
+        kprintf("Block cache emptied.\n");
+        return;
+    }
+    if (argc == 2 && (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "off") == 0)) {
+        bcache_enable(argv[1][1] == 'n');
+        kprintf("Block cache %s.\n", argv[1]);
+        return;
+    }
+    if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    struct bcache_stats s;
+    bcache_get_stats(&s);
+    kprintf("Block cache %s: %lu of %lu blocks used (%lu KiB each)\n", s.enabled ? "on" : "off",
+            s.used, s.capacity, (uint64_t)BCACHE_BLOCK_SIZE / 1024);
+    kprintf("  %lu hits, %lu misses, %lu evictions, %lu sectors written through\n",
+            s.hits, s.misses, s.evictions, s.writes);
+}
+
+const struct command perf_commands[] = {
+    { "bench", "bench [mem|disk|check]", "measure memory copies and disk reads",  NEEDS_NOTHING, cmd_bench },
+    { "cache", "cache [drop|on|off]", "show, empty or switch the disk block cache", NEEDS_NOTHING, cmd_cache },
+    { NULL, NULL, NULL, NEEDS_NOTHING, NULL },
+};

@@ -10,6 +10,7 @@
 #include "heap.h"
 #include "match.h"
 #include "vars.h"
+#include "io.h"
 
 static bool disk_ready;
 static bool files_ready;
@@ -216,7 +217,7 @@ static const struct command shell_commands[] = {
 /* Every table of commands, searched in this order. */
 static const struct command *const tables[] = {
     shell_commands, system_commands, file_commands, text_commands, edit_commands,
-    tar_commands, net_commands, gfx_commands,
+    tar_commands, net_commands, gfx_commands, perf_commands,
 };
 #define TABLE_COUNT (sizeof(tables) / sizeof(tables[0]))
 
@@ -903,9 +904,7 @@ static void make_prompt(char *out, size_t size) {
     out[used] = '\0';
 }
 
-void shell_run(bool have_disk, bool have_files) {
-    char line[LINE_MAX];
-    char prompt[PATH_MAX + VAR_VALUE_MAX];
+static void shell_setup(bool have_disk, bool have_files) {
     disk_ready = have_disk;
     files_ready = have_files;
     /* The variables every Unix shell starts with. */
@@ -915,6 +914,67 @@ void shell_run(bool have_disk, bool have_files) {
     shell_set_cwd("/");                          /* sets $PWD */
     struct vfs_node home;                        /* start at home, if there is one */
     if (files_ready && vfs_find(HOME_DIR, &home) && home.is_directory) shell_set_cwd(HOME_DIR);
+}
+
+/* ---- The self-test (make test) ------------------------------------------ */
+
+#define SELFTEST_SCRIPT "/tests/selftest.sh"
+#define DEBUG_EXIT_PORT 0xF4                /* QEMU's isa-debug-exit device */
+
+/* Run every line of the script. A line fails if its exit status is not 0.
+   Returns how many failed, or -1 if the script cannot be read. */
+static int run_script(const char *path, int *passed) {
+    struct vfs_node file;
+    uint8_t *text;
+    if (!vfs_find(path, &file) || file.is_directory || (text = vfs_read_file(&file)) == NULL) {
+        return -1;
+    }
+    char line[LINE_MAX];
+    int failed = 0;
+    *passed = 0;
+    for (const char *p = (const char *)text; *p; ) {
+        const char *end = p;
+        while (*end && *end != '\n') end++;
+        size_t length = (size_t)(end - p);
+        if (length >= sizeof(line)) length = sizeof(line) - 1;
+        memcpy(line, p, length);
+        line[length] = '\0';
+        p = *end ? end + 1 : end;
+        while (length > 0 && (line[length - 1] == ' ' || line[length - 1] == '\r')) line[--length] = '\0';
+        const char *command = line;
+        while (*command == ' ') command++;
+        if (*command == '\0' || *command == '#') continue;
+        kprintf("selftest> %s\n", command);
+        last_status = 1;                    /* a line that runs nothing (bad syntax) fails */
+        run_line(command);
+        if (last_status == 0) {
+            (*passed)++;
+        } else {
+            failed++;
+            kprintf("selftest: FAILED (status %d): %s\n", last_status, command);
+        }
+    }
+    kfree(text);
+    return failed;
+}
+
+void shell_selftest(bool have_disk, bool have_files) {
+    shell_setup(have_disk, have_files);
+    int passed = 0;
+    int failed = files_ready ? run_script(SELFTEST_SCRIPT, &passed) : -1;
+    if (failed < 0) kprintf("selftest: cannot read %s\n", SELFTEST_SCRIPT);
+    else kprintf("selftest: %d passed, %d failed\n", passed, failed);
+    kprintf(failed == 0 ? "selftest: PASS\n" : "selftest: FAIL\n");
+    /* QEMU's isa-debug-exit ends QEMU with exit code (value << 1) | 1:
+       1 for a pass, 3 for a failure. Without that device, just stop. */
+    outb(DEBUG_EXIT_PORT, failed == 0 ? 0 : 1);
+    for (;;) __asm__ volatile ("cli; hlt");
+}
+
+void shell_run(bool have_disk, bool have_files) {
+    char line[LINE_MAX];
+    char prompt[PATH_MAX + VAR_VALUE_MAX];
+    shell_setup(have_disk, have_files);
     kprintf("\nType help and press Enter.\n");
     for (;;) {
         make_prompt(prompt, sizeof(prompt));

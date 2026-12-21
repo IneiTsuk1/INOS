@@ -3,6 +3,7 @@
 #include "pci.h"
 #include "print.h"
 #include "mutex.h"
+#include "bcache.h"
 
 /* Registers of an ATA channel, as offsets from its I/O base. */
 #define REG_DATA        0   /* 16-bit: sector data goes through here   */
@@ -176,7 +177,7 @@ static bool write_sectors(int drive, uint32_t lba, uint8_t count, const void *bu
     return !(wait_not_busy() & (STATUS_ERR | STATUS_DF));
 }
 
-bool ata_read(int drive, uint32_t lba, uint8_t count, void *buffer) {
+bool ata_read_disk(int drive, uint32_t lba, uint8_t count, void *buffer) {
     if (!ata_present(drive) || count == 0 || (uint64_t)lba + count > drives[drive].sectors) return false;
     mutex_lock(&ata_lock);
     bool ok = read_sectors(drive, lba, count, buffer);
@@ -184,10 +185,23 @@ bool ata_read(int drive, uint32_t lba, uint8_t count, void *buffer) {
     return ok;
 }
 
-bool ata_write(int drive, uint32_t lba, uint8_t count, const void *buffer) {
+bool ata_write_disk(int drive, uint32_t lba, uint8_t count, const void *buffer) {
     if (!ata_present(drive) || count == 0 || (uint64_t)lba + count > drives[drive].sectors) return false;
     mutex_lock(&ata_lock);
     bool ok = write_sectors(drive, lba, count, buffer);
     mutex_unlock(&ata_lock);
     return ok;
+}
+
+static bool in_range(int drive, uint32_t lba, uint8_t count) {
+    return ata_present(drive) && count != 0 && (uint64_t)lba + count <= drives[drive].sectors;
+}
+
+/* Everyone else reads and writes through the block cache (bcache.c). */
+bool ata_read(int drive, uint32_t lba, uint8_t count, void *buffer) {
+    return in_range(drive, lba, count) && bcache_read(drive, lba, count, buffer);
+}
+
+bool ata_write(int drive, uint32_t lba, uint8_t count, const void *buffer) {
+    return in_range(drive, lba, count) && bcache_write(drive, lba, count, buffer);
 }

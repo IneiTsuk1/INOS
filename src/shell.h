@@ -22,6 +22,7 @@ extern const struct command edit_commands[];     /* edit.c       */
 extern const struct command tar_commands[];      /* tar.c        */
 extern const struct command net_commands[];      /* cmd_net.c (step 46) */
 extern const struct command gfx_commands[];      /* cmd_gfx.c (step 52) */
+extern const struct command perf_commands[];     /* cmd_perf.c */
 
 #define MAX_ARGS 256                /* words after * and {1..9} are expanded */
 
@@ -70,3 +71,7 @@ void shell_join(int argc, char **argv, int from, char *out, size_t size);
 /* Read commands from the keyboard and run them. Never returns.
    `have_disk` and `have_files` say whether the disk and file commands can be used. */
 void shell_run(bool have_disk, bool have_files);
+
+/* Run the commands in /tests/selftest.sh, print PASS or FAIL, and end
+   QEMU through its isa-debug-exit device (make test). Never returns. */
+__attribute__((noreturn)) void shell_selftest(bool have_disk, bool have_files);
