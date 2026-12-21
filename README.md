@@ -19,7 +19,7 @@ part of it is explained step by step there.
 | Memory | Buddy page allocator with per-CPU page caches, its own 4-level page tables, kernel heap with slab caches, guarded kernel stacks, SMEP/SMAP, PCIDs, TLB shootdowns, demand paging and `mmap` for programs |
 | Interrupts and time | Local APIC timer on each CPU, I/O APIC routing, MSI and MSI-X, interrupt balancing, RTC clock |
 | Tasks | Kernel threads, preemptive scheduling with a run queue per CPU, sleep, spinlocks and mutexes |
-| Programs | User mode, system calls, ELF programs loaded from disk, each with its own address space; `spawn`, `exec`, `wait`, pipes, `dup2`, signals with handlers, and a small C library (`printf`, `malloc`, strings) |
+| Programs | User mode, ELF programs loaded from disk, each with its own address space; a table-driven system call layer with POSIX-style calls and error numbers ([docs/syscalls.md](docs/syscalls.md)): `fork` with copy-on-write, `execve` with `argv` and `envp`, `waitpid`, `mmap`/`mprotect`/`brk`, pipes, `sigaction` with masks, stop and continue; and a C library with POSIX headers (`unistd.h`, `fcntl.h`, `sys/wait.h`, `signal.h` ...) plus `printf`, `malloc` and strings |
 | Storage | PCI, ATA disks (DMA), a block cache, read/write FAT32 (8.3 names) and ext2, a virtual file system, file descriptors, tar |
 | Shell | Line editing and history, pipes, redirection, variables, `man`, a full-screen text editor |
 | Power | `shutdown` switches the machine off through ACPI (S5) |
@@ -67,21 +67,28 @@ At the `root:/home>` prompt:
 
 ## Writing programs
 
-Each `user/NAME.c` becomes `/bin/NAME`. Include `libc.h` (in `user/lib`) for
-the C library: `printf`, `snprintf`, `malloc`, `free`, `realloc`, `strcmp`,
-`strtol`, `qsort`, `signal` and more; only what a program uses is linked
-into it. The system calls are in `user/syscall.h`:
+Each `user/NAME.c` becomes `/bin/NAME`, and starts at
+`main(int argc, char **argv, char **envp)`. Include `libc.h` (in `user/lib`)
+for the whole C library, or the POSIX headers one by one. Only what a
+program uses is linked into it. Programs never use system call numbers:
+the library wraps every call, and a failed call returns -1 with `errno`
+set.
 
-| Calls | What they do |
+| Headers | What they have |
 | --- | --- |
-| `open`, `read`, `write_file`, `close`, `seek`, `stat`, `fstat`, `readdir` | Files and directories |
-| `mkdir`, `unlink`, `rename`, `chdir`, `getcwd` | Change the tree |
-| `pipe`, `dup`, `dup2` | Pipes and file numbers |
-| `spawn`, `exec`, `wait` | Start another program (with its standard input and output chosen), become one, wait for one; a crash is exit code 139, a kill 130 |
-| `signal`, `kill` | Signal handlers (run on the program's stack, back through `sigreturn`) |
-| `memory`, `mmap`, `munmap`, `vmstat` | The heap, and mappings of zeroed memory or of a file; pages are only mapped when first touched |
+| `unistd.h`, `fcntl.h`, `sys/stat.h`, `dirent.h` | `open`, `read`, `write`, `close`, `lseek`, `stat`, `lstat`, `fstat`, `access`, `dup`, `dup2`, `pipe`, `pipe2`, `fcntl`, `mkdir`, `rmdir`, `unlink`, `rename`, `link`, `symlink`, `readlink`, `chdir`, `getcwd`, `umask`, `opendir`, `readdir` |
+| `unistd.h`, `sys/wait.h`, `sys/resource.h` | `fork`, `execve` and the other `exec` functions, `wait`, `waitpid`, `getpid`, `getppid`, `setsid`, `setpgid`, ids, `getrlimit`, `setpriority` |
+| `sys/mman.h`, `unistd.h` | `mmap`, `munmap`, `mprotect`, `mlock`, `msync`, `madvise`, `brk`, `sbrk` |
+| `signal.h` | `sigaction`, `signal`, `kill`, `raise`, `sigprocmask`, `sigpending`, `sigsuspend`, `sigaltstack`, `pause`, `alarm` |
+| `time.h`, `sys/time.h`, `sys/utsname.h`, `sys/sysinfo.h`, `sys/random.h` | `clock_gettime`, `nanosleep`, `gettimeofday`, `time`, `uname`, `sysinfo`, `getrandom` |
+| `inos.h` | inos's own: `spawn` (start a program with chosen standard files), windows, `vmstat`, `syscall_stats`, and the step-51 sockets |
 
-`proctest`, `sigtest`, `libctest`, `mmaptest` and `fattest` show them in use
+[docs/syscalls.md](docs/syscalls.md) describes the ABI: the registers, the
+numbers, the error convention, the start-up stack, and what each call does
+and does not do yet. The `syscalls` shell command shows how often programs
+made each call and what it cost.
+
+`posixtest`, `proctest`, `sigtest`, `libctest`, `mmaptest` and `fattest` show them in use
 (the self-test runs them all).
 
 ## Self-test

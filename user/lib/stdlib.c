@@ -90,5 +90,9 @@ void qsort(void *base, size_t count, size_t size, int (*compare)(const void *, c
 
 void abort(void) {
     print_error("abort\n");
-    exit(134);                      /* 128 + SIGABRT, as shells report it */
+    signal(SIGABRT, SIG_DFL);       /* POSIX: SIGABRT ends it, even if caught */
+    sigset_t set = 1ull << (SIGABRT - 1);
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+    raise(SIGABRT);
+    _exit(128 + SIGABRT);           /* not reached */
 }

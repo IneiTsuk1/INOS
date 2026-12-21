@@ -19,6 +19,8 @@ void pipe_add_end(struct pipe *p, bool writer);
 /* Close one end. The pipe is freed when both have no users. */
 void pipe_close(struct pipe *p, bool writer);
 
-/* Move bytes. -1 on error, or if interrupted with nothing moved. */
-int64_t pipe_read(struct pipe *p, void *buffer, uint64_t length);
-int64_t pipe_write(struct pipe *p, const void *data, uint64_t length);
+/* Move bytes. With nothing moved: -EINTR if interrupted, -EAGAIN if it
+   would have to wait and `nonblock` says not to, and for a write -EPIPE
+   once every reader has gone. */
+int64_t pipe_read(struct pipe *p, void *buffer, uint64_t length, bool nonblock);
+int64_t pipe_write(struct pipe *p, const void *data, uint64_t length, bool nonblock);

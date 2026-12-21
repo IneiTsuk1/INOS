@@ -11,28 +11,39 @@ struct thread;
    region maps) and lets the instruction run again. Memory a program asks
    for and never uses costs nothing.
 
-   There is no copy-on-write: that pays off when fork makes a copy of a
-   whole address space, and programs here start with spawn instead, in a
-   fresh address space with nothing to share. */
+   fork shares every page of the parent with the child: private writable
+   pages become read-only in both (copy-on-write), and the first write
+   gets a copy of its own (vm_fault). MAP_SHARED anonymous memory stays
+   shared, writable, between the two. */
 
 /* A page fault at `address` by the running program: map the page if a
-   region promises it. False if not (a real fault: the program ends). */
+   region promises it, or copy a copy-on-write page that was written.
+   False if not (a real fault: SIGSEGV). */
 bool vm_fault(uint64_t address, bool write);
 
 /* The same, for the kernel checking a user buffer before it copies:
    map the page now if it is promised but not there yet. */
 bool vm_populate(uint64_t address, bool write);
 
-/* mmap(address or 0, length, flags, file or -1) -> address, or -1.
-   munmap(address, length). */
-#define MMAP_WRITE     1            /* the program may write to it             */
-#define MMAP_POPULATE  2            /* map every page now (to compare speeds)  */
-int64_t vm_mmap(uint64_t address, uint64_t length, uint64_t flags, int64_t file);
+/* The memory system calls, as POSIX describes them (PROT_ and MAP_ flags
+   from inos/abi.h). Each returns its result or -errno. */
+int64_t vm_mmap(uint64_t address, uint64_t length, int prot, int flags, int fd, uint64_t offset);
 int64_t vm_munmap(uint64_t address, uint64_t length);
+int64_t vm_mprotect(uint64_t address, uint64_t length, int prot);
 
-/* SYS_MEMORY: make the heap `pages` long. Growing only moves its end; the
-   pages come when touched. */
-int64_t vm_set_heap(uint64_t pages);
+/* brk: move the end of the heap (0: just say where it is). Returns the new
+   end, or the old one if it cannot move (as Linux). Growing only moves the
+   end; the pages come when touched. */
+int64_t vm_brk(uint64_t end);
+
+/* mlock, munlock, msync and madvise: one call over a page range. */
+enum { VM_MLOCK, VM_MUNLOCK, VM_MSYNC, VM_WILLNEED, VM_DONTNEED };
+int64_t vm_range_call(uint64_t address, uint64_t length, int what);
+
+/* fork (process.c): map every page of MAP_SHARED regions, so both
+   processes have the same frames; then copy the region list. */
+bool vm_prepare_fork(struct thread *t);
+bool vm_copy_areas(const struct thread *from, struct thread *to);
 
 /* Loading programs on demand (elf.c): a segment of the program file
    becomes a region of `list`, and its pages are read from the file when
@@ -50,11 +61,6 @@ bool vm_lazy_loading(void);
 /* Forget every region (exec, or a program that has ended). */
 void vm_forget(struct thread *t);
 
-/* For SYS_VMSTAT: page faults this program needed, and free memory. */
-struct vm_stats {
-    uint64_t faults;                /* heap, stack and mmap pages it got by touching them */
-    uint64_t mapped_pages;          /* pages its mmap regions have now */
-    uint64_t free_pages;            /* free physical pages, in all     */
-    uint64_t image_pages;           /* its program's pages loaded from the file so far */
-};
+/* For SYS_VMSTAT (struct vm_stats is in inos/abi.h). */
+struct vm_stats;
 void vm_stats(struct vm_stats *out);

@@ -1,0 +1,165 @@
+/* System calls for time and the system: clocks, sleeping, uname,
+   sysinfo, getrandom and reboot. */
+#include "syscall_internal.h"
+#include "acpi.h"
+#include "cpu.h"
+#include "io.h"
+#include "pmm.h"
+#include "random.h"
+#include "rtc.h"
+#include "string.h"
+#include "syscall.h"
+#include "thread.h"
+#include "timer.h"
+#include "tsc.h"
+#include "lock.h"
+
+#define NS_PER_SEC 1000000000ll
+
+/* Nanoseconds since the TSC started, without 128-bit arithmetic: whole
+   milliseconds, then the rest. */
+static int64_t monotonic_ns(void) {
+    uint64_t tsc = tsc_now();
+    if (tsc_per_ms == 0) return (int64_t)timer_ticks() * 10000000ll;
+    return (int64_t)((tsc / tsc_per_ms) * 1000000ull + (tsc % tsc_per_ms) * 1000000ull / tsc_per_ms);
+}
+
+/* The real time: the CMOS clock's second, read once, plus the TSC since. */
+static int64_t realtime_ns(void) {
+    static int64_t offset;          /* realtime - monotonic, set at the first call */
+    static bool known;
+    if (!known) {
+        offset = (int64_t)rtc_now() * NS_PER_SEC - monotonic_ns();
+        known = true;
+    }
+    return offset + monotonic_ns();
+}
+
+static int64_t cpu_time_ns(void) {
+    struct thread *t = thread_current();
+    uint64_t flags = interrupts_off();
+    uint64_t tsc = t->run_tsc + (tsc_now() - cpu_current()->switch_tsc);
+    interrupts_restore(flags);
+    return tsc_per_ms ? (int64_t)(tsc / tsc_per_ms * 1000000ull + tsc % tsc_per_ms * 1000000ull / tsc_per_ms) : 0;
+}
+
+static int64_t clock_ns(uint64_t clock, int64_t *out) {
+    switch (clock) {
+    case CLOCK_REALTIME:  *out = realtime_ns(); return 0;
+    case CLOCK_MONOTONIC: *out = monotonic_ns(); return 0;
+    case CLOCK_PROCESS_CPUTIME_ID:              /* a process is one thread here */
+    case CLOCK_THREAD_CPUTIME_ID: *out = cpu_time_ns(); return 0;
+    }
+    return -EINVAL;
+}
+
+int64_t sys_clock_gettime(struct interrupt_frame *f) {
+    int64_t ns;
+    int64_t error = clock_ns(ARG1, &ns);
+    if (error) return error;
+    struct timespec ts = { ns / NS_PER_SEC, ns % NS_PER_SEC };
+    return copy_to_user(ARG2, &ts, sizeof(ts)) ? 0 : -EFAULT;
+}
+
+int64_t sys_clock_getres(struct interrupt_frame *f) {
+    int64_t ns;
+    int64_t error = clock_ns(ARG1, &ns);
+    if (error) return error;
+    if (ARG2 == 0) return 0;
+    /* A clock reads to one TSC tick, but sleeping goes by 10 ms timer ticks. */
+    int64_t res = tsc_per_ms ? (int64_t)(1000000 / tsc_per_ms) : 10000000;
+    struct timespec ts = { 0, res > 0 ? res : 1 };
+    return copy_to_user(ARG2, &ts, sizeof(ts)) ? 0 : -EFAULT;
+}
+
+int64_t sys_gettimeofday(struct interrupt_frame *f) {
+    if (ARG1 == 0) return 0;                    /* the time zone (ARG2) is always UTC */
+    int64_t ns = realtime_ns();
+    struct timeval tv = { ns / NS_PER_SEC, (ns % NS_PER_SEC) / 1000 };
+    return copy_to_user(ARG1, &tv, sizeof(tv)) ? 0 : -EFAULT;
+}
+
+/* Sleep `ns` nanoseconds, in whole 10 ms ticks. POSIX says at least that
+   long: the next tick may be a moment away, so one tick more. Not woken
+   by signals yet: they are taken when it ends. */
+static int64_t sleep_ns(int64_t ns, uint64_t rem_address) {
+    if (ns > 0) thread_sleep((uint64_t)(ns + 999999) / 1000000 + 10);
+    if (rem_address) {
+        struct timespec zero = { 0, 0 };
+        if (!copy_to_user(rem_address, &zero, sizeof(zero))) return -EFAULT;
+    }
+    return 0;
+}
+
+static int64_t read_timespec(uint64_t address, int64_t *ns) {
+    struct timespec ts;
+    if (!copy_from_user(&ts, address, sizeof(ts))) return -EFAULT;
+    if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= NS_PER_SEC) return -EINVAL;
+    if (ts.tv_sec > 1000000000) ts.tv_sec = 1000000000;      /* no overflow below */
+    *ns = ts.tv_sec * NS_PER_SEC + ts.tv_nsec;
+    return 0;
+}
+
+int64_t sys_nanosleep(struct interrupt_frame *f) {
+    int64_t ns;
+    int64_t error = read_timespec(ARG1, &ns);
+    return error ? error : sleep_ns(ns, ARG2);
+}
+
+int64_t sys_clock_nanosleep(struct interrupt_frame *f) {
+    int64_t ns, now;
+    int64_t error = clock_ns(ARG1, &now);
+    if (!error) error = read_timespec(ARG3, &ns);
+    if (error) return error;
+    if (ARG2 & TIMER_ABSTIME) return sleep_ns(ns - now, 0);
+    return sleep_ns(ns, ARG4);
+}
+
+int64_t sys_uname(struct interrupt_frame *f) {
+    struct utsname u;
+    memset(&u, 0, sizeof(u));
+    memcpy(u.sysname, "inos", 5);
+    memcpy(u.nodename, "inos", 5);
+    memcpy(u.release, "0.6", 4);
+    memcpy(u.version, "POSIX-style syscalls, " __DATE__, sizeof("POSIX-style syscalls, " __DATE__));
+    memcpy(u.machine, "x86_64", 7);
+    return copy_to_user(ARG1, &u, sizeof(u)) ? 0 : -EFAULT;
+}
+
+int64_t sys_sysinfo(struct interrupt_frame *f) {
+    struct sysinfo info;
+    struct pmm_stats st;
+    memset(&info, 0, sizeof(info));
+    pmm_get_stats(&st);
+    info.uptime = (int64_t)(timer_ticks() / 100);
+    info.totalram = (st.total_frames - st.reserved_frames) * 4096;
+    info.freeram = st.free_frames * 4096;
+    info.procs = (uint64_t)threads_alive();
+    info.mem_unit = 1;
+    info.cpus = (uint32_t)cpu_count;
+    return copy_to_user(ARG1, &info, sizeof(info)) ? 0 : -EFAULT;
+}
+
+int64_t sys_getrandom(struct interrupt_frame *f) {
+    uint64_t length = ARG2;
+    if (ARG3 & ~(uint64_t)(GRND_NONBLOCK | GRND_RANDOM)) return -EINVAL;
+    if (length > 256) length = 256;             /* a short read, as Linux allows */
+    uint8_t bytes[256];
+    for (uint64_t i = 0; i < length; i += 8) {
+        uint64_t r = random_u64();
+        memcpy(bytes + i, &r, length - i < 8 ? length - i : 8);
+    }
+    return copy_to_user(ARG1, bytes, length) ? (int64_t)length : -EFAULT;
+}
+
+int64_t sys_reboot(struct interrupt_frame *f) {
+    if (thread_current()->euid != 0) return -EPERM;
+    if (ARG1 == RB_POWER_OFF) {
+        acpi_power_off();
+        return -EIO;                            /* still here: ACPI did not do it */
+    }
+    if (ARG1 != RB_AUTOBOOT) return -EINVAL;
+    while (inb(0x64) & 2) { }                   /* the keyboard controller resets the CPU */
+    outb(0x64, 0xFE);
+    for (;;) __asm__ volatile ("hlt");
+}

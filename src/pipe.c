@@ -1,4 +1,5 @@
 #include "pipe.h"
+#include "inos/errno.h"
 #include "heap.h"
 #include "lock.h"
 #include "string.h"
@@ -54,7 +55,7 @@ static bool wait_on(struct pipe *p, struct wait_queue *q) {
     return ok;
 }
 
-int64_t pipe_read(struct pipe *p, void *buffer, uint64_t length) {
+int64_t pipe_read(struct pipe *p, void *buffer, uint64_t length, bool nonblock) {
     uint8_t *out = buffer;
     lock_acquire(&p->lock);
     while (p->count == 0) {
@@ -62,9 +63,13 @@ int64_t pipe_read(struct pipe *p, void *buffer, uint64_t length) {
             lock_release(&p->lock);
             return 0;
         }
+        if (nonblock) {
+            lock_release(&p->lock);
+            return -EAGAIN;
+        }
         if (!wait_on(p, &p->wait_read)) {
             lock_release(&p->lock);
-            return -1;
+            return -EINTR;
         }
     }
     uint64_t n = length < p->count ? length : p->count;
@@ -76,14 +81,25 @@ int64_t pipe_read(struct pipe *p, void *buffer, uint64_t length) {
     return (int64_t)n;
 }
 
-int64_t pipe_write(struct pipe *p, const void *data, uint64_t length) {
+int64_t pipe_write(struct pipe *p, const void *data, uint64_t length, bool nonblock) {
     const uint8_t *in = data;
     uint64_t done = 0;
+    int64_t error = 0;
     lock_acquire(&p->lock);
     while (done < length) {
-        if (p->readers == 0) break;                /* nobody will ever read it */
+        if (p->readers == 0) {                     /* nobody will ever read it */
+            error = -EPIPE;
+            break;
+        }
         if (p->count == PIPE_SIZE) {
-            if (!wait_on(p, &p->wait_write)) break;
+            if (nonblock) {
+                error = -EAGAIN;
+                break;
+            }
+            if (!wait_on(p, &p->wait_write)) {
+                error = -EINTR;
+                break;
+            }
             continue;
         }
         uint64_t room = PIPE_SIZE - p->count;
@@ -95,5 +111,5 @@ int64_t pipe_write(struct pipe *p, const void *data, uint64_t length) {
         wait_queue_wake_all(&p->wait_read);        /* there are bytes now */
     }
     lock_release(&p->lock);
-    return done > 0 ? (int64_t)done : -1;
+    return done > 0 ? (int64_t)done : error;
 }

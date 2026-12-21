@@ -1,12 +1,19 @@
 #include "process.h"
+#include "cpu.h"
 #include "heap.h"
+#include "idt.h"
 #include "lock.h"
+#include "mmap.h"
 #include "path.h"
 #include "string.h"
 #include "syscall.h"
 #include "thread.h"
+#include "tlb.h"
 #include "user.h"
 #include "vfs.h"
+#include "vmm.h"
+#include "inos/abi.h"
+#include "inos/errno.h"
 
 /* Guards every child_status, and every thread's children[]. */
 static struct lock process_lock;
@@ -31,6 +38,46 @@ bool process_find_program(const char *cwd, const char *given, struct vfs_node *f
     return found && !file->is_directory;
 }
 
+/* A slot in the parent's children[] and a record for a new child: one
+   reference for the parent, one for the child. -1 if there is no room. */
+static int new_child_record(struct thread *me, struct child_status **out) {
+    int slot = -1;
+    for (int i = 0; i < 16; i++) if (me->children[i] == NULL) { slot = i; break; }
+    struct child_status *st = slot >= 0 ? kmalloc(sizeof(*st)) : NULL;
+    if (st == NULL) return -1;
+    memset(st, 0, sizeof(*st));
+    st->id = -1;
+    st->parent_id = me->id;
+    st->code = 139;                             /* a crash, until it says otherwise */
+    st->signal = SIGSEGV;
+    st->refs = 2;
+    *out = st;
+    return slot;
+}
+
+static void add_child(struct thread *me, int slot, struct child_status *st, int id) {
+    lock_acquire(&process_lock);
+    st->id = id;
+    me->children[slot] = st;
+    lock_release(&process_lock);
+}
+
+/* What a child takes from its parent, for spawn and fork alike. */
+static void inherit_process(const struct thread *parent, struct thread *child,
+                            struct child_status *st) {
+    child->group = parent->group;               /* Ctrl+C reaches it too */
+    child->sid = parent->sid;
+    child->parent_id = parent->id;
+    child->uid = parent->uid;
+    child->euid = parent->euid;
+    child->gid = parent->gid;
+    child->egid = parent->egid;
+    child->umask = parent->umask;
+    memcpy(child->limits, parent->limits, sizeof(child->limits));
+    child->status = st;
+    child->exit_code = &st->code;
+}
+
 struct spawn_setup {
     struct thread *parent;
     const int *fds;
@@ -43,24 +90,18 @@ static bool setup_child(struct thread *child, void *arg) {
     struct spawn_setup *s = arg;
     if (!syscall_inherit_files(s->parent, child, s->fds)) return false;
     child->nice = s->nice;
-    child->group = s->parent->group;            /* Ctrl+C reaches it too */
-    child->status = s->status;
-    child->exit_code = &s->status->code;
+    inherit_process(s->parent, child, s->status);
+    child->heap_limit = s->parent->heap_limit;
     return true;
 }
 
 int64_t process_spawn(const char *path, const char *args, const int fds[3], int nice) {
     struct thread *me = thread_current();
     struct vfs_node file;
-    if (!process_find_program(me->cwd, path, &file)) return -1;
-
-    /* A free slot for the child, and its status record: one reference
-       for us (the parent), one for the child. */
-    int slot = -1;
-    for (int i = 0; i < 16; i++) if (me->children[i] == NULL) { slot = i; break; }
-    struct child_status *st = slot >= 0 ? kmalloc(sizeof(*st)) : NULL;
-    if (st == NULL) return -1;
-    *st = (struct child_status){ -1, 139, false, 2 };   /* 139 until it says otherwise */
+    if (!process_find_program(me->cwd, path, &file)) return -ENOENT;
+    struct child_status *st;
+    int slot = new_child_record(me, &st);
+    if (slot < 0) return -EAGAIN;
 
     struct spawn_setup setup = { me, fds, nice, st };
     struct program_io io = { me->prints_for, NULL, 0, me->keyboard_input, me->env, NULL,
@@ -68,52 +109,202 @@ int64_t process_spawn(const char *path, const char *args, const int fds[3], int 
     int id = user_run_program(file.name, &file, args, me->cwd, &io);
     if (id < 0) {
         kfree(st);
-        return -1;
+        return -ENOMEM;
     }
-    lock_acquire(&process_lock);
-    st->id = id;
-    me->children[slot] = st;
-    lock_release(&process_lock);
+    add_child(me, slot, st, id);
     return id;
 }
 
-int64_t process_wait(int64_t id, int *code) {
+/* ---- fork ------------------------------------------------------------------ */
+
+/* The child's first moment: in the kernel, on its own stack, with a copy
+   of the parent's system call frame. It goes back to user mode exactly
+   where the parent was, with fork returning 0. */
+static void fork_child_entry(void *arg) {
+    struct interrupt_frame frame = *(struct interrupt_frame *)arg;
+    kfree(arg);
+    __asm__ volatile ("cli");
+    enter_user_frame(&frame);
+}
+
+#define MSR_FS_BASE        0xC0000100
+#define MSR_KERNEL_GS_BASE 0xC0000102
+
+static uint64_t read_msr(uint32_t msr) {
+    uint32_t low, high;
+    __asm__ volatile ("rdmsr" : "=a"(low), "=d"(high) : "c"(msr));
+    return ((uint64_t)high << 32) | low;
+}
+
+int64_t process_fork(const struct interrupt_frame *frame) {
     struct thread *me = thread_current();
+    struct child_status *st;
+    int slot = new_child_record(me, &st);
+    if (slot < 0) return -EAGAIN;
+    struct interrupt_frame *start = kmalloc(sizeof(*start));
+    if (start == NULL || !vm_prepare_fork(me)) {
+        kfree(start);
+        kfree(st);
+        return -ENOMEM;
+    }
+    *start = *frame;
+    start->rax = 0;                             /* the child's fork() returns 0 */
+
+    struct thread *child = thread_create_paused(me->name, fork_child_entry, start);
+    if (child == NULL) {
+        kfree(start);
+        kfree(st);
+        return -ENOMEM;
+    }
+    /* The address space: every page shared, private ones copy-on-write.
+       Our own writable pages just became read-only: drop them from the TLB. */
+    child->address_space = vmm_fork_address_space(me->address_space);
+    tlb_user_flush(me, 0, USER_SPACE_END);
+    int pcid = 0;
+    bool ok = child->address_space != 0 && (!tlb_have_pcid() || (pcid = pcid_alloc()) > 0);
+    child->pcid = pcid > 0 ? pcid : 0;
+    ok = ok && vm_copy_areas(me, child);
+    ok = ok && syscall_fork_files(me, child);
+    if (me->input) {                            /* piped input not read yet: a copy */
+        child->input = kmalloc(me->input_length + 1);
+        if (child->input) memcpy(child->input, me->input, me->input_length);
+        else ok = false;
+    }
+    if (!ok) {
+        thread_discard(child);                  /* the idle thread frees it all */
+        kfree(st);
+        return -ENOMEM;
+    }
+    child->input_length = me->input_length;
+    child->input_offset = me->input_offset;
+    child->keyboard_input = me->keyboard_input;
+    child->prints_for = me->prints_for;
+    child->nice = me->nice;
+    child->fs_base = read_msr(MSR_FS_BASE);     /* ours, live: the fields are stale */
+    child->gs_base = read_msr(MSR_KERNEL_GS_BASE);
+    memcpy(child->args, me->args, sizeof(child->args));
+    memcpy(child->cwd, me->cwd, sizeof(child->cwd));
+    memcpy(child->env, me->env, sizeof(child->env));
+    /* Signals: the same handlers and mask; none pending (POSIX). */
+    memcpy(child->signal_actions, me->signal_actions, sizeof(child->signal_actions));
+    child->signal_mask = me->signal_mask;
+    child->signal_depth = me->signal_depth;
+    child->altstack_sp = me->altstack_sp;
+    child->altstack_size = me->altstack_size;
+    child->altstack_disabled = me->altstack_disabled;
+    inherit_process(me, child, st);
+    int id = child->id;
+    add_child(me, slot, st, id);
+    thread_resume(child);
+    return id;
+}
+
+/* ---- waiting --------------------------------------------------------------- */
+
+/* Is the child behind `st` one that waitpid(id) asks about? */
+static bool child_matches(struct child_status *st, int64_t id, int my_group) {
+    if (id > 0) return st->id == id;
+    if (id == -1) return true;
+    int group = st->done ? st->pgid : thread_pgid_of(st->id);
+    return group == (id == 0 ? my_group : (int)-id);
+}
+
+/* The POSIX wait status for an ended child. */
+static int wait_status(const struct child_status *st) {
+    if (st->signal) return st->signal & 0x7f;
+    return (st->code & 0xff) << 8;
+}
+
+int64_t process_waitpid(int64_t id, int *status, int options) {
+    struct thread *me = thread_current();
+    if (options & ~(WNOHANG | WUNTRACED | WCONTINUED)) return -EINVAL;
     lock_acquire(&process_lock);
     for (;;) {
         bool have_child = false;
         for (int i = 0; i < 16; i++) {
             struct child_status *st = me->children[i];
-            if (st == NULL || (id != -1 && st->id != id)) continue;
+            if (st == NULL || !child_matches(st, id, me->group)) continue;
             have_child = true;
-            if (!st->done) continue;
             int found = st->id;
-            *code = st->code;
-            me->children[i] = NULL;
-            lock_release(&process_lock);
-            status_put(st);
-            return found;
+            if (st->done) {
+                *status = wait_status(st);
+                me->children[i] = NULL;
+                lock_release(&process_lock);
+                status_put(st);
+                return found;
+            }
+            if (st->event == CHILD_STOPPED && (options & WUNTRACED)) {
+                st->event = 0;
+                *status = (st->stop_signal << 8) | 0x7f;
+                lock_release(&process_lock);
+                return found;
+            }
+            if (st->event == CHILD_CONTINUED && (options & WCONTINUED)) {
+                st->event = 0;
+                *status = 0xffff;
+                lock_release(&process_lock);
+                return found;
+            }
         }
-        if (!have_child) break;
+        if (!have_child) {
+            lock_release(&process_lock);
+            return -ECHILD;
+        }
+        if (options & WNOHANG) {
+            lock_release(&process_lock);
+            return 0;
+        }
         /* Not yet: sleep until some program ends, then look again. */
         wait_queue_add(&waiting_parents, me);
         lock_release(&process_lock);
         bool ok = thread_block_interruptible();
         lock_acquire(&process_lock);
         wait_queue_remove(&waiting_parents, me);
-        if (!ok) break;
+        if (!ok) {
+            lock_release(&process_lock);
+            return -EINTR;
+        }
     }
+}
+
+int64_t process_wait(int64_t id, int *code) {
+    int status;
+    int64_t found = process_waitpid(id, &status, 0);
+    if (found > 0) *code = (status & 0x7f) ? 128 + (status & 0x7f) : (status >> 8) & 0xff;
+    return found;
+}
+
+/* Wake the parents and send SIGCHLD to this child's parent. */
+static void tell_parent(struct child_status *st, bool stop_or_continue) {
+    int parent = st->parent_id;
+    wait_queue_wake_all(&waiting_parents);
     lock_release(&process_lock);
-    return -1;
+    if (parent > 0) {
+        (void)stop_or_continue;                  /* SA_NOCLDSTOP: see signal.c */
+        thread_signal(parent, SIGCHLD);
+    }
 }
 
 void process_ended(struct child_status *st) {
     if (st == NULL) return;
     lock_acquire(&process_lock);
     st->done = true;
-    wait_queue_wake_all(&waiting_parents);
-    lock_release(&process_lock);
+    tell_parent(st, false);
     status_put(st);
+}
+
+void process_stopped(struct child_status *st, int sig) {
+    lock_acquire(&process_lock);
+    st->event = CHILD_STOPPED;
+    st->stop_signal = sig;
+    tell_parent(st, true);
+}
+
+void process_continued(struct child_status *st) {
+    lock_acquire(&process_lock);
+    st->event = CHILD_CONTINUED;
+    tell_parent(st, true);
+    status_put(st);                             /* the reference thread_signal took */
 }
 
 void process_forget_children(struct thread *t) {
@@ -126,9 +317,15 @@ void process_forget_children(struct thread *t) {
     }
 }
 
-void process_exec(const char *path, const char *args) {
+/* ---- execve ------------------------------------------------------------------ */
+
+int64_t process_execve(const char *given, const struct program_args *args) {
     struct thread *me = thread_current();
+    char path[PATH_MAX];
     struct vfs_node file;
-    if (!process_find_program(me->cwd, path, &file)) return;
-    user_exec(me, &file, args, file.name);      /* returns only on failure */
+    if (!path_resolve(me->cwd, given, path) || !vfs_find(path, &file)) return -ENOENT;
+    if (file.is_directory) return -EACCES;
+    const char *name = path;
+    for (const char *c = path; *c; c++) if (*c == '/') name = c + 1;
+    return user_exec(me, &file, args, name);    /* returns only on failure */
 }

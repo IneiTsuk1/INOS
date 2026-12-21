@@ -21,7 +21,7 @@ static inline uint64_t rdtsc(void) {
 static int child(const char *arguments) {
     int id = spawn_simple("mmaptest", arguments);
     int code = -1;
-    if (id < 0 || wait(id, &code) != id) return -1;
+    if (id < 0 || wait_code(id, &code) != id) return -1;
     return code;
 }
 
@@ -38,14 +38,14 @@ int main(void) {
     char arguments[32];
     args(arguments, sizeof(arguments));
     if (strcmp(arguments, "after-unmap") == 0) {
-        char *p = mmap(0, 8192, MMAP_WRITE, -1);
+        char *p = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         p[0] = 1;
         munmap(p, 8192);
         p[0] = 2;                               /* must crash */
         return 0;
     }
     if (strcmp(arguments, "write-readonly") == 0) {
-        char *p = mmap(0, 4096, 0, -1);
+        char *p = mmap(0, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p[0] != 0) return 1;                /* reading is fine */
         p[0] = 1;                               /* writing must crash */
         return 0;
@@ -56,7 +56,7 @@ int main(void) {
     struct vm_stats before, after;
     vmstat(&before);
     uint64_t size = 64ull << 20;                /* 64 MiB */
-    char *p = mmap(0, size, MMAP_WRITE, -1);
+    char *p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     vmstat(&after);
     check(p != (char *)-1, "mmap 64 MiB");
     check(before.free_pages - after.free_pages < 16, "it took (almost) no memory yet");
@@ -79,15 +79,15 @@ int main(void) {
     check(child("write-readonly") == 139, "writing to a read-only mapping crashes");
 
     /* A file. */
-    int f = open("/home/welcome.txt", OPEN_READ);
+    int f = open("/home/welcome.txt", O_RDONLY);
     char direct[64] = {0};
     read(f, direct, 63);
-    char *mapped = mmap(0, 4096, 0, f);
+    char *mapped = mmap(0, 4096, PROT_READ, MAP_PRIVATE, f, 0);
     check(mapped != (char *)-1 && memcmp(mapped, direct, 63) == 0, "mmap a file shows its bytes");
     close(f);
     munmap(mapped, 4096);
 
-    /* The heap (SYS_MEMORY) is lazy too: 32 MiB at once, used sparsely. */
+    /* The heap (brk) is lazy too: 32 MiB at once, used sparsely. */
     vmstat(&before);
     char *heap = memory(8192);
     vmstat(&after);
@@ -103,10 +103,10 @@ int main(void) {
     /* What a fault costs, against mapping every page up front. */
     enum { PAGES = 2048 };
     uint64_t t0 = rdtsc();
-    char *lazy = mmap(0, PAGES * 4096ull, MMAP_WRITE, -1);
+    char *lazy = mmap(0, PAGES * 4096ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     for (int i = 0; i < PAGES; i++) lazy[i * 4096] = 1;
     uint64_t t1 = rdtsc();
-    char *eager = mmap(0, PAGES * 4096ull, MMAP_WRITE | MMAP_POPULATE, -1);
+    char *eager = mmap(0, PAGES * 4096ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
     for (int i = 0; i < PAGES; i++) eager[i * 4096] = 1;
     uint64_t t2 = rdtsc();
     munmap(lazy, PAGES * 4096ull);

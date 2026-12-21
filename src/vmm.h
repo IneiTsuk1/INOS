@@ -9,6 +9,10 @@
 #define PTE_USER       (1ull << 2)   /* user programs may use it         */
 #define PTE_NO_CACHE   (1ull << 4)   /* for device memory                */
 #define PTE_GLOBAL     (1ull << 8)   /* in every address space: kept in the TLB across CR3 loads (step 44) */
+/* Bits 9-11 are the kernel's own: the CPU ignores them. */
+#define PTE_COW        (1ull << 9)   /* read-only until written: then copied (fork) */
+#define PTE_SHARED     (1ull << 10)  /* a MAP_SHARED page: fork shares it writable */
+#define PTE_ADDRESS    0x000FFFFFFFFFF000ull   /* the physical address in an entry */
 #define PTE_NO_EXECUTE (1ull << 63)  /* code may not run from it         */
 
 void vmm_init(struct limine_memmap_response *memmap,
@@ -50,3 +54,13 @@ uint64_t vmm_unmap(uint64_t virt);
    caller flushes once for all the pages it unmapped. Returns 0 if the
    page was not mapped. */
 uint64_t vmm_unmap_user(uint64_t space, uint64_t virt);
+
+/* The page table entry for `virt` in a program's address space, if the
+   page is mapped; NULL if not. Change it, then flush the TLB yourself. */
+uint64_t *vmm_user_pte(uint64_t space, uint64_t virt);
+
+/* fork: a new address space with the same user pages as `space`. Pages
+   are shared, not copied: private writable ones become copy-on-write in
+   both (PTE_COW). The caller flushes `space`'s TLB entries, since its own
+   pages just became read-only. 0 if out of memory. */
+uint64_t vmm_fork_address_space(uint64_t space);

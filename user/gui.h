@@ -3,7 +3,7 @@
    own memory. The program draws its whole picture, then hands it to the
    kernel with window_draw. */
 #pragma once
-#include "syscall.h"
+#include "libc.h"
 #include "../src/font8x8_basic.h"     /* the same 8x8 font as the kernel */
 
 #define RGB(r, g, b) ((uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
@@ -22,21 +22,10 @@ struct window_event {
     int buttons;
 };
 
-/* Open a window with a drawing area of width x height pixels. Returns its
-   number, or -1 (the desktop is not running). Ending the program closes it. */
-static inline int window_open(int width, int height, const char *title) {
-    return (int)syscall3(SYS_WINDOW, (uint64_t)width, (uint64_t)height, (uint64_t)title);
-}
-
-/* Show `pixels` (width x height of them, row after row) in the window. */
-static inline int window_draw(int window, const uint32_t *pixels) {
-    return (int)syscall2(SYS_DRAW, (uint64_t)window, (uint64_t)pixels);
-}
-
-/* Wait up to `ms` milliseconds for an event. 1: *e holds one; 0: none came. */
-static inline int window_event(int window, struct window_event *e, uint64_t ms) {
-    return (int)syscall3(SYS_EVENT, (uint64_t)window, (uint64_t)e, ms);
-}
+/* window_open(width, height, title), window_draw(window, pixels) and
+   window_event(window, event, ms) are in the C library (inos.h): open a
+   window (or -1 if the desktop is not running), show a whole picture in
+   it, and wait up to ms milliseconds for an event (1: one came, 0: none). */
 
 /* ---- Drawing on a picture in our own memory -------------------------------- */
 

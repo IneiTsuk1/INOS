@@ -1,8 +1,11 @@
 #include <stdbool.h>
 #include "syscall.h"
+#include "syscall_internal.h"
+#include "cpu.h"
 #include "gdt.h"
 #include "thread.h"
 #include "timer.h"
+#include "tsc.h"
 #include "vmm.h"
 #include "user.h"
 #include "vfs.h"
@@ -21,13 +24,19 @@
 #include "signal.h"
 #include "mmap.h"
 #include "process.h"
+#include "lock.h"
 
-#define WRITE_MAX 4096              /* the most one write may print      */
-#define IO_MAX    65536             /* the most one read or write may move */
+/* The system call layer. A program puts a call number in rax and its
+   arguments in rdi, rsi, rdx, r10, r8 and r9, and runs syscall (or int
+   0x80). syscall_dispatch looks the number up in `table`, below, and calls
+   that function with the frame. Every call returns its result, 0 or more,
+   or a negative error number (-ENOENT ...): the C library turns that into
+   -1 and errno. docs/syscalls.md describes every call. */
 
 /* What a file descriptor stands for. */
 enum file_kind {
     FILE_DISK,                      /* a file on a disk, from open      */
+    FILE_DIR,                       /* a directory, opened for getdents */
     FILE_INPUT,                     /* standard input: a pipe or keys   */
     FILE_OUTPUT,                    /* standard output                  */
     FILE_ERRORS,                    /* standard error                   */
@@ -37,38 +46,51 @@ enum file_kind {
     FILE_PIPE_WRITE,                /* the writing end                  */
 };
 
-/* A file a program has opened. Its number is its slot in thread->files. */
+/* An open file: what open, pipe or socket made. Descriptors point at it
+   (thread->files); dup and fork make more descriptors for the same one,
+   which share its offset and flags, as POSIX says. */
 struct open_file {
     enum file_kind kind;
-    struct vfs_node node;           /* FILE_DISK only                    */
+    struct vfs_node node;           /* FILE_DISK and FILE_DIR            */
     struct socket *socket;          /* FILE_SOCKET only                  */
     struct window *window;          /* FILE_WINDOW only                  */
     struct pipe *pipe;              /* FILE_PIPE_READ and _WRITE only    */
-    uint64_t offset;                /* where the next read or write goes */
-    int mode;                       /* OPEN_READ, OPEN_WRITE or OPEN_APPEND */
-    int refs;                       /* descriptors that share it (dup, spawn) */
+    uint64_t offset;                /* where the next read or write goes; a
+                                       directory: the next entry's number */
+    int flags;                      /* O_ACCMODE bits, O_APPEND, O_NONBLOCK */
+    int refs;                       /* descriptors that share it          */
 };
 
 /* A zeroed open file of this kind, with one user. */
-static struct open_file *new_file(enum file_kind kind, int mode) {
+static struct open_file *new_file(enum file_kind kind, int flags) {
     struct open_file *f = kmalloc(sizeof(*f));
     if (f == NULL) return NULL;
     memset(f, 0, sizeof(*f));
     f->kind = kind;
-    f->mode = mode;
+    f->flags = flags;
     f->refs = 1;
     return f;
+}
+
+static bool can_read(const struct open_file *f) {
+    return (f->flags & O_ACCMODE) != O_WRONLY;
+}
+
+static bool can_write(const struct open_file *f) {
+    return (f->flags & O_ACCMODE) != O_RDONLY;
 }
 
 bool syscall_open_standard(struct thread *t) {
     static const enum file_kind kinds[3] = { FILE_INPUT, FILE_OUTPUT, FILE_ERRORS };
     for (int fd = 0; fd < 3; fd++) {
-        struct open_file *f = new_file(kinds[fd], fd == STDIN ? OPEN_READ : OPEN_WRITE);
+        struct open_file *f = new_file(kinds[fd], fd == STDIN ? O_RDONLY : O_WRONLY);
         if (f == NULL) return false;             /* the reaper frees the others */
         t->files[fd] = f;
     }
     return true;
 }
+
+/* ---- User memory ----------------------------------------------------------- */
 
 /* Is every byte from `address` to `address + length` user memory?
    Never trust a pointer from a user program: it could point into the
@@ -78,7 +100,8 @@ static bool user_buffer_ok(uint64_t address, uint64_t length, bool writable) {
     if (address + length < address) return false;            /* wraps around */
     if (address + length > USER_SPACE_END) return false;     /* kernel half  */
     for (uint64_t page = address & ~0xFFFull; page < address + length; page += 0x1000) {
-        /* Not there yet, but promised (demand paging)? Then map it now. */
+        /* Not there yet, but promised (demand paging), or copy-on-write
+           after fork? Then map or copy it now. */
         if (!vmm_is_user_page(page, writable) && !vm_populate(page, writable)) return false;
     }
     return true;
@@ -103,18 +126,16 @@ bool copy_to_user(uint64_t to, const void *from, uint64_t length) {
     return true;
 }
 
-/* Copy a '\0'-terminated string from a program into `out`, checking each
-   page before touching it. False if it is not readable or too long. */
-static bool copy_string_from_user(char *out, uint64_t address, size_t size) {
+int64_t copy_string_from_user(char *out, uint64_t address, size_t size) {
     for (size_t i = 0; i < size; i++) {
         uint64_t at = address + i;
-        if ((i == 0 || (at & 0xFFF) == 0) && !user_buffer_ok(at, 1, false)) return false;
+        if ((i == 0 || (at & 0xFFF) == 0) && !user_buffer_ok(at, 1, false)) return -EFAULT;
         user_access_begin();
         out[i] = *(const char *)at;
         user_access_end();
-        if (out[i] == '\0') return true;
+        if (out[i] == '\0') return 0;
     }
-    return false;
+    return -ENAMETOOLONG;
 }
 
 /* A kernel copy of `length` bytes of user memory, from kmalloc, or NULL
@@ -128,34 +149,58 @@ static void *copy_in(uint64_t address, uint64_t length) {
     return copy;
 }
 
+int64_t user_path(uint64_t address, char *path) {
+    char given[PATH_MAX];
+    int64_t error = copy_string_from_user(given, address, sizeof(given));
+    if (error) return error;
+    if (given[0] == '\0') return -ENOENT;                  /* POSIX: "" is no file */
+    return path_resolve(thread_current()->cwd, given, path) ? 0 : -ENAMETOOLONG;
+}
+
+/* `path` without its last name, in `parent`. */
+static void parent_of(const char *path, char *parent) {
+    size_t length = strlen(path), cut = 0;
+    for (size_t i = 0; i < length; i++) if (path[i] == '/') cut = i;
+    memcpy(parent, path, cut);
+    parent[cut] = '\0';
+    if (cut == 0) memcpy(parent, "/", 2);
+}
+
+int64_t path_error(const char *path) {
+    char parent[PATH_MAX];
+    struct vfs_node n;
+    parent_of(path, parent);
+    if (!vfs_find(parent, &n)) return strcmp(parent, "/") == 0 ? -ENOENT : path_error(parent);
+    return n.is_directory ? -ENOENT : -ENOTDIR;
+}
+
+/* ---- File descriptors ------------------------------------------------------- */
+
 /* The open file with number `fd`, or NULL if there is none. */
 static struct open_file *get_file(uint64_t fd) {
     if (fd >= MAX_FILES) return NULL;
     return thread_current()->files[fd];
 }
 
-/* The lowest free file number, or -1 if the program has too many open. */
-static int free_fd(struct thread *t) {
-    for (int i = 0; i < MAX_FILES; i++) {
+/* The lowest free descriptor from `from` on, within RLIMIT_NOFILE, or -EMFILE. */
+static int free_fd_from(struct thread *t, int from) {
+    uint64_t limit = t->limits[RLIMIT_NOFILE].rlim_cur;
+    if (limit > MAX_FILES) limit = MAX_FILES;
+    for (int i = from; i < (int)limit; i++) {
         if (t->files[i] == NULL) return i;
     }
-    return -1;
+    return -EMFILE;
 }
 
-static int64_t sys_write_file(uint64_t fd, uint64_t data, uint64_t length);
-
-/* The old print call: the same as writing to standard output (which a
-   spawned program may have as a pipe or a file). */
-static int64_t sys_write(uint64_t text, uint64_t length) {
-    if (length > WRITE_MAX) return -1;
-    struct open_file *out = thread_current()->files[STDOUT];
-    if (out && out->kind != FILE_OUTPUT) return sys_write_file(STDOUT, text, length);
-    char *copy = copy_in(text, length);
-    if (copy == NULL) return -1;
-    print_bytes(copy, length, false);
-    kfree(copy);
-    return length;
+static int free_fd(struct thread *t) {
+    return free_fd_from(t, 0);
 }
+
+/* Put `f` in the lowest free slot. Returns the descriptor, or -EMFILE
+   (and frees f). */
+static int64_t install(struct open_file *f, bool cloexec);
+
+static int64_t write_fd(uint64_t fd, uint64_t data, uint64_t length);
 
 /* Lines typed for a program's standard input, and how far it has read. */
 static char typed[LINE_MAX + 1];
@@ -165,10 +210,21 @@ static size_t typed_length, typed_offset;
 __attribute__((noreturn)) void exit_program(int64_t code) {
     struct thread *t = thread_current();
     if (t->exit_code) *t->exit_code = code;
+    if (t->status) t->status->signal = 0;        /* it exited: no signal ended it */
     if (t->prints_for == NULL) {                 /* started with "start": say so */
         kprintf("[kernel] thread %d exited with code %ld\n", t->id, code);
     }
     thread_exit();                               /* the idle thread frees its files */
+}
+
+__attribute__((noreturn)) void exit_program_signal(int sig) {
+    struct thread *t = thread_current();
+    if (t->exit_code) *t->exit_code = 128 + sig;  /* as Unix shells report it */
+    if (t->status) t->status->signal = sig;
+    if (t->prints_for == NULL) {
+        kprintf("[kernel] thread %d ended by signal %d\n", t->id, sig);
+    }
+    thread_exit();
 }
 
 /* Read standard input: from the pipe, or a line at a time from the
@@ -188,8 +244,8 @@ static int64_t read_input(char *buffer, uint64_t length) {
         t->reading_keyboard = true;
         enum line_result result = line_read("", line, NULL);
         t->reading_keyboard = false;
-        if (result == LINE_CANCELLED) exit_program(130);   /* Ctrl+C */
-        if (result == LINE_END) return 0;                   /* Ctrl+D */
+        if (result == LINE_CANCELLED) exit_program_signal(SIGINT);   /* Ctrl+C */
+        if (result == LINE_END) return 0;                             /* Ctrl+D */
         typed_length = strlen(line);
         memcpy(typed, line, typed_length);
         typed[typed_length++] = '\n';
@@ -202,95 +258,130 @@ static int64_t read_input(char *buffer, uint64_t length) {
     return length;
 }
 
-static int64_t sys_open(uint64_t path_address, uint64_t mode) {
-    char given[PATH_MAX], path[PATH_MAX];
-    struct thread *t = thread_current();
-    if (mode > OPEN_APPEND || !copy_string_from_user(given, path_address, sizeof(given)) ||
-        !path_resolve(t->cwd, given, path)) {      /* relative to the program's cwd */
-        return -1;
-    }
-    int fd = free_fd(t);
-    if (fd < 0) return -1;                                   /* too many open */
-
-    struct open_file *f = new_file(FILE_DISK, (int)mode);
-    if (f == NULL) return -1;
-    bool exists = vfs_find(path, &f->node);
-    bool ok;
-    if (mode == OPEN_READ) {
-        ok = exists && !f->node.is_directory;
-    } else if (!exists) {
-        ok = vfs_create(path, false, &f->node);              /* make a new file */
-    } else {
-        ok = !f->node.is_directory &&
-             (mode == OPEN_APPEND || vfs_truncate(&f->node));
-    }
-    if (!ok) {
-        kfree(f);
-        return -1;
-    }
-    f->mode = mode;
-    f->offset = mode == OPEN_APPEND ? f->node.size : 0;
-    t->files[fd] = f;
-    return fd;
-}
+/* ---- read, write, open, close ----------------------------------------------- */
 
 static int64_t socket_read(struct socket *s, uint64_t buffer, uint64_t length,
                            uint64_t address);
 
-static int64_t sys_read(uint64_t fd, uint64_t buffer, uint64_t length) {
-    struct open_file *f = get_file(fd);
-    if (f != NULL && f->kind == FILE_SOCKET) {
-        return socket_read(f->socket, buffer, length, 0);   /* step 51 */
+static int64_t sys_read(struct interrupt_frame *f) {
+    uint64_t fd = ARG1, buffer = ARG2, length = ARG3;
+    struct open_file *file = get_file(fd);
+    if (file == NULL) return -EBADF;
+    if (file->kind == FILE_SOCKET) return socket_read(file->socket, buffer, length, 0);
+    if (!can_read(file)) return -EBADF;
+    if (file->kind == FILE_DIR) return -EISDIR;
+    if (file->kind == FILE_WINDOW || file->kind == FILE_OUTPUT || file->kind == FILE_ERRORS) {
+        return -EBADF;
     }
-    if (f == NULL || f->mode != OPEN_READ) return -1;
     if (length > IO_MAX) length = IO_MAX;
-    if (!user_buffer_ok(buffer, length, true)) return -1;
-    if (f->kind == FILE_PIPE_READ) {
-        char chunk[512];                        /* on the stack, as for keys */
-        if (length > sizeof(chunk)) length = sizeof(chunk);
-        int64_t n = pipe_read(f->pipe, chunk, length);
-        if (n > 0 && !copy_to_user(buffer, chunk, n)) return -1;
-        return n;
-    }
-    if (f->kind == FILE_INPUT) {
+    if (!user_buffer_ok(buffer, length, true)) return -EFAULT;
+    if (file->kind == FILE_PIPE_READ || file->kind == FILE_INPUT) {
         /* On the stack, not kmalloc: Ctrl+C ends the program inside
            read_input, and a kmalloc'd buffer would never be freed. */
         char chunk[512];
         if (length > sizeof(chunk)) length = sizeof(chunk);   /* a short read is allowed */
-        int64_t n = read_input(chunk, length);
-        if (n > 0 && !copy_to_user(buffer, chunk, n)) return -1;
+        int64_t n = file->kind == FILE_PIPE_READ
+                  ? pipe_read(file->pipe, chunk, length, file->flags & O_NONBLOCK)
+                  : read_input(chunk, length);
+        if (n > 0 && !copy_to_user(buffer, chunk, n)) return -EFAULT;
         return n;
     }
     /* Read into the kernel's own buffer, then copy it out: the disk driver
        must not write to user memory itself (SMAP would stop it). */
     void *data = kmalloc(length ? length : 1);
-    if (data == NULL) return -1;
-    int64_t n = vfs_read(&f->node, f->offset, data, length);
-    if (n > 0 && !copy_to_user(buffer, data, n)) n = -1;
+    if (data == NULL) return -ENOMEM;
+    int64_t n = vfs_read(&file->node, file->offset, data, length);
+    if (n < 0) n = -EIO;
+    if (n > 0 && !copy_to_user(buffer, data, n)) n = -EFAULT;
     kfree(data);
-    if (n > 0) f->offset += n;
+    if (n > 0) file->offset += n;
     return n;
 }
 
-static int64_t sys_write_file(uint64_t fd, uint64_t data, uint64_t length) {
+static int64_t write_fd(uint64_t fd, uint64_t data, uint64_t length) {
     struct open_file *f = get_file(fd);
-    if (f == NULL || (f->mode == OPEN_READ && f->kind != FILE_SOCKET)) return -1;
+    if (f == NULL) return -EBADF;
+    if (f->kind != FILE_SOCKET && !can_write(f)) return -EBADF;
+    if (f->kind == FILE_DIR || f->kind == FILE_WINDOW) return -EBADF;
     if (length > IO_MAX) length = IO_MAX;
     char *copy = copy_in(data, length);
-    if (copy == NULL) return -1;
+    if (copy == NULL) return -EFAULT;
     int64_t n = length;
     if (f->kind == FILE_SOCKET) {
         n = socket_send(f->socket, copy, length, 0, 0);     /* TCP only (step 51) */
+        if (n < 0) n = -ENOTCONN;
     } else if (f->kind == FILE_OUTPUT || f->kind == FILE_ERRORS) {
         print_bytes(copy, length, f->kind == FILE_ERRORS);
     } else if (f->kind == FILE_PIPE_WRITE) {
-        n = pipe_write(f->pipe, copy, length);
+        n = pipe_write(f->pipe, copy, length, f->flags & O_NONBLOCK);
+        /* Nobody will ever read it: SIGPIPE, which ends the program
+           unless it catches or ignores it; then the call says EPIPE. */
+        if (n == -EPIPE) thread_signal(thread_current()->id, SIGPIPE);
     } else {
+        if (f->flags & O_APPEND) f->offset = f->node.size;
         n = vfs_write(&f->node, f->offset, copy, length);
+        if (n < 0) n = -EIO;
         if (n > 0) f->offset += n;
     }
     kfree(copy);
     return n;
+}
+
+static int64_t sys_write(struct interrupt_frame *f) {
+    return write_fd(ARG1, ARG2, ARG3);
+}
+
+static int64_t install(struct open_file *f, bool cloexec) {
+    struct thread *t = thread_current();
+    int fd = free_fd(t);
+    if (fd < 0) {
+        kfree(f);
+        return fd;
+    }
+    t->files[fd] = f;
+    t->fd_flags[fd] = cloexec ? FD_CLOEXEC : 0;
+    return fd;
+}
+
+static int64_t sys_open(struct interrupt_frame *f) {
+    int flags = (int)ARG2;
+    char path[PATH_MAX];
+    int64_t error = user_path(ARG1, path);
+    if (error) return error;
+    int access = flags & O_ACCMODE;
+    if (access == 3) return -EINVAL;
+    struct open_file *file = new_file(FILE_DISK, flags & (O_ACCMODE | O_APPEND | O_NONBLOCK));
+    if (file == NULL) return -ENOMEM;
+    bool exists = vfs_find(path, &file->node);
+    if (exists && (flags & O_CREAT) && (flags & O_EXCL)) error = -EEXIST;
+    else if (!exists && !(flags & O_CREAT)) error = path_error(path);
+    else if (!exists) {
+        /* The mode argument (with the umask) is not kept yet: the file
+           systems give new files their own default permissions. */
+        if (!vfs_create(path, false, &file->node)) {
+            error = path_error(path);
+            if (error == -ENOENT && vfs_find(path, &file->node)) error = -EEXIST;
+            else if (error == -ENOENT) {
+                char parent[PATH_MAX];
+                struct vfs_node dir;
+                parent_of(path, parent);
+                if (vfs_find(parent, &dir)) error = -EROFS;   /* the directory is there */
+            }
+        }
+    } else if (file->node.is_directory) {
+        if (access != O_RDONLY) error = -EISDIR;
+        file->kind = FILE_DIR;
+    } else if (flags & O_DIRECTORY) {
+        error = -ENOTDIR;
+    } else if ((flags & O_TRUNC) && access != O_RDONLY && file->node.size > 0 &&
+               !vfs_truncate(&file->node)) {
+        error = -EROFS;
+    }
+    if (error) {
+        kfree(file);
+        return error;
+    }
+    return install(file, flags & O_CLOEXEC);
 }
 
 /* Let go of one open file: when its last descriptor goes, close it (a
@@ -305,90 +396,168 @@ static void free_file(struct open_file *f) {
     kfree(f);
 }
 
-/* ---- More file calls: seek, stat, directories, dup, pipe -------------------- */
-
-/* seek(fd, offset, whence): move where the next read or write goes.
-   whence 0: from the start, 1: from here, 2: from the end. */
-static int64_t sys_seek(uint64_t fd, int64_t offset, uint64_t whence) {
+static int64_t close_fd(uint64_t fd) {
     struct open_file *f = get_file(fd);
-    if (f == NULL || f->kind != FILE_DISK || whence > 2) return -1;
-    int64_t base = whence == 0 ? 0 : whence == 1 ? (int64_t)f->offset : (int64_t)f->node.size;
-    if (base + offset < 0) return -1;
-    f->offset = (uint64_t)(base + offset);
-    return (int64_t)f->offset;
+    if (f == NULL) return -EBADF;
+    thread_current()->files[fd] = NULL;
+    thread_current()->fd_flags[fd] = 0;
+    free_file(f);
+    return 0;
 }
 
-static void fill_stat(struct file_stat *st, const struct vfs_node *n) {
-    memset(st, 0, sizeof(*st));
-    st->size = n->size;
-    st->mode = n->mode;
-    st->links = n->links;
-    st->mtime = n->mtime;
-    st->is_directory = n->is_directory;
+static int64_t sys_close(struct interrupt_frame *f) {
+    return close_fd(ARG1);
 }
 
-/* stat(path, info): facts about a file, without opening it. */
-static int64_t sys_stat(uint64_t path_address, uint64_t info) {
-    char given[PATH_MAX], path[PATH_MAX];
-    struct thread *t = thread_current();
-    struct vfs_node n;
-    if (!copy_string_from_user(given, path_address, sizeof(given)) ||
-        !path_resolve(t->cwd, given, path) || !vfs_find(path, &n)) {
-        return -1;
+void syscall_close_all(struct thread *t) {
+    for (int i = 0; i < MAX_FILES; i++) {
+        free_file(t->files[i]);
+        t->files[i] = NULL;
     }
-    struct file_stat st;
-    fill_stat(&st, &n);
-    return copy_to_user(info, &st, sizeof(st)) ? 0 : -1;
 }
 
-/* fstat(fd, info): the same for an open file. */
-static int64_t sys_fstat(uint64_t fd, uint64_t info) {
-    struct open_file *f = get_file(fd);
-    if (f == NULL) return -1;
-    struct file_stat st;
-    if (f->kind == FILE_DISK) {
-        fill_stat(&st, &f->node);
+void syscall_close_on_exec(struct thread *t) {
+    for (int i = 0; i < MAX_FILES; i++) {
+        if (t->files[i] && (t->fd_flags[i] & FD_CLOEXEC)) {
+            free_file(t->files[i]);
+            t->files[i] = NULL;
+            t->fd_flags[i] = 0;
+        }
+    }
+}
+
+/* ---- Seeking, stat, directories ----------------------------------------------- */
+
+static int64_t sys_lseek(struct interrupt_frame *f) {
+    int64_t offset = (int64_t)ARG2;
+    uint64_t whence = ARG3;
+    struct open_file *file = get_file(ARG1);
+    if (file == NULL) return -EBADF;
+    if (file->kind == FILE_DIR) {                   /* only rewinddir and seekdir */
+        if (whence != SEEK_SET || offset < 0) return -EINVAL;
+        file->offset = (uint64_t)offset;
+        return offset;
+    }
+    if (file->kind != FILE_DISK) return -ESPIPE;
+    if (whence > SEEK_END) return -EINVAL;
+    int64_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? (int64_t)file->offset
+                                                               : (int64_t)file->node.size;
+    if (base + offset < 0) return -EINVAL;
+    file->offset = (uint64_t)(base + offset);
+    return (int64_t)file->offset;
+}
+
+static void fill_stat(struct stat *st, const struct vfs_node *n) {
+    memset(st, 0, sizeof(*st));
+    uint32_t type = vfs_is_link(n) ? S_IFLNK : n->is_directory ? S_IFDIR : S_IFREG;
+    uint32_t perms = n->mode & 07777;
+    if (perms == 0) perms = n->is_directory ? 0755 : 0644;   /* FAT keeps none */
+    st->st_mode = type | perms;
+    st->st_dev = ((uint64_t)n->ops >> 4) & 0xFFFF;          /* one number per file system */
+    st->st_ino = n->id;
+    st->st_nlink = n->links ? n->links : 1;
+    st->st_size = (int64_t)n->size;
+    st->st_blksize = 4096;
+    st->st_blocks = (int64_t)((n->size + 511) / 512);
+    st->st_atime = st->st_mtime = st->st_ctime = n->mtime;
+}
+
+static int64_t stat_path(uint64_t path_address, uint64_t info, bool follow) {
+    char path[PATH_MAX];
+    struct vfs_node n;
+    int64_t error = user_path(path_address, path);
+    if (error) return error;
+    if (!(follow ? vfs_find(path, &n) : vfs_find_link(path, &n))) return path_error(path);
+    struct stat st;
+    fill_stat(&st, &n);
+    return copy_to_user(info, &st, sizeof(st)) ? 0 : -EFAULT;
+}
+
+static int64_t sys_stat(struct interrupt_frame *f) {
+    return stat_path(ARG1, ARG2, true);
+}
+
+static int64_t sys_lstat(struct interrupt_frame *f) {
+    return stat_path(ARG1, ARG2, false);
+}
+
+static int64_t sys_fstat(struct interrupt_frame *f) {
+    struct open_file *file = get_file(ARG1);
+    if (file == NULL) return -EBADF;
+    struct stat st;
+    if (file->kind == FILE_DISK || file->kind == FILE_DIR) {
+        fill_stat(&st, &file->node);
     } else {
         memset(&st, 0, sizeof(st));
-        st.is_pipe = f->kind == FILE_PIPE_READ || f->kind == FILE_PIPE_WRITE;
-        st.is_terminal = f->kind == FILE_INPUT || f->kind == FILE_OUTPUT || f->kind == FILE_ERRORS;
+        st.st_nlink = 1;
+        st.st_blksize = 4096;
+        if (file->kind == FILE_PIPE_READ || file->kind == FILE_PIPE_WRITE) st.st_mode = S_IFIFO | 0600;
+        else if (file->kind == FILE_SOCKET) st.st_mode = S_IFSOCK | 0777;
+        else st.st_mode = S_IFCHR | 0620;      /* the terminal, or a window */
     }
-    return copy_to_user(info, &st, sizeof(st)) ? 0 : -1;
+    return copy_to_user(ARG2, &st, sizeof(st)) ? 0 : -EFAULT;
 }
 
-struct nth_entry {
-    uint64_t wanted, seen;
-    struct dir_entry *out;
-    bool found;
+static int64_t sys_access(struct interrupt_frame *f) {
+    char path[PATH_MAX];
+    struct vfs_node n;
+    if (ARG2 & ~(uint64_t)(R_OK | W_OK | X_OK)) return -EINVAL;
+    int64_t error = user_path(ARG1, path);
+    if (error) return error;
+    /* Every program runs as root, who may do anything; only whether it
+       exists is a question. */
+    return vfs_find(path, &n) ? 0 : path_error(path);
+}
+
+/* getdents: fill a buffer with directory entries, from the next one on. */
+struct dirent_fill {
+    uint64_t skip, seen;
+    uint8_t *out;
+    size_t size, used;
+    bool full;
 };
 
-static bool find_nth(const struct vfs_node *entry, void *context) {
-    struct nth_entry *n = context;
-    if (n->seen++ != n->wanted) return true;
-    memset(n->out, 0, sizeof(*n->out));
-    memcpy(n->out->name, entry->name, sizeof(n->out->name) - 1);
-    n->out->is_directory = entry->is_directory;
-    n->out->size = entry->size;
-    n->found = true;
-    return false;                               /* stop: we have it */
+static bool fill_dirent(const struct vfs_node *entry, void *context) {
+    struct dirent_fill *d = context;
+    if (d->seen++ < d->skip) return true;
+    size_t name = strlen(entry->name);
+    size_t reclen = (sizeof(struct inos_dirent) + name + 1 + 7) & ~7ul;
+    if (d->used + reclen > d->size) {
+        d->full = true;
+        d->seen--;
+        return false;                           /* the rest next time */
+    }
+    struct inos_dirent *e = (struct inos_dirent *)(d->out + d->used);
+    memset(e, 0, reclen);
+    e->d_ino = entry->id;
+    e->d_off = (int64_t)d->seen;
+    e->d_reclen = (uint16_t)reclen;
+    e->d_type = vfs_is_link(entry) ? DT_LNK : entry->is_directory ? DT_DIR : DT_REG;
+    memcpy(e->d_name, entry->name, name + 1);
+    d->used += reclen;
+    return true;
 }
 
-/* readdir(path, index, entry): the index-th entry of a directory. 1 if
-   there is one, 0 after the last, -1 on error. */
-static int64_t sys_readdir(uint64_t path_address, uint64_t index, uint64_t entry) {
-    char given[PATH_MAX], path[PATH_MAX];
-    struct thread *t = thread_current();
-    struct vfs_node dir;
-    if (!copy_string_from_user(given, path_address, sizeof(given)) ||
-        !path_resolve(t->cwd, given, path) || !vfs_find(path, &dir) || !dir.is_directory) {
-        return -1;
-    }
-    struct dir_entry e;
-    struct nth_entry n = { index, 0, &e, false };
-    vfs_list(path, find_nth, &n);
-    if (!n.found) return 0;
-    return copy_to_user(entry, &e, sizeof(e)) ? 1 : -1;
+static int64_t sys_getdents(struct interrupt_frame *f) {
+    struct open_file *file = get_file(ARG1);
+    uint64_t size = ARG3;
+    if (file == NULL) return -EBADF;
+    if (file->kind != FILE_DIR) return -ENOTDIR;
+    if (size > IO_MAX) size = IO_MAX;
+    if (!user_buffer_ok(ARG2, size, true)) return -EFAULT;
+    uint8_t *buffer = kmalloc(size ? size : 1);
+    if (buffer == NULL) return -ENOMEM;
+    struct dirent_fill d = { file->offset, 0, buffer, size, 0, false };
+    file->node.ops->list(&file->node, fill_dirent, &d);
+    int64_t result = (int64_t)d.used;
+    if (d.used == 0 && d.full) result = -EINVAL;           /* not even one fits */
+    else if (d.used > 0 && !copy_to_user(ARG2, buffer, d.used)) result = -EFAULT;
+    else file->offset = d.seen;
+    kfree(buffer);
+    return result;
 }
+
+/* ---- dup, pipe, fcntl --------------------------------------------------------- */
 
 /* Put open file f in slot fd too: one more user of it. */
 static void share_file(struct open_file *f, struct thread *t, int fd) {
@@ -396,90 +565,233 @@ static void share_file(struct open_file *f, struct thread *t, int fd) {
     t->files[fd] = f;
 }
 
-/* dup(fd): another number for the same open file (the same offset). */
-static int64_t sys_dup(uint64_t fd) {
+static int64_t dup_from(uint64_t fd, int from, bool cloexec) {
     struct thread *t = thread_current();
     struct open_file *f = get_file(fd);
-    int to = free_fd(t);
-    if (f == NULL || to < 0) return -1;
+    if (f == NULL) return -EBADF;
+    int to = free_fd_from(t, from);
+    if (to < 0) return to;
     share_file(f, t, to);
+    t->fd_flags[to] = cloexec ? FD_CLOEXEC : 0;
     return to;
 }
 
+static int64_t sys_dup(struct interrupt_frame *f) {
+    return dup_from(ARG1, 0, false);
+}
+
 /* dup2(fd, to): make `to` the same open file as `fd`, closing what was there. */
-static int64_t sys_dup2(uint64_t fd, uint64_t to) {
+static int64_t sys_dup2(struct interrupt_frame *f) {
+    uint64_t fd = ARG1, to = ARG2;
     struct thread *t = thread_current();
-    struct open_file *f = get_file(fd);
-    if (f == NULL || to >= MAX_FILES) return -1;
+    struct open_file *file = get_file(fd);
+    if (file == NULL || to >= MAX_FILES) return -EBADF;
     if (fd == to) return (int64_t)to;
     struct open_file *old = t->files[to];
-    share_file(f, t, (int)to);
+    share_file(file, t, (int)to);
+    t->fd_flags[to] = 0;
     free_file(old);
     return (int64_t)to;
 }
 
-/* pipe(fds): fds[0] reads what fds[1] writes. */
-static int64_t sys_pipe(uint64_t fds_address) {
+static int64_t make_pipe(uint64_t fds_address, int flags) {
     struct thread *t = thread_current();
+    if (flags & ~(O_CLOEXEC | O_NONBLOCK)) return -EINVAL;
     int r = free_fd(t);
-    if (r < 0) return -1;
+    if (r < 0) return r;
     t->files[r] = (struct open_file *)1;        /* hold the slot while we find another */
     int w = free_fd(t);
     t->files[r] = NULL;
-    if (w < 0) return -1;
+    if (w < 0) return w;
     struct pipe *p = pipe_create();
-    struct open_file *fr = new_file(FILE_PIPE_READ, OPEN_READ);
-    struct open_file *fw = new_file(FILE_PIPE_WRITE, OPEN_WRITE);
+    struct open_file *fr = new_file(FILE_PIPE_READ, O_RDONLY | (flags & O_NONBLOCK));
+    struct open_file *fw = new_file(FILE_PIPE_WRITE, O_WRONLY | (flags & O_NONBLOCK));
     int fds[2] = { r, w };
     if (p == NULL || fr == NULL || fw == NULL || !copy_to_user(fds_address, fds, sizeof(fds))) {
         kfree(fr);
         kfree(fw);
         kfree(p);
-        return -1;
+        return p && fr && fw ? -EFAULT : -ENOMEM;
     }
     fr->pipe = fw->pipe = p;
     t->files[r] = fr;
     t->files[w] = fw;
+    t->fd_flags[r] = t->fd_flags[w] = (flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
     return 0;
 }
 
-/* Copy a path from a program and make it whole, from its working directory. */
-static bool user_path(uint64_t address, char *path) {
-    char given[PATH_MAX];
-    return copy_string_from_user(given, address, sizeof(given)) &&
-           path_resolve(thread_current()->cwd, given, path);
+static int64_t sys_pipe(struct interrupt_frame *f) {
+    return make_pipe(ARG1, 0);
 }
 
-static int64_t sys_unlink(uint64_t path_address) {
+static int64_t sys_pipe2(struct interrupt_frame *f) {
+    return make_pipe(ARG1, (int)ARG2);
+}
+
+static int64_t sys_fcntl(struct interrupt_frame *f) {
+    struct thread *t = thread_current();
+    uint64_t fd = ARG1;
+    struct open_file *file = get_file(fd);
+    if (file == NULL) return -EBADF;
+    switch (ARG2) {
+    case F_DUPFD:
+        return ARG3 >= MAX_FILES ? -EINVAL : dup_from(fd, (int)ARG3, false);
+    case F_GETFD:
+        return t->fd_flags[fd];
+    case F_SETFD:
+        t->fd_flags[fd] = ARG3 & FD_CLOEXEC;
+        return 0;
+    case F_GETFL:
+        return file->flags;
+    case F_SETFL:
+        file->flags = (file->flags & ~(O_APPEND | O_NONBLOCK)) | (int)(ARG3 & (O_APPEND | O_NONBLOCK));
+        return 0;
+    }
+    return -EINVAL;
+}
+
+static int64_t sys_ftruncate(struct interrupt_frame *f) {
+    struct open_file *file = get_file(ARG1);
+    if (file == NULL) return -EBADF;
+    if (file->kind != FILE_DISK || !can_write(file)) return -EINVAL;
+    if (ARG2 == file->node.size) return 0;
+    /* The file systems can only empty a file for now. */
+    if (ARG2 != 0) return -ENOTSUP;
+    return vfs_truncate(&file->node) ? 0 : -EIO;
+}
+
+/* ---- Names: mkdir, rmdir, unlink, rename, links, chdir --------------------- */
+
+static int64_t sys_mkdir(struct interrupt_frame *f) {
     char path[PATH_MAX];
-    return user_path(path_address, path) && vfs_remove(path) ? 0 : -1;
+    struct vfs_node n;
+    int64_t error = user_path(ARG1, path);
+    if (error) return error;
+    if (vfs_find_link(path, &n)) return -EEXIST;
+    if (vfs_create(path, true, &n)) return 0;
+    error = path_error(path);
+    return error == -ENOENT && vfs_find(path, &n) ? -EEXIST : error;
 }
 
-static int64_t sys_rename(uint64_t from_address, uint64_t to_address) {
+static bool count_entry(const struct vfs_node *entry, void *context) {
+    if (strcmp(entry->name, ".") != 0 && strcmp(entry->name, "..") != 0) (*(int *)context)++;
+    return true;
+}
+
+static int64_t sys_rmdir(struct interrupt_frame *f) {
+    char path[PATH_MAX];
+    struct vfs_node n;
+    int64_t error = user_path(ARG1, path);
+    if (error) return error;
+    if (!vfs_find_link(path, &n)) return path_error(path);
+    if (!n.is_directory) return -ENOTDIR;
+    if (strcmp(path, "/") == 0) return -EBUSY;
+    int entries = 0;
+    n.ops->list(&n, count_entry, &entries);
+    if (entries > 0) return -ENOTEMPTY;
+    return vfs_remove(path) ? 0 : -EBUSY;      /* a mount point, or read-only */
+}
+
+static int64_t sys_unlink(struct interrupt_frame *f) {
+    char path[PATH_MAX];
+    struct vfs_node n;
+    int64_t error = user_path(ARG1, path);
+    if (error) return error;
+    if (!vfs_find_link(path, &n)) return path_error(path);
+    if (n.is_directory) return -EISDIR;         /* rmdir is for directories */
+    return vfs_remove(path) ? 0 : -EROFS;
+}
+
+static int64_t sys_rename(struct interrupt_frame *f) {
     char from[PATH_MAX], to[PATH_MAX];
-    return user_path(from_address, from) && user_path(to_address, to) &&
-           vfs_rename(from, to) ? 0 : -1;
+    struct vfs_node a, b;
+    int64_t error = user_path(ARG1, from);
+    if (!error) error = user_path(ARG2, to);
+    if (error) return error;
+    if (!vfs_find_link(from, &a)) return path_error(from);
+    if (strcmp(from, to) == 0) return 0;
+    /* POSIX: an existing `to` is replaced, if it is the same kind of thing. */
+    if (vfs_find_link(to, &b)) {
+        if (b.is_directory && !a.is_directory) return -EISDIR;
+        if (!b.is_directory && a.is_directory) return -ENOTDIR;
+        if (b.is_directory) {
+            int entries = 0;
+            b.ops->list(&b, count_entry, &entries);
+            if (entries > 0) return -ENOTEMPTY;
+        }
+        if (!vfs_remove(to)) return -EBUSY;
+    }
+    if (vfs_rename(from, to)) return 0;
+    char parent[PATH_MAX];
+    parent_of(to, parent);
+    return vfs_find(parent, &b) ? -EXDEV : path_error(to);   /* there: another file system */
 }
 
-static int64_t sys_mkdir(uint64_t path_address) {
-    char path[PATH_MAX];
-    struct vfs_node n;
-    return user_path(path_address, path) && vfs_create(path, true, &n) ? 0 : -1;
+static int64_t sys_link(struct interrupt_frame *f) {
+    char from[PATH_MAX], to[PATH_MAX];
+    struct vfs_node a, b;
+    int64_t error = user_path(ARG1, from);
+    if (!error) error = user_path(ARG2, to);
+    if (error) return error;
+    if (!vfs_find(from, &a)) return path_error(from);
+    if (a.is_directory) return -EPERM;
+    if (vfs_find_link(to, &b)) return -EEXIST;
+    return vfs_link(from, to) ? 0 : -EXDEV;    /* another file system (or FAT: no links) */
 }
 
-static int64_t sys_chdir(uint64_t path_address) {
+static int64_t sys_symlink(struct interrupt_frame *f) {
+    char target[PATH_MAX], path[PATH_MAX];
+    struct vfs_node n;
+    int64_t error = copy_string_from_user(target, ARG1, sizeof(target));
+    if (!error) error = user_path(ARG2, path);
+    if (error) return error;
+    if (vfs_find_link(path, &n)) return -EEXIST;
+    if (vfs_symlink(target, path)) return 0;
+    error = path_error(path);
+    return error == -ENOENT ? -EPERM : error;   /* the file system has no links (FAT) */
+}
+
+static int64_t sys_readlink(struct interrupt_frame *f) {
+    char path[PATH_MAX], target[PATH_MAX];
+    struct vfs_node n;
+    int64_t error = user_path(ARG1, path);
+    if (error) return error;
+    if (!vfs_find_link(path, &n)) return path_error(path);
+    if (!vfs_is_link(&n)) return -EINVAL;
+    int64_t length = vfs_readlink(path, target, sizeof(target));
+    if (length < 0) return -EIO;
+    if ((uint64_t)length > ARG3) length = (int64_t)ARG3;    /* cut short, without a '\0' */
+    return copy_to_user(ARG2, target, (uint64_t)length) ? length : -EFAULT;
+}
+
+static int64_t sys_chdir(struct interrupt_frame *f) {
     char path[PATH_MAX];
     struct vfs_node n;
-    if (!user_path(path_address, path) || !vfs_find(path, &n) || !n.is_directory) return -1;
+    int64_t error = user_path(ARG1, path);
+    if (error) return error;
+    if (!vfs_find(path, &n)) return path_error(path);
+    if (!n.is_directory) return -ENOTDIR;
     memcpy(thread_current()->cwd, path, strlen(path) + 1);
     return 0;
 }
 
-static int64_t sys_getcwd(uint64_t buffer, uint64_t size) {
+static int64_t sys_getcwd(struct interrupt_frame *f) {
     const char *cwd = thread_current()->cwd;
     uint64_t length = strlen(cwd) + 1;
-    if (length > size) return -1;
-    return copy_to_user(buffer, cwd, length) ? (int64_t)length - 1 : -1;
+    if (length > ARG2) return -ERANGE;
+    return copy_to_user(ARG1, cwd, length) ? (int64_t)length : -EFAULT;
+}
+
+static int64_t sys_umask(struct interrupt_frame *f) {
+    struct thread *t = thread_current();
+    uint32_t old = t->umask;
+    t->umask = ARG1 & 0777;
+    return old;
+}
+
+static int64_t sys_sync(struct interrupt_frame *f) {
+    (void)f;
+    return 0;                       /* the block cache writes through: nothing waits */
 }
 
 /* For spawn (process.c): give the child descriptors 0-2. fds[i] is the
@@ -496,7 +808,7 @@ bool syscall_inherit_files(struct thread *parent, struct thread *child, const in
         free_file(child->files[i]);
         child->files[i] = NULL;
         if (f->kind == FILE_PIPE_READ || f->kind == FILE_PIPE_WRITE) {
-            struct open_file *own = new_file(f->kind, f->mode);
+            struct open_file *own = new_file(f->kind, f->flags);
             if (own == NULL) return false;
             own->pipe = f->pipe;
             pipe_add_end(f->pipe, f->kind == FILE_PIPE_WRITE);
@@ -508,100 +820,108 @@ bool syscall_inherit_files(struct thread *parent, struct thread *child, const in
     return true;
 }
 
-static int64_t sys_close(uint64_t fd) {
-    struct open_file *f = get_file(fd);
-    if (f == NULL) return -1;
-    thread_current()->files[fd] = NULL;
-    free_file(f);
-    return 0;
-}
-
-void syscall_close_all(struct thread *t) {
+bool syscall_fork_files(struct thread *parent, struct thread *child) {
+    /* POSIX: the child's descriptors are the parent's, sharing each open
+       file (offset and all). A pipe end closes when its last one goes. */
     for (int i = 0; i < MAX_FILES; i++) {
-        free_file(t->files[i]);
-        t->files[i] = NULL;
+        if (parent->files[i] == NULL) continue;
+        share_file(parent->files[i], child, i);
+        child->fd_flags[i] = parent->fd_flags[i];
     }
+    return true;
 }
 
 /* ---- Sockets (step 51) ---------------------------------------------------------- */
 
-/* Put `s` in the program's file table. Returns its number, or -1 (and
+/* Put `s` in the program's file table. Returns its number, or -errno (and
    closes it) if the table is full. */
 static int64_t socket_fd(struct socket *s) {
-    struct thread *t = thread_current();
-    int fd = free_fd(t);
-    struct open_file *f = fd >= 0 ? new_file(FILE_SOCKET, OPEN_WRITE) : NULL;
+    struct open_file *f = new_file(FILE_SOCKET, O_RDWR);
     if (f == NULL) {
         socket_close(s);
-        return -1;
+        return -ENOMEM;
     }
-    f->kind = FILE_SOCKET;
     f->socket = s;
-    t->files[fd] = f;
+    int64_t fd = install(f, false);
+    if (fd < 0) socket_close(s);
     return fd;
 }
 
 /* The socket with number `fd`, or NULL if that is not a socket. */
-static struct socket *get_socket(uint64_t fd) {
+static struct socket *get_socket(uint64_t fd, int64_t *error) {
     struct open_file *f = get_file(fd);
-    return f != NULL && f->kind == FILE_SOCKET ? f->socket : NULL;
+    *error = f == NULL ? -EBADF : f->kind != FILE_SOCKET ? -ENOTSOCK : 0;
+    return *error ? NULL : f->socket;
 }
 
-static int64_t sys_socket(uint64_t type) {
-    struct socket *s = socket_new((int)type);
-    return s == NULL ? -1 : socket_fd(s);
+static int64_t sys_socket(struct interrupt_frame *f) {
+    if (ARG1 != SOCKET_TCP && ARG1 != SOCKET_UDP) return -EINVAL;
+    struct socket *s = socket_new((int)ARG1);
+    return s == NULL ? -ENOMEM : socket_fd(s);
 }
 
-static int64_t sys_bind(uint64_t fd, uint64_t port) {
-    struct socket *s = get_socket(fd);
-    return s != NULL && port <= 65535 && socket_bind(s, (uint16_t)port) ? 0 : -1;
+static int64_t sys_bind(struct interrupt_frame *f) {
+    int64_t error;
+    struct socket *s = get_socket(ARG1, &error);
+    if (s == NULL) return error;
+    if (ARG2 > 65535) return -EINVAL;
+    return socket_bind(s, (uint16_t)ARG2) ? 0 : -EADDRINUSE;
 }
 
-static int64_t sys_listen(uint64_t fd) {
-    struct socket *s = get_socket(fd);
-    return s != NULL && socket_listen(s) ? 0 : -1;
+static int64_t sys_listen(struct interrupt_frame *f) {
+    int64_t error;
+    struct socket *s = get_socket(ARG1, &error);
+    if (s == NULL) return error;
+    return socket_listen(s) ? 0 : -EINVAL;
 }
 
 /* accept(fd, address): wait for a connection, and if `address` is not 0,
    say who it is from there. */
-static int64_t sys_accept(uint64_t fd, uint64_t address) {
-    struct socket *s = get_socket(fd);
-    if (s == NULL) return -1;
-    if (free_fd(thread_current()) < 0) return -1;     /* no room for it: don't take it */
+static int64_t sys_accept(struct interrupt_frame *f) {
+    uint64_t address = ARG2;
+    int64_t error;
+    struct socket *s = get_socket(ARG1, &error);
+    if (s == NULL) return error;
+    if (free_fd(thread_current()) < 0) return -EMFILE; /* no room for it: don't take it */
     struct net_address from = { 0 };
     /* Check where the address goes before taking a connection, so a bad
        pointer fails without using one up. */
-    if (address != 0 && !copy_to_user(address, &from, sizeof(from))) return -1;
+    if (address != 0 && !copy_to_user(address, &from, sizeof(from))) return -EFAULT;
     uint16_t port = 0;
     struct socket *connection = socket_accept(s, &from.ip, &port);
-    if (connection == NULL) return -1;
+    if (connection == NULL) return thread_interrupted() ? -EINTR : -ETIMEDOUT;
     from.port = port;
     int64_t new_fd = socket_fd(connection);
     if (new_fd >= 0 && address != 0 && !copy_to_user(address, &from, sizeof(from))) {
-        sys_close(new_fd);          /* we return -1, so the program never learns new_fd */
-        return -1;
+        close_fd(new_fd);           /* we fail, so the program never learns new_fd */
+        return -EFAULT;
     }
     return new_fd;
 }
 
-static int64_t sys_connect(uint64_t fd, uint64_t address) {
-    struct socket *s = get_socket(fd);
+static int64_t sys_connect(struct interrupt_frame *f) {
+    int64_t error;
+    struct socket *s = get_socket(ARG1, &error);
     struct net_address to;
-    if (s == NULL || !copy_from_user(&to, address, sizeof(to))) return -1;
-    return socket_connect(s, to.ip, to.port) ? 0 : -1;
+    if (s == NULL) return error;
+    if (!copy_from_user(&to, ARG2, sizeof(to))) return -EFAULT;
+    return socket_connect(s, to.ip, to.port) ? 0 : -ECONNREFUSED;
 }
 
 /* sendto(fd, data, length, address): UDP needs the address, TCP not. */
-static int64_t sys_sendto(uint64_t fd, uint64_t data, uint64_t length, uint64_t address) {
-    struct socket *s = get_socket(fd);
+static int64_t sys_sendto(struct interrupt_frame *f) {
+    uint64_t data = ARG2, length = ARG3, address = ARG4;
+    int64_t error;
+    struct socket *s = get_socket(ARG1, &error);
     struct net_address to = { 0 };
-    if (s == NULL || length > IO_MAX) return -1;
-    if (address != 0 && !copy_from_user(&to, address, sizeof(to))) return -1;
+    if (s == NULL) return error;
+    if (length > IO_MAX) return -EINVAL;
+    if (address != 0 && !copy_from_user(&to, address, sizeof(to))) return -EFAULT;
     char *copy = copy_in(data, length);
-    if (copy == NULL) return -1;
+    if (copy == NULL) return -EFAULT;
     int64_t n = socket_send(s, copy, length, to.ip, to.port);
     kfree(copy);
-    return n;
+    return n < 0 ? -ENOTCONN : n;
 }
 
 /* Receive into the kernel's own buffer, then copy out, as sys_read does
@@ -609,28 +929,31 @@ static int64_t sys_sendto(uint64_t fd, uint64_t data, uint64_t length, uint64_t 
 static int64_t socket_read(struct socket *s, uint64_t buffer, uint64_t length,
                            uint64_t address) {
     if (length > IO_MAX) length = IO_MAX;
-    if (!user_buffer_ok(buffer, length, true)) return -1;
+    if (!user_buffer_ok(buffer, length, true)) return -EFAULT;
     void *data = kmalloc(length ? length : 1);
-    if (data == NULL) return -1;
+    if (data == NULL) return -ENOMEM;
     struct net_address from = { 0 };
     uint16_t port = 0;
     int64_t n = socket_receive(s, data, length, &from.ip, &port);
+    if (n < 0) n = thread_interrupted() ? -EINTR : -ETIMEDOUT;
     from.port = port;
-    if (n > 0 && !copy_to_user(buffer, data, n)) n = -1;
-    if (n >= 0 && address != 0 && !copy_to_user(address, &from, sizeof(from))) n = -1;
+    if (n > 0 && !copy_to_user(buffer, data, n)) n = -EFAULT;
+    if (n >= 0 && address != 0 && !copy_to_user(address, &from, sizeof(from))) n = -EFAULT;
     kfree(data);
     return n;
 }
 
-static int64_t sys_recvfrom(uint64_t fd, uint64_t buffer, uint64_t length, uint64_t address) {
-    struct socket *s = get_socket(fd);
-    return s == NULL ? -1 : socket_read(s, buffer, length, address);
+static int64_t sys_recvfrom(struct interrupt_frame *f) {
+    int64_t error;
+    struct socket *s = get_socket(ARG1, &error);
+    return s == NULL ? error : socket_read(s, ARG2, ARG3, ARG4);
 }
 
-static int64_t sys_timeout(uint64_t fd, uint64_t ms) {
-    struct socket *s = get_socket(fd);
-    if (s == NULL) return -1;
-    socket_set_timeout(s, ms);
+static int64_t sys_socktimeout(struct interrupt_frame *f) {
+    int64_t error;
+    struct socket *s = get_socket(ARG1, &error);
+    if (s == NULL) return error;
+    socket_set_timeout(s, ARG2);
     return 0;
 }
 
@@ -642,22 +965,25 @@ static int64_t sys_timeout(uint64_t fd, uint64_t ms) {
 /* window(width, height, title): open a window on the desktop, with a
    drawing area of width x height pixels. Its number works like a file's:
    close it, or end the program, and the window goes away. */
-static int64_t sys_window(uint64_t width, uint64_t height, uint64_t title_address) {
+static int64_t sys_window(struct interrupt_frame *f) {
+    uint64_t width = ARG1, height = ARG2;
     char title[32];
-    if (!copy_string_from_user(title, title_address, sizeof(title))) return -1;
-    if (width == 0 || height == 0 || width > WINDOW_MAX_W || height > WINDOW_MAX_H) return -1;
+    int64_t error = copy_string_from_user(title, ARG3, sizeof(title));
+    if (error) return error;
+    if (width == 0 || height == 0 || width > WINDOW_MAX_W || height > WINDOW_MAX_H) return -EINVAL;
     struct thread *t = thread_current();
     int fd = free_fd(t);
-    if (fd < 0) return -1;
-    struct open_file *f = new_file(FILE_WINDOW, OPEN_WRITE);
-    if (f == NULL) return -1;
+    if (fd < 0) return fd;
+    struct open_file *file = new_file(FILE_WINDOW, O_RDWR);
+    if (file == NULL) return -ENOMEM;
     struct window *w = wm_open(title, -1, -1, (int)width, (int)height);
     if (w == NULL) {                /* no desktop, or no memory */
-        kfree(f);
-        return -1;
+        kfree(file);
+        return -ENOTSUP;
     }
-    f->window = w;
-    t->files[fd] = f;
+    file->window = w;
+    t->files[fd] = file;
+    t->fd_flags[fd] = 0;
     return fd;
 }
 
@@ -669,25 +995,26 @@ static struct window *get_window(uint64_t fd) {
 
 /* draw(window, pixels): copy a whole picture, width x height pixels of
    0x00RRGGBB, into the window, and show it. */
-static int64_t sys_draw(uint64_t fd, uint64_t pixels) {
-    struct window *w = get_window(fd);
-    if (w == NULL) return -1;
+static int64_t sys_draw(struct interrupt_frame *f) {
+    struct window *w = get_window(ARG1);
+    if (w == NULL) return -EBADF;
     struct canvas *c = wm_canvas(w);
-    if (!copy_from_user(c->pixels, pixels, (uint64_t)c->width * c->height * 4)) return -1;
+    if (!copy_from_user(c->pixels, ARG2, (uint64_t)c->width * c->height * 4)) return -EFAULT;
     wm_show(w);
     return 0;
 }
 
 /* event(window, event, ms): wait up to `ms` milliseconds for the window's
-   next event, and copy it to `event`. 1 if one came, 0 if not, -1 on error. */
-static int64_t sys_event(uint64_t fd, uint64_t address, uint64_t ms) {
-    struct window *w = get_window(fd);
-    if (w == NULL) return -1;
+   next event, and copy it to `event`. 1 if one came, 0 if not. */
+static int64_t sys_event(struct interrupt_frame *f) {
+    struct window *w = get_window(ARG1);
+    uint64_t ms = ARG3;
+    if (w == NULL) return -EBADF;
     if (ms > 3600000) ms = 3600000;                         /* an hour at most: no overflow */
     uint64_t give_up = timer_ticks() + (ms + 9) / 10;      /* ticks are 10 ms */
     struct window_event e;
     for (;;) {
-        if (wm_next_event(w, &e)) return copy_to_user(address, &e, sizeof(e)) ? 1 : -1;
+        if (wm_next_event(w, &e)) return copy_to_user(ARG2, &e, sizeof(e)) ? 1 : -EFAULT;
         if (timer_ticks() >= give_up) return 0;
         /* As for sockets: a real kernel would sleep until an event comes.
            Looking every 10 ms is simpler, and costs little. */
@@ -695,263 +1022,204 @@ static int64_t sys_event(uint64_t fd, uint64_t address, uint64_t ms) {
     }
 }
 
-/* Copy the value of exported variable `name` into `buffer`, or with an
-   empty name, all of them as "NAME=value" lines. */
-static int64_t sys_getenv(uint64_t name_address, uint64_t buffer, uint64_t size) {
-    char name[64];
-    if (!copy_string_from_user(name, name_address, sizeof(name))) return -1;
-    const char *env = thread_current()->env;
-    const char *value = env;
-    size_t length = strlen(env);
-    if (name[0]) {
-        size_t n = strlen(name);
-        value = NULL;
-        for (const char *line = env; *line; ) {  /* look for "NAME=" at a line start */
-            if (strncmp(line, name, n) == 0 && line[n] == '=') {
-                value = line + n + 1;
-                break;
-            }
-            while (*line && *line != '\n') line++;
-            if (*line) line++;
-        }
-        if (value == NULL) return -1;
-        length = 0;
-        while (value[length] && value[length] != '\n') length++;
-    }
-    if (size == 0 || length + 1 > size) return -1;
-    if (!copy_to_user(buffer, value, length) || !copy_to_user(buffer + length, "", 1)) return -1;
-    return length;
-}
-
-static int64_t sys_args(uint64_t buffer, uint64_t size) {
-    const char *args = thread_current()->args;
-    uint64_t length = strlen(args);
-    if (size == 0 || length + 1 > size || !copy_to_user(buffer, args, length + 1)) return -1;
-    return length;
-}
-
 /* Two deliberately buggy system calls, for the exploit demo (step 39).
    Real kernels get bugs like these by accident: a pointer the kernel
    trusts, that a program has made point into its own memory. */
-static int64_t sys_buggy_peek(uint64_t address) {
-    return *(volatile int64_t *)address;        /* bug: no copy_from_user */
+static int64_t sys_buggy_peek(struct interrupt_frame *f) {
+    return *(volatile int64_t *)ARG1;           /* bug: no copy_from_user */
 }
 
-static int64_t sys_buggy_call(uint64_t address) {
-    int64_t (*function)(void) = (int64_t (*)(void))address;
+static int64_t sys_buggy_call(struct interrupt_frame *f) {
+    int64_t (*function)(void) = (int64_t (*)(void))ARG1;
     return function();                          /* bug: runs whatever it is given */
 }
 
-/* memory(pages): grow or shrink the program's heap (step 44). */
-
-/* The heap: pages come as the program touches them (mmap.c). */
-static int64_t sys_memory(uint64_t pages) {
-    return vm_set_heap(pages);
-}
-
 /* For mmap of a file: the disk file behind descriptor fd. */
-bool syscall_file_node(int fd, struct vfs_node *node) {
-    struct open_file *f = get_file((uint64_t)fd);
-    if (f == NULL || f->kind != FILE_DISK) return false;
+int64_t syscall_file_node(int fd, struct vfs_node *node) {
+    struct open_file *f = fd >= 0 ? get_file((uint64_t)fd) : NULL;
+    if (f == NULL) return -EBADF;
+    if (f->kind != FILE_DISK) return -EACCES;
+    if (!can_read(f)) return -EACCES;
     *node = f->node;
-    return true;
+    return 0;
 }
 
-static int64_t sys_vmstat(uint64_t address) {
-    struct vm_stats st;
-    vm_stats(&st);
-    return copy_to_user(address, &st, sizeof(st)) ? 0 : -1;
+/* ---- The table ----------------------------------------------------------------- */
+
+static int64_t sys_syscall_stats(struct interrupt_frame *f);
+
+struct syscall_entry {
+    syscall_fn fn;
+    const char *name;
+};
+
+#define CALL(nr, fn, name) [nr] = { fn, name }
+
+static const struct syscall_entry table[SYS_COUNT] = {
+    /* Files and directories */
+    CALL(SYS_READ, sys_read, "read"),
+    CALL(SYS_WRITE, sys_write, "write"),
+    CALL(SYS_OPEN, sys_open, "open"),
+    CALL(SYS_CLOSE, sys_close, "close"),
+    CALL(SYS_LSEEK, sys_lseek, "lseek"),
+    CALL(SYS_STAT, sys_stat, "stat"),
+    CALL(SYS_FSTAT, sys_fstat, "fstat"),
+    CALL(SYS_LSTAT, sys_lstat, "lstat"),
+    CALL(SYS_ACCESS, sys_access, "access"),
+    CALL(SYS_DUP, sys_dup, "dup"),
+    CALL(SYS_DUP2, sys_dup2, "dup2"),
+    CALL(SYS_PIPE, sys_pipe, "pipe"),
+    CALL(SYS_PIPE2, sys_pipe2, "pipe2"),
+    CALL(SYS_GETDENTS, sys_getdents, "getdents"),
+    CALL(SYS_MKDIR, sys_mkdir, "mkdir"),
+    CALL(SYS_RMDIR, sys_rmdir, "rmdir"),
+    CALL(SYS_UNLINK, sys_unlink, "unlink"),
+    CALL(SYS_RENAME, sys_rename, "rename"),
+    CALL(SYS_LINK, sys_link, "link"),
+    CALL(SYS_SYMLINK, sys_symlink, "symlink"),
+    CALL(SYS_READLINK, sys_readlink, "readlink"),
+    CALL(SYS_CHDIR, sys_chdir, "chdir"),
+    CALL(SYS_GETCWD, sys_getcwd, "getcwd"),
+    CALL(SYS_UMASK, sys_umask, "umask"),
+    CALL(SYS_SYNC, sys_sync, "sync"),
+    CALL(SYS_FCNTL, sys_fcntl, "fcntl"),
+    CALL(SYS_FTRUNCATE, sys_ftruncate, "ftruncate"),
+    /* Processes */
+    CALL(SYS_EXIT, sys_exit, "exit"),
+    CALL(SYS_FORK, sys_fork, "fork"),
+    CALL(SYS_EXECVE, sys_execve, "execve"),
+    CALL(SYS_WAITPID, sys_waitpid, "waitpid"),
+    CALL(SYS_GETPID, sys_getpid, "getpid"),
+    CALL(SYS_GETPPID, sys_getppid, "getppid"),
+    CALL(SYS_KILL, sys_kill, "kill"),
+    CALL(SYS_SCHED_YIELD, sys_sched_yield, "sched_yield"),
+    CALL(SYS_NANOSLEEP, sys_nanosleep, "nanosleep"),
+    CALL(SYS_GETPRIORITY, sys_getpriority, "getpriority"),
+    CALL(SYS_SETPRIORITY, sys_setpriority, "setpriority"),
+    CALL(SYS_GETRLIMIT, sys_getrlimit, "getrlimit"),
+    CALL(SYS_SETRLIMIT, sys_setrlimit, "setrlimit"),
+    CALL(SYS_SETSID, sys_setsid, "setsid"),
+    CALL(SYS_GETSID, sys_getsid, "getsid"),
+    CALL(SYS_SETPGID, sys_setpgid, "setpgid"),
+    CALL(SYS_GETPGID, sys_getpgid, "getpgid"),
+    /* Memory */
+    CALL(SYS_MMAP, sys_mmap, "mmap"),
+    CALL(SYS_MUNMAP, sys_munmap, "munmap"),
+    CALL(SYS_MPROTECT, sys_mprotect, "mprotect"),
+    CALL(SYS_BRK, sys_brk, "brk"),
+    CALL(SYS_MLOCK, sys_mlock, "mlock"),
+    CALL(SYS_MUNLOCK, sys_munlock, "munlock"),
+    CALL(SYS_MSYNC, sys_msync, "msync"),
+    CALL(SYS_MADVISE, sys_madvise, "madvise"),
+    /* Signals (sigreturn is handled before the table: it rewrites the frame) */
+    CALL(SYS_SIGACTION, sys_sigaction, "sigaction"),
+    CALL(SYS_SIGPROCMASK, sys_sigprocmask, "sigprocmask"),
+    CALL(SYS_SIGPENDING, sys_sigpending, "sigpending"),
+    CALL(SYS_SIGSUSPEND, sys_sigsuspend, "sigsuspend"),
+    CALL(SYS_SIGALTSTACK, sys_sigaltstack, "sigaltstack"),
+    CALL(SYS_PAUSE, sys_pause, "pause"),
+    CALL(SYS_ALARM, sys_alarm, "alarm"),
+    /* Users */
+    CALL(SYS_GETUID, sys_getuid, "getuid"),
+    CALL(SYS_GETEUID, sys_geteuid, "geteuid"),
+    CALL(SYS_GETGID, sys_getgid, "getgid"),
+    CALL(SYS_GETEGID, sys_getegid, "getegid"),
+    CALL(SYS_SETUID, sys_setuid, "setuid"),
+    CALL(SYS_SETEUID, sys_seteuid, "seteuid"),
+    CALL(SYS_SETGID, sys_setgid, "setgid"),
+    CALL(SYS_SETEGID, sys_setegid, "setegid"),
+    /* Time and the system */
+    CALL(SYS_UNAME, sys_uname, "uname"),
+    CALL(SYS_GETTIMEOFDAY, sys_gettimeofday, "gettimeofday"),
+    CALL(SYS_CLOCK_GETTIME, sys_clock_gettime, "clock_gettime"),
+    CALL(SYS_CLOCK_GETRES, sys_clock_getres, "clock_getres"),
+    CALL(SYS_CLOCK_NANOSLEEP, sys_clock_nanosleep, "clock_nanosleep"),
+    CALL(SYS_SYSINFO, sys_sysinfo, "sysinfo"),
+    CALL(SYS_GETRANDOM, sys_getrandom, "getrandom"),
+    CALL(SYS_REBOOT, sys_reboot, "reboot"),
+    /* Networking */
+    CALL(SYS_SOCKET, sys_socket, "socket"),
+    CALL(SYS_BIND, sys_bind, "bind"),
+    CALL(SYS_LISTEN, sys_listen, "listen"),
+    CALL(SYS_ACCEPT, sys_accept, "accept"),
+    CALL(SYS_CONNECT, sys_connect, "connect"),
+    CALL(SYS_SENDTO, sys_sendto, "sendto"),
+    CALL(SYS_RECVFROM, sys_recvfrom, "recvfrom"),
+    CALL(SYS_SOCKTIMEOUT, sys_socktimeout, "socktimeout"),
+    /* inos's own */
+    CALL(SYS_SPAWN, sys_spawn, "spawn"),
+    CALL(SYS_WINDOW, sys_window, "window"),
+    CALL(SYS_DRAW, sys_draw, "draw"),
+    CALL(SYS_EVENT, sys_event, "event"),
+    CALL(SYS_VMSTAT, sys_vmstat, "vmstat"),
+    CALL(SYS_SYSCALL_STATS, sys_syscall_stats, "syscall_stats"),
+    CALL(SYS_BUGGY_PEEK, sys_buggy_peek, "buggy_peek"),
+    CALL(SYS_BUGGY_CALL, sys_buggy_call, "buggy_call"),
+};
+
+/* How often each call ran, failed, and how long it took: per CPU, so
+   that counting needs no lock and no shared cache line. Each CPU only
+   writes its own row, with interrupts off. */
+static struct syscall_stat stats[MAX_CPUS][SYS_COUNT];
+
+void syscall_get_stats(struct syscall_stat *out) {
+    memset(out, 0, sizeof(struct syscall_stat) * SYS_COUNT);
+    for (int c = 0; c < cpu_count; c++) {
+        for (int n = 0; n < SYS_COUNT; n++) {
+            out[n].calls += stats[c][n].calls;
+            out[n].errors += stats[c][n].errors;
+            out[n].tsc += stats[c][n].tsc;
+        }
+    }
 }
 
-/* ---- Processes (spawn, wait, exec) -------------------------------------- */
-
-static int64_t sys_spawn(uint64_t request_address) {
-    struct spawn_request r;
-    char path[PATH_MAX], args[ARGS_MAX];
-    if (!copy_from_user(&r, request_address, sizeof(r))) return -1;
-    if (!copy_string_from_user(path, r.path, sizeof(path))) return -1;
-    if (r.args == 0) args[0] = '\0';
-    else if (!copy_string_from_user(args, r.args, sizeof(args))) return -1;
-    if (r.nice < -10 || r.nice > 10) return -1;
-    return process_spawn(path, args, r.fds, r.nice);
+const char *syscall_name(int number) {
+    return number >= 0 && number < SYS_COUNT ? table[number].name : NULL;
 }
 
-static int64_t sys_wait(uint64_t id, uint64_t code_address) {
-    int code = 0;
-    if (code_address && !user_buffer_ok(code_address, sizeof(int), true)) return -1;
-    int64_t found = process_wait((int64_t)id, &code);
-    if (found >= 0 && code_address) copy_to_user(code_address, &code, sizeof(int));
-    return found;
+void syscall_reset_stats(void) {
+    memset(stats, 0, sizeof(stats));
 }
 
-static int64_t sys_exec(uint64_t path_address, uint64_t args_address) {
-    char path[PATH_MAX], args[ARGS_MAX];
-    if (!copy_string_from_user(path, path_address, sizeof(path))) return -1;
-    if (args_address == 0) args[0] = '\0';
-    else if (!copy_string_from_user(args, args_address, sizeof(args))) return -1;
-    process_exec(path, args);       /* returns only if it could not */
-    return -1;
+static int64_t sys_syscall_stats(struct interrupt_frame *f) {
+    static struct syscall_stat all[SYS_COUNT];  /* too big for the kernel stack */
+    static struct lock lock;
+    uint64_t count = ARG2 < SYS_COUNT ? ARG2 : SYS_COUNT;
+    lock_acquire(&lock);
+    syscall_get_stats(all);
+    bool ok = copy_to_user(ARG1, all, count * sizeof(struct syscall_stat));
+    lock_release(&lock);
+    return ok ? (int64_t)count : -EFAULT;
 }
 
 void syscall_dispatch(struct interrupt_frame *frame) {
-    int64_t result = -1;            /* -1: unknown call or bad arguments */
-    if (frame->rax == SYS_SIGRETURN) {
+    uint64_t number = frame->rax;
+    if (number == SYS_SIGRETURN) {
         signal_return(frame);       /* every register as before the handler */
         signal_deliver(frame);      /* and the next signal, if one waits */
         return;
     }
-    switch (frame->rax) {
-    case SYS_EXIT:
-        exit_program((int64_t)frame->rdi);
-    case SYS_WRITE:
-        result = sys_write(frame->rdi, frame->rsi);
-        break;
-    case SYS_SLEEP:
-        thread_sleep(frame->rdi);
-        result = 0;
-        break;
-    case SYS_GETPID:
-        result = thread_current()->id;
-        break;
-    case SYS_UPTIME:
-        result = timer_ticks() * 10;
-        break;
-    case SYS_OPEN:
-        result = sys_open(frame->rdi, frame->rsi);
-        break;
-    case SYS_READ:
-        result = sys_read(frame->rdi, frame->rsi, frame->rdx);
-        break;
-    case SYS_WRITE_FILE:
-        result = sys_write_file(frame->rdi, frame->rsi, frame->rdx);
-        break;
-    case SYS_CLOSE:
-        result = sys_close(frame->rdi);
-        break;
-    case SYS_ARGS:
-        result = sys_args(frame->rdi, frame->rsi);
-        break;
-    case SYS_GETENV:
-        result = sys_getenv(frame->rdi, frame->rsi, frame->rdx);
-        break;
-    case SYS_BUGGY_PEEK:
-        result = sys_buggy_peek(frame->rdi);
-        break;
-    case SYS_BUGGY_CALL:
-        result = sys_buggy_call(frame->rdi);
-        break;
-    case SYS_MEMORY:
-        result = sys_memory(frame->rdi);
-        break;
-    /* Sockets (step 51). A fourth argument comes in r10, as on Linux. */
-    case SYS_SOCKET:
-        result = sys_socket(frame->rdi);
-        break;
-    case SYS_BIND:
-        result = sys_bind(frame->rdi, frame->rsi);
-        break;
-    case SYS_LISTEN:
-        result = sys_listen(frame->rdi);
-        break;
-    case SYS_ACCEPT:
-        result = sys_accept(frame->rdi, frame->rsi);
-        break;
-    case SYS_CONNECT:
-        result = sys_connect(frame->rdi, frame->rsi);
-        break;
-    case SYS_SENDTO:
-        result = sys_sendto(frame->rdi, frame->rsi, frame->rdx, frame->r10);
-        break;
-    case SYS_RECVFROM:
-        result = sys_recvfrom(frame->rdi, frame->rsi, frame->rdx, frame->r10);
-        break;
-    case SYS_TIMEOUT:
-        result = sys_timeout(frame->rdi, frame->rsi);
-        break;
-    case SYS_WINDOW:
-        result = sys_window(frame->rdi, frame->rsi, frame->rdx);
-        break;
-    case SYS_DRAW:
-        result = sys_draw(frame->rdi, frame->rsi);
-        break;
-    case SYS_NICE:
-        result = ((int64_t)frame->rdi < -10 || (int64_t)frame->rdi > 10) ? -1
-               : thread_set_nice(thread_current()->id, (int)(int64_t)frame->rdi) ? 0 : -1;
-        break;
-    case SYS_EVENT:
-        result = sys_event(frame->rdi, frame->rsi, frame->rdx);
-        break;
-    /* Files and directories. */
-    case SYS_SEEK:
-        result = sys_seek(frame->rdi, (int64_t)frame->rsi, frame->rdx);
-        break;
-    case SYS_STAT:
-        result = sys_stat(frame->rdi, frame->rsi);
-        break;
-    case SYS_FSTAT:
-        result = sys_fstat(frame->rdi, frame->rsi);
-        break;
-    case SYS_READDIR:
-        result = sys_readdir(frame->rdi, frame->rsi, frame->rdx);
-        break;
-    case SYS_DUP:
-        result = sys_dup(frame->rdi);
-        break;
-    case SYS_DUP2:
-        result = sys_dup2(frame->rdi, frame->rsi);
-        break;
-    case SYS_PIPE:
-        result = sys_pipe(frame->rdi);
-        break;
-    case SYS_UNLINK:
-        result = sys_unlink(frame->rdi);
-        break;
-    case SYS_MKDIR:
-        result = sys_mkdir(frame->rdi);
-        break;
-    case SYS_RENAME:
-        result = sys_rename(frame->rdi, frame->rsi);
-        break;
-    case SYS_CHDIR:
-        result = sys_chdir(frame->rdi);
-        break;
-    case SYS_GETCWD:
-        result = sys_getcwd(frame->rdi, frame->rsi);
-        break;
-    /* Processes. */
-    case SYS_SPAWN:
-        result = sys_spawn(frame->rdi);
-        break;
-    case SYS_WAIT:
-        result = sys_wait(frame->rdi, frame->rsi);
-        break;
-    case SYS_EXEC:
-        result = sys_exec(frame->rdi, frame->rsi);
-        break;
-    /* Memory mappings. */
-    case SYS_MMAP:
-        result = vm_mmap(frame->rdi, frame->rsi, frame->rdx, (int64_t)frame->r10);
-        break;
-    case SYS_MUNMAP:
-        result = vm_munmap(frame->rdi, frame->rsi);
-        break;
-    case SYS_VMSTAT:
-        result = sys_vmstat(frame->rdi);
-        break;
-    /* Signals. */
-    case SYS_KILL:
-        result = signal_kill(frame->rdi, frame->rsi);
-        break;
-    case SYS_SIGNAL:
-        result = signal_set_handler(frame->rdi, frame->rsi, frame->rdx);
-        break;
+    int64_t result = -ENOSYS;
+    uint64_t start = tsc_now();
+    if (number < SYS_COUNT) stats[cpu_current()->index][number].calls++;
+    if (number < SYS_COUNT && table[number].fn) result = table[number].fn(frame);
+    if (number < SYS_COUNT) {       /* perhaps on another CPU now: count it there */
+        struct syscall_stat *s = &stats[cpu_current()->index][number];
+        s->tsc += tsc_now() - start;
+        if (result < 0 && result >= -ERRNO_MAX) s->errors++;
     }
-    frame->rax = result;
+    frame->rax = (uint64_t)result;  /* the stub's pops put this in the user's rax */
     /* Killed while it slept in here (a pipe, a wait)? End it now, on the
        way out, holding nothing. */
     struct thread *me = thread_current();
-    if (me->kill_pending && me->mutexes_held == 0) exit_program(130);
-    signal_deliver(frame);          /* a handler to run first? */            /* the stub's pops put this in the user's rax */
+    if (me->kill_pending && me->mutexes_held == 0) {
+        exit_program_signal(me->kill_signal ? me->kill_signal : SIGKILL);
+    }
+    signal_deliver(frame);          /* a handler to run first? */
+    if (me->saved_mask_valid) {     /* sigsuspend, but no handler ran: the mask goes back */
+        me->signal_mask = me->saved_mask;
+        me->saved_mask_valid = false;
+    }
 }
 
 /* ---- The syscall instruction ------------------------------------------- */

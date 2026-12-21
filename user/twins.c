@@ -1,4 +1,4 @@
-#include "syscall.h"
+#include "libc.h"
 
 /* A global variable: every copy of this program has it at the same address. */
 static uint64_t my_number;
@@ -11,7 +11,7 @@ int main(void) {
     print_hex((uint64_t)&my_number);
     print("\n");
 
-    sleep(5000);                    /* time for you to start another copy */
+    usleep(5000 * 1000);                    /* time for you to start another copy */
 
     print("Thread ");
     print_number(getpid());

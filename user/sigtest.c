@@ -1,6 +1,6 @@
 /* sigtest: checks signals. A handler runs and the program carries on
    where it was; a handler interrupts a blocking read; the default action
-   ends a program (exit code 130); SIG_IGN ignores. Exits with the
+   ends a program (exit code 128 + the signal); SIG_IGN ignores. Exits with the
    number of failures. "sigtest wait" is the child it uses, and
    "sigtest catch" waits for Ctrl+C, counting the presses. */
 #include "libc.h"
@@ -43,7 +43,7 @@ int main(void) {
     if (strcmp(arguments, "catch") == 0) {
         signal(SIGINT, handler);
         printf("Press Ctrl+C three times (a fourth would kill me).\n");
-        while (caught < 3) sleep(10);
+        while (caught < 3) usleep(10 * 1000);
         printf("Caught SIGINT %d times.\n", caught);
         return 0;
     }
@@ -72,20 +72,20 @@ int main(void) {
 
     /* A child blocked in a pipe read: the signal ends the read early. */
     int id = spawn_simple("sigtest", "wait");
-    sleep(50);
+    usleep(50 * 1000);
     kill(id, SIGUSR1);
     int code = -1;
-    check(wait(id, &code) == id && code == 42, "a signal interrupts a blocked read");
+    check(wait_code(id, &code) == id && code == 42, "a signal interrupts a blocked read");
 
     /* The default action ends the program, even a busy one. */
     id = spawn_simple("spin", "");
-    sleep(50);
+    usleep(50 * 1000);
     check(kill(id, SIGTERM) == 0, "kill a spinning child with SIGTERM");
-    check(wait(id, &code) == id && code == 130, "it ended, with code 130");
+    check(wait_code(id, &code) == id && code == 128 + SIGTERM, "it ended, with code 143 (SIGTERM)");
     id = spawn_simple("sigtest", "wait");          /* blocked, with no handler for this one */
-    sleep(50);
+    usleep(50 * 1000);
     kill(id, SIGINT);
-    check(wait(id, &code) == id && code == 130, "SIGINT ends a blocked child");
+    check(wait_code(id, &code) == id && code == 130, "SIGINT ends a blocked child");
     check(kill(id, SIGINT) < 0, "kill of a program that has ended fails");
 
     printf("sigtest: %d failure%s\n", failures, failures == 1 ? "" : "s");

@@ -1,4 +1,4 @@
-#include "syscall.h"
+#include "libc.h"
 
 /* Use the CPU and never stop: something to kill with Ctrl+C or kill,
    and to watch with cpus or top. Each copy keeps one CPU busy.

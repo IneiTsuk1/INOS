@@ -144,9 +144,17 @@ void tlb_user_flush(struct thread *t, uint64_t start, uint64_t end) {
     uint64_t flags = interrupts_off();              /* stay on this CPU */
     struct cpu *c = cpu_current();
     /* Here, where the address space is loaded: invlpg works on the
-       current PCID. */
-    for (uint64_t page = start; page < end; page += PAGE_SIZE) {
-        __asm__ volatile ("invlpg (%0)" : : "r"(page) : "memory");
+       current PCID. For many pages (fork makes a whole address space
+       read-only), reloading CR3 drops them all at once: without the
+       "keep" bit, it flushes every non-global entry of this PCID. */
+    if ((end - start) / PAGE_SIZE > 64) {
+        uint64_t cr3;
+        __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+        __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3 & ~(1ull << 63)) : "memory");
+    } else {
+        for (uint64_t page = start; page < end; page += PAGE_SIZE) {
+            __asm__ volatile ("invlpg (%0)" : : "r"(page) : "memory");
+        }
     }
     /* Elsewhere: the other CPUs that ran it may still hold its entries. */
     uint64_t others = __atomic_load_n(&t->tlb_cpus, __ATOMIC_RELAXED) & ~(1ull << c->index);

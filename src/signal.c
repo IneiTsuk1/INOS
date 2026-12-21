@@ -1,15 +1,19 @@
 #include "signal.h"
 #include "cpu.h"
 #include "idt.h"
+#include "string.h"
 #include "syscall.h"
 #include "thread.h"
 #include "user.h"
+#include "inos/abi.h"
+#include "inos/errno.h"
 
 /* What the kernel leaves on the program's stack for a handler: the
-   address the handler returns to (the trampoline), and the interrupted
-   context that sigreturn puts back. */
+   address the handler returns to (the library's restorer, which calls
+   sigreturn), the signal mask to put back, and the interrupted context. */
 struct signal_frame {
     uint64_t return_address;
+    uint64_t saved_mask;
     struct interrupt_frame saved;
 };
 
@@ -21,62 +25,187 @@ struct signal_frame {
 #define FLAG_DF     0x400ull
 #define FLAG_TF     0x100ull
 
-int64_t signal_set_handler(uint64_t sig, uint64_t handler, uint64_t trampoline) {
-    struct thread *t = thread_current();
-    if (sig == 0 || sig >= 32 || sig == SIGKILL) return -1;
-    if (handler > SIG_IGN && (handler >= USER_SPACE_END || trampoline >= USER_SPACE_END ||
-                              trampoline == 0)) {
-        return -1;
-    }
-    int64_t old = (int64_t)t->signal_handlers[sig];
-    t->signal_handlers[sig] = handler;
-    if (handler > SIG_IGN) t->signal_trampoline = trampoline;
-    if (handler == SIG_IGN) __atomic_and_fetch(&t->signals_pending, ~(1u << sig), __ATOMIC_SEQ_CST);
-    return old;
+/* What a signal does with no handler: see thread.c's twin. */
+static bool default_ignores(int sig) {
+    return sig == SIGCHLD || sig == SIGURG || sig == SIGWINCH || sig == SIGCONT;
 }
 
-int64_t signal_kill(uint64_t id, uint64_t sig) {
-    if (sig == 0 || sig >= 32 || id > 0x7FFFFFFF) return -1;
-    return thread_signal((int)id, (int)sig) ? 0 : -1;
+static bool default_stops(int sig) {
+    return sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU;
+}
+
+int64_t signal_action(int sig, const struct inos_sigaction *act, struct inos_sigaction *old) {
+    struct thread *t = thread_current();
+    if (sig <= 0 || sig >= NSIG) return -EINVAL;
+    struct signal_action *a = &t->signal_actions[sig];
+    if (old) {
+        old->handler = a->handler;
+        old->mask = a->mask;
+        old->flags = a->flags;
+        old->restorer = a->restorer;
+    }
+    if (act == NULL) return 0;
+    if (sig == SIGKILL || sig == SIGSTOP) return -EINVAL;   /* cannot be caught or ignored */
+    if (act->handler > SIG_IGN &&
+        (act->handler >= USER_SPACE_END || act->restorer == 0 || act->restorer >= USER_SPACE_END)) {
+        return -EFAULT;
+    }
+    a->handler = act->handler;
+    a->mask = act->mask & ~(uint64_t)UNBLOCKABLE;
+    a->flags = act->flags;
+    a->restorer = act->restorer;
+    /* POSIX: setting SIG_IGN (or a default that ignores) drops it if pending. */
+    if (act->handler == SIG_IGN || (act->handler == SIG_DFL && default_ignores(sig))) {
+        __atomic_and_fetch(&t->signals_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
+    }
+    return 0;
+}
+
+int64_t signal_procmask(int how, const uint64_t *set, uint64_t *old) {
+    struct thread *t = thread_current();
+    if (old) *old = t->signal_mask;
+    if (set == NULL) return 0;
+    uint32_t mask = t->signal_mask;
+    switch (how) {
+    case SIG_BLOCK:   mask |= (uint32_t)*set; break;
+    case SIG_UNBLOCK: mask &= ~(uint32_t)*set; break;
+    case SIG_SETMASK: mask = (uint32_t)*set; break;
+    default: return -EINVAL;
+    }
+    t->signal_mask = mask & ~UNBLOCKABLE;
+    return 0;
+}
+
+int64_t signal_kill(int64_t id, uint64_t sig) {
+    if (sig >= NSIG) return -EINVAL;
+    struct thread *me = thread_current();
+    if (id == 0 || id < -1) {                   /* a process group: ours, or -id */
+        int group = id == 0 ? me->group : (int)-id;
+        if (sig == 0) return thread_pgid_of(group) >= 0 || group == me->group ? 0 : -ESRCH;
+        return thread_signal_group(group, (int)sig) > 0 ? 0 : -ESRCH;
+    }
+    if (id == -1) return -EPERM;                /* "every process": not for programs */
+    if (id > 0x7FFFFFFF) return -ESRCH;
+    if (sig == 0) return thread_exists((int)id) ? 0 : -ESRCH;   /* is it there? */
+    return thread_signal((int)id, (int)sig) ? 0 : -ESRCH;
+}
+
+int64_t signal_altstack(const struct inos_stack *ss, struct inos_stack *old, uint64_t user_rsp) {
+    struct thread *t = thread_current();
+    bool on = t->altstack_size && !t->altstack_disabled && user_rsp >= t->altstack_sp &&
+              user_rsp < t->altstack_sp + t->altstack_size;
+    if (old) {
+        old->ss_sp = t->altstack_sp;
+        old->ss_size = t->altstack_size;
+        old->ss_flags = on ? SS_ONSTACK : (t->altstack_size == 0 || t->altstack_disabled) ? SS_DISABLE : 0;
+        old->unused = 0;
+    }
+    if (ss == NULL) return 0;
+    if (on) return -EPERM;                      /* not while running on it */
+    if (ss->ss_flags & SS_DISABLE) {
+        t->altstack_disabled = true;
+        return 0;
+    }
+    if (ss->ss_flags != 0) return -EINVAL;
+    if (ss->ss_size < MINSIGSTKSZ) return -ENOMEM;
+    if (ss->ss_sp >= USER_SPACE_END || ss->ss_sp + ss->ss_size > USER_SPACE_END) return -EFAULT;
+    t->altstack_sp = ss->ss_sp;
+    t->altstack_size = ss->ss_size;
+    t->altstack_disabled = false;
+    return 0;
+}
+
+/* Make `frame` enter the handler for `sig`. False if the stack is bad. */
+static bool enter_handler(struct thread *t, struct interrupt_frame *frame, int sig) {
+    struct signal_action *a = &t->signal_actions[sig];
+    uint64_t saved_mask = t->signal_mask;
+    if (t->saved_mask_valid) {                  /* sigsuspend: give back the mask from before */
+        saved_mask = t->saved_mask;
+        t->saved_mask_valid = false;
+    }
+    struct signal_frame sf = { a->restorer, saved_mask, *frame };
+    uint64_t top = frame->rsp - 128;            /* below the red zone */
+    bool on_alt = t->altstack_size && frame->rsp >= t->altstack_sp &&
+                  frame->rsp < t->altstack_sp + t->altstack_size;
+    if ((a->flags & SA_ONSTACK) && t->altstack_size && !t->altstack_disabled && !on_alt) {
+        top = t->altstack_sp + t->altstack_size;
+    }
+    /* Aligned as at a call: RSP + 8 a multiple of 16. */
+    uint64_t sp = ((top - sizeof(sf)) & ~15ull) - 8;
+    if (!copy_to_user(sp, &sf, sizeof(sf))) return false;
+    frame->rip = a->handler;
+    frame->rdi = (uint64_t)sig;
+    frame->rsp = sp;
+    frame->rflags &= ~(FLAG_DF | FLAG_TF);      /* as the ABI expects at a call */
+    t->signal_mask |= (uint32_t)a->mask;
+    if (!(a->flags & SA_NODEFER)) t->signal_mask |= SIG_BIT(sig);
+    t->signal_mask &= ~UNBLOCKABLE;
+    if (a->flags & SA_RESETHAND) a->handler = SIG_DFL;
+    t->signal_depth++;
+    return true;
 }
 
 void signal_deliver(struct interrupt_frame *frame) {
     struct thread *t = thread_current();
-    if (!thread_signal_pending(t) || (frame->cs & 3) != 3) return;
-    uint32_t pending = t->signals_pending;
-    int sig = __builtin_ctz(pending);
-    __atomic_and_fetch(&t->signals_pending, ~(1u << sig), __ATOMIC_SEQ_CST);
-    uint64_t handler = t->signal_handlers[sig];
-    if (handler == SIG_IGN) return;
-    if (handler == SIG_DFL) exit_program(128 + sig);   /* as Unix shells report it */
-
-    /* Below the red zone (128 bytes a leaf function may use without moving
-       RSP), and aligned as at a call: RSP + 8 a multiple of 16. */
-    struct signal_frame sf = { t->signal_trampoline, *frame };
-    uint64_t sp = ((frame->rsp - 128 - sizeof(sf)) & ~15ull) - 8;
-    if (!copy_to_user(sp, &sf, sizeof(sf))) exit_program(139);   /* no stack left */
-    frame->rip = handler;
-    frame->rdi = (uint64_t)sig;
-    frame->rsp = sp;
-    frame->rflags &= ~(FLAG_DF | FLAG_TF);       /* as the ABI expects at a call */
-    t->in_signal_handler = true;                 /* hold others until sigreturn */
+    if ((frame->cs & 3) != 3) return;
+    while (thread_signal_pending(t)) {
+        uint32_t ready = t->signals_pending & ~(t->signal_mask & ~UNBLOCKABLE);
+        int sig = __builtin_ctz(ready) + 1;
+        __atomic_and_fetch(&t->signals_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
+        uint64_t handler = t->signal_actions[sig].handler;
+        if (sig == SIGKILL) exit_program_signal(SIGKILL);
+        if (handler == SIG_IGN && sig != SIGSTOP) continue;
+        if (handler == SIG_DFL || sig == SIGSTOP) {
+            if (default_ignores(sig)) continue;
+            if (default_stops(sig)) {
+                thread_stop_self(sig);          /* back here after SIGCONT */
+                if (t->kill_pending) exit_program_signal(t->kill_signal ? t->kill_signal : SIGKILL);
+                continue;
+            }
+            exit_program_signal(sig);
+        }
+        if (!enter_handler(t, frame, sig)) exit_program_signal(SIGSEGV);   /* no stack left */
+        return;                                 /* one handler at a time */
+    }
 }
 
 void signal_return(struct interrupt_frame *frame) {
     struct thread *t = thread_current();
-    struct interrupt_frame saved;
-    /* The handler's ret popped the return address: RSP is at `saved`. */
-    if (!t->in_signal_handler || !copy_from_user(&saved, frame->rsp, sizeof(saved)) ||
-        saved.rip >= USER_SPACE_END || saved.rsp >= USER_SPACE_END) {
-        exit_program(139);
+    struct signal_frame sf;
+    /* The handler's ret popped the return address: RSP is at saved_mask. */
+    if (t->signal_depth == 0 ||
+        !copy_from_user(&sf.saved_mask, frame->rsp, sizeof(sf) - sizeof(sf.return_address)) ||
+        sf.saved.rip >= USER_SPACE_END || sf.saved.rsp >= USER_SPACE_END) {
+        exit_program_signal(SIGSEGV);
     }
     uint64_t cs = frame->cs, ss = frame->ss, vector = frame->vector;
-    *frame = saved;
-    frame->cs = cs;                              /* still the program's selectors */
+    *frame = sf.saved;
+    frame->cs = cs;                             /* still the program's selectors */
     frame->ss = ss;
     frame->vector = vector;
-    frame->rflags = (saved.rflags & USER_FLAGS) | FLAG_IF | 0x2;
-    t->in_signal_handler = false;
+    frame->rflags = (sf.saved.rflags & USER_FLAGS) | FLAG_IF | 0x2;
+    t->signal_mask = (uint32_t)sf.saved_mask & ~UNBLOCKABLE;
+    t->signal_depth--;
     /* RCX and R11 are part of what came back: sysret would overwrite them. */
     cpu_current()->syscall_iretq = 1;
+}
+
+bool signal_fault(int sig) {
+    struct thread *t = thread_current();
+    uint64_t handler = t->signal_actions[sig].handler;
+    if (handler <= SIG_IGN || (t->signal_mask & SIG_BIT(sig))) return false;
+    /* Run the handler on the way back to user mode (interrupt_dispatch
+       calls signal_deliver). If it returns, the instruction runs again. */
+    __atomic_or_fetch(&t->signals_pending, SIG_BIT(sig), __ATOMIC_SEQ_CST);
+    return true;
+}
+
+int64_t signal_wait_any(void) {
+    /* pause and sigsuspend: sleep until a signal comes that is not
+       blocked. Then the handler runs on the way out, and the call
+       returns -EINTR, as POSIX says. */
+    while (!thread_interrupted()) {
+        thread_block_interruptible();
+    }
+    return -EINTR;
 }

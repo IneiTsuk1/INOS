@@ -1,7 +1,7 @@
 /* gs: try to read what GS points at, the way the kernel finds its
    struct cpu. In user mode GS holds the program's own value (0), not the
    kernel's, so this reads address 0, which is not mapped: a page fault. */
-#include "syscall.h"
+#include "libc.h"
 
 int main(void) {
     print("Reading gs:0 ...\n");

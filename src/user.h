@@ -35,11 +35,39 @@ struct program_io {
     void *setup_arg;
 };
 
+/* A program's arguments and environment, as its main(argc, argv, envp)
+   gets them: `argc` strings and then `envc` "NAME=value" strings, each
+   ending in '\0', one after another in `strings` (from kmalloc). They go
+   on the new program's stack, so all of it must fit in one page with the
+   pointers to it (ARG_MAX). */
+#define ARG_MAX 4096
+struct program_args {
+    char *strings;
+    uint32_t argc, envc;
+    uint32_t length;                /* bytes in strings */
+};
+
+/* Make program_args from a name, an argument line (split at spaces) and
+   "NAME=value\n" lines. False if out of memory or too long. */
+bool program_args_from_text(struct program_args *pa, const char *name, const char *args,
+                            const char *env);
+void program_args_free(struct program_args *pa);
+
 /* exec: replace the running program `t` with the program in `file`, in
-   a new address space, and jump to its start. Returns only if it could
-   not be loaded: then the old program goes on. */
+   a new address space, and jump to its start. Returns (-errno) only if
+   it could not be loaded: then the old program goes on. */
 struct vfs_node;
-void user_exec(struct thread *t, const struct vfs_node *file, const char *args, const char *name);
+int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct program_args *pa,
+                  const char *name);
+
+/* The POSIX facts a new program starts with: root, umask 022, its own
+   session and group, the default limits. */
+void user_process_defaults(struct thread *t);
+
+/* Go to user mode at the system call (or interrupt) return in `frame`:
+   fork's child starts here. In usermode.asm. */
+struct interrupt_frame;
+__attribute__((noreturn)) void enter_user_frame(const struct interrupt_frame *frame);
 
 /* Forget a program's memory regions on exec (mmap.c). */
 void user_exec_reset(struct thread *t);

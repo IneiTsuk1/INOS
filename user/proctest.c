@@ -1,5 +1,5 @@
 /* proctest: checks the process and file system calls (spawn, wait, exec,
-   pipe, dup, seek, stat, readdir, mkdir, chdir, unlink). Prints what it
+   pipe, dup, lseek, stat, readdir, mkdir, chdir, unlink, rmdir). Prints what it
    checks; exits with 0 if everything worked, else with the number of
    failures. "run proctest" in the self-test.
 
@@ -18,7 +18,7 @@ static void check(bool ok, const char *what) {
 static int run_child(const char *arguments) {
     int id = spawn_simple("proctest", arguments);
     int code = -1;
-    if (id < 0 || wait(id, &code) != id) return -1;
+    if (id < 0 || wait_code(id, &code) != id) return -1;
     return code;
 }
 
@@ -28,7 +28,7 @@ static void test_processes(void) {
     check(run_child("exec 9") == 9, "exec replaces the program (code 9)");
     check(spawn_simple("no-such-program", "") < 0, "spawn of a missing program fails");
     int code;
-    check(wait(-1, &code) < 0, "wait with no children fails");
+    check(wait_code(-1, &code) < 0, "wait with no children fails");
 
     /* Three children at once, collected in any order. */
     int ids[3], seen = 0;
@@ -38,16 +38,16 @@ static void test_processes(void) {
         ids[i] = spawn_simple("proctest", arguments);
     }
     for (int i = 0; i < 3; i++) {
-        int id = wait(-1, &code);
+        int id = wait_code(-1, &code);
         for (int k = 0; k < 3; k++) {
             if (id == ids[k] && code == 20 + k) seen |= 1 << k;
         }
     }
-    check(seen == 7, "wait(-1) collects three children");
+    check(seen == 7, "wait_code(-1) collects three children");
 
     /* A crash is reported as 139, like a shell's SIGSEGV. */
     int id = spawn_simple("crash", "");
-    check(id >= 0 && wait(id, &code) == id && code == 139, "a crashed child reports 139");
+    check(id >= 0 && wait_code(id, &code) == id && code == 139, "a crashed child reports 139");
 }
 
 static void test_pipes(void) {
@@ -78,7 +78,7 @@ static void test_pipes(void) {
     buffer[total] = '\0';
     close(from_child[0]);
     int code = -1;
-    check(wait(id, &code) == id && code == 0, "upper ends with 0");
+    check(wait_code(id, &code) == id && code == 0, "upper ends with 0");
     check(strcmp(buffer, "ABC, PIPES!\n") == 0, "and its output came through the pipe");
 
     /* A big write: more than the pipe holds, so the writer must wait. */
@@ -108,7 +108,7 @@ static void test_pipes(void) {
     while ((n = read(from_child[0], back + received, sizeof(back) - received)) > 0) received += n;
     close(from_child[0]);
     same = received == (int64_t)sizeof(big) && memcmp(big, back, sizeof(big)) == 0;
-    check(wait(id, &code) == id && code == 0, "a child copying 20000 bytes ends");
+    check(wait_code(id, &code) == id && code == 0, "a child copying 20000 bytes ends");
     check(same, "all 20000 bytes came back in order");
 }
 
@@ -117,51 +117,54 @@ static void test_files(void) {
     char cwd[128];
     getcwd(cwd, sizeof(cwd));
     unlink("/home/ptest/data.txt");
-    unlink("/home/ptest");
-    check(mkdir("/home/ptest") == 0, "mkdir /home/ptest");
+    rmdir("/home/ptest");
+    check(mkdir("/home/ptest", 0755) == 0, "mkdir /home/ptest");
     check(chdir("/home/ptest") == 0, "chdir into it");
     char here[128];
-    check(getcwd(here, sizeof(here)) > 0 && strcmp(here, "/home/ptest") == 0, "getcwd");
-    int f = open("data.txt", OPEN_WRITE);       /* relative to the new directory */
+    check(getcwd(here, sizeof(here)) != NULL && strcmp(here, "/home/ptest") == 0, "getcwd");
+    int f = open("data.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);       /* relative to the new directory */
     check(f >= 0, "create a file by a relative path");
     write_file(f, "0123456789", 10);
     close(f);
 
-    struct file_stat st;
-    check(stat("data.txt", &st) == 0 && st.size == 10 && !st.is_directory, "stat: 10 bytes");
-    f = open("data.txt", OPEN_READ);
-    check(fstat(f, &st) == 0 && st.size == 10, "fstat");
+    struct stat st;
+    check(stat("data.txt", &st) == 0 && st.st_size == 10 && S_ISREG(st.st_mode), "stat: 10 bytes");
+    f = open("data.txt", O_RDONLY);
+    check(fstat(f, &st) == 0 && st.st_size == 10, "fstat");
     char c[4] = {0};
-    check(seek(f, 7, SEEK_SET) == 7 && read(f, c, 1) == 1 && c[0] == '7', "seek from the start");
-    check(seek(f, -3, SEEK_END) == 7 && read(f, c, 2) == 2 && c[0] == '7', "seek from the end");
-    check(seek(f, -5, SEEK_CUR) == 4 && read(f, c, 1) == 1 && c[0] == '4', "seek from here");
+    check(lseek(f, 7, SEEK_SET) == 7 && read(f, c, 1) == 1 && c[0] == '7', "seek from the start");
+    check(lseek(f, -3, SEEK_END) == 7 && read(f, c, 2) == 2 && c[0] == '7', "seek from the end");
+    check(lseek(f, -5, SEEK_CUR) == 4 && read(f, c, 1) == 1 && c[0] == '4', "seek from here");
     int g = dup(f);
     check(g >= 0 && read(g, c, 1) == 1 && c[0] == '5', "dup shares the offset");
     close(g);
     close(f);
 
-    struct dir_entry e;
     bool found = false;
-    for (int i = 0; readdir(".", i, &e) == 1; i++) {
-        if (strcmp(e.name, "data.txt") == 0 && e.size == 10) found = true;
+    DIR *d = opendir(".");
+    struct dirent *e;
+    while (d && (e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, "data.txt") == 0 && e->d_type == DT_REG) found = true;
     }
+    if (d) closedir(d);
     check(found, "readdir lists data.txt");
-    check(readdir("data.txt", 0, &e) < 0, "readdir of a file fails");
+    check(opendir("data.txt") == NULL && errno == ENOTDIR, "opendir of a file fails (ENOTDIR)");
 
     /* dup2: standard output into the file, then back. */
-    f = open("out.txt", OPEN_WRITE);
+    f = open("out.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     int saved = dup(STDOUT);
     dup2(f, STDOUT);
     printf("redirected\n");
     dup2(saved, STDOUT);
     close(saved);
     close(f);
-    check(stat("out.txt", &st) == 0 && st.size == 11, "dup2 sends printf to a file");
+    check(stat("out.txt", &st) == 0 && st.st_size == 11, "dup2 sends printf to a file");
 
     check(unlink("data.txt") == 0 && unlink("out.txt") == 0, "unlink both files");
     check(stat("data.txt", &st) < 0, "it is gone");
     chdir("/");
-    check(unlink("/home/ptest") == 0, "remove the empty directory");
+    check(unlink("/home/ptest") < 0 && errno == EISDIR, "unlink refuses a directory");
+    check(rmdir("/home/ptest") == 0, "rmdir removes the empty directory");
     chdir(cwd);
 }
 
@@ -170,9 +173,7 @@ int main(void) {
     args(arguments, sizeof(arguments));
     if (strncmp(arguments, "exit ", 5) == 0) return atoi(arguments + 5);
     if (strncmp(arguments, "exec ", 5) == 0) {
-        char next[16];
-        snprintf(next, sizeof(next), "exit %s", arguments + 5);
-        exec("proctest", next);
+        execl("/bin/proctest", "proctest", "exit", arguments + 5, (char *)NULL);
         return 100;                             /* exec failed */
     }
     if (strcmp(arguments, "echo") == 0) {

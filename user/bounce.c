@@ -75,6 +75,6 @@ int main(void) {
         fill(&p, 0, H - 24, W, 24, RGB(30, 41, 59));
         text(&p, 8, H - 16, line, RGB(203, 213, 225));
         window_draw(window, pixels);
-        sleep(20);                                             /* about 50 frames a second */
+        usleep(20 * 1000);                                             /* about 50 frames a second */
     }
 }

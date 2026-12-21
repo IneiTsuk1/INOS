@@ -1,0 +1,130 @@
+/* inos system call numbers: the one list that the kernel's dispatch
+   table (src/syscall.c) and the C library (user/lib) are both built from.
+
+   How a program calls one (docs/syscalls.md has the whole ABI):
+     rax       the number below
+     rdi, rsi, rdx, r10, r8, r9   arguments 1 to 6
+     syscall   (int 0x80 works too, more slowly)
+     rax       the result: 0 or more on success, or -errno (-1 to -4095)
+   rcx and r11 are overwritten; every other register is kept.
+
+   The numbers are grouped by subject, with room to grow in each group.
+   A number with no call behind it returns -ENOSYS. Numbers are never
+   reused: a call that goes away leaves a gap. */
+#pragma once
+
+enum syscall_number {
+    /* Files and directories (0-39) */
+    SYS_READ        = 0,
+    SYS_WRITE       = 1,
+    SYS_OPEN        = 2,
+    SYS_CLOSE       = 3,
+    SYS_LSEEK       = 4,
+    SYS_STAT        = 5,
+    SYS_FSTAT       = 6,
+    SYS_LSTAT       = 7,
+    SYS_ACCESS      = 8,
+    SYS_DUP         = 9,
+    SYS_DUP2        = 10,
+    SYS_PIPE        = 11,
+    SYS_PIPE2       = 12,
+    SYS_GETDENTS    = 13,
+    SYS_MKDIR       = 14,
+    SYS_RMDIR       = 15,
+    SYS_UNLINK      = 16,
+    SYS_RENAME      = 17,
+    SYS_LINK        = 18,
+    SYS_SYMLINK     = 19,
+    SYS_READLINK    = 20,
+    SYS_CHDIR       = 21,
+    SYS_GETCWD      = 22,
+    SYS_UMASK       = 23,
+    SYS_CHMOD       = 24,
+    SYS_FCHMOD      = 25,
+    SYS_CHOWN       = 26,
+    SYS_FCHOWN      = 27,
+    SYS_SYNC        = 28,
+    SYS_FCNTL       = 29,
+    SYS_FTRUNCATE   = 30,
+
+    /* Processes (40-69) */
+    SYS_EXIT        = 40,
+    SYS_FORK        = 41,
+    SYS_EXECVE      = 42,
+    SYS_WAITPID     = 43,
+    SYS_GETPID      = 44,
+    SYS_GETPPID     = 45,
+    SYS_KILL        = 46,
+    SYS_SCHED_YIELD = 47,
+    SYS_NANOSLEEP   = 48,
+    SYS_GETPRIORITY = 49,
+    SYS_SETPRIORITY = 50,
+    SYS_GETRLIMIT   = 51,
+    SYS_SETRLIMIT   = 52,
+    SYS_SETSID      = 53,
+    SYS_GETSID      = 54,
+    SYS_SETPGID     = 55,
+    SYS_GETPGID     = 56,
+
+    /* Memory (70-89) */
+    SYS_MMAP        = 70,
+    SYS_MUNMAP      = 71,
+    SYS_MPROTECT    = 72,
+    SYS_BRK         = 73,
+    SYS_MLOCK       = 74,
+    SYS_MUNLOCK     = 75,
+    SYS_MSYNC       = 76,
+    SYS_MADVISE     = 77,
+
+    /* Signals (90-109) */
+    SYS_SIGACTION   = 90,
+    SYS_SIGPROCMASK = 91,
+    SYS_SIGPENDING  = 92,
+    SYS_SIGSUSPEND  = 93,
+    SYS_SIGALTSTACK = 94,
+    SYS_PAUSE       = 95,
+    SYS_SIGRETURN   = 96,   /* the end of a handler: only the C library calls it */
+    SYS_ALARM       = 97,
+
+    /* Users and permissions (110-129) */
+    SYS_GETUID      = 110,
+    SYS_GETEUID     = 111,
+    SYS_GETGID      = 112,
+    SYS_GETEGID     = 113,
+    SYS_SETUID      = 114,
+    SYS_SETEUID     = 115,
+    SYS_SETGID      = 116,
+    SYS_SETEGID     = 117,
+
+    /* Time and the system (130-149) */
+    SYS_UNAME           = 130,
+    SYS_GETTIMEOFDAY    = 131,
+    SYS_CLOCK_GETTIME   = 132,
+    SYS_CLOCK_GETRES    = 133,
+    SYS_CLOCK_NANOSLEEP = 134,
+    SYS_SYSINFO         = 135,
+    SYS_GETRANDOM       = 136,
+    SYS_REBOOT          = 137,
+
+    /* Networking (150-179). Still the step-51 shapes: see docs/syscalls.md. */
+    SYS_SOCKET      = 150,
+    SYS_BIND        = 151,
+    SYS_LISTEN      = 152,
+    SYS_ACCEPT      = 153,
+    SYS_CONNECT     = 154,
+    SYS_SENDTO      = 155,
+    SYS_RECVFROM    = 156,
+    SYS_SOCKTIMEOUT = 157,
+
+    /* inos's own calls (200-249): no POSIX equivalent */
+    SYS_SPAWN       = 200,  /* start a program as a child, with its standard files */
+    SYS_WINDOW      = 201,  /* open a window on the desktop                    */
+    SYS_DRAW        = 202,  /* show a picture in it                            */
+    SYS_EVENT       = 203,  /* wait for its next event                         */
+    SYS_VMSTAT      = 204,  /* this program's paging counters                  */
+    SYS_SYSCALL_STATS = 205,/* how often each call has been made               */
+    SYS_BUGGY_PEEK  = 240,  /* demo only: a kernel bug that reads a pointer (step 39) */
+    SYS_BUGGY_CALL  = 241,  /* demo only: a kernel bug that calls a pointer (step 39) */
+
+    SYS_COUNT       = 256   /* the size of the table */
+};

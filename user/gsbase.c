@@ -1,7 +1,7 @@
 /* gsbase: set this program's GS base with wrgsbase, then keep running
    for a few seconds, so the nmi command can catch it (step 45).
    With FSGSBASE off, wrgsbase is an invalid instruction. */
-#include "syscall.h"
+#include "libc.h"
 
 int main(void) {
     /* A kernel-looking address: the top bit is set. */

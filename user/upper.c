@@ -1,6 +1,6 @@
 /* upper: copy standard input to standard output in capital letters.
    A filter, like grep: "ls | run upper", or type lines and press Ctrl+D. */
-#include "syscall.h"
+#include "libc.h"
 
 int main(void) {
     char buffer[256];

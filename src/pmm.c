@@ -69,6 +69,7 @@ static struct zone zone;
 static struct page_cache caches[MAX_CPUS];
 static uint8_t *state;              /* one byte per frame (see above)       */
 static uint64_t *reserved;          /* one bit per frame: never ours to use */
+static uint16_t *sharers;           /* per frame: how many more page tables map it (fork) */
 static uint64_t total_frames;
 static uint64_t free_frames;        /* free pages: in lists and in caches   */
 static uint64_t reserved_frames;
@@ -177,7 +178,9 @@ void pmm_init(struct limine_memmap_response *memmap) {
     }
     total_frames = highest / PAGE_SIZE;
     uint64_t bitmap_bytes = (total_frames + 63) / 64 * 8;
-    metadata_bytes = bitmap_bytes + total_frames;
+    /* The bitmap, a state byte per frame, and a 16-bit share count per
+       frame (copy-on-write after fork): 3 bytes and a bit for 4 KiB. */
+    metadata_bytes = bitmap_bytes + total_frames + 2 * total_frames;
 
     /* 2. A usable region big enough for the bitmap and the state bytes. */
     uint64_t meta_phys = 0;
@@ -194,6 +197,8 @@ void pmm_init(struct limine_memmap_response *memmap) {
     }
     reserved = phys_to_virt(meta_phys);
     state = (uint8_t *)reserved + bitmap_bytes;
+    sharers = (uint16_t *)(state + total_frames);
+    memset(sharers, 0, 2 * total_frames);
 
     /* 3. Everything starts reserved and in use; usable RAM is then let go,
        except for the tables themselves and frame 0 (so that 0 can mean
@@ -301,6 +306,33 @@ void pmm_free(uint64_t phys) {
     c->frames[c->count++] = frame;
     __atomic_add_fetch(&free_frames, 1, __ATOMIC_RELAXED);
     interrupts_restore(flags);
+}
+
+/* ---- Shared pages (copy-on-write) ----------------------------------------- */
+
+void pmm_page_share(uint64_t phys) {
+    __atomic_add_fetch(&sharers[phys / PAGE_SIZE], 1, __ATOMIC_ACQ_REL);
+}
+
+bool pmm_page_shared(uint64_t phys) {
+    return __atomic_load_n(&sharers[phys / PAGE_SIZE], __ATOMIC_ACQUIRE) != 0;
+}
+
+void pmm_page_put(uint64_t phys) {
+    uint16_t *count = &sharers[phys / PAGE_SIZE];
+    uint16_t old = __atomic_load_n(count, __ATOMIC_ACQUIRE);
+    /* One fewer sharer, or, if it was the last, free it. A compare-and-swap:
+       two address spaces letting go at once must not both see "1". */
+    for (;;) {
+        if (old == 0) {
+            pmm_free(phys);
+            return;
+        }
+        if (__atomic_compare_exchange_n(count, &old, old - 1, false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE)) {
+            return;
+        }
+    }
 }
 
 /* Empty every CPU's cache into the zone: their pages may be the buddies

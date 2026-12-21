@@ -1,0 +1,116 @@
+/* inos's own calls and the printing helpers (inos.h). */
+#include "libc.h"
+#include "sys/syscall.h"
+
+/* argv, kept by __libc_start, for args(). */
+int __argc;
+char **__argv;
+
+int64_t args(char *buffer, uint64_t size) {
+    uint64_t at = 0;
+    if (size == 0) return -1;
+    for (int i = 1; i < __argc; i++) {
+        size_t n = strlen(__argv[i]);
+        if (at + n + (i > 1) + 1 > size) {
+            errno = ERANGE;
+            return -1;
+        }
+        if (i > 1) buffer[at++] = ' ';
+        memcpy(buffer + at, __argv[i], n);
+        at += n;
+    }
+    buffer[at] = '\0';
+    return (int64_t)at;
+}
+
+uint64_t uptime(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+int nice(int value) {
+    /* inos's nice sets the value (-10 to 10), as the shell's nice does. */
+    return setpriority(PRIO_PROCESS, 0, value);
+}
+
+void *memory(uint64_t pages) {
+    uint64_t base = 0x10000000ull;              /* USER_HEAP_START */
+    if (brk((void *)(base + pages * 4096)) < 0) return (void *)-1;
+    return (void *)base;
+}
+
+int vmstat(struct vm_stats *out) {
+    return (int)__syscall_ret(__syscall1(SYS_VMSTAT, out));
+}
+
+int syscall_stats(struct syscall_stat *out, int count) {
+    return (int)__syscall_ret(__syscall2(SYS_SYSCALL_STATS, out, count));
+}
+
+int window_open(int width, int height, const char *title) {
+    return (int)__syscall_ret(__syscall3(SYS_WINDOW, width, height, (long)title));
+}
+
+int window_draw(int window, const uint32_t *pixels) {
+    return (int)__syscall_ret(__syscall2(SYS_DRAW, window, pixels));
+}
+
+int window_event(int window, struct window_event *e, uint64_t ms) {
+    return (int)__syscall_ret(__syscall3(SYS_EVENT, window, (long)e, (long)ms));
+}
+
+int socket(int type) { return (int)__syscall_ret(__syscall1(SYS_SOCKET, type)); }
+int bind(int s, uint16_t port) { return (int)__syscall_ret(__syscall2(SYS_BIND, s, port)); }
+int listen(int s) { return (int)__syscall_ret(__syscall1(SYS_LISTEN, s)); }
+int accept(int s, struct net_address *from) {
+    return (int)__syscall_ret(__syscall2(SYS_ACCEPT, s, from));
+}
+int connect(int s, const struct net_address *to) {
+    return (int)__syscall_ret(__syscall2(SYS_CONNECT, s, to));
+}
+ssize_t sendto(int s, const void *data, size_t length, const struct net_address *to) {
+    return __syscall_ret(__syscall4(SYS_SENDTO, s, (long)data, (long)length, (long)to));
+}
+ssize_t recvfrom(int s, void *buffer, size_t size, struct net_address *from) {
+    return __syscall_ret(__syscall4(SYS_RECVFROM, s, (long)buffer, (long)size, (long)from));
+}
+int timeout(int s, uint64_t ms) { return (int)__syscall_ret(__syscall2(SYS_SOCKTIMEOUT, s, ms)); }
+
+void print(const char *text) {
+    write(STDOUT_FILENO, text, strlen(text));
+}
+
+void print_error(const char *text) {
+    write(STDERR_FILENO, text, strlen(text));
+}
+
+void print_number(uint64_t value) {
+    char digits[20];
+    int count = 0;
+    do {
+        digits[19 - count++] = '0' + value % 10;
+        value /= 10;
+    } while (value);
+    write(STDOUT_FILENO, digits + 20 - count, count);
+}
+
+void print_hex(uint64_t value) {
+    char digits[18] = "0x";
+    for (int i = 0; i < 16; i++) {
+        digits[17 - i] = "0123456789abcdef"[value & 0xF];
+        value >>= 4;
+    }
+    write(STDOUT_FILENO, digits, 18);
+}
+
+/* Where _start (user/start.c) goes: keep argv and the environment, run
+   main, and exit with what it returns. */
+int main(int argc, char **argv, char **envp);
+
+__attribute__((noreturn)) void __libc_start(int argc, char **argv, char **envp) {
+    __argc = argc;
+    __argv = argv;
+    environ = envp;
+    exit(main(argc, argv, envp));
+}

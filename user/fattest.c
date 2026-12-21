@@ -25,7 +25,7 @@ static unsigned char pattern(uint64_t i) {
 }
 
 static bool verify_big(const char *dir) {
-    int f = open(at(dir, "big.dat"), OPEN_READ);
+    int f = open(at(dir, "big.dat"), O_RDONLY);
     if (f < 0) return false;
     static unsigned char buffer[4096];
     uint64_t total = 0;
@@ -41,11 +41,24 @@ static bool verify_big(const char *dir) {
 
 static bool file_is(const char *p, const char *text) {
     char buffer[64] = {0};
-    int f = open(p, OPEN_READ);
+    int f = open(p, O_RDONLY);
     if (f < 0) return false;
     int64_t n = read(f, buffer, sizeof(buffer) - 1);
     close(f);
     return n == (int64_t)strlen(text) && memcmp(buffer, text, n) == 0;
+}
+
+/* How many entries opendir and readdir find in `p`, without . and .. */
+static int count_entries(const char *p) {
+    DIR *d = opendir(p);
+    if (d == NULL) return -1;
+    int count = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0) count++;
+    }
+    closedir(d);
+    return count;
 }
 
 static int verify(const char *dir) {
@@ -64,7 +77,7 @@ int main(void) {
     printf("Writing in %s:\n", dir);
 
     snprintf(path2, sizeof(path2), "%s/ftest", dir);
-    check(mkdir(path2) == 0, "mkdir ftest");
+    check(mkdir(path2, 0755) == 0, "mkdir ftest");
 
     /* 40 files: a 512-byte cluster holds 16 entries, so the directory grows. */
     bool made = true;
@@ -72,49 +85,46 @@ int main(void) {
         char name[16], text[16];
         snprintf(name, sizeof(name), "f%02d.txt", i);
         snprintf(text, sizeof(text), "file %02d\n", i);
-        int f = open(at(dir, name), OPEN_WRITE);
+        int f = open(at(dir, name), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (f < 0 || write_file(f, text, strlen(text)) != (int64_t)strlen(text)) made = false;
         close(f);
     }
     check(made, "create 40 files");
-    struct dir_entry e;
-    int count = 0;
     snprintf(path2, sizeof(path2), "%s/ftest", dir);
-    for (int i = 0; readdir(path2, i, &e) == 1; i++) count++;
-    check(count == 40, "readdir finds all 40");
+    check(count_entries(path2) == 40, "readdir finds all 40");
     check(file_is(at(dir, "f39.txt"), "file 39\n"), "the last one reads back");
 
     /* A big file, in pieces that never line up with clusters. */
     static unsigned char big[100000];
     for (int i = 0; i < (int)sizeof(big); i++) big[i] = pattern(i);
-    int f = open(at(dir, "big.dat"), OPEN_WRITE);
+    int f = open(at(dir, "big.dat"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     bool written = f >= 0;
     for (int done = 0; written && done < (int)sizeof(big); done += 777) {
         int piece = sizeof(big) - done < 777 ? sizeof(big) - done : 777;
         if (write_file(f, big + done, piece) != piece) written = false;
     }
     close(f);
-    struct file_stat st;
-    check(written && stat(at(dir, "big.dat"), &st) == 0 && st.size == 100000,
+    struct stat st;
+    check(written && stat(at(dir, "big.dat"), &st) == 0 && st.st_size == 100000,
           "write 100000 bytes in 777-byte pieces");
     check(verify_big(dir), "they read back right");
 
     /* Overwrite in the middle, through seek; the size stays. */
-    f = open(at(dir, "big.dat"), OPEN_APPEND);
-    seek(f, 50000, SEEK_SET);
+    f = open(at(dir, "big.dat"), O_WRONLY | O_CREAT, 0644);
+    lseek(f, 50000, SEEK_SET);
     unsigned char same_bytes[600];
     for (int i = 0; i < 600; i++) same_bytes[i] = pattern(50000 + i);
     check(write_file(f, same_bytes, 600) == 600, "overwrite 600 bytes in the middle");
     close(f);
-    check(stat(at(dir, "big.dat"), &st) == 0 && st.size == 100000 && verify_big(dir),
+    check(stat(at(dir, "big.dat"), &st) == 0 && st.st_size == 100000 && verify_big(dir),
           "same size, same bytes");
 
     /* A hole: writing past the end leaves zeroes in between. */
-    f = open(at(dir, "hole.dat"), OPEN_APPEND);
-    seek(f, 3000, SEEK_SET);
+    f = open(at(dir, "hole.dat"), O_WRONLY | O_CREAT, 0644);
+    lseek(f, 3000, SEEK_SET);
     write_file(f, "end", 3);
     close(f);
-    f = open(at(dir, "hole.dat"), OPEN_READ);
+    f = open(at(dir, "hole.dat"), O_RDONLY);
     static char back[3003];
     int64_t n = read(f, back, sizeof(back));
     close(f);
@@ -123,14 +133,14 @@ int main(void) {
     check(zeros, "a hole reads as zeroes");
 
     /* Opening for writing empties the file. */
-    f = open(at(dir, "hole.dat"), OPEN_WRITE);
+    f = open(at(dir, "hole.dat"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     write_file(f, "short", 5);
     close(f);
-    check(stat(at(dir, "hole.dat"), &st) == 0 && st.size == 5, "rewrite: 3003 bytes become 5");
+    check(stat(at(dir, "hole.dat"), &st) == 0 && st.st_size == 5, "rewrite: 3003 bytes become 5");
 
     /* Rename, and move into a new directory. */
     snprintf(path2, sizeof(path2), "%s/ftest/sub", dir);
-    check(mkdir(path2) == 0, "mkdir ftest/sub");
+    check(mkdir(path2, 0755) == 0, "mkdir ftest/sub");
     snprintf(path2, sizeof(path2), "%s/ftest/sub/moved.txt", dir);
     check(rename(at(dir, "f07.txt"), path2) == 0, "move f07.txt into sub as moved.txt");
     check(stat(at(dir, "f07.txt"), &st) < 0 && file_is(path2, "file 07\n"), "it is there, not here");
@@ -144,15 +154,13 @@ int main(void) {
     }
     check(removed && unlink(at(dir, "hole.dat")) == 0, "delete 40 files");
     snprintf(path2, sizeof(path2), "%s/ftest/sub", dir);
-    check(unlink(path2) < 0, "a directory with files cannot be removed");
-    count = 0;
+    check(rmdir(path2) < 0 && errno == ENOTEMPTY, "a directory with files cannot be removed");
     snprintf(path2, sizeof(path2), "%s/ftest", dir);
-    for (int i = 0; readdir(path2, i, &e) == 1; i++) count++;
-    check(count == 2, "big.dat and sub are left");
+    check(count_entries(path2) == 2, "big.dat and sub are left");
 
     if (fat) {
         /* FAT32 keeps 8.3 names only. */
-        check(open(at(dir, "much-too-long.name"), OPEN_WRITE) < 0, "a name longer than 8.3 is refused");
+        check(open(at(dir, "much-too-long.name"), O_WRONLY | O_CREAT | O_TRUNC, 0644) < 0, "a name longer than 8.3 is refused");
     }
     printf("fattest: %d failure%s\n", failures, failures == 1 ? "" : "s");
     return failures;

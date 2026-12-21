@@ -26,6 +26,7 @@
 #include "thread.h"
 #include "cpu.h"
 #include "tsc.h"
+#include "syscall.h"
 
 #define MS_PER_TICK 10
 #define MIN_MS      300
@@ -310,6 +311,39 @@ static void cmd_loader(int argc, char **argv) {
     kprintf("Programs are loaded %s.\n", vm_lazy_loading()
             ? "lazily: each page is read from the file when first touched"
             : "eagerly: every page is read when the program starts");
+}
+
+/* syscalls [reset]: how often programs made each system call, how often
+   it failed, and what it cost on average (the dispatcher counts these). */
+static void cmd_syscalls(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "reset") == 0) {
+        syscall_reset_stats();
+        kprintf("System call counts reset.\n");
+        return;
+    }
+    if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    static struct syscall_stat all[SYS_COUNT];  /* 6 KiB: not on the stack */
+    syscall_get_stats(all);
+    kprintf("number  call               calls    errors  cycles/call\n");
+    uint64_t total = 0;
+    for (int n = 0; n < SYS_COUNT; n++) {
+        if (all[n].calls == 0) continue;
+        const char *name = syscall_name(n);
+        if (name == NULL) name = "(none)";
+        char padded[17];                        /* kprintf has no %-16s */
+        size_t length = strlen(name);
+        if (length > 16) length = 16;
+        memset(padded, ' ', 16);
+        memcpy(padded, name, length);
+        padded[16] = '\0';
+        kprintf("%6d  %s %8lu  %8lu  %11lu\n", n, padded, all[n].calls,
+                all[n].errors, all[n].tsc / all[n].calls);
+        total += all[n].calls;
+    }
+    kprintf("%lu calls in all\n", total);
 }
 
 /* pmm: the page allocator's free blocks, by size. */
@@ -621,6 +655,7 @@ const struct command perf_commands[] = {
     { "bench", "bench [mem|disk|alloc|pages|check]", "measure memory copies, disk reads and allocators", NEEDS_NOTHING, cmd_bench },
     { "loader", "loader [lazy|eager]", "load programs page by page as they run, or all at once", NEEDS_NOTHING, cmd_loader },
     { "pmm",   "pmm",                "the page allocator's free blocks by size", NEEDS_NOTHING, cmd_pmm },
+    { "syscalls", "syscalls [reset]", "how often programs made each system call, and its cost", NEEDS_NOTHING, cmd_syscalls },
     { "cache", "cache [drop|on|off]", "show, empty or switch the disk block cache", NEEDS_NOTHING, cmd_cache },
     { "top",   "top [SECONDS]",    "which threads used the CPUs, over 1 second or SECONDS", NEEDS_NOTHING, cmd_top },
     { "nice",  "nice VALUE ID|NAME", "set a thread's priority: -10 first, 0 normal, 10 last", NEEDS_NOTHING, cmd_nice },

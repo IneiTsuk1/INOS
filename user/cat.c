@@ -1,5 +1,5 @@
 /* cat [FILE...]: print files, or with no files, standard input. */
-#include "syscall.h"
+#include "libc.h"
 
 /* Copy everything from file descriptor `from` to standard output. */
 static int copy_out(int from) {
@@ -24,7 +24,7 @@ int main(void) {
         while (*end && *end != ' ') end++;
         char after = *end;
         *end = '\0';
-        int file = open(name, OPEN_READ);
+        int file = open(name, O_RDONLY);
         if (file < 0) {
             print_error("cat: cannot open ");
             print_error(name);

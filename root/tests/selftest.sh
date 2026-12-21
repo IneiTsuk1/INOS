@@ -71,6 +71,9 @@ run libctest
 run libctest bench
 run sigtest
 run mmaptest
+# POSIX calls through the C library: fork, execve, waitpid, mprotect, signals ...
+run posixtest
+syscalls | grep fork
 # Programs load page by page: time spawning both ways
 loader eager
 run spawnbench

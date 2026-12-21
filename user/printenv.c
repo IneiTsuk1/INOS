@@ -1,13 +1,13 @@
 /* printenv [NAME]: print an exported variable, or all of them. */
-#include "syscall.h"
+#include "libc.h"
 
-int main(void) {
-    char name[64], value[512];
-    bool all = args(name, sizeof(name)) <= 0;
-    if (getenv(all ? "" : name, value, sizeof(value)) < 0) {
-        return 1;                       /* no such variable: print nothing */
+int main(int argc, char **argv) {
+    if (argc > 1) {
+        const char *value = getenv(argv[1]);
+        if (value == NULL) return 1;    /* no such variable: print nothing */
+        printf("%s\n", value);
+        return 0;
     }
-    print(value);
-    if (!all) print("\n");
+    for (char **e = environ; *e; e++) printf("%s\n", *e);
     return 0;
 }

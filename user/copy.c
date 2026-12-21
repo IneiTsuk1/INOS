@@ -1,5 +1,5 @@
 /* copy FROM TO: copy a file, then report how many bytes were copied. */
-#include "syscall.h"
+#include "libc.h"
 
 int main(void) {
     char line[64];
@@ -17,14 +17,14 @@ int main(void) {
     *to++ = '\0';
     const char *from = line;
 
-    int in = open(from, OPEN_READ);
+    int in = open(from, O_RDONLY);
     if (in < 0) {
         print("copy: cannot open ");
         print(from);
         print("\n");
         return 1;
     }
-    int out = open(to, OPEN_WRITE);
+    int out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (out < 0) {
         print("copy: cannot write ");
         print(to);

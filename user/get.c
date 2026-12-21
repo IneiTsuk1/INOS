@@ -1,7 +1,7 @@
 /* get HOST PORT PATH [FILE]: fetch a web page over a TCP socket, from
    user mode (step 51). Prints the status line and the page, or saves the
    page in FILE. The kernel's "fetch" command does the same in the kernel. */
-#include "syscall.h"
+#include "libc.h"
 #include "net.h"
 
 static char buffer[16384];          /* static: the stack is only 16 KiB */
@@ -84,7 +84,7 @@ int main(void) {
        arrives, straight to the screen or the file. */
     int file = STDOUT;
     if (count == 4) {
-        file = open(words[3], OPEN_WRITE);
+        file = open(words[3], O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (file < 0) {
             say("get: cannot write ", words[3], "\n");
             close(s);

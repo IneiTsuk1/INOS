@@ -1,12 +1,32 @@
-/* A small C library for user programs: strings, printf, malloc, signals.
-   Every program is linked with it (the .c files in user/lib), but only the functions
-   it uses end up in its file. The system calls themselves are in
-   syscall.h, which this includes. */
+/* A small C library for user programs: strings, printf, malloc, and
+   POSIX wrappers for every system call. Every program is linked with it
+   (the .c files in user/lib), but only the functions it uses end up in
+   its file. This header brings in all of it; the POSIX headers (unistd.h,
+   fcntl.h, sys/wait.h ...) can also be included one by one. Programs never
+   need a system call number: sys/syscall.h is the library's own. */
 #pragma once
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include "syscall.h"
+#include "errno.h"
+#include "unistd.h"
+#include "fcntl.h"
+#include "dirent.h"
+#include "sched.h"
+#include "signal.h"
+#include "time.h"
+#include "sys/mman.h"
+#include "sys/random.h"
+#include "sys/reboot.h"
+#include "sys/resource.h"
+#include "sys/stat.h"
+#include "sys/sysinfo.h"
+#include "sys/time.h"
+#include "sys/types.h"
+#include "sys/utsname.h"
+#include "sys/wait.h"
+#include "inos.h"
 
 /* ---- Strings and memory (string.c) ---- */
 size_t strlen(const char *s);
@@ -51,8 +71,12 @@ void srand(unsigned seed);
 #define RAND_MAX 0x7FFFFFFF
 void qsort(void *base, size_t count, size_t size, int (*compare)(const void *, const void *));
 __attribute__((noreturn)) void abort(void);
+__attribute__((noreturn)) void exit(int code);
+char *getenv(const char *name);
+int setenv(const char *name, const char *value, int overwrite);
+int unsetenv(const char *name);
 
-/* ---- The heap (malloc.c), on SYS_MEMORY ---- */
+/* ---- The heap (malloc.c), on brk ---- */
 void *malloc(size_t size);
 void free(void *p);
 void *calloc(size_t count, size_t size);
@@ -81,21 +105,5 @@ int getchar(void);                  /* from standard input; -1 at the end */
 /* Read a line (without its '\n') into `line`. -1 at the end of input. */
 int64_t read_line(char *line, size_t size);
 #define EOF (-1)
+int rename(const char *from, const char *to);
 
-/* ---- Signals (signal.c) ---- */
-typedef void (*signal_handler)(int);
-#define SIG_DFL_HANDLER ((signal_handler)0)   /* end the program */
-#define SIG_IGN_HANDLER ((signal_handler)1)   /* ignore the signal */
-#define SIGINT   2
-#define SIGKILL  9
-#define SIGUSR1 10
-#define SIGUSR2 12
-#define SIGTERM 15
-
-/* Run `handler` when signal `sig` comes. Returns the old handler. */
-signal_handler signal(int sig, signal_handler handler);
-
-/* Send signal `sig` to the program running as thread `id`. */
-static inline int kill(int id, int sig) {
-    return (int)syscall2(SYS_KILL, (uint64_t)id, (uint64_t)sig);
-}

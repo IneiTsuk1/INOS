@@ -1,0 +1,261 @@
+/* The inos ABI: the flags and structures that system calls take and give
+   back. The kernel and the C library are both built from this file, so
+   they cannot disagree. Values follow Linux where a value is needed at
+   all, so they look familiar; layouts are inos's own (docs/syscalls.md).
+   Only fixed-size types: this must mean the same in both. */
+#pragma once
+#include <stdint.h>
+
+/* ---- open, fcntl, access, lseek -------------------------------------------- */
+#define O_RDONLY     0
+#define O_WRONLY     1
+#define O_RDWR       2
+#define O_ACCMODE    3
+#define O_CREAT      0100
+#define O_EXCL       0200
+#define O_TRUNC      01000
+#define O_APPEND     02000
+#define O_NONBLOCK   04000
+#define O_DIRECTORY  0200000
+#define O_CLOEXEC    02000000
+
+#define F_DUPFD      0          /* fcntl: the lowest free descriptor >= arg */
+#define F_GETFD      1          /* its descriptor flags (FD_CLOEXEC)         */
+#define F_SETFD      2
+#define F_GETFL      3          /* its open flags (O_ACCMODE, O_APPEND)      */
+#define F_SETFL      4          /* only O_APPEND and O_NONBLOCK may change   */
+#define FD_CLOEXEC   1          /* closed by execve                          */
+
+#define F_OK 0                  /* access: does it exist?                    */
+#define X_OK 1
+#define W_OK 2
+#define R_OK 4
+
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+
+/* ---- stat --------------------------------------------------------------------- */
+#define S_IFMT   0170000
+#define S_IFSOCK 0140000
+#define S_IFLNK  0120000
+#define S_IFREG  0100000
+#define S_IFDIR  0040000
+#define S_IFCHR  0020000        /* the terminal                              */
+#define S_IFIFO  0010000        /* a pipe                                    */
+
+struct stat {
+    uint64_t st_dev;            /* which file system                         */
+    uint64_t st_ino;            /* the file system's own number for it       */
+    uint32_t st_mode;           /* S_IF... type | permission bits            */
+    uint32_t st_nlink;
+    uint32_t st_uid, st_gid;
+    int64_t st_size;
+    int64_t st_blksize;
+    int64_t st_blocks;          /* 512-byte blocks                           */
+    int64_t st_atime, st_mtime, st_ctime;   /* seconds since 1970            */
+};
+
+/* getdents fills a buffer with these, one after another. d_reclen is the
+   size of each record, rounded up to 8 bytes; d_name ends with '\0'. */
+#define DT_UNKNOWN 0
+#define DT_FIFO    1
+#define DT_CHR     2
+#define DT_DIR     4
+#define DT_REG     8
+#define DT_LNK     10
+struct inos_dirent {
+    uint64_t d_ino;
+    int64_t d_off;              /* the offset (entry number) of the next one */
+    uint16_t d_reclen;
+    uint8_t d_type;
+    char d_name[];              /* up to 255 bytes and the '\0'              */
+};
+
+/* ---- Memory ------------------------------------------------------------------ */
+#define PROT_NONE     0
+#define PROT_READ     1
+#define PROT_WRITE    2
+#define PROT_EXEC     4
+
+#define MAP_SHARED    0x01      /* writes are seen by every process mapping it (anonymous only) */
+#define MAP_PRIVATE   0x02      /* writes are this process's own (copy-on-write)    */
+#define MAP_FIXED     0x10      /* exactly at `address`, replacing what was there   */
+#define MAP_ANONYMOUS 0x20      /* zeroed memory, not a file                        */
+#define MAP_POPULATE  0x8000    /* map every page now, not when touched             */
+
+#define MS_ASYNC      1
+#define MS_INVALIDATE 2
+#define MS_SYNC       4
+
+#define MADV_NORMAL     0
+#define MADV_RANDOM     1
+#define MADV_SEQUENTIAL 2
+#define MADV_WILLNEED   3       /* map the pages now                                */
+#define MADV_DONTNEED   4       /* drop the pages: private ones read back as zero, or from the file */
+
+/* ---- Processes ------------------------------------------------------------ */
+#define WNOHANG    1            /* waitpid: don't wait; 0 if no child has ended */
+#define WUNTRACED  2            /* also report children that stopped            */
+#define WCONTINUED 8            /* also report children that continued          */
+
+/* A wait status, as POSIX encodes it (the W... macros in sys/wait.h):
+   exited with code C:     C << 8
+   ended by signal S:      S
+   stopped by signal S:    (S << 8) | 0x7f
+   continued:              0xffff */
+
+#define PRIO_PROCESS 0
+#define PRIO_PGRP    1
+#define PRIO_USER    2
+
+#define RLIMIT_CPU     0
+#define RLIMIT_FSIZE   1
+#define RLIMIT_DATA    2        /* the heap (brk), in bytes      */
+#define RLIMIT_STACK   3        /* the stack, in bytes           */
+#define RLIMIT_CORE    4
+#define RLIMIT_NOFILE  7        /* open files                    */
+#define RLIMIT_AS      9
+#define RLIMIT_NLIMITS 16
+#define RLIM_INFINITY  0xFFFFFFFFFFFFFFFFull
+struct rlimit {
+    uint64_t rlim_cur, rlim_max;
+};
+
+/* ---- Signals ------------------------------------------------------------------ */
+#define SIGHUP     1
+#define SIGINT     2            /* Ctrl+C                                   */
+#define SIGQUIT    3
+#define SIGILL     4            /* an invalid instruction                   */
+#define SIGTRAP    5
+#define SIGABRT    6
+#define SIGBUS     7
+#define SIGFPE     8            /* division by zero                         */
+#define SIGKILL    9            /* cannot be caught, blocked or ignored     */
+#define SIGUSR1   10
+#define SIGSEGV   11            /* a bad memory access                      */
+#define SIGUSR2   12
+#define SIGPIPE   13            /* writing to a pipe nobody reads           */
+#define SIGALRM   14            /* alarm() went off                         */
+#define SIGTERM   15
+#define SIGCHLD   17            /* a child ended (ignored by default)       */
+#define SIGCONT   18            /* go on after SIGSTOP                      */
+#define SIGSTOP   19            /* stop: cannot be caught                   */
+#define SIGTSTP   20
+#define SIGTTIN   21
+#define SIGTTOU   22
+#define SIGURG    23
+#define SIGWINCH  28
+#define NSIG      32            /* signals are 1 to 31                      */
+
+#define SIG_DFL   0             /* a handler of 0: the default action       */
+#define SIG_IGN   1             /* 1: ignore it                             */
+
+#define SA_NOCLDSTOP 0x00000001 /* no SIGCHLD when a child stops            */
+#define SA_ONSTACK   0x08000000 /* run the handler on the sigaltstack       */
+#define SA_RESTART   0x10000000 /* accepted; calls are not restarted yet    */
+#define SA_NODEFER   0x40000000 /* don't block the signal in its handler    */
+#define SA_RESETHAND 0x80000000 /* back to SIG_DFL once it has run          */
+
+#define SIG_BLOCK   0
+#define SIG_UNBLOCK 1
+#define SIG_SETMASK 2
+
+#define SS_ONSTACK  1
+#define SS_DISABLE  2
+#define MINSIGSTKSZ 2048
+
+/* What sigaction takes: the handler (or SIG_DFL, SIG_IGN), the signals
+   to block while it runs (bit N-1 for signal N), SA_ flags, and the code
+   the handler returns to, which must call SYS_SIGRETURN. */
+struct inos_sigaction {
+    uint64_t handler;
+    uint64_t mask;
+    uint64_t flags;
+    uint64_t restorer;
+};
+
+struct inos_stack {
+    uint64_t ss_sp;
+    int32_t ss_flags;
+    int32_t unused;
+    uint64_t ss_size;
+};
+
+/* ---- Users ---------------------------------------------------------------- */
+/* There are no accounts yet: every process starts as root (0). The ids are
+   kept per process, inherited by fork, and checked by setuid and friends. */
+
+/* ---- Time and the system ------------------------------------------------ */
+#define CLOCK_REALTIME           0
+#define CLOCK_MONOTONIC          1
+#define CLOCK_PROCESS_CPUTIME_ID 2
+#define CLOCK_THREAD_CPUTIME_ID  3
+#define TIMER_ABSTIME            1
+
+struct timespec {
+    int64_t tv_sec;
+    int64_t tv_nsec;
+};
+
+struct timeval {
+    int64_t tv_sec;
+    int64_t tv_usec;
+};
+
+struct utsname {
+    char sysname[65], nodename[65], release[65], version[65], machine[65];
+};
+
+struct sysinfo {
+    int64_t uptime;             /* seconds since boot                        */
+    uint64_t loads[3];          /* 0: inos does not keep load averages yet   */
+    uint64_t totalram, freeram; /* in units of mem_unit bytes                */
+    uint64_t procs;             /* threads alive                             */
+    uint32_t mem_unit;
+    uint32_t cpus;
+};
+
+#define GRND_NONBLOCK 1
+#define GRND_RANDOM   2
+
+#define RB_AUTOBOOT    0x01234567   /* reboot: restart                       */
+#define RB_POWER_OFF   0x4321FEDC   /* switch off (ACPI)                     */
+
+/* ---- inos's own calls ------------------------------------------------------ */
+
+/* spawn: start the program at `path` (a bare name is looked for in /bin)
+   with `args`, as a child. fds[i] is the parent's descriptor to give the
+   child as its descriptor i, or -1 for the parent's own i. */
+struct spawn_request {
+    uint64_t path;              /* a pointer to the program's path      */
+    uint64_t args;              /* a pointer to its arguments, or 0     */
+    int32_t fds[3];
+    int32_t nice;               /* its priority, -10 to 10              */
+};
+
+/* vmstat: this program's paging counters. */
+struct vm_stats {
+    uint64_t faults;            /* heap, stack and mmap pages it got by touching them */
+    uint64_t mapped_pages;      /* pages its mmap regions have now                     */
+    uint64_t free_pages;        /* free physical pages, in all                         */
+    uint64_t image_pages;       /* its program's pages loaded from the file so far     */
+    uint64_t cow_copies;        /* pages it copied on write after fork                 */
+    uint64_t cow_reused;        /* pages it wrote after fork that nobody shared anymore */
+};
+
+/* syscall_stats: one of these per call number, SYS_COUNT of them. */
+struct syscall_stat {
+    uint64_t calls;
+    uint64_t errors;
+    uint64_t tsc;               /* time spent in the call, in TSC ticks */
+};
+
+/* An IPv4 address and port, as the socket calls take them for now. */
+struct net_address {
+    uint32_t ip;                /* 10.0.2.15 is 0x0A00020F */
+    uint16_t port;
+    uint16_t unused;
+};
+#define SOCKET_TCP 1
+#define SOCKET_UDP 2
