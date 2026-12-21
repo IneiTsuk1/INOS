@@ -7,13 +7,14 @@
 #include "print.h"
 #include "mmap.h"
 #include "vfs.h"
+#include "random.h"
 
 /* Is the ELF header something we can run? */
 static bool header_ok(const struct elf_header *h, size_t size) {
     if (size < sizeof(*h)) return false;
     if (memcmp(h->ident, "\x7F" "ELF", 4) != 0) return false;
     if (h->ident[4] != 2 || h->ident[5] != 1) return false;   /* 64-bit, little-endian */
-    if (h->type != 2 || h->machine != 0x3E) return false;     /* executable, x86-64    */
+    if ((h->type != ET_EXEC && h->type != ET_DYN) || h->machine != 0x3E) return false;   /* x86-64 */
     if (h->phentsize != sizeof(struct elf_program_header)) return false;
     if (h->phoff > size || (size - h->phoff) / sizeof(struct elf_program_header) < h->phnum) return false;
     return true;
@@ -26,6 +27,7 @@ static const char *layout_problem(const struct elf_header *h,
     bool entry_found = false;
     for (int i = 0; i < h->phnum; i++) {
         const struct elf_program_header *p = &ph[i];
+        if (p->type == PT_INTERP) return "it needs a dynamic linker";
         if (p->type != PT_LOAD) continue;
         if (p->vaddr + p->memsz < p->vaddr) return "a segment wraps around";
         if ((p->flags & PF_W) && (p->flags & PF_X)) return "a segment is writable and executable";
@@ -49,6 +51,13 @@ static const char *layout_problem(const struct elf_header *h,
 /* The most program headers we read: plenty for our programs. */
 #define MAX_PHNUM 16
 
+/* A position-independent program (ET_DYN, linked at 0) is moved to a base
+   from PIE_BASE up; with ASLR, by a random number of pages, up to PIE_RANDOM.
+   Its own start code applies its relocations (user/start.c). Every program
+   must end below the heap. */
+#define PIE_BASE   USER_CODE_START
+#define PIE_RANDOM (64ull * 1024 * 1024)
+
 bool elf_load(uint64_t space, const struct vfs_node *file, uint64_t *entry,
               struct vm_area **areas, uint64_t *loaded) {
     /* Only the headers are read now. */
@@ -66,15 +75,22 @@ bool elf_load(uint64_t space, const struct vfs_node *file, uint64_t *entry,
         kprintf("ELF: %s\n", problem);
         return false;
     }
+    uint64_t base = 0;
+    if (h.type == ET_DYN) {
+        base = PIE_BASE;
+        if (user_aslr()) base += (random_u64() & (PIE_RANDOM / PAGE_SIZE - 1)) * PAGE_SIZE;
+    }
     struct vm_area *list = NULL;
     for (int i = 0; i < h.phnum; i++) {
-        const struct elf_program_header *p = &ph[i];
+        struct elf_program_header *p = &ph[i];
         if (p->type != PT_LOAD) continue;
 
         /* Never trust a file: check every number before using it. */
+        if (p->vaddr > UINT64_MAX - base) p->vaddr = 0;          /* fails below */
+        else p->vaddr += base;
         if (p->memsz < p->filesz || p->offset > size || size - p->offset < p->filesz ||
             p->vaddr < USER_CODE_START || p->vaddr + p->memsz < p->vaddr ||
-            p->vaddr + p->memsz > USER_STACK_LOWEST - USER_STACK_GUARD) {        /* step 41 */
+            p->vaddr + p->memsz > USER_HEAP_START) {        /* below the heap (and the stack, step 41) */
             kprintf("ELF: segment %d is invalid\n", i);
             vm_free_list(list);
             return false;
@@ -95,7 +111,7 @@ bool elf_load(uint64_t space, const struct vfs_node *file, uint64_t *entry,
         kprintf("ELF: out of memory\n");
         return false;
     }
-    *entry = h.entry;
+    *entry = h.entry + base;
     *areas = list;
     return true;
 }

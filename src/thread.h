@@ -52,7 +52,8 @@ struct thread {
     uint64_t initial_rsp;       /* where its stack pointer starts: at argc */
     int pcid;                   /* its address space's TLB tag; 0: the kernel's (step 44) */
     uint64_t tlb_cpus;          /* CPUs whose TLBs may hold its entries (step 44) */
-    uint64_t brk;               /* the end of its heap (brk), from USER_HEAP_START */
+    uint64_t heap_base;         /* where its heap starts (random with ASLR)        */
+    uint64_t brk;               /* the end of its heap (brk), from heap_base        */
     uint64_t heap_limit;        /* how big the heap may grow (RLIMIT_DATA)          */
     uint64_t fs_base, gs_base;  /* its program's FS and GS bases (step 45) */
     void (*entry)(void *);      /* the function the thread runs */

@@ -435,6 +435,46 @@ static void test_system(void) {
           "syscall_stats counts forks");
 }
 
+/* ---- Address space layout randomisation ---- */
+
+/* Run "posixtest where" and read what it prints: where its code, heap,
+   mmap memory and stack are. */
+static bool where(char *out, size_t size) {
+    int fds[2];
+    if (pipe(fds) != 0) return false;
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(fds[1], 1);
+        close(fds[0]);
+        close(fds[1]);
+        execl("/bin/posixtest", "posixtest", "where", (char *)NULL);
+        _exit(1);
+    }
+    close(fds[1]);
+    ssize_t n = 0, got;
+    while (n < (ssize_t)size - 1 && (got = read(fds[0], out + n, size - 1 - (size_t)n)) > 0) n += got;
+    out[n] = '\0';
+    close(fds[0]);
+    int status;
+    waitpid(pid, &status, 0);
+    return n > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static void test_aslr(void) {
+    printf("ASLR:\n");
+    char a[128], b[128];
+    check(where(a, sizeof(a)) && where(b, sizeof(b)), "a program reports its layout");
+    /* code heap mmap stack: each must move (by chance the same: 1 in 16384 or less) */
+    char *pa = a, *pb = b;
+    const char *names[] = { "code (PIE)", "heap", "mmap", "stack" };
+    for (int i = 0; i < 4; i++) {
+        unsigned long x = strtoul(pa, &pa, 16), y = strtoul(pb, &pb, 16);
+        char what[64];
+        snprintf(what, sizeof(what), "two runs put the %s in different places", names[i]);
+        check(x != 0 && y != 0 && x != y, what);
+    }
+}
+
 /* ---- Shared memory and shared file mappings ---- */
 
 static void test_shared(void) {
@@ -509,6 +549,13 @@ static void test_shared(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "where") == 0) {
+        void *m = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        int local;
+        printf("%lx %lx %lx %lx\n", (unsigned long)(uintptr_t)&main, (unsigned long)(uintptr_t)sbrk(0),
+               (unsigned long)(uintptr_t)m, (unsigned long)(uintptr_t)&local);
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "shm") == 0) {
         /* The shared memory test's other program. */
         int fd = shm_open("/posixtest", O_RDWR, 0);
@@ -536,6 +583,7 @@ int main(int argc, char **argv) {
     test_signals();
     test_files();
     test_shared();
+    test_aslr();
     test_system();
     printf("posixtest: %d failure%s\n", failures, failures == 1 ? "" : "s");
     return failures;

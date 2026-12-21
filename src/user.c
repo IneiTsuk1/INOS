@@ -143,7 +143,7 @@ void user_process_defaults(struct thread *t) {
     t->uid = t->euid = t->gid = t->egid = 0;     /* root: there are no accounts yet */
     t->umask = 022;
     t->sid = t->id;
-    t->brk = USER_HEAP_START;
+    vm_new_layout(t);
     t->heap_limit = USER_HEAP_MAX * PAGE_SIZE;
     for (int i = 0; i < RLIMIT_NLIMITS; i++) {
         t->limits[i].rlim_cur = t->limits[i].rlim_max = RLIM_INFINITY;

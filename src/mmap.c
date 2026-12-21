@@ -9,6 +9,7 @@
 #include "user.h"
 #include "vfs.h"
 #include "vmm.h"
+#include "random.h"
 #include "shm.h"
 #include "inos/abi.h"
 #include "inos/errno.h"
@@ -175,6 +176,19 @@ void vm_free_list(struct vm_area *list) {
     }
 }
 
+/* ASLR: where a new program's heap and mmap regions start. With it off,
+   always the same places. The heap moves by up to 256 MiB (in pages),
+   the mmap area by up to 512 GiB (in 2 MiB steps, so 2 MiB pages still
+   line up). */
+void vm_new_layout(struct thread *t) {
+    bool random = user_aslr();
+    uint64_t heap_pages = random ? random_u64() & 0xFFFF : 0;               /* 65536 places */
+    uint64_t mmap_steps = random ? random_u64() & 0x3FFFF : 0;              /* 262144 places */
+    t->heap_base = USER_HEAP_START + heap_pages * PAGE_SIZE;
+    t->brk = t->heap_base;
+    t->mmap_next = MMAP_BASE + mmap_steps * HUGE_SIZE;
+}
+
 void vm_set_huge_mode(enum huge_mode mode) {
     huge_mode = mode;
 }
@@ -195,7 +209,7 @@ bool vm_lazy_loading(void) {
    PROT_NONE). The heap and stack are read + write. */
 static uint64_t promised(struct thread *t, uint64_t address, struct vm_area **area) {
     *area = NULL;
-    if (address >= USER_HEAP_START && address < page_up(t->brk)) {
+    if (address >= t->heap_base && address < page_up(t->brk)) {
         return PTE_USER | PTE_WRITABLE | PTE_NO_EXECUTE;
     }
     /* The stack: USER_STACK_SIZE below its top, though only its top page
@@ -356,7 +370,7 @@ static void unmap_range(struct thread *t, uint64_t start, uint64_t end) {
    and stack (RLIMIT_AS limits this). */
 static uint64_t vm_size(const struct thread *t) {
     uint64_t total = USER_STACK_SIZE;
-    if (t->brk > USER_HEAP_START) total += page_up(t->brk) - USER_HEAP_START;
+    if (t->brk > t->heap_base) total += page_up(t->brk) - t->heap_base;
     for (struct vm_area *a = t->areas; a; a = a->next) total += a->end - a->start;
     return total;
 }
@@ -468,7 +482,7 @@ int64_t vm_mmap(uint64_t address, uint64_t length, int prot, int flags, int fd, 
            MMAP_BASE (never reused below the high-water mark: simple, and
            there is room). Regions of 2 MiB or more start on a 2 MiB
            boundary, so 2 MiB pages can fit in them. */
-        if (t->mmap_next < MMAP_BASE) t->mmap_next = MMAP_BASE;
+        if (t->mmap_next < MMAP_BASE) t->mmap_next = MMAP_BASE;     /* (vm_new_layout sets it) */
         if (length >= HUGE_SIZE) t->mmap_next = (t->mmap_next + HUGE_SIZE - 1) & ~(HUGE_SIZE - 1);
         address = t->mmap_next;
         if (address + length > MMAP_END) {
@@ -531,9 +545,9 @@ int64_t vm_mprotect(uint64_t address, uint64_t length, int prot) {
 
 int64_t vm_brk(uint64_t new_end) {
     struct thread *t = thread_current();
-    if (t->brk < USER_HEAP_START) t->brk = USER_HEAP_START;
+    if (t->brk < t->heap_base) t->brk = t->heap_base;
     if (new_end == 0) return (int64_t)t->brk;       /* where is it? */
-    if (new_end < USER_HEAP_START || new_end > USER_HEAP_START + t->heap_limit ||
+    if (new_end < t->heap_base || new_end > t->heap_base + t->heap_limit ||
         (page_up(new_end) > page_up(t->brk) && over_limit(t, page_up(new_end) - page_up(t->brk)))) {
         return (int64_t)t->brk;                     /* refused: Linux says so by not moving */
     }
@@ -621,6 +635,7 @@ bool vm_copy_areas(const struct thread *from, struct thread *to) {
         tail = &copy->next;
     }
     to->mmap_next = from->mmap_next;
+    to->heap_base = from->heap_base;
     to->brk = from->brk;
     to->heap_limit = from->heap_limit;
     to->user_stack_top = from->user_stack_top;
@@ -640,7 +655,7 @@ void vm_forget(struct thread *t) {
 
 void user_exec_reset(struct thread *t) {
     vm_forget(t);                   /* the old address space, pages and all, is gone */
-    t->brk = USER_HEAP_START;
+    vm_new_layout(t);
     t->page_faults = t->cow_copies = t->cow_reused = t->huge_faults = 0;
     t->resident_pages = 0;
 }

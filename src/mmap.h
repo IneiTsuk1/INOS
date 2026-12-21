@@ -74,6 +74,10 @@ bool vm_lazy_loading(void);
    address space goes (exit, exec): it may sleep. */
 void vm_sync_all(struct thread *t);
 
+/* Pick where a new program's heap and mmap regions start (randomly, with
+   ASLR on). */
+void vm_new_layout(struct thread *t);
+
 /* Forget every region (exec, or a program that has ended). */
 void vm_forget(struct thread *t);
 

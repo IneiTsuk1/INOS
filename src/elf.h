@@ -33,7 +33,11 @@ struct elf_program_header {
     uint64_t align;
 };
 
-#define PT_LOAD 1
+#define PT_LOAD    1
+#define PT_DYNAMIC 2
+#define PT_INTERP  3            /* wants a dynamic linker: we have none */
+#define ET_EXEC    2            /* fixed addresses                      */
+#define ET_DYN     3            /* position independent (PIE): any base */
 #define PF_X    1
 #define PF_W    2
 
