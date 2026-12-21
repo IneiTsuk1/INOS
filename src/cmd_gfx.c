@@ -103,6 +103,10 @@ static void bounce(struct canvas *c, int count, bool dirty, uint64_t *frames, ui
 static void cmd_gfx(int argc, char **argv) {
     int count = 0;
     bool dirty = false;
+    if (argc == 2 && strcmp(argv[1], "info") == 0) {
+        gfx_info();
+        return;
+    }
     if (argc >= 2) {
         if (strcmp(argv[1], "balls") != 0) {
             shell_usage(argv[0]);
@@ -345,7 +349,7 @@ static void cmd_windows(int argc, char **argv) {
 }
 
 const struct command gfx_commands[] = {
-    { "gfx", "gfx [balls [N] [dirty]]", "draw shapes, or bounce N balls and count frames", NEEDS_NOTHING, cmd_gfx },
+    { "gfx", "gfx [info | balls [N] [dirty]]", "draw shapes, bounce N balls and count frames, or show the screen's size and caching", NEEDS_NOTHING, cmd_gfx },
     { "paint", "paint",             "draw with the mouse",                      NEEDS_NOTHING, cmd_paint },
     { "view",  "view FILE...",      "show .bmp pictures, one on top of another", NEEDS_FILES,  cmd_view },
     { "desktop", "desktop",         "start the desktop, or leave it",           NEEDS_NOTHING, cmd_desktop },

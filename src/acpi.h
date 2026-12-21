@@ -21,3 +21,16 @@ const struct acpi_header *acpi_find_table(const char *signature);
 
 /* Switch the machine off (ACPI sleep state S5). Returns only if it failed. */
 bool acpi_power_off(void);
+
+/* Take the SCI and switch on the power button event (item 50):
+   `pressed` runs (in the interrupt) each time the button is pressed.
+   Switches the machine to ACPI mode if the firmware left it in legacy
+   mode. False if there is no FADT or no SCI. */
+bool acpi_power_button_init(void (*pressed)(void));
+
+/* How many SCIs and button presses came (for `acpi`). */
+void acpi_events_list(void);
+
+/* Reset the machine through the FADT's reset register. Returns only if
+   there is none or it did not work. */
+bool acpi_reset(void);

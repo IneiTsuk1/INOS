@@ -135,6 +135,93 @@ static uint64_t read_cr3(void) {
     return cr3 & PTE_ADDRESS_MASK;
 }
 
+/* ---- Caching (the PAT) ------------------------------------------------- */
+
+#define MSR_PAT    0x277
+#define PAT_UC     0x00ull         /* uncached                              */
+#define PAT_WC     0x01ull         /* write-combining                       */
+#define PAT_WT     0x04ull         /* write-through                         */
+#define PAT_WB     0x06ull         /* write-back                            */
+#define PAT_UCM    0x07ull         /* uncached, unless an MTRR says WC       */
+#define CACHE_BITS (PTE_WRITE_THROUGH | PTE_NO_CACHE)
+
+static bool have_pat;
+
+static void write_msr(uint32_t msr, uint64_t value) {
+    __asm__ volatile ("wrmsr" : : "c"(msr), "a"((uint32_t)value), "d"((uint32_t)(value >> 32)));
+}
+
+bool vmm_init_pat_cpu(void) {
+    uint32_t eax, ebx, ecx, edx;
+    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+    if (!(edx & (1u << 16))) return false;       /* CPUID.1:EDX bit 16: PAT */
+    /* Entries 0-3 are picked by PWT and PCD (PAT bit clear), 4-7 again with
+       the PAT bit, which we never set. Only entry 1 changes from the
+       power-on table (it was write-through). */
+    uint64_t pat = PAT_WB | PAT_WC << 8 | PAT_UCM << 16 | PAT_UC << 24 |
+                   PAT_WB << 32 | PAT_WT << 40 | PAT_UCM << 48 | PAT_UC << 56;
+    /* Intel's recipe for a new PAT: no interrupts, caches written back
+       and emptied, then the TLB flushed so no old type is cached in it. */
+    uint64_t flags;
+    __asm__ volatile ("pushfq; pop %0; cli" : "=r"(flags) : : "memory");
+    __asm__ volatile ("wbinvd" ::: "memory");
+    write_msr(MSR_PAT, pat);
+    __asm__ volatile ("wbinvd" ::: "memory");
+    uint64_t cr3;
+    __asm__ volatile ("mov %%cr3, %0; mov %0, %%cr3" : "=r"(cr3) : : "memory");
+    uint64_t cr4;
+    __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
+    if (cr4 & (1u << 7)) {                       /* global pages survive a CR3 load: toggle PGE */
+        __asm__ volatile ("mov %0, %%cr4; mov %1, %%cr4" : : "r"(cr4 & ~(1ull << 7)), "r"(cr4) : "memory");
+    }
+    if (flags & (1u << 9)) __asm__ volatile ("sti");
+    have_pat = true;
+    return true;
+}
+
+/* The entry that maps `virt` in the kernel's tables: a 4 KiB one, or a
+   2 MiB one (then *huge is set). NULL if it is not mapped. */
+static uint64_t *kernel_leaf(uint64_t virt, bool *huge) {
+    uint64_t *pdpt = next_table(pml4, (virt >> 39) & 511, false);
+    uint64_t *pd = pdpt ? next_table(pdpt, (virt >> 30) & 511, false) : NULL;
+    if (pd == NULL) return NULL;
+    uint64_t *entry = &pd[(virt >> 21) & 511];
+    if (!(*entry & PTE_PRESENT)) return NULL;
+    if (*entry & PTE_HUGE) {
+        *huge = true;
+        return entry;
+    }
+    *huge = false;
+    uint64_t *pt = phys_to_virt(*entry & PTE_ADDRESS_MASK);
+    entry = &pt[(virt >> 12) & 511];
+    return (*entry & PTE_PRESENT) ? entry : NULL;
+}
+
+bool vmm_set_caching(uint64_t virt, uint64_t length, uint64_t mode) {
+    if ((mode & ~CACHE_BITS) != 0 || (mode == PTE_WRITE_COMBINING && !have_pat)) return false;
+    uint64_t end = virt + length;
+    for (uint64_t page = virt & ~(uint64_t)(PAGE_SIZE - 1); page < end;) {
+        bool huge;
+        uint64_t *entry = kernel_leaf(page, &huge);
+        if (entry == NULL) return false;
+        if (huge && ((page & (HUGE_SIZE - 1)) != 0 || end - page < HUGE_SIZE)) {
+            if (!split_huge(entry)) return false;   /* only part of it changes */
+            continue;
+        }
+        *entry = (*entry & ~CACHE_BITS) | mode;
+        __asm__ volatile ("invlpg (%0)" : : "r"(page) : "memory");
+        page += huge ? HUGE_SIZE : PAGE_SIZE;
+    }
+    __asm__ volatile ("wbinvd" ::: "memory");      /* no old cached copies of the range */
+    return true;
+}
+
+int64_t vmm_caching(uint64_t virt) {
+    bool huge;
+    uint64_t *entry = kernel_leaf(virt, &huge);
+    return entry ? (int64_t)(*entry & CACHE_BITS) : -1;
+}
+
 bool vmm_is_user_page(uint64_t virt, bool writable) {
     /* Check the address space that is loaded now: the calling program's. */
     uint64_t *table = phys_to_virt(read_cr3());

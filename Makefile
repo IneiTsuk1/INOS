@@ -19,7 +19,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES))
 
-.PHONY: all run debug test clean
+.PHONY: run-hw all run debug test clean
 all: myos.iso
 
 build/%.c.o: src/%.c $(wildcard src/*.h) $(wildcard include/inos/*.h)
@@ -118,13 +118,27 @@ MKE2FS ?= mke2fs
 
 root.img: $(ROOT_FILES) $(USER_ELFS)
 	rm -rf build/root root.img
-	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt
+	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev
 	cp -r root/. build/root/
 	for p in $(USER_PROGRAMS); do cp user/build/$$p.elf build/root/bin/$$p; done
+	mkdir -p build/root/sounds
+	python3 tools/make_wav.py build/root/sounds/tone.wav 440 0.5 44100 2
+	python3 tools/make_wav.py build/root/sounds/mono.wav 660 0.3 22050 1
 	$(MKE2FS) -q -t ext2 -b 1024 -O ^dir_index -L myroot -d build/root root.img 32M
 
 run: myos.iso root.img disk.img
 	qemu-system-x86_64 $(QEMUFLAGS)
+
+# The same, plus the hardware docs/hardware.md describes: a USB keyboard,
+# mouse and stick (build/usb.img, made once) on an xHCI controller, and an
+# Intel HD Audio card playing through QEMU's default audio output.
+run-hw: myos.iso root.img disk.img build/part.img
+	test -f build/usb.img || python3 tools/make_disk.py build/usb.img 8 mbr build/part.img
+	qemu-system-x86_64 $(QEMUFLAGS) -device qemu-xhci,id=xhci \
+		-device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0 \
+		-drive id=usbstick,file=build/usb.img,format=raw,if=none \
+		-device usb-storage,bus=xhci.0,drive=usbstick \
+		-device ich9-intel-hda -device hda-duplex
 
 debug: myos.iso root.img disk.img
 	qemu-system-x86_64 $(QEMUFLAGS) -d int,cpu_reset -no-shutdown
@@ -134,17 +148,26 @@ debug: myos.iso root.img disk.img
 # ends QEMU through the isa-debug-exit device. The disks are copies, so the
 # test never changes root.img or disk.img. The log is kept in build/test.log.
 
-# Three more disks for the storage self-test, one per other disk driver,
+# Four more disks for the storage self-test, one per other disk driver,
 # each holding the small ext2 file system build/part.img:
 #   virtio-blk (vda): an MBR partition table, so it is vda1
 #   AHCI (sda), on the q35 machine's own SATA controller: GPT, so sda1
 #   NVMe (nvme0): no partition table, the file system fills the disk
+#   USB (usb0), a stick on an xHCI controller: MBR, so usb0p1
 TESTDISKFLAGS := -drive id=vd,file=build/test-vdisk.img,format=raw,if=none \
                  -device virtio-blk-pci,drive=vd,disable-legacy=off,disable-modern=on \
                  -drive id=sd,file=build/test-sdisk.img,format=raw,if=none \
                  -device ide-hd,drive=sd,bus=ide.0 \
                  -drive id=nv,file=build/test-ndisk.img,format=raw,if=none \
-                 -device nvme,serial=inos0,drive=nv
+                 -device nvme,serial=inos0,drive=nv \
+                 -device qemu-xhci,id=xhci \
+                 -drive id=ud,file=build/test-udisk.img,format=raw,if=none \
+                 -device usb-storage,bus=xhci.0,drive=ud
+# The hardware the drivers-and-hardware tests need (item 48-53): a USB
+# keyboard and mouse on the same xHCI controller, and an HD Audio card
+# whose output QEMU writes to build/test-audio.wav.
+TESTHWFLAGS := -device usb-kbd,bus=xhci.0,id=ukbd -device usb-mouse,bus=xhci.0,id=umouse \
+               -device ich9-intel-hda -device hda-output,audiodev=snd0
 TESTQEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -device edu \
                  -nic user,model=e1000e -m 256M -cdrom test.iso -serial stdio \
                  -display none -no-reboot -boot d \
@@ -154,22 +177,38 @@ TESTQEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -device
                  -device ide-hd,drive=root,bus=piix.0,unit=0 \
                  -drive id=disk,file=build/test-disk.img,format=raw,if=none \
                  -device ide-hd,drive=disk,bus=piix.0,unit=1 \
-                 $(TESTDISKFLAGS)
+                 $(TESTDISKFLAGS) $(TESTHWFLAGS) \
+                 -audiodev wav,id=snd0,path=build/test-audio.wav
+# The hardware tests boot myos.iso (the normal shell) on the same disks.
+HWQEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -m 256M -cdrom myos.iso \
+               -no-reboot -boot d -device piix3-ide,id=piix \
+               -drive id=root,file=build/test-root.img,format=raw,if=none \
+               -device ide-hd,drive=root,bus=piix.0,unit=0 \
+               -drive id=disk,file=build/test-disk.img,format=raw,if=none \
+               -device ide-hd,drive=disk,bus=piix.0,unit=1 \
+               $(TESTDISKFLAGS) $(TESTHWFLAGS) -audiodev none,id=snd0
 
 build/part.img:
 	rm -rf build/part && mkdir -p build/part
 	echo "found on an extra disk" > build/part/hello.txt
 	$(MKE2FS) -q -t ext2 -b 1024 -L extra -d build/part build/part.img 4M
 
-test: test.iso root.img disk.img build/part.img
+test: myos.iso test.iso root.img disk.img build/part.img
 	cp root.img build/test-root.img
 	cp disk.img build/test-disk.img
 	python3 tools/make_disk.py build/test-vdisk.img 8 mbr build/part.img
 	python3 tools/make_disk.py build/test-sdisk.img 8 gpt build/part.img
 	python3 tools/make_disk.py build/test-ndisk.img 4 none build/part.img
+	python3 tools/make_disk.py build/test-udisk.img 8 mbr build/part.img
+	rm -f build/test-audio.wav
 	./tests/run-selftest.sh build/test.log $(TESTQEMUFLAGS)
 	@echo "Checking the FAT32 disk the test wrote to:"
 	fsck.fat -n build/test-disk.img
+	@echo "Checking the sound the test played (two tones, 440 and 660 Hz):"
+	python3 tests/check_audio.py build/test-audio.wav 440 660
+	@echo "Hardware tests with the host's help (serial, USB input, power button, reset):"
+	cp root.img build/test-root.img
+	python3 tests/hwtest.py $(HWQEMUFLAGS)
 
 clean:
 	rm -rf build myos.iso test.iso user/build

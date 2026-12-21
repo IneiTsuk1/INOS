@@ -9,3 +9,4 @@ user/build/
 *.iso
 disk.img
 root.img
+__pycache__/

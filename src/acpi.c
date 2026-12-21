@@ -89,15 +89,29 @@ const struct acpi_header *acpi_find_table(const char *signature) {
    find those bytes and read the first two numbers of the package. */
 
 #define FADT_DSDT        40         /* 32-bit physical address */
+#define FADT_SCI_INT     46         /* 16 bits: the ISA IRQ of the SCI */
 #define FADT_SMI_CMD     48
 #define FADT_ACPI_ENABLE 52
+#define FADT_PM1A_EVT    56         /* PM1 event blocks: status, then enable */
+#define FADT_PM1B_EVT    60
 #define FADT_PM1A_CNT    64
 #define FADT_PM1B_CNT    68
+#define FADT_GPE0_BLK    80         /* general-purpose events: status, then enable */
+#define FADT_GPE1_BLK    84
+#define FADT_PM1_EVT_LEN 88         /* 8 bits: both registers of a PM1 event block */
+#define FADT_GPE0_LEN    92
+#define FADT_GPE1_LEN    93
+#define FADT_FLAGS       112
+#define FADT_RESET_REG   116        /* a 12-byte generic address structure */
+#define FADT_RESET_VALUE 128
+#define RESET_REG_SUP    (1u << 10)
 #define FADT_X_DSDT      140        /* 64-bit, ACPI 2.0+ */
 #define SLP_EN           (1u << 13)
 #define SCI_EN           1u
 
 #include "io.h"
+#include "irq.h"
+#include "pci.h"
 
 static uint32_t read32(const void *table, size_t offset) {
     uint32_t value;
@@ -132,6 +146,18 @@ static bool find_s5(const struct acpi_header *dsdt, uint8_t *a, uint8_t *b) {
     return false;
 }
 
+/* Still in legacy mode? Ask the firmware to switch ACPI on. In legacy
+   mode the firmware handles power events itself (through SMIs), and the
+   SCI never comes. */
+static void enable_acpi_mode(const struct acpi_header *fadt, uint16_t pm1a_cnt) {
+    uint32_t smi_cmd = read32(fadt, FADT_SMI_CMD);
+    uint8_t enable = ((const uint8_t *)fadt)[FADT_ACPI_ENABLE];
+    if (!(inw(pm1a_cnt) & SCI_EN) && smi_cmd && enable) {
+        outb((uint16_t)smi_cmd, enable);
+        for (int i = 0; i < 1000000 && !(inw(pm1a_cnt) & SCI_EN); i++) __asm__ volatile ("pause");
+    }
+}
+
 bool acpi_power_off(void) {
     const struct acpi_header *fadt = acpi_find_table("FACP");
     if (fadt == NULL) return false;
@@ -144,16 +170,135 @@ bool acpi_power_off(void) {
     uint8_t typ_a, typ_b;
     if (!find_s5(map_table(dsdt_phys), &typ_a, &typ_b)) return false;
 
-    /* Still in legacy mode? Ask the firmware to switch ACPI on first. */
-    uint32_t smi_cmd = read32(fadt, FADT_SMI_CMD);
-    uint8_t enable = ((const uint8_t *)fadt)[FADT_ACPI_ENABLE];
-    if (!(inw(pm1a) & SCI_EN) && smi_cmd && enable) {
-        outb((uint16_t)smi_cmd, enable);
-        for (int i = 0; i < 1000000 && !(inw(pm1a) & SCI_EN); i++) __asm__ volatile ("pause");
-    }
+    enable_acpi_mode(fadt, pm1a);
     __asm__ volatile ("cli");
     outw(pm1a, (uint16_t)((typ_a << 10) | SLP_EN));
     if (pm1b) outw(pm1b, (uint16_t)((typ_b << 10) | SLP_EN));
     for (int i = 0; i < 10000000; i++) __asm__ volatile ("pause");   /* it takes a moment */
     return false;                                                   /* still here: it did not work */
+}
+
+/* ---- The power button (item 50) -------------------------------------------- *
+
+   Fixed ACPI events, such as the power button, set a bit in the PM1
+   status register; if the same bit is set in the PM1 enable register,
+   the chipset raises the SCI ("system control interrupt"), an ordinary
+   ISA IRQ (9 on PCs), level triggered: it stays raised until the status
+   bit is cleared, which is done by writing a 1 to it. Each PM1 event
+   block holds the status register, then the enable register, each half
+   of the block's length. A second block (PM1b) may exist; it works the
+   same way. The general-purpose events (GPEs) also raise the SCI. They
+   need AML to handle, so we switch them all off. */
+
+#define PWRBTN       (1u << 8)      /* in PM1 status and enable */
+#define PM1_STATUS_ALL 0xC731u      /* every status bit the spec defines */
+
+static uint16_t pm1_evt[2];         /* PM1a and PM1b event blocks (0: none) */
+static uint8_t pm1_half;            /* the size of each register in a block */
+static void (*power_pressed)(void);
+static uint64_t sci_count, button_count;
+
+static void sci_irq(void) {
+    sci_count++;
+    bool pressed = false;
+    for (int i = 0; i < 2; i++) {
+        if (pm1_evt[i] == 0) continue;
+        uint16_t status = inw(pm1_evt[i]);
+        if (status & PWRBTN) pressed = true;
+        /* Clear what is set, even bits we do not handle, so the level
+           triggered SCI goes away. */
+        if (status & PM1_STATUS_ALL) outw(pm1_evt[i], status & PM1_STATUS_ALL);
+    }
+    if (pressed) {
+        button_count++;
+        if (power_pressed) power_pressed();
+    }
+}
+
+/* Switch off a GPE block: all enable bits 0, all status bits cleared. */
+static void gpe_off(uint32_t block, uint8_t length) {
+    if (block == 0 || block > 0xFFFF || length == 0) return;
+    for (uint8_t i = 0; i < length / 2; i++) outb((uint16_t)(block + length / 2 + i), 0);
+    for (uint8_t i = 0; i < length / 2; i++) outb((uint16_t)(block + i), 0xFF);
+}
+
+bool acpi_power_button_init(void (*pressed)(void)) {
+    const struct acpi_header *fadt = acpi_find_table("FACP");
+    if (fadt == NULL || fadt->length < FADT_FLAGS) return false;
+    const uint8_t *bytes = (const uint8_t *)fadt;
+    uint16_t sci;
+    memcpy(&sci, bytes + FADT_SCI_INT, 2);
+    uint32_t a = read32(fadt, FADT_PM1A_EVT), b = read32(fadt, FADT_PM1B_EVT);
+    uint8_t length = bytes[FADT_PM1_EVT_LEN];
+    uint16_t pm1a_cnt = (uint16_t)read32(fadt, FADT_PM1A_CNT);
+    if (sci >= 16 || a == 0 || a > 0xFFFF || b > 0xFFFF || length < 4 || pm1a_cnt == 0) return false;
+
+    enable_acpi_mode(fadt, pm1a_cnt);
+    if (!(inw(pm1a_cnt) & SCI_EN)) return false;            /* still legacy: no SCI for us */
+    pm1_evt[0] = (uint16_t)a;
+    pm1_evt[1] = (uint16_t)b;
+    pm1_half = length / 2;
+    gpe_off(read32(fadt, FADT_GPE0_BLK), bytes[FADT_GPE0_LEN]);
+    gpe_off(read32(fadt, FADT_GPE1_BLK), bytes[FADT_GPE1_LEN]);
+    power_pressed = pressed;
+    for (int i = 0; i < 2; i++) {
+        if (pm1_evt[i] == 0) continue;
+        outw((uint16_t)(pm1_evt[i] + pm1_half), PWRBTN);    /* only the power button */
+        outw(pm1_evt[i], PM1_STATUS_ALL);                    /* forget old events */
+    }
+    irq_register((uint8_t)sci, sci_irq);
+    kprintf("ACPI: power button on IRQ %u\n", sci);
+    return true;
+}
+
+void acpi_events_list(void) {
+    if (pm1_evt[0] == 0) {
+        kprintf("ACPI events: off (no SCI)\n");
+        return;
+    }
+    kprintf("ACPI events: %lu SCIs, power button pressed %lu times\n", sci_count, button_count);
+}
+
+/* ---- Reset (item 50) ---------------------------------------------------------- *
+
+   The FADT can name a reset register, and the value to write to it. It
+   is a "generic address": in I/O space, memory, or PCI configuration
+   space (bus 0; device, function and offset packed in the address). On
+   PCs it is usually I/O port 0xCF9, value 6. */
+
+#define GAS_MEMORY 0
+#define GAS_IO     1
+#define GAS_PCI    2
+
+bool acpi_reset(void) {
+    const struct acpi_header *fadt = acpi_find_table("FACP");
+    if (fadt == NULL || fadt->length < FADT_RESET_VALUE + 1) return false;
+    if (!(read32(fadt, FADT_FLAGS) & RESET_REG_SUP)) return false;
+    const uint8_t *gas = (const uint8_t *)fadt + FADT_RESET_REG;
+    uint64_t address;
+    memcpy(&address, gas + 4, 8);
+    uint8_t value = ((const uint8_t *)fadt)[FADT_RESET_VALUE];
+    if (address == 0) return false;
+    kprintf("Resetting through the ACPI reset register.\n");
+    switch (gas[0]) {
+    case GAS_IO:
+        if (address > 0xFFFF) return false;
+        outb((uint16_t)address, value);
+        break;
+    case GAS_MEMORY:
+        *(volatile uint8_t *)map_physical(address, 1) = value;
+        break;
+    case GAS_PCI: {
+        uint8_t device = (uint8_t)(address >> 32), function = (uint8_t)(address >> 16);
+        uint8_t offset = (uint8_t)address;
+        uint32_t old = pci_read32(0, device, function, offset & 0xFC);
+        uint32_t shift = (offset & 3) * 8;
+        pci_write32(0, device, function, offset & 0xFC, (old & ~(0xFFu << shift)) | ((uint32_t)value << shift));
+        break;
+    }
+    default:
+        return false;
+    }
+    for (int i = 0; i < 10000000; i++) __asm__ volatile ("pause");   /* it takes a moment */
+    return false;
 }

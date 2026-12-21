@@ -1,7 +1,7 @@
 /* System calls for time and the system: clocks, sleeping, uname,
    sysinfo, getrandom and reboot. */
 #include "syscall_internal.h"
-#include "acpi.h"
+#include "power.h"
 #include "cpu.h"
 #include "io.h"
 #include "pmm.h"
@@ -159,11 +159,9 @@ int64_t sys_getrandom(struct interrupt_frame *f) {
 int64_t sys_reboot(struct interrupt_frame *f) {
     if (process_current()->euid != 0) return -EPERM;
     if (ARG1 == RB_POWER_OFF) {
-        acpi_power_off();
+        power_off();                            /* syncs the disks first */
         return -EIO;                            /* still here: ACPI did not do it */
     }
     if (ARG1 != RB_AUTOBOOT) return -EINVAL;
-    while (inb(0x64) & 2) { }                   /* the keyboard controller resets the CPU */
-    outb(0x64, 0xFE);
-    for (;;) __asm__ volatile ("hlt");
+    power_reboot();
 }

@@ -12,6 +12,10 @@
 #include "ata.h"
 #include "blockdev.h"
 #include "storage.h"
+#include "power.h"
+#include "serial.h"
+#include "sound.h"
+#include "usb.h"
 #include "vfs.h"
 #include "heap.h"
 #include "thread.h"
@@ -207,7 +211,7 @@ static void cmd_write(int argc, char **argv) {
 }
 
 /* mount [SOURCE PATH [TYPE]]: list the mounts, or mount a device (or
-   tmpfs, or proc) at PATH. */
+   tmpfs, proc or dev) at PATH. */
 static void cmd_mount(int argc, char **argv) {
     if (argc == 1) {
         vfs_list_mounts();
@@ -867,20 +871,59 @@ static void cmd_fsgsbase(int argc, char **argv) {
                                             : "off (or not supported): those instructions fault");
 }
 
+static void cmd_acpi(int argc, char **argv) {
+    (void)argv;
+    if (argc != 1) {
+        shell_usage("acpi");
+        return;
+    }
+    acpi_events_list();
+}
+
+/* serial [test]: what came in on COM1, or check its receive interrupt
+   in the UART's loopback mode. */
+static void cmd_serial(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "test") == 0) {
+        int got = serial_loopback_test();
+        kprintf("serial: %d of 16 bytes came back through IRQ 4\n", got);
+        if (got != 16) shell_failed();
+        return;
+    }
+    if (argc != 1) {
+        shell_usage("serial");
+        return;
+    }
+    serial_list();
+}
+
+/* usb: the USB controller and devices (item 52). */
+static void cmd_usb(int argc, char **argv) {
+    (void)argv;
+    if (argc != 1) {
+        shell_usage("usb");
+        return;
+    }
+    usb_list();
+}
+
+/* sound: the sound card, and what it has played (item 53). */
+static void cmd_sound(int argc, char **argv) {
+    (void)argv;
+    if (argc != 1) {
+        shell_usage("sound");
+        return;
+    }
+    sound_list();
+}
+
 static void cmd_reboot(int argc, char **argv) {
     (void)argc; (void)argv;
-    storage_sync();
-    /* Ask the keyboard controller to pulse the CPU's reset line. */
-    while (inb(0x64) & 2) { }
-    outb(0x64, 0xFE);
-    for (;;) __asm__ volatile ("hlt");
+    power_reboot();                             /* syncs the disks first */
 }
 
 static void cmd_shutdown(int argc, char **argv) {
     (void)argc; (void)argv;
-    storage_sync();                             /* the write-back cache, and clean marks */
-    kprintf("Switching off.\n");
-    acpi_power_off();
+    power_off();                                /* the write-back cache, and clean marks, then off */
     shell_error("shutdown: ACPI did not switch the machine off\n");
 }
 
@@ -891,8 +934,12 @@ const struct command system_commands[] = {
     { "uptime", "uptime",            "how long since the kernel started",        NEEDS_NOTHING, cmd_uptime },
     { "mem",    "mem",               "how much RAM is free",                     NEEDS_NOTHING, cmd_mem },
     { "lspci",  "lspci",             "list the PCI devices",                     NEEDS_NOTHING, cmd_lspci },
+    { "serial", "serial [test]",     "bytes typed on the serial port, or test its receive interrupt", NEEDS_NOTHING, cmd_serial },
+    { "usb",    "usb",               "the USB controller, its devices, and their drivers", NEEDS_NOTHING, cmd_usb },
+    { "sound",  "sound",             "the sound card, and what it has played (write a WAV file to /dev/audio)", NEEDS_NOTHING, cmd_sound },
+    { "acpi",   "acpi",              "how many ACPI events (SCIs, power button presses) came", NEEDS_NOTHING, cmd_acpi },
     { "disk",   "disk [fail DEV N]", "list the disks and partitions, or make N transfers fail", NEEDS_DISK, cmd_disk },
-    { "mount",  "mount [SRC PATH [TYPE]]", "list mounts, or mount a disk, tmpfs or proc at PATH", NEEDS_NOTHING, cmd_mount },
+    { "mount",  "mount [SRC PATH [TYPE]]", "list mounts, or mount a disk, tmpfs, proc or dev at PATH", NEEDS_NOTHING, cmd_mount },
     { "umount", "umount PATH",       "unmount the file system at PATH",          NEEDS_NOTHING, cmd_umount },
     { "sync",   "sync",              "put every change on the disks now",        NEEDS_NOTHING, cmd_sync },
     { "sector", "sector [DEV] N",    "show sector N of a disk (ata0)",           NEEDS_DISK,    cmd_sector },

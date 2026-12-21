@@ -1,0 +1,141 @@
+# Drivers and hardware
+
+What the "Drivers and hardware" items of the review added, how each one
+fits in, and how to try it in QEMU. `make run-hw` starts QEMU with all of
+the hardware below; `make test` checks all of it.
+
+```
+ generic code      gfx.c   lapic.c / tsc.c   power.c   keyboard buffer   sound.c (+ /dev/audio)   blockdev.c
+                     |           |              |          |      |          |                      |
+ hardware code     vmm.c     refclock.c      acpi.c    serial.c  usb_hid.c  hda.c            usb_storage.c
+                   (PAT)   (HPET, PM timer)  (SCI, reset)          \                              /
+                                                                    usb core: xhci.c (usb.h)
+```
+
+The rule throughout: the hardware-specific file talks to the device and
+offers a small interface; the generic file (the sound ring, the block
+device, the keyboard buffer, power off and reboot) does not know which
+device is behind it. The new drivers poll (spinning briefly, then
+sleeping) rather than take interrupts, like the AHCI and NVMe drivers:
+the kernel has no MSI vector allocator for them yet.
+
+## Write-combining framebuffer (item 48)
+
+`vmm_init_pat_cpu()` programs the PAT MSR on every CPU at boot so that
+entry 1 (page bit PWT alone) means write-combining instead of
+write-through; the other entries keep their power-on meaning.
+`vmm_set_caching(addr, length, mode)` changes the caching of a kernel
+mapping (splitting huge pages where the range only covers part of one),
+and `gfx_init` uses it on the framebuffer. Writes to the screen then go
+out in bursts instead of one bus write per pixel; on real hardware that
+is several times faster for `gfx balls` and the desktop. QEMU's TCG does
+not model caching, so there it changes nothing.
+
+Try it: `gfx info` prints the mode and `Caching: write-combining`.
+
+## Calibration against the HPET or the ACPI PM timer (item 49)
+
+`refclock.c` finds a reference clock in the ACPI tables: the HPET (the
+"HPET" table) or else the ACPI PM timer (3.579545 MHz, from the FADT).
+At boot the TSC and the local APIC timer are measured against it with a
+50 ms busy wait, instead of counting PIT interrupts for 100 ms; the PIT
+is still the fallback. `refclock_read()` gives a 64-bit count even for
+the PM timer's 24 or 32 bits.
+
+Try it: `clocks` shows the reference clock and what each CPU's timer
+measured. `-machine hpet=off` makes it use the PM timer.
+
+## ACPI power button and reset (item 50)
+
+`acpi_power_button_init()` turns on the power button event in PM1, turns
+off every general-purpose event (there is no AML interpreter to handle
+them), and handles the SCI interrupt (IRQ 9 on PCs, level-triggered).
+A press wakes the `powerbtn` thread, which runs `power_off()`: the same
+clean shutdown as the `shutdown` command, which now syncs every disk
+first. `power_reboot()` syncs, then uses the FADT's reset register
+(I/O, memory or PCI configuration space), then the keyboard controller,
+then a triple fault. The `reboot` system call goes through the same
+functions, so programs get the sync too.
+
+Try it: `acpi` shows the events and the reset register. In the QEMU
+monitor (Ctrl+Alt+2), `system_powerdown` presses the button.
+
+## Serial console input (item 51)
+
+COM1's receive interrupt (IRQ 4) feeds the same key buffer as the PS/2
+keyboard. Terminal escape sequences are turned into keys (arrows, Home,
+End, Delete, Page Up/Down), Enter and Backspace work, and once a key has
+come in over the serial port the line editor echoes to it too. So with
+`-serial stdio`, the terminal QEMU was started from is a second console.
+
+Try it: type in the terminal QEMU runs in. `serial` shows the counts;
+`serial test` sends 16 bytes through the UART in loopback mode and checks
+they come back through the interrupt.
+
+## USB: xHCI, keyboards, mice, sticks (item 52)
+
+`xhci.c` drives the xHCI controller (USB 3, also used for USB 1 and 2
+devices on QEMU's `qemu-xhci` and most PCs since 2012). At boot it resets
+every connected port, gives each device an address, reads its
+descriptors, picks the first configuration, and offers each interface to
+the class drivers. The interface for class drivers is in `usb.h`:
+control transfers, opening an endpoint, and bulk or interrupt transfers,
+waited for or started and checked later.
+
+- `usb_hid.c`: keyboards and mice in the BIOS "boot protocol". A thread
+  polls them every 4 ms; keys go into the keyboard buffer (US layout,
+  with key repeat), movement and buttons to the mouse pointer.
+- `usb_storage.c`: USB sticks and disks (bulk-only transport, SCSI
+  commands). Each becomes a block device `usb0`, `usb1`, ..., so
+  partitions, the block cache, the file systems and `mount` work as for
+  any disk.
+
+Not yet: plugging devices in after boot, hubs, isochronous transfers,
+USB 3 streams, and sticks with sectors larger than 512 bytes.
+
+Try it: `make run-hw`, then `usb` lists the controller and devices, and
+the stick is mounted at `/mnt/usb0p1`. The flags are
+
+```
+-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0
+-drive id=usbstick,file=build/usb.img,format=raw,if=none -device usb-storage,bus=xhci.0,drive=usbstick
+```
+
+## Sound: Intel HD Audio and a WAV player (item 53)
+
+`hda.c` drives an Intel HD Audio controller: it resets it, talks to the
+codec through the CORB and RIRB rings, finds a path from a DAC to an
+output pin (directly, or through a mixer or selector), unmutes it, and
+plays a 64 KiB buffer the hardware loops over. `sound.c` is the generic
+part: it takes a WAV file (16-bit PCM, mono or stereo, any rate the card
+can do), turns mono into stereo, keeps the ring filled ahead of the
+hardware, counts underruns, and stops the card 100 ms after the sound
+ends. A new file waits for the last one to finish. Another card would
+only need a new `struct sound_driver`.
+
+Programs reach it through `/dev/audio` (a small device file system,
+`devfs.c`, mounted at `/dev`): write a WAV file to it.
+`run play /sounds/tone.wav` does that; `tools/make_wav.py` made the test
+tones on the root disk.
+
+Try it: `make run-hw` (it adds `-device ich9-intel-hda -device
+hda-duplex`), then `run play /sounds/tone.wav`. `sound` shows the codec
+path and the counts.
+
+## Tests
+
+- `root/tests/selftest.sh`: the USB stick (read, write, unmount, mount),
+  the framebuffer caching, the clocks, `serial test`, the power button
+  being armed, the USB keyboard and mouse being found, `/dev/audio`, and
+  playing both test tones.
+- `tests/check_audio.py`: QEMU writes what the sound card played to
+  `build/test-audio.wav`; this checks it holds a 440 Hz and a 660 Hz tone.
+- `tests/hwtest.py`: boots the normal shell with QMP and talks to it over
+  the serial port: typing and arrow keys over serial, typing on the USB
+  keyboard and moving the USB mouse (through QMP `input-send-event`),
+  pressing the power button (`system_powerdown`, the machine must switch
+  itself off), and `reboot` through the ACPI reset register.
+
+A QEMU quirk worth knowing: its HD Audio model stops answering codec
+commands until the driver clears the RIRB status bit, even with the RIRB
+interrupt off; `hda.c` clears it after every response.

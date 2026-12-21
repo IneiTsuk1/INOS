@@ -1,0 +1,245 @@
+#include <stddef.h>
+#include "usb.h"
+#include "blockdev.h"
+#include "heap.h"
+#include "mutex.h"
+#include "print.h"
+#include "string.h"
+#include "thread.h"
+
+/* USB sticks and disks (item 52): the "bulk-only transport". Each
+   command is three bulk transfers: a 31-byte command block wrapper
+   (CBW) holding a SCSI command, the data (if any) in or out, and a
+   13-byte status wrapper (CSW) back. The SCSI commands are the ones
+   every disk knows: INQUIRY (who are you), TEST UNIT READY, READ
+   CAPACITY (how big), READ(10), WRITE(10), SYNCHRONIZE CACHE. Each
+   device becomes a block device ("usb0", ...), and its partitions and
+   file systems are found as for any disk. */
+
+#define MSC_CLASS     8
+#define MSC_SCSI      6
+#define MSC_BULK_ONLY 0x50
+#define MSC_RESET     0xFF          /* class request: bulk-only reset */
+#define CBW_SIGNATURE 0x43425355u   /* "USBC" */
+#define CSW_SIGNATURE 0x53425355u   /* "USBS" */
+#define MAX_STICKS    4
+#define MAX_SECTORS   128           /* 64 KiB: one transfer */
+
+struct __attribute__((packed)) cbw {
+    uint32_t signature, tag, length;
+    uint8_t flags, lun, command_length;
+    uint8_t command[16];
+};
+
+struct __attribute__((packed)) csw {
+    uint32_t signature, tag, residue;
+    uint8_t status;
+};
+
+struct stick {
+    struct blockdev dev;
+    struct usb_device *device;
+    struct usb_endpoint *in, *out;
+    uint8_t in_address, out_address, interface;
+    uint32_t tag;
+    struct mutex lock;
+    uint64_t commands, failures;
+};
+
+static struct stick *sticks[MAX_STICKS];
+static int stick_count;
+
+static void clear_halt(struct stick *s, uint8_t address) {
+    usb_control(s->device, USB_REQ_OUT | USB_REQ_STANDARD | USB_REQ_ENDPOINT, USB_CLEAR_FEATURE,
+                USB_FEATURE_HALT, address, NULL, 0);
+}
+
+/* Bulk-only "reset recovery": the device forgets the command it was in. */
+static void reset_recovery(struct stick *s) {
+    usb_control(s->device, USB_REQ_OUT | USB_REQ_CLASS | USB_REQ_INTERFACE, MSC_RESET, 0, s->interface, NULL, 0);
+    clear_halt(s, s->in_address);
+    clear_halt(s, s->out_address);
+}
+
+/* One SCSI command, with `length` bytes of data to or from `data`.
+   Called with s->lock held. */
+static bool scsi(struct stick *s, const uint8_t *command, uint8_t command_length,
+                 void *data, uint32_t length, bool in) {
+    s->commands++;
+    struct cbw w;
+    memset(&w, 0, sizeof(w));
+    w.signature = CBW_SIGNATURE;
+    w.tag = ++s->tag;
+    w.length = length;
+    w.flags = in ? 0x80 : 0;
+    w.command_length = command_length;
+    memcpy(w.command, command, command_length);
+    uint32_t done;
+    if (!usb_transfer(s->out, &w, sizeof(w), &done) || done != sizeof(w)) {
+        reset_recovery(s);
+        s->failures++;
+        return false;
+    }
+    bool data_ok = true;
+    if (length) {
+        data_ok = usb_transfer(in ? s->in : s->out, data, length, &done) && done == length;
+        if (!data_ok) clear_halt(s, in ? s->in_address : s->out_address);   /* a stall: go on to the status */
+    }
+    struct csw status;
+    bool got = usb_transfer(s->in, &status, sizeof(status), &done);
+    if (!got) {                                       /* a stall here: clear it and try once more */
+        clear_halt(s, s->in_address);
+        got = usb_transfer(s->in, &status, sizeof(status), &done);
+    }
+    if (!got || done != sizeof(status) || status.signature != CSW_SIGNATURE || status.tag != w.tag) {
+        reset_recovery(s);
+        s->failures++;
+        return false;
+    }
+    if (status.status != 0 || !data_ok) {
+        s->failures++;
+        return false;
+    }
+    return true;
+}
+
+static bool rw(struct stick *s, uint8_t op, uint64_t lba, uint32_t count, void *buffer) {
+    if (lba > 0xFFFFFFFFull || count == 0 || count > MAX_SECTORS) return false;
+    uint8_t c[10] = { op, 0, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba,
+                      0, (uint8_t)(count >> 8), (uint8_t)count, 0 };
+    mutex_lock(&s->lock);
+    bool ok = scsi(s, c, 10, buffer, count * 512, op == 0x28);
+    mutex_unlock(&s->lock);
+    return ok;
+}
+
+static bool stick_read(struct blockdev *d, uint64_t lba, uint32_t count, void *buffer) {
+    return rw(d->driver, 0x28, lba, count, buffer);               /* READ(10) */
+}
+
+static bool stick_write(struct blockdev *d, uint64_t lba, uint32_t count, const void *buffer) {
+    return rw(d->driver, 0x2A, lba, count, (void *)buffer);       /* WRITE(10): only read from */
+}
+
+static bool stick_flush(struct blockdev *d) {
+    struct stick *s = d->driver;
+    uint8_t c[10] = { 0x35 };                                     /* SYNCHRONIZE CACHE(10) */
+    mutex_lock(&s->lock);
+    bool ok = scsi(s, c, 10, NULL, 0, false);
+    mutex_unlock(&s->lock);
+    return ok;
+}
+
+static void stick_reset(struct blockdev *d) {
+    struct stick *s = d->driver;
+    mutex_lock(&s->lock);
+    reset_recovery(s);
+    mutex_unlock(&s->lock);
+}
+
+static const struct blockdev_ops stick_ops = {
+    .read = stick_read,
+    .write = stick_write,
+    .flush = stick_flush,
+    .reset = stick_reset,
+};
+
+/* Copy a space-padded SCSI string, without the padding. */
+static size_t copy_trimmed(char *to, const uint8_t *from, size_t n) {
+    while (n > 0 && from[n - 1] == ' ') n--;
+    memcpy(to, from, n);
+    return n;
+}
+
+/* Ask who it is, wait until it is ready, and how big it is. */
+static bool stick_start(struct stick *s) {
+    uint8_t inquiry[36];
+    uint8_t c_inquiry[6] = { 0x12, 0, 0, 0, sizeof(inquiry), 0 };
+    if (!scsi(s, c_inquiry, 6, inquiry, sizeof(inquiry), true)) return false;
+    size_t n = copy_trimmed(s->dev.model, inquiry + 8, 8);
+    s->dev.model[n++] = ' ';
+    n += copy_trimmed(s->dev.model + n, inquiry + 16, 16);
+    s->dev.model[n] = '\0';
+
+    /* A fresh device often answers its first commands with "unit
+       attention" (it was just reset): ask what is wrong, and try again. */
+    uint8_t c_ready[6] = { 0x00 }, c_sense[6] = { 0x03, 0, 0, 0, 18, 0 }, sense[18];
+    bool ready = false;
+    for (int i = 0; i < 5 && !ready; i++) {
+        ready = scsi(s, c_ready, 6, NULL, 0, false);
+        if (!ready) {
+            scsi(s, c_sense, 6, sense, sizeof(sense), true);
+            thread_sleep(20);
+        }
+    }
+    if (!ready) return false;
+
+    uint8_t capacity[8];
+    uint8_t c_capacity[10] = { 0x25 };                            /* READ CAPACITY(10) */
+    if (!scsi(s, c_capacity, 10, capacity, sizeof(capacity), true)) return false;
+    uint32_t last = (uint32_t)capacity[0] << 24 | (uint32_t)capacity[1] << 16 | (uint32_t)capacity[2] << 8 | capacity[3];
+    uint32_t block = (uint32_t)capacity[4] << 24 | (uint32_t)capacity[5] << 16 | (uint32_t)capacity[6] << 8 | capacity[7];
+    if (block != 512) {
+        kprintf("USB storage: %u-byte blocks: only 512 are supported\n", block);
+        return false;
+    }
+    s->dev.sectors = (uint64_t)last + 1;
+    return true;
+}
+
+static bool storage_probe(struct usb_device *d, const struct usb_interface_descriptor *i,
+                          const uint8_t *config, uint16_t length) {
+    if (i->interface_class != MSC_CLASS || i->interface_subclass != MSC_SCSI ||
+        i->interface_protocol != MSC_BULK_ONLY || stick_count >= MAX_STICKS) return false;
+    const struct usb_endpoint_descriptor *in = NULL, *out = NULL;
+    uint16_t at = (uint16_t)((const uint8_t *)i - config);
+    for (at += i->length; at + 2 <= length && config[at] >= 2; at += config[at]) {
+        if (config[at + 1] == USB_DESC_INTERFACE) break;
+        if (config[at + 1] != USB_DESC_ENDPOINT || at + sizeof(*in) > length) continue;
+        const struct usb_endpoint_descriptor *e = (const void *)(config + at);
+        if ((e->attributes & 3) != USB_BULK) continue;
+        if (e->address & USB_ENDPOINT_IN) in = in ? in : e;
+        else out = out ? out : e;
+    }
+    if (in == NULL || out == NULL) return false;
+    struct stick *s = kmalloc(sizeof(*s));
+    if (s == NULL) return false;
+    memset(s, 0, sizeof(*s));
+    s->device = d;
+    s->interface = i->number;
+    s->in_address = in->address;
+    s->out_address = out->address;
+    s->in = usb_open_endpoint(d, in);
+    s->out = usb_open_endpoint(d, out);
+    if (s->in == NULL || s->out == NULL) {
+        kfree(s);
+        return false;
+    }
+    mutex_lock(&s->lock);
+    bool started = stick_start(s);
+    mutex_unlock(&s->lock);
+    if (!started) {
+        kprintf("USB storage on port %d did not get ready\n", usb_port(d));
+        kfree(s);
+        return false;
+    }
+    int number = stick_count++;
+    sticks[number] = s;
+    memcpy(s->dev.name, "usb", 3);
+    s->dev.name[3] = (char)('0' + number);
+    s->dev.max_sectors = MAX_SECTORS;
+    s->dev.ops = &stick_ops;
+    s->dev.driver = s;
+    kprintf("USB: port %d: %s, %s, %lu MiB\n", usb_port(d), s->dev.name, s->dev.model, s->dev.sectors / 2048);
+    blockdev_add(&s->dev);
+    return true;
+}
+
+const struct usb_class_driver usb_storage_driver = { "storage", storage_probe };
+
+void usb_storage_list(void) {
+    for (int i = 0; i < stick_count; i++) {
+        kprintf("  %s on port %d: %lu SCSI commands, %lu failed\n", sticks[i]->dev.name,
+                usb_port(sticks[i]->device), sticks[i]->commands, sticks[i]->failures);
+    }
+}

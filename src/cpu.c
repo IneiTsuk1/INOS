@@ -88,6 +88,7 @@ __attribute__((no_stack_protector)) void ap_main(struct cpu *c) {
     idt_load();
     protect_init_cpu();         /* SMEP and SMAP on this CPU too (step 39) */
     tlb_init_cpu();             /* global pages and PCIDs too (step 44) */
+    vmm_init_pat_cpu();         /* the same PAT as the BSP: write-combining is entry 1 */
     fsgsbase_init_cpu(fsgsbase_on);  /* the same FSGSBASE setting as the BSP (step 45) */
     syscall_init_cpu();         /* the syscall instruction works here too */
     mce_init_cpu();             /* and machine checks */

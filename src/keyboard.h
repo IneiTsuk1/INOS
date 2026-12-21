@@ -24,6 +24,11 @@
 /* Start handling key presses from the PS/2 keyboard (IRQ 1). */
 void keyboard_init(void);
 
+/* A key from another source (the serial port, a USB keyboard), as a
+   character or one of the KEY_ codes: it goes where PS/2 keys go (the
+   desktop, or the buffer keyboard_getchar reads). Safe in interrupts. */
+void keyboard_type(int key);
+
 /* Wait for the next key and return it: a character, a control code,
    or one of the KEY_ codes above. */
 int keyboard_getchar(void);
