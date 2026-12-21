@@ -23,6 +23,7 @@
 #include "pipe.h"
 #include "signal.h"
 #include "mmap.h"
+#include "shm.h"
 #include "process.h"
 #include "lock.h"
 
@@ -44,6 +45,7 @@ enum file_kind {
     FILE_WINDOW,                    /* a window on the desktop (step 56) */
     FILE_PIPE_READ,                 /* the reading end of a pipe        */
     FILE_PIPE_WRITE,                /* the writing end                  */
+    FILE_SHM,                       /* a shared memory object (shm_open) */
 };
 
 /* An open file: what open, pipe or socket made. Descriptors point at it
@@ -55,6 +57,7 @@ struct open_file {
     struct socket *socket;          /* FILE_SOCKET only                  */
     struct window *window;          /* FILE_WINDOW only                  */
     struct pipe *pipe;              /* FILE_PIPE_READ and _WRITE only    */
+    struct mem_object *object;      /* FILE_SHM only                     */
     uint64_t offset;                /* where the next read or write goes; a
                                        directory: the next entry's number */
     int flags;                      /* O_ACCMODE bits, O_APPEND, O_NONBLOCK */
@@ -270,6 +273,7 @@ static int64_t sys_read(struct interrupt_frame *f) {
     if (file->kind == FILE_SOCKET) return socket_read(file->socket, buffer, length, 0);
     if (!can_read(file)) return -EBADF;
     if (file->kind == FILE_DIR) return -EISDIR;
+    if (file->kind == FILE_SHM) return -EINVAL;             /* use mmap */
     if (file->kind == FILE_WINDOW || file->kind == FILE_OUTPUT || file->kind == FILE_ERRORS) {
         return -EBADF;
     }
@@ -303,6 +307,7 @@ static int64_t write_fd(uint64_t fd, uint64_t data, uint64_t length) {
     if (f == NULL) return -EBADF;
     if (f->kind != FILE_SOCKET && !can_write(f)) return -EBADF;
     if (f->kind == FILE_DIR || f->kind == FILE_WINDOW) return -EBADF;
+    if (f->kind == FILE_SHM) return -EINVAL;                /* use mmap */
     if (length > IO_MAX) length = IO_MAX;
     char *copy = copy_in(data, length);
     if (copy == NULL) return -EFAULT;
@@ -384,6 +389,33 @@ static int64_t sys_open(struct interrupt_frame *f) {
     return install(file, flags & O_CLOEXEC);
 }
 
+/* shm_open(name, flags, mode): a shared memory object, by name. mmap it
+   with MAP_SHARED; ftruncate sets its size. */
+static int64_t sys_shm_open(struct interrupt_frame *f) {
+    int flags = (int)ARG2;
+    char name[64];
+    int64_t error = copy_string_from_user(name, ARG1, sizeof(name));
+    if (error < 0) return error == -ENAMETOOLONG ? -EINVAL : error;
+    int access = flags & O_ACCMODE;
+    if (access != O_RDONLY && access != O_RDWR) return -EINVAL;
+    struct open_file *file = new_file(FILE_SHM, access);
+    if (file == NULL) return -ENOMEM;
+    error = shm_open_object(name, flags & O_CREAT, flags & O_EXCL,
+                            (flags & O_TRUNC) && access == O_RDWR, &file->object);
+    if (error) {
+        kfree(file);
+        return error;
+    }
+    return install(file, true);                 /* POSIX: FD_CLOEXEC is set */
+}
+
+static int64_t sys_shm_unlink(struct interrupt_frame *f) {
+    char name[64];
+    int64_t error = copy_string_from_user(name, ARG1, sizeof(name));
+    if (error < 0) return error == -ENAMETOOLONG ? -EINVAL : error;
+    return shm_unlink_name(name);
+}
+
 /* Let go of one open file: when its last descriptor goes, close it (a
    socket, window or pipe end) and free it. */
 static void free_file(struct open_file *f) {
@@ -393,6 +425,7 @@ static void free_file(struct open_file *f) {
     if (f->kind == FILE_PIPE_READ || f->kind == FILE_PIPE_WRITE) {
         pipe_close(f->pipe, f->kind == FILE_PIPE_WRITE);
     }
+    if (f->kind == FILE_SHM) mem_object_put(f->object);
     kfree(f);
 }
 
@@ -491,7 +524,10 @@ static int64_t sys_fstat(struct interrupt_frame *f) {
         memset(&st, 0, sizeof(st));
         st.st_nlink = 1;
         st.st_blksize = 4096;
-        if (file->kind == FILE_PIPE_READ || file->kind == FILE_PIPE_WRITE) st.st_mode = S_IFIFO | 0600;
+        if (file->kind == FILE_SHM) {
+            st.st_mode = S_IFREG | 0600;
+            st.st_size = mem_object_size(file->object);
+        } else if (file->kind == FILE_PIPE_READ || file->kind == FILE_PIPE_WRITE) st.st_mode = S_IFIFO | 0600;
         else if (file->kind == FILE_SOCKET) st.st_mode = S_IFSOCK | 0777;
         else st.st_mode = S_IFCHR | 0620;      /* the terminal, or a window */
     }
@@ -653,6 +689,7 @@ static int64_t sys_fcntl(struct interrupt_frame *f) {
 static int64_t sys_ftruncate(struct interrupt_frame *f) {
     struct open_file *file = get_file(ARG1);
     if (file == NULL) return -EBADF;
+    if (file->kind == FILE_SHM) return can_write(file) ? mem_object_resize(file->object, ARG2) : -EINVAL;
     if (file->kind != FILE_DISK || !can_write(file)) return -EINVAL;
     if (ARG2 == file->node.size) return 0;
     /* The file systems can only empty a file for now. */
@@ -1035,6 +1072,20 @@ static int64_t sys_buggy_call(struct interrupt_frame *f) {
 }
 
 /* For mmap of a file: the disk file behind descriptor fd. */
+int64_t syscall_shared_object(int fd, bool write, struct mem_object **out) {
+    struct open_file *f = fd >= 0 ? get_file((uint64_t)fd) : NULL;
+    if (f == NULL) return -EBADF;
+    if (f->kind != FILE_DISK && f->kind != FILE_SHM) return -EACCES;
+    if (!can_read(f) || (write && !can_write(f))) return -EACCES;
+    if (f->kind == FILE_SHM) {
+        mem_object_get(f->object);
+        *out = f->object;
+        return 0;
+    }
+    *out = mem_object_for_file(&f->node);
+    return *out ? 0 : -ENOMEM;
+}
+
 int64_t syscall_file_node(int fd, struct vfs_node *node) {
     struct open_file *f = fd >= 0 ? get_file((uint64_t)fd) : NULL;
     if (f == NULL) return -EBADF;
@@ -1064,6 +1115,8 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_LSEEK, sys_lseek, "lseek"),
     CALL(SYS_STAT, sys_stat, "stat"),
     CALL(SYS_FSTAT, sys_fstat, "fstat"),
+    CALL(SYS_SHM_OPEN, sys_shm_open, "shm_open"),
+    CALL(SYS_SHM_UNLINK, sys_shm_unlink, "shm_unlink"),
     CALL(SYS_LSTAT, sys_lstat, "lstat"),
     CALL(SYS_ACCESS, sys_access, "access"),
     CALL(SYS_DUP, sys_dup, "dup"),

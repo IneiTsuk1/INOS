@@ -63,3 +63,9 @@ const char *syscall_name(int number);
    0, or -EBADF / -EACCES. */
 struct vfs_node;
 int64_t syscall_file_node(int fd, struct vfs_node *node);
+
+/* The memory object behind descriptor `fd` for a MAP_SHARED mapping: a
+   shm object, or a file's (shm.c). A new reference, or -errno: EACCES if
+   it is not open for reading (or for writing, with `write`). */
+struct mem_object;
+int64_t syscall_shared_object(int fd, bool write, struct mem_object **out);

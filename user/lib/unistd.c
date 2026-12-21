@@ -164,6 +164,8 @@ void *mmap(void *address, size_t length, int prot, int flags, int fd, off_t offs
     return (void *)r;
 }
 int munmap(void *address, size_t length) { return (int)CALL2(SYS_MUNMAP, address, length); }
+int shm_open(const char *name, int flags, mode_t mode) { return (int)CALL3(SYS_SHM_OPEN, name, flags, mode); }
+int shm_unlink(const char *name) { return (int)CALL1(SYS_SHM_UNLINK, name); }
 int mprotect(void *address, size_t length, int prot) {
     return (int)CALL3(SYS_MPROTECT, address, length, prot);
 }

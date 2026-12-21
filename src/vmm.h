@@ -8,6 +8,7 @@
 #define PTE_WRITABLE   (1ull << 1)   /* writes are allowed               */
 #define PTE_USER       (1ull << 2)   /* user programs may use it         */
 #define PTE_NO_CACHE   (1ull << 4)   /* for device memory                */
+#define PTE_DIRTY      (1ull << 6)   /* set by the CPU when the page is written */
 #define PTE_HUGE       (1ull << 7)   /* in a directory entry: a 2 MiB page */
 #define PTE_GLOBAL     (1ull << 8)   /* in every address space: kept in the TLB across CR3 loads (step 44) */
 /* Bits 9-11 are the kernel's own: the CPU ignores them. */

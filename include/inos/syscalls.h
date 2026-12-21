@@ -116,6 +116,10 @@ enum syscall_number {
     SYS_RECVFROM    = 156,
     SYS_SOCKTIMEOUT = 157,
 
+    /* IPC (180-199) */
+    SYS_SHM_OPEN    = 180,
+    SYS_SHM_UNLINK  = 181,
+
     /* inos's own calls (200-249): no POSIX equivalent */
     SYS_SPAWN       = 200,  /* start a program as a child, with its standard files */
     SYS_WINDOW      = 201,  /* open a window on the desktop                    */

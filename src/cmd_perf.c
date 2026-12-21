@@ -14,6 +14,7 @@
 #include "heap.h"
 #include "pmm.h"
 #include "mmap.h"
+#include "shm.h"
 #include "memory.h"
 #include "string.h"
 #include "timer.h"
@@ -392,6 +393,12 @@ static void cmd_hugepages(int argc, char **argv) {
     kprintf("Huge pages: %s\n", what[vm_huge_mode()]);
 }
 
+/* shm: the shared memory objects, and files mapped MAP_SHARED. */
+static void cmd_shm(int argc, char **argv) {
+    (void)argc; (void)argv;
+    shm_list();
+}
+
 /* syscalls [reset]: how often programs made each system call, how often
    it failed, and what it cost on average (the dispatcher counts these). */
 static void cmd_syscalls(int argc, char **argv) {
@@ -732,6 +739,7 @@ static void cmd_killall(int argc, char **argv) {
 
 const struct command perf_commands[] = {
     { "bench", "bench [mem|disk|alloc|pages|check]", "measure memory copies, disk reads and allocators", NEEDS_NOTHING, cmd_bench },
+    { "shm",    "shm",               "list shared memory objects and shared file mappings", NEEDS_NOTHING, cmd_shm },
     { "hugepages", "hugepages [never|madvise|always]", "when programs get 2 MiB pages", NEEDS_NOTHING, cmd_hugepages },
     { "loader", "loader [lazy|eager]", "load programs page by page as they run, or all at once", NEEDS_NOTHING, cmd_loader },
     { "pmm",   "pmm",                "the page allocator's free blocks by size", NEEDS_NOTHING, cmd_pmm },

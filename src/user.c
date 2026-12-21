@@ -224,6 +224,7 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
 
     /* Switch this thread to the new address space, with interrupts off so
        no switch comes in between; then the old one can go. */
+    vm_sync_all(t);                             /* the old program's shared file mappings */
     uint64_t old_space = t->address_space;
     int old_pcid = t->pcid;
     uint64_t flags = interrupts_off();

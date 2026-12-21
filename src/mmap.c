@@ -9,6 +9,7 @@
 #include "user.h"
 #include "vfs.h"
 #include "vmm.h"
+#include "shm.h"
 #include "inos/abi.h"
 #include "inos/errno.h"
 
@@ -21,6 +22,7 @@ struct vm_area {
     int prot;                       /* PROT_READ | PROT_WRITE | PROT_EXEC, or PROT_NONE */
     bool shared;                    /* MAP_SHARED: fork shares its pages, writable */
     bool huge;                      /* MAP_HUGETLB / MADV_HUGEPAGE: 2 MiB pages where they fit */
+    struct mem_object *object;      /* MAP_SHARED of a file or shm object: its pages (shm.c) */
     bool has_file;
     bool image;
     struct vfs_node file;
@@ -115,7 +117,7 @@ static bool map_page(struct thread *t, uint64_t page, uint64_t flags, struct vm_
    nothing in it is mapped yet. False if not (then a 4 KiB page is used:
    also when no 2 MiB block of RAM is free). */
 static bool try_huge_page(struct thread *t, uint64_t page, uint64_t flags, struct vm_area *a) {
-    if (a == NULL || a->image || a->has_file || huge_mode == HUGE_NEVER) return false;
+    if (a == NULL || a->image || a->has_file || a->object || huge_mode == HUGE_NEVER) return false;
     if (huge_mode == HUGE_MADVISE && !a->huge) return false;
     uint64_t start = page & ~(HUGE_SIZE - 1);
     if (start < a->start || start + HUGE_SIZE > a->end) return false;
@@ -207,6 +209,58 @@ static uint64_t promised(struct thread *t, uint64_t address, struct vm_area **ar
     return pte_for(a->prot, a->shared);
 }
 
+/* A page of a shared object (shm or a file mapped MAP_SHARED): the
+   object's own frame, so every mapping sees the same bytes. */
+static bool map_object_page(struct thread *t, uint64_t page, uint64_t flags, struct vm_area *a) {
+    uint64_t index = (a->offset + (page - a->start)) / PAGE_SIZE;
+    bool oom;
+    uint64_t frame = mem_object_page(a->object, index, &oom);
+    if (frame == 0) {
+        t->out_of_memory = oom;                  /* else past the end: SIGSEGV */
+        return false;
+    }
+    if (!vmm_map_user(t->address_space, page, frame, flags)) {
+        pmm_page_put(frame);
+        t->out_of_memory = true;
+        return false;
+    }
+    t->page_faults++;
+    t->resident_pages++;
+    return true;
+}
+
+/* Note which pages of [start, end) in object region `a` were written (the
+   CPU sets the dirty bit), so they are written back to the file; clear
+   the bits. True if any was. The caller flushes the TLB if the pages stay
+   mapped, so later writes set the bit again. */
+static bool harvest_dirty(struct thread *t, struct vm_area *a, uint64_t start, uint64_t end) {
+    if (a->object == NULL || !mem_object_is_file(a->object)) return false;
+    bool any = false;
+    for (uint64_t page = start; page < end; page += PAGE_SIZE) {
+        uint64_t *pte = vmm_user_pte(t->address_space, page);
+        if (pte == NULL || !(*pte & PTE_DIRTY)) continue;
+        *pte &= ~PTE_DIRTY;
+        mem_object_dirty(a->object, (a->offset + (page - a->start)) / PAGE_SIZE);
+        any = true;
+    }
+    return any;
+}
+
+/* Write back what region `a` wrote in [start, end) of its file. */
+static int64_t sync_area(struct thread *t, struct vm_area *a, uint64_t start, uint64_t end) {
+    if (a->object == NULL || !mem_object_is_file(a->object)) return 0;
+    harvest_dirty(t, a, start, end);
+    uint64_t first = (a->offset + (start - a->start)) / PAGE_SIZE;
+    uint64_t last = (a->offset + (end - a->start)) / PAGE_SIZE - 1;
+    return mem_object_writeback(a->object, first, last);
+}
+
+void vm_sync_all(struct thread *t) {
+    for (struct vm_area *a = t->areas; a; a = a->next) {
+        if (a->object) sync_area(t, a, a->start, a->end);
+    }
+}
+
 /* A write to a copy-on-write page (fork). If nobody else maps the frame
    any more, it is simply ours: make it writable. Otherwise copy it. */
 static bool copy_on_write(struct thread *t, uint64_t page, uint64_t *pte) {
@@ -247,6 +301,7 @@ bool vm_fault(uint64_t address, bool write) {
         }
         return false;
     }
+    if (a && a->object) return map_object_page(t, page, flags, a);
     if (try_huge_page(t, page, flags, a)) return true;
     return map_page(t, page, flags, a);
 }
@@ -320,6 +375,7 @@ static bool split_at(struct thread *t, uint64_t at) {
     *tail = *a;
     tail->start = at;
     if (!a->image) tail->offset = a->offset + (at - a->start);   /* image: offset is at seg_vaddr */
+    if (tail->object) mem_object_get(tail->object);
     a->end = at;
     a->next = tail;
     return true;
@@ -346,8 +402,10 @@ int64_t vm_munmap(uint64_t address, uint64_t length) {
     for (struct vm_area **link = &t->areas; *link;) {
         struct vm_area *a = *link;
         if (a->start >= address && a->end <= end) {
+            sync_area(t, a, a->start, a->end);      /* a shared file mapping: write it back */
             unmap_range(t, a->start, a->end);
             *link = a->next;
+            mem_object_put(a->object);
             kfree(a);
         } else {
             link = &a->next;
@@ -371,19 +429,23 @@ int64_t vm_mmap(uint64_t address, uint64_t length, int prot, int flags, int fd, 
     struct vm_area *a = kmalloc(sizeof(*a));
     if (a == NULL) return -ENOMEM;
     memset(a, 0, sizeof(*a));
-    if (!(flags & MAP_ANONYMOUS)) {
+    if (!(flags & MAP_ANONYMOUS) && sharing == MAP_PRIVATE) {
         int64_t error = syscall_file_node(fd, &a->file);
         if (error < 0) {
             kfree(a);
             return error;
         }
-        /* A shared file mapping would have to write its pages back to the
-           file: not yet. Read-only, it is the same as a private one. */
-        if (sharing == MAP_SHARED && (prot & PROT_WRITE)) {
-            kfree(a);
-            return -ENOTSUP;
-        }
         a->has_file = true;
+        a->offset = offset;
+    }
+    if (sharing == MAP_SHARED && !(flags & MAP_ANONYMOUS)) {
+        /* A shm object, or a file: every program mapping it shares its
+           pages (and a file's are written back). */
+        int64_t error = syscall_shared_object(fd, (prot & PROT_WRITE) != 0, &a->object);
+        if (error < 0) {
+            kfree(a);
+            return error;
+        }
         a->offset = offset;
     }
     bool fits = address >= MMAP_BASE && address + length <= MMAP_END && address + length > address;
@@ -395,6 +457,7 @@ int64_t vm_mmap(uint64_t address, uint64_t length, int prot, int flags, int fd, 
         vm_munmap(address, length);                   /* replaces what was there */
     }
     if (over_limit(t, length)) {                      /* RLIMIT_AS: refuse cleanly */
+        mem_object_put(a->object);
         kfree(a);
         return -ENOMEM;
     }
@@ -409,6 +472,7 @@ int64_t vm_mmap(uint64_t address, uint64_t length, int prot, int flags, int fd, 
         if (length >= HUGE_SIZE) t->mmap_next = (t->mmap_next + HUGE_SIZE - 1) & ~(HUGE_SIZE - 1);
         address = t->mmap_next;
         if (address + length > MMAP_END) {
+            mem_object_put(a->object);
             kfree(a);
             return -ENOMEM;
         }
@@ -417,7 +481,7 @@ int64_t vm_mmap(uint64_t address, uint64_t length, int prot, int flags, int fd, 
     a->start = address;
     a->end = address + length;
     a->prot = prot;
-    a->shared = sharing == MAP_SHARED && !a->has_file;
+    a->shared = sharing == MAP_SHARED;
     a->huge = (flags & MAP_HUGETLB) != 0;
     a->next = t->areas;
     t->areas = a;
@@ -483,8 +547,18 @@ int64_t vm_range_call(uint64_t address, uint64_t length, int what) {
     if ((address & (PAGE_SIZE - 1)) || address + length < address) return -EINVAL;
     uint64_t end = page_up(address + length);
     if (what == VM_MSYNC) {
-        /* Nothing to write back: shared file mappings are read-only. */
-        return covered(t, address, end) ? 0 : -ENOMEM;
+        /* Write back what shared file mappings in the range wrote. */
+        if (!covered(t, address, end)) return -ENOMEM;
+        int64_t result = 0;
+        for (struct vm_area *a = t->areas; a; a = a->next) {
+            uint64_t from = a->start > address ? a->start : address;
+            uint64_t to = a->end < end ? a->end : end;
+            if (from >= to || a->object == NULL) continue;
+            int64_t r = sync_area(t, a, from, to);
+            if (r < 0) result = r;
+            tlb_user_flush(t, from, to);             /* so new writes set the dirty bit again */
+        }
+        return result;
     }
     if (what == VM_MLOCK || what == VM_WILLNEED) {
         /* Nothing is ever paged out, so a locked page is one that is
@@ -525,7 +599,7 @@ bool vm_prepare_fork(struct thread *t) {
     /* A MAP_SHARED page must be the same frame in both: pages not touched
        yet would otherwise each get their own when touched. */
     for (struct vm_area *a = t->areas; a; a = a->next) {
-        if (!a->shared || a->prot == PROT_NONE) continue;
+        if (!a->shared || a->object || a->prot == PROT_NONE) continue;   /* objects keep their pages */
         for (uint64_t page = a->start; page < a->end; page += PAGE_SIZE) {
             if (vmm_user_pte(t->address_space, page)) continue;
             if (!map_page(t, page, pte_for(a->prot, true), a)) return false;
@@ -542,6 +616,7 @@ bool vm_copy_areas(const struct thread *from, struct thread *to) {
         if (copy == NULL) return false;           /* the caller frees what was copied */
         *copy = *a;
         copy->next = NULL;
+        if (copy->object) mem_object_get(copy->object);
         *tail = copy;
         tail = &copy->next;
     }
@@ -557,6 +632,7 @@ void vm_forget(struct thread *t) {
     while (t->areas) {
         struct vm_area *a = t->areas;
         t->areas = a->next;
+        mem_object_put(a->object);
         kfree(a);
     }
     t->mmap_next = 0;

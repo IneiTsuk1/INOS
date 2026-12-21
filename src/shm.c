@@ -1,0 +1,309 @@
+/* Memory objects: shared memory (shm_open) and shared file mappings. See
+   shm.h. Every object is on one list, under objects_lock (a spinlock: it
+   guards the list and the reference counts, and is held briefly). Each
+   object's pages are guarded by its own mutex, since making a page may
+   read the file, and writing back writes it: both sleep. */
+#include "shm.h"
+#include "heap.h"
+#include "lock.h"
+#include "memory.h"
+#include "mutex.h"
+#include "pmm.h"
+#include "print.h"
+#include "string.h"
+#include "inos/errno.h"
+
+#define SHM_NAME_MAX 32
+#define SHM_MAX_SIZE (256ull << 20)                 /* 256 MiB per object */
+
+struct mem_object {
+    struct mem_object *next;        /* on the list of all objects          */
+    int refs;                       /* descriptors, mappings, and the name */
+    bool named;                     /* a shm object whose name still exists */
+    char name[SHM_NAME_MAX];
+    bool is_file;
+    struct vfs_node file;           /* is_file: the file it shows          */
+    struct mutex mutex;             /* guards what follows                 */
+    uint64_t size;                  /* bytes                                */
+    uint64_t capacity;              /* entries in `frames`                 */
+    uint64_t *frames;               /* per page: its frame, or 0 if not made */
+    uint8_t *dirty;                 /* is_file: per page, written since read */
+};
+
+static struct mem_object *objects;
+static struct lock objects_lock;
+
+static uint64_t pages_for(uint64_t bytes) {
+    return (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
+}
+
+/* Make room for `pages` entries (with the object's mutex held). */
+static bool grow_table(struct mem_object *obj, uint64_t pages) {
+    if (pages <= obj->capacity) return true;
+    uint64_t *frames = kmalloc(pages * sizeof(uint64_t));
+    uint8_t *dirty = kmalloc(pages);
+    if (frames == NULL || dirty == NULL) {
+        kfree(frames);
+        kfree(dirty);
+        return false;
+    }
+    memset(frames, 0, pages * sizeof(uint64_t));
+    memset(dirty, 0, pages);
+    if (obj->capacity) {
+        memcpy(frames, obj->frames, obj->capacity * sizeof(uint64_t));
+        memcpy(dirty, obj->dirty, obj->capacity);
+    }
+    kfree(obj->frames);
+    kfree(obj->dirty);
+    obj->frames = frames;
+    obj->dirty = dirty;
+    obj->capacity = pages;
+    return true;
+}
+
+static struct mem_object *new_object(void) {
+    struct mem_object *obj = kmalloc(sizeof(*obj));
+    if (obj == NULL) return NULL;
+    memset(obj, 0, sizeof(*obj));
+    obj->refs = 1;
+    return obj;
+}
+
+/* Let go of the pages from `first` on (with the mutex held, or alone). */
+static void drop_pages(struct mem_object *obj, uint64_t first) {
+    for (uint64_t i = first; i < obj->capacity; i++) {
+        if (obj->frames[i]) pmm_page_put(obj->frames[i]);
+        obj->frames[i] = 0;
+        obj->dirty[i] = 0;
+    }
+}
+
+void mem_object_get(struct mem_object *obj) {
+    lock_acquire(&objects_lock);
+    obj->refs++;
+    lock_release(&objects_lock);
+}
+
+void mem_object_put(struct mem_object *obj) {
+    if (obj == NULL) return;
+    lock_acquire(&objects_lock);
+    bool last = --obj->refs == 0;
+    if (last) {
+        for (struct mem_object **link = &objects; *link; link = &(*link)->next) {
+            if (*link == obj) {
+                *link = obj->next;
+                break;
+            }
+        }
+    }
+    lock_release(&objects_lock);
+    if (!last) return;
+    /* Nobody can find it now. Mappings wrote their dirty pages back when
+       they went (munmap, exit), so the pages can simply go. */
+    drop_pages(obj, 0);
+    kfree(obj->frames);
+    kfree(obj->dirty);
+    kfree(obj);
+}
+
+/* ---- shm_open and shm_unlink ------------------------------------------------- */
+
+static bool valid_name(const char *name) {
+    size_t length = strlen(name);
+    if (name[0] != '/' || length < 2 || length >= SHM_NAME_MAX) return false;
+    for (size_t i = 1; i < length; i++) if (name[i] == '/') return false;
+    return true;
+}
+
+/* With objects_lock held. */
+static struct mem_object *find_named(const char *name) {
+    for (struct mem_object *o = objects; o; o = o->next) {
+        if (o->named && strcmp(o->name, name) == 0) return o;
+    }
+    return NULL;
+}
+
+int64_t shm_open_object(const char *name, bool create, bool exclusive, bool truncate,
+                        struct mem_object **out) {
+    if (!valid_name(name)) return -EINVAL;
+    struct mem_object *fresh = create ? new_object() : NULL;
+    if (create && fresh == NULL) return -ENOMEM;
+    lock_acquire(&objects_lock);
+    struct mem_object *obj = find_named(name);
+    if (obj && create && exclusive) {
+        lock_release(&objects_lock);
+        kfree(fresh);
+        return -EEXIST;
+    }
+    if (obj == NULL && !create) {
+        lock_release(&objects_lock);
+        return -ENOENT;
+    }
+    if (obj) {
+        obj->refs++;
+        lock_release(&objects_lock);
+        kfree(fresh);
+    } else {
+        obj = fresh;
+        obj->named = true;
+        obj->refs = 2;                          /* the name, and the caller */
+        memcpy(obj->name, name, strlen(name) + 1);
+        obj->next = objects;
+        objects = obj;
+        lock_release(&objects_lock);
+    }
+    if (truncate) mem_object_resize(obj, 0);
+    *out = obj;
+    return 0;
+}
+
+int64_t shm_unlink_name(const char *name) {
+    if (!valid_name(name)) return -EINVAL;
+    lock_acquire(&objects_lock);
+    struct mem_object *obj = find_named(name);
+    if (obj) obj->named = false;                /* the name's reference goes below */
+    lock_release(&objects_lock);
+    if (obj == NULL) return -ENOENT;
+    mem_object_put(obj);
+    return 0;
+}
+
+/* ---- Files mapped MAP_SHARED ---------------------------------------------------- */
+
+struct mem_object *mem_object_for_file(const struct vfs_node *file) {
+    lock_acquire(&objects_lock);
+    for (struct mem_object *o = objects; o; o = o->next) {
+        if (o->is_file && o->file.ops == file->ops && o->file.id == file->id) {
+            o->refs++;
+            lock_release(&objects_lock);
+            return o;
+        }
+    }
+    lock_release(&objects_lock);
+    struct mem_object *obj = new_object();
+    if (obj == NULL) return NULL;
+    obj->is_file = true;
+    obj->file = *file;
+    obj->size = file->size;
+    if (!grow_table(obj, pages_for(file->size) ? pages_for(file->size) : 1)) {
+        kfree(obj);
+        return NULL;
+    }
+    lock_acquire(&objects_lock);
+    /* Someone may have made one for the same file meanwhile: use theirs. */
+    for (struct mem_object *o = objects; o; o = o->next) {
+        if (o->is_file && o->file.ops == file->ops && o->file.id == file->id) {
+            o->refs++;
+            lock_release(&objects_lock);
+            kfree(obj->frames);
+            kfree(obj->dirty);
+            kfree(obj);
+            return o;
+        }
+    }
+    obj->next = objects;
+    objects = obj;
+    lock_release(&objects_lock);
+    return obj;
+}
+
+/* ---- Pages ---------------------------------------------------------------------- */
+
+uint64_t mem_object_size(struct mem_object *obj) {
+    return __atomic_load_n(&obj->size, __ATOMIC_RELAXED);
+}
+
+bool mem_object_is_file(const struct mem_object *obj) {
+    return obj->is_file;
+}
+
+int64_t mem_object_resize(struct mem_object *obj, uint64_t size) {
+    if (obj->is_file) return -EINVAL;
+    if (size > SHM_MAX_SIZE) return -EFBIG;
+    mutex_lock(&obj->mutex);
+    int64_t result = 0;
+    if (!grow_table(obj, pages_for(size))) {
+        result = -ENOMEM;
+    } else {
+        /* Pages past the new end go (mappings keep theirs until unmapped,
+           as POSIX allows: touching past the end afterwards gives SIGBUS
+           on Linux, SIGSEGV here). A partial last page is zeroed past it. */
+        drop_pages(obj, pages_for(size));
+        if (size % PAGE_SIZE && obj->frames[size / PAGE_SIZE]) {
+            uint8_t *page = phys_to_virt(obj->frames[size / PAGE_SIZE]);
+            memset(page + size % PAGE_SIZE, 0, PAGE_SIZE - size % PAGE_SIZE);
+        }
+        obj->size = size;
+    }
+    mutex_unlock(&obj->mutex);
+    return result;
+}
+
+uint64_t mem_object_page(struct mem_object *obj, uint64_t index, bool *oom) {
+    *oom = false;
+    mutex_lock(&obj->mutex);
+    uint64_t frame = 0;
+    if (index < pages_for(obj->size) && index < obj->capacity) {
+        frame = obj->frames[index];
+        if (frame == 0) {
+            frame = pmm_alloc_page();
+            if (frame == 0) {
+                *oom = true;
+            } else {
+                uint8_t *data = phys_to_virt(frame);
+                memset(data, 0, PAGE_SIZE);
+                if (obj->is_file) {
+                    uint64_t at = index * PAGE_SIZE;
+                    uint64_t n = obj->size - at < PAGE_SIZE ? obj->size - at : PAGE_SIZE;
+                    vfs_read(&obj->file, at, data, n);
+                }
+                obj->frames[index] = frame;
+            }
+        }
+        if (frame) pmm_page_share(frame);       /* the caller's mapping */
+    }
+    mutex_unlock(&obj->mutex);
+    return frame;
+}
+
+void mem_object_dirty(struct mem_object *obj, uint64_t index) {
+    if (!obj->is_file) return;
+    mutex_lock(&obj->mutex);
+    if (index < obj->capacity && obj->frames[index]) obj->dirty[index] = 1;
+    mutex_unlock(&obj->mutex);
+}
+
+int64_t mem_object_writeback(struct mem_object *obj, uint64_t first, uint64_t last) {
+    if (!obj->is_file) return 0;
+    int64_t result = 0;
+    mutex_lock(&obj->mutex);
+    for (uint64_t i = first; i <= last && i < obj->capacity && i < pages_for(obj->size); i++) {
+        if (!obj->dirty[i] || obj->frames[i] == 0) continue;
+        uint64_t at = i * PAGE_SIZE;
+        uint64_t n = obj->size - at < PAGE_SIZE ? obj->size - at : PAGE_SIZE;
+        /* Only the bytes inside the file: a mapping never makes it longer. */
+        if (vfs_write(&obj->file, at, phys_to_virt(obj->frames[i]), n) != (int64_t)n) result = -EIO;
+        else obj->dirty[i] = 0;
+    }
+    mutex_unlock(&obj->mutex);
+    return result;
+}
+
+void shm_list(void) {
+    lock_acquire(&objects_lock);
+    int n = 0;
+    for (struct mem_object *o = objects; o; o = o->next) {
+        uint64_t made = 0;
+        for (uint64_t i = 0; i < o->capacity; i++) made += o->frames[i] != 0;
+        if (o->is_file) {
+            kprintf("  file  %8lu bytes  %5lu pages in memory  %d users  %s\n", o->size, made,
+                    o->refs, o->file.name);
+        } else {
+            kprintf("  shm   %8lu bytes  %5lu pages in memory  %d users  %s%s\n", o->size, made,
+                    o->refs - (o->named ? 1 : 0), o->name, o->named ? "" : " (unlinked)");
+        }
+        n++;
+    }
+    lock_release(&objects_lock);
+    if (n == 0) kprintf("  (no shared memory objects)\n");
+}

@@ -633,8 +633,11 @@ void thread_preempt(void) {
 }
 
 void thread_exit(void) {
-    /* Spawned by another program? Tell the parent (its wait wakes up). */
     struct thread *me = thread_current();
+    /* Shared file mappings: write back what the program wrote, while its
+       address space is still there and this thread can still sleep. */
+    if (me->address_space && me->areas) vm_sync_all(me);
+    /* Spawned by another program? Tell the parent (its wait wakes up). */
     if (me->kill_pending) {                     /* killed: 128 + the signal, as shells say */
         int sig = me->kill_signal ? me->kill_signal : SIGKILL;
         if (me->exit_code) *me->exit_code = 128 + sig;

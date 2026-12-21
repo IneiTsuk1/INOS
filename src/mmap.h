@@ -70,6 +70,10 @@ void vm_free_list(struct vm_area *list);
 void vm_set_lazy_loading(bool on);
 bool vm_lazy_loading(void);
 
+/* Write back every page that shared file mappings wrote. Before an
+   address space goes (exit, exec): it may sleep. */
+void vm_sync_all(struct thread *t);
+
 /* Forget every region (exec, or a program that has ended). */
 void vm_forget(struct thread *t);
 

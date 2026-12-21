@@ -79,6 +79,10 @@ static void test_cow(void) {
     pid_t pid = fork();
     if (pid == 0) {
         struct vm_stats before, after;
+        /* Write both first: if they lie on a stack page the child has not
+           written yet, vmstat's copy-out would be a copy too. */
+        memset(&after, 0, sizeof(after));
+        memset(&before, 0, sizeof(before));
         vmstat(&before);
         bool same = cow_page[0] == 'p' && cow_page[8191] == 'p';
         cow_page[0] = 'c';                      /* one page copied */
@@ -96,6 +100,7 @@ static void test_cow(void) {
     waitpid(pid, &status, 0);
     check(report[0] == 'y', "the child sees the parent's memory");
     check(report[1] == '1', "two writes to one page: one copy");
+    if (report[1] != '1') printf("    (the child counted %c copies)\n", report[1]);
     check(WEXITSTATUS(status) == 0 && cow_page[0] == 'p', "the child's write is not seen by the parent");
     cow_page[4096] = 'q';                       /* our own again: no copy left to share */
     check(cow_page[4096] == 'q', "the parent writes its pages after the child ends");
@@ -430,7 +435,89 @@ static void test_system(void) {
           "syscall_stats counts forks");
 }
 
+/* ---- Shared memory and shared file mappings ---- */
+
+static void test_shared(void) {
+    printf("Shared memory:\n");
+    shm_unlink("/posixtest");                   /* left over from an earlier run? */
+    int fd = shm_open("/posixtest", O_RDWR | O_CREAT | O_EXCL, 0600);
+    check(fd >= 0 && (fcntl(fd, F_GETFD) & FD_CLOEXEC), "shm_open creates it (FD_CLOEXEC set)");
+    check(shm_open("/posixtest", O_RDWR | O_CREAT | O_EXCL, 0600) < 0 && errno == EEXIST,
+          "O_EXCL on an existing name: EEXIST");
+    check(ftruncate(fd, 3 * 4096) == 0, "ftruncate sizes it");
+    struct stat st;
+    check(fstat(fd, &st) == 0 && st.st_size == 3 * 4096, "fstat gives the size");
+    int *shared = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    check(shared != MAP_FAILED && shared[0] == 0, "mmap MAP_SHARED: zeroed");
+    pid_t pid = fork();
+    if (pid == 0) {
+        shared[0] = 1234;                       /* the parent must see these */
+        shared[2048] = 5678;
+        _exit(0);
+    }
+    int status;
+    waitpid(pid, &status, 0);
+    check(shared[0] == 1234 && shared[2048] == 5678, "a child's writes are seen by the parent");
+
+    /* Another program opens it by name. */
+    int child = spawn_simple("posixtest", "shm");
+    int code = -1;
+    check(child > 0 && wait_code(child, &code) == child && code == 0 && shared[1] == 99,
+          "another program opens it by name and writes");
+    close(fd);
+    check(shared[0] == 1234, "the mapping outlives the descriptor");
+    check(shm_unlink("/posixtest") == 0, "shm_unlink");
+    check(shm_open("/posixtest", O_RDWR, 0) < 0 && errno == ENOENT, "then the name is gone");
+    check(shared[2048] == 5678, "but the memory stays while mapped");
+    munmap(shared, 3 * 4096);
+    check(shm_open("bad", O_RDWR | O_CREAT, 0600) < 0 && errno == EINVAL, "a name without '/': EINVAL");
+
+    printf("Shared file mappings:\n");
+    const char *path = "/posixtest-map.txt";
+    int f = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    char text[6000];
+    for (int i = 0; i < (int)sizeof(text); i++) text[i] = (char)('a' + i % 26);
+    check(f >= 0 && write(f, text, sizeof(text)) == (ssize_t)sizeof(text), "a 6000-byte file");
+    char *map = mmap(NULL, sizeof(text), PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+    check(map != MAP_FAILED && map[0] == 'a' && map[5999] == text[5999], "mmap MAP_SHARED shows it");
+    map[1] = 'X';
+    map[5000] = 'Y';
+    check(msync(map, sizeof(text), MS_SYNC) == 0, "msync");
+    char back[6000];
+    lseek(f, 0, SEEK_SET);
+    check(read(f, back, sizeof(back)) == (ssize_t)sizeof(back) && back[1] == 'X' && back[5000] == 'Y' &&
+          back[2] == 'c', "read sees what was written through the mapping");
+    pid = fork();
+    if (pid == 0) {
+        map[2] = 'Z';                           /* written back when the child ends */
+        _exit(0);
+    }
+    waitpid(pid, &status, 0);
+    check(map[2] == 'Z', "a child's write is seen in the parent's mapping");
+    munmap(map, sizeof(text));
+    lseek(f, 0, SEEK_SET);
+    check(read(f, back, sizeof(back)) == (ssize_t)sizeof(back) && back[2] == 'Z' && back[1] == 'X',
+          "and is in the file after munmap");
+    struct stat fs;
+    check(fstat(f, &fs) == 0 && fs.st_size == (off_t)sizeof(text), "the file keeps its size");
+    int ro = open(path, O_RDONLY);
+    check(mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, ro, 0) == MAP_FAILED && errno == EACCES,
+          "MAP_SHARED + PROT_WRITE of a read-only descriptor: EACCES");
+    close(ro);
+    close(f);
+    unlink(path);
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "shm") == 0) {
+        /* The shared memory test's other program. */
+        int fd = shm_open("/posixtest", O_RDWR, 0);
+        if (fd < 0) return 1;
+        int *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (p == MAP_FAILED || p[0] != 1234) return 2;
+        p[1] = 99;
+        return 0;
+    }
     if (argc >= 2 && strcmp(argv[1], "args") == 0) {
         /* The execve test's child. */
         bool ok = argc == 4 && strcmp(argv[2], "A") == 0 && strcmp(argv[3], "B") == 0 &&
@@ -448,6 +535,7 @@ int main(int argc, char **argv) {
     test_memory();
     test_signals();
     test_files();
+    test_shared();
     test_system();
     printf("posixtest: %d failure%s\n", failures, failures == 1 ? "" : "s");
     return failures;
