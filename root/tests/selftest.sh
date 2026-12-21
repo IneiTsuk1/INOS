@@ -71,6 +71,11 @@ run libctest
 run libctest bench
 run sigtest
 run mmaptest
+# Programs load page by page: time spawning both ways
+loader eager
+run spawnbench
+loader lazy
+run spawnbench
 
 # The profiler: sample while a program and the disk are busy
 prof start; run sysbench; bench disk; prof stop

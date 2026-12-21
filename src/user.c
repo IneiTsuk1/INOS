@@ -12,6 +12,8 @@
 #include "syscall.h"
 #include "random.h"
 #include "tlb.h"
+#include "mmap.h"
+#include "vfs.h"
 
 /* In usermode.asm. */
 void enter_user_mode(uint64_t rip, uint64_t rsp);
@@ -54,8 +56,9 @@ static uint64_t pick_stack_top(void) {
 
 /* Load an ELF program into a new address space, with a stack and a PCID.
    False (and nothing kept) if it cannot be loaded. */
-static bool load_image(const uint8_t *elf, size_t size, uint64_t *space_out, int *pcid_out,
-                       uint64_t *entry, uint64_t *stack_top_out) {
+static bool load_image(const struct vfs_node *file, uint64_t *space_out, int *pcid_out,
+                       uint64_t *entry, uint64_t *stack_top_out, struct vm_area **areas,
+                       uint64_t *loaded) {
     /* Every program gets an address space of its own. */
     uint64_t space = vmm_create_address_space();
     if (space == 0) return false;
@@ -68,9 +71,11 @@ static bool load_image(const uint8_t *elf, size_t size, uint64_t *space_out, int
     }
 
     uint64_t stack_top = pick_stack_top();
-    if (!elf_load(space, elf, size, entry) ||
+    *areas = NULL;
+    if (!elf_load(space, file, entry, areas, loaded) ||
         !map_user_memory(space, stack_top - PAGE_SIZE, PAGE_SIZE,
                          PTE_WRITABLE | PTE_NO_EXECUTE)) {
+        vm_free_list(*areas);
         vmm_free_address_space(space);
         if (pcid) pcid_free(pcid);
         return false;
@@ -81,11 +86,12 @@ static bool load_image(const uint8_t *elf, size_t size, uint64_t *space_out, int
     return true;
 }
 
-void user_exec(struct thread *t, uint8_t *elf, size_t size, const char *args, const char *name) {
+void user_exec(struct thread *t, const struct vfs_node *file, const char *args, const char *name) {
     uint64_t space, entry, stack_top;
     int pcid;
-    if (!load_image(elf, size, &space, &pcid, &entry, &stack_top)) return;
-    kfree(elf);                                 /* copied into place: ours to free now */
+    struct vm_area *areas;
+    uint64_t loaded;
+    if (!load_image(file, &space, &pcid, &entry, &stack_top, &areas, &loaded)) return;
     memcpy(t->name, name, sizeof(t->name) - 1);
     t->name[sizeof(t->name) - 1] = '\0';
 
@@ -109,6 +115,9 @@ void user_exec(struct thread *t, uint8_t *elf, size_t size, const char *args, co
     memset(t->signal_handlers, 0, sizeof(t->signal_handlers));
     t->in_signal_handler = false;
     user_exec_reset(t);
+    t->areas = areas;                           /* the new program's segments */
+    t->page_faults = 0;
+    t->image_pages = loaded;
     size_t length = strlen(args);
     if (length > ARGS_MAX - 1) length = ARGS_MAX - 1;
     memset(t->args, 0, ARGS_MAX);
@@ -121,7 +130,7 @@ void user_exec(struct thread *t, uint8_t *elf, size_t size, const char *args, co
     (void)flags;
 }
 
-int user_run_program(const char *name, const uint8_t *elf, size_t size, const char *args,
+int user_run_program(const char *name, const struct vfs_node *file, const char *args,
                      const char *cwd, const struct program_io *io) {
     /* The program gets its own copy of the piped input: the shell frees
        its copy as soon as the program has started. */
@@ -133,7 +142,9 @@ int user_run_program(const char *name, const uint8_t *elf, size_t size, const ch
     }
     uint64_t space, entry, stack_top;
     int pcid;
-    if (!load_image(elf, size, &space, &pcid, &entry, &stack_top)) {
+    struct vm_area *areas;
+    uint64_t loaded;
+    if (!load_image(file, &space, &pcid, &entry, &stack_top, &areas, &loaded)) {
         kfree(input);
         return -1;
     }
@@ -143,6 +154,8 @@ int user_run_program(const char *name, const uint8_t *elf, size_t size, const ch
     struct thread *t = thread_create_paused(name, user_thread_entry, (void *)entry);
     if (t) {
         t->address_space = space;
+        t->areas = areas;                       /* freed with the thread (vm_forget) */
+        t->image_pages = loaded;
         t->user_stack_top = stack_top;
         t->pcid = pcid;
         size_t length = strlen(args);
@@ -162,6 +175,7 @@ int user_run_program(const char *name, const uint8_t *elf, size_t size, const ch
     }
     if (t == NULL) {
         kfree(input);
+        vm_free_list(areas);
         vmm_free_address_space(space);
         if (pcid) pcid_free(pcid);
         return -1;

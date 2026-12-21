@@ -10,43 +10,126 @@
 #include "vfs.h"
 #include "vmm.h"
 
-/* An mmap region: [start, end), and the file it shows, if any. */
+/* A region: [start, end), and the file it shows, if any. Either an mmap
+   region, or a segment of the program itself (an "image" region): then
+   the bytes [seg_vaddr, seg_vaddr + seg_filesz) come from the file at
+   `offset`, and the rest of its pages are zero (.bss). */
 struct vm_area {
     uint64_t start, end;
-    uint64_t flags;
+    uint64_t flags;                 /* mmap: MMAP_WRITE */
     bool has_file;
+    bool image;
     struct vfs_node file;
-    uint64_t offset;                /* the file offset at `start` */
+    uint64_t offset;                /* mmap: the file offset at `start`; image: at seg_vaddr */
+    uint64_t seg_vaddr, seg_filesz; /* image only */
+    uint64_t pte_flags;             /* image only: its rights */
     struct vm_area *next;
 };
+
+/* Load programs page by page as they run (true), or every page at start. */
+static bool lazy_loading = true;
 
 /* mmap regions go here, upward, when the program names no address. */
 #define MMAP_BASE 0x0000100000000000ull           /* 16 TiB */
 #define MMAP_END  (USER_STACK_LOWEST - USER_STACK_SIZE)
 
-static struct vm_area *find_area(struct thread *t, uint64_t address) {
-    for (struct vm_area *a = t->areas; a; a = a->next) {
+static struct vm_area *find_in(struct vm_area *list, uint64_t address) {
+    for (struct vm_area *a = list; a; a = a->next) {
         if (address >= a->start && address < a->end) return a;
     }
     return NULL;
 }
 
-/* Map one page for a region, filled from `a`'s file or zeroed. */
-static bool map_page(struct thread *t, uint64_t page, uint64_t flags, struct vm_area *a) {
+static struct vm_area *find_area(struct thread *t, uint64_t address) {
+    return find_in(t->areas, address);
+}
+
+/* Fill a program page from every segment that has bytes in it (two
+   segments may share a page, with the same rights: elf.c checks). */
+static void fill_image_page(struct vm_area *list, uint64_t page, uint8_t *data) {
+    for (struct vm_area *a = list; a; a = a->next) {
+        if (!a->image || page >= a->end || page + PAGE_SIZE <= a->start) continue;
+        uint64_t from = page > a->seg_vaddr ? page : a->seg_vaddr;
+        uint64_t to = page + PAGE_SIZE;
+        if (to > a->seg_vaddr + a->seg_filesz) to = a->seg_vaddr + a->seg_filesz;
+        if (from < to) vfs_read(&a->file, a->offset + (from - a->seg_vaddr), data + (from - page), to - from);
+    }
+}
+
+/* Make one page for region `a` (or the heap or stack, for NULL) in
+   `space`: zeroed, then filled from its file. */
+static bool make_page(uint64_t space, struct vm_area *list, uint64_t page, uint64_t flags,
+                      struct vm_area *a) {
     uint64_t frame = pmm_alloc();
     if (frame == 0) return false;
     uint8_t *data = phys_to_virt(frame);
     memset(data, 0, PAGE_SIZE);
-    if (a && a->has_file) {
+    if (a && a->image) {
+        fill_image_page(list, page, data);
+    } else if (a && a->has_file) {
         uint64_t at = a->offset + (page - a->start);
         if (at < a->file.size) vfs_read(&a->file, at, data, PAGE_SIZE);   /* the rest stays 0 */
     }
-    vmm_map_user(t->address_space, page, frame, flags | PTE_USER);
-    t->page_faults++;
+    vmm_map_user(space, page, frame, flags | PTE_USER);
     return true;
 }
 
-/* What `address` is promised as: its flags, or 0 if nothing. */
+static bool map_page(struct thread *t, uint64_t page, uint64_t flags, struct vm_area *a) {
+    if (!make_page(t->address_space, t->areas, page, flags, a)) return false;
+    if (a && a->image) t->image_pages++;
+    else t->page_faults++;
+    return true;
+}
+
+bool vm_add_image_segment(struct vm_area **list, const struct vfs_node *file, uint64_t vaddr,
+                          uint64_t memsz, uint64_t offset, uint64_t filesz, uint64_t pte_flags) {
+    struct vm_area *a = kmalloc(sizeof(*a));
+    if (a == NULL) return false;
+    memset(a, 0, sizeof(*a));
+    a->start = align_down(vaddr);
+    a->end = align_up(vaddr + memsz);
+    a->image = a->has_file = true;
+    a->file = *file;
+    a->offset = offset;
+    a->seg_vaddr = vaddr;
+    a->seg_filesz = filesz;
+    a->pte_flags = pte_flags;
+    a->next = *list;
+    *list = a;
+    return true;
+}
+
+bool vm_load_image_now(uint64_t space, struct vm_area *list, uint64_t *pages) {
+    *pages = 0;
+    if (lazy_loading) return true;
+    for (struct vm_area *a = list; a; a = a->next) {
+        if (!a->image) continue;
+        for (uint64_t page = a->start; page < a->end; page += PAGE_SIZE) {
+            if (vmm_translate_user(space, page)) continue;   /* shared with another segment */
+            if (!make_page(space, list, page, a->pte_flags, a)) return false;
+            (*pages)++;
+        }
+    }
+    return true;
+}
+
+void vm_free_list(struct vm_area *list) {
+    while (list) {
+        struct vm_area *next = list->next;
+        kfree(list);
+        list = next;
+    }
+}
+
+void vm_set_lazy_loading(bool on) {
+    lazy_loading = on;
+}
+
+bool vm_lazy_loading(void) {
+    return lazy_loading;
+}
+
+/* What `address` is promised as: its page flags (with PTE_USER), or 0 if nothing. */
 static uint64_t promised(struct thread *t, uint64_t address, struct vm_area **area) {
     *area = NULL;
     if (address >= USER_HEAP_START && address < USER_HEAP_START + t->heap_pages * PAGE_SIZE) {
@@ -60,6 +143,7 @@ static uint64_t promised(struct thread *t, uint64_t address, struct vm_area **ar
     struct vm_area *a = find_area(t, address);
     if (a == NULL) return 0;
     *area = a;
+    if (a->image) return a->pte_flags | PTE_USER;    /* never 0, even for read + execute */
     return (a->flags & MMAP_WRITE ? PTE_WRITABLE : 0) | PTE_NO_EXECUTE;
 }
 
@@ -162,7 +246,7 @@ int64_t vm_munmap(uint64_t address, uint64_t length) {
             if (tail == NULL) return -1;
             *tail = *a;
             tail->start = cut_end;
-            tail->offset = a->offset + (cut_end - a->start);
+            if (!a->image) tail->offset = a->offset + (cut_end - a->start);
             a->end = cut_start;
             a->next = tail;
             link = &tail->next;
@@ -170,7 +254,7 @@ int64_t vm_munmap(uint64_t address, uint64_t length) {
             a->end = cut_start;
             link = &a->next;
         } else if (cut_end < a->end) {                       /* the start goes */
-            a->offset += cut_end - a->start;
+            if (!a->image) a->offset += cut_end - a->start;
             a->start = cut_end;
             link = &a->next;
         } else {                                             /* all of it */
@@ -208,8 +292,10 @@ void user_exec_reset(struct thread *t) {
 void vm_stats(struct vm_stats *out) {
     struct thread *t = thread_current();
     out->faults = t->page_faults;
+    out->image_pages = t->image_pages;
     out->mapped_pages = 0;
     for (struct vm_area *a = t->areas; a; a = a->next) {
+        if (a->image) continue;                     /* the program's own pages: image_pages */
         for (uint64_t page = a->start; page < a->end; page += PAGE_SIZE) {
             if (vmm_translate_user(t->address_space, page)) out->mapped_pages++;
         }

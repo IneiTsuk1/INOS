@@ -34,13 +34,27 @@ int64_t vm_munmap(uint64_t address, uint64_t length);
    pages come when touched. */
 int64_t vm_set_heap(uint64_t pages);
 
+/* Loading programs on demand (elf.c): a segment of the program file
+   becomes a region of `list`, and its pages are read from the file when
+   first touched. vm_load_image_now reads them all at once instead, when
+   lazy loading is off ("loader eager", to compare), and counts them. */
+struct vfs_node;
+struct vm_area;
+bool vm_add_image_segment(struct vm_area **list, const struct vfs_node *file, uint64_t vaddr,
+                          uint64_t memsz, uint64_t offset, uint64_t filesz, uint64_t pte_flags);
+bool vm_load_image_now(uint64_t space, struct vm_area *list, uint64_t *pages);
+void vm_free_list(struct vm_area *list);
+void vm_set_lazy_loading(bool on);
+bool vm_lazy_loading(void);
+
 /* Forget every region (exec, or a program that has ended). */
 void vm_forget(struct thread *t);
 
 /* For SYS_VMSTAT: page faults this program needed, and free memory. */
 struct vm_stats {
-    uint64_t faults;                /* pages it got by touching them   */
-    uint64_t mapped_pages;          /* pages its regions have now      */
+    uint64_t faults;                /* heap, stack and mmap pages it got by touching them */
+    uint64_t mapped_pages;          /* pages its mmap regions have now */
     uint64_t free_pages;            /* free physical pages, in all     */
+    uint64_t image_pages;           /* its program's pages loaded from the file so far */
 };
 void vm_stats(struct vm_stats *out);

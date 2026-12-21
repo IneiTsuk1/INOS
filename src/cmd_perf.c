@@ -13,6 +13,7 @@
 #include "print.h"
 #include "heap.h"
 #include "pmm.h"
+#include "mmap.h"
 #include "memory.h"
 #include "string.h"
 #include "timer.h"
@@ -295,6 +296,20 @@ static void bench_pages(void) {
     ok = ok && pmm_free_frames() == before;
     kprintf("  blocks of 1 to %d pages %5lu cycles a block: %s\n", 1 << MAX_ORDER,
             contiguous / (MAX_ORDER + 1), ok ? "aligned, and every page came back" : "WRONG");
+}
+
+/* loader [lazy|eager]: read programs' pages as they are touched (lazy,
+   the default), or all of them when they start (eager), to compare. */
+static void cmd_loader(int argc, char **argv) {
+    if (argc == 2 && (strcmp(argv[1], "lazy") == 0 || strcmp(argv[1], "eager") == 0)) {
+        vm_set_lazy_loading(argv[1][0] == 'l');
+    } else if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    kprintf("Programs are loaded %s.\n", vm_lazy_loading()
+            ? "lazily: each page is read from the file when first touched"
+            : "eagerly: every page is read when the program starts");
 }
 
 /* pmm: the page allocator's free blocks, by size. */
@@ -604,6 +619,7 @@ static void cmd_killall(int argc, char **argv) {
 
 const struct command perf_commands[] = {
     { "bench", "bench [mem|disk|alloc|pages|check]", "measure memory copies, disk reads and allocators", NEEDS_NOTHING, cmd_bench },
+    { "loader", "loader [lazy|eager]", "load programs page by page as they run, or all at once", NEEDS_NOTHING, cmd_loader },
     { "pmm",   "pmm",                "the page allocator's free blocks by size", NEEDS_NOTHING, cmd_pmm },
     { "cache", "cache [drop|on|off]", "show, empty or switch the disk block cache", NEEDS_NOTHING, cmd_cache },
     { "top",   "top [SECONDS]",    "which threads used the CPUs, over 1 second or SECONDS", NEEDS_NOTHING, cmd_top },

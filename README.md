@@ -16,7 +16,7 @@ part of it is explained step by step there.
 | Area | What is in it |
 | --- | --- |
 | Boot and CPU | Limine boot (BIOS and UEFI), GDT/TSS, IDT, exceptions, NMIs, SMP on all CPUs |
-| Memory | Physical page allocator, its own 4-level page tables, kernel heap with slab caches, guarded kernel stacks, SMEP/SMAP, PCIDs, TLB shootdowns, demand paging and `mmap` for programs |
+| Memory | Buddy page allocator with per-CPU page caches, its own 4-level page tables, kernel heap with slab caches, guarded kernel stacks, SMEP/SMAP, PCIDs, TLB shootdowns, demand paging and `mmap` for programs |
 | Interrupts and time | Local APIC timer on each CPU, I/O APIC routing, MSI and MSI-X, interrupt balancing, RTC clock |
 | Tasks | Kernel threads, preemptive scheduling with a run queue per CPU, sleep, spinlocks and mutexes |
 | Programs | User mode, system calls, ELF programs loaded from disk, each with its own address space; `spawn`, `exec`, `wait`, pipes, `dup2`, signals with handlers, and a small C library (`printf`, `malloc`, strings) |
@@ -139,6 +139,17 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 - CPU time is measured exactly, with the TSC at every thread switch: `ps`
   shows it in ms, `top [SECONDS]` shows which threads used the CPUs, and
   `killall NAME` stops programs by name.
+- The page allocator is a buddy allocator: free memory sits in blocks of
+  1 to 1024 pages with a free list per size, split when taken and merged
+  with their buddy when given back, so nothing is ever searched for. A
+  bitmap marks reserved memory, and single pages go through a 64-page
+  cache on each CPU. `pmm` lists the free blocks; `bench pages` times it
+  (in "churn", the case the old bitmap search was worst at, it is about
+  150 times faster).
+- Programs load page by page: starting one reads only its ELF headers, and
+  each page comes from the file the first time the program touches it.
+  `loader eager` reads every page at start instead, to compare; `run
+  spawnbench` times both.
 - Programs' memory is mapped on demand: the heap (`memory()`, up to
   256 MiB), the stack (up to 1 MiB) and `mmap` regions cost nothing until
   touched. `run mmaptest` shows a page fault's cost against mapping up
