@@ -20,3 +20,6 @@ void heap_stats(uint64_t *mapped, uint64_t *returned);
 void slab_enable(bool on);
 bool slab_enabled(void);
 void slab_list(void);
+
+/* Give every CPU's cached free objects back, so empty pages return to the PMM. */
+void slab_flush(void);

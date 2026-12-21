@@ -377,6 +377,11 @@ static void cmd_dma(int argc, char **argv) {
 
 /* slabs [on|off]: list the slab caches, or switch them. */
 static void cmd_slabs(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "flush") == 0) {
+        slab_flush();
+        kprintf("Every CPU's spare objects went back; empty pages went back to the PMM.\n");
+        return;
+    }
     if (argc == 2 && (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "off") == 0)) {
         slab_enable(argv[1][1] == 'n');
         kprintf("Slab caches %s.\n", argv[1]);
@@ -510,7 +515,7 @@ const struct command perf_commands[] = {
     { "top",   "top [SECONDS]",    "which threads used the CPUs, over 1 second or SECONDS", NEEDS_NOTHING, cmd_top },
     { "nice",  "nice VALUE ID|NAME", "set a thread's priority: -10 first, 0 normal, 10 last", NEEDS_NOTHING, cmd_nice },
     { "killall", "killall NAME",   "stop every program called NAME",       NEEDS_NOTHING, cmd_killall },
-    { "slabs", "slabs [on|off]",   "list the kmalloc slab caches, or switch them", NEEDS_NOTHING, cmd_slabs },
+    { "slabs", "slabs [on|off|flush]", "list the kmalloc slab caches, switch them, or flush them", NEEDS_NOTHING, cmd_slabs },
     { "dma",   "dma [on|off]",     "show or switch DMA for disk transfers", NEEDS_DISK, cmd_dma },
     { "prof",  "prof start|stop|[TOP]", "profile the kernel: where the CPUs spend their time", NEEDS_NOTHING, cmd_prof },
     { "addr",  "addr ADDRESS",     "name the kernel function at a hex address", NEEDS_NOTHING, cmd_addr },

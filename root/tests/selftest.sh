@@ -64,7 +64,8 @@ prof | grep "samples at"
 
 # kmalloc's slab caches: churn, then check memory still copies right
 bench alloc
-slabs | grep "1024"
+slabs flush
+slabs | grep "returned"
 bench check
 
 # The scheduler: priorities, top, and stopping programs by name

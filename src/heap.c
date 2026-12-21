@@ -9,6 +9,7 @@
 #include "tlb.h"
 #include "cpu.h"
 #include "string.h"
+#include "smpcall.h"
 
 /* Threads share the heap: only one may change the block list at a time. */
 static struct lock heap_lock;
@@ -176,33 +177,43 @@ static void heap_free(void *pointer) {
    class's shared list, under that class's lock.
 
    Slab pages come straight from the PMM and are reached through the
-   HHDM, so kfree tells them from heap blocks by their address. A page
-   starts with a header that says which class it holds. Slab pages are
-   not given back to the PMM: a class keeps what it needed at its peak. */
+   HHDM, so kfree tells them from heap blocks by their address. Each page
+   starts with a header: its class, its own list of free objects, and how
+   many there are. A class keeps its pages that have a free object on a
+   list. When every object of a page is free again, the page goes back to
+   the PMM, except one empty page per class, kept for the next burst. */
 
 #define SLAB_CLASSES     7          /* 16, 32, 64, 128, 256, 512, 1024 */
 #define SLAB_MIN_SHIFT   4
 #define SLAB_MAX_SIZE    1024
 #define SLAB_HEADER      64         /* keeps objects 16-byte aligned */
 #define MAGAZINE_SIZE    32         /* free objects each CPU keeps per class */
-#define MAGAZINE_BATCH   16         /* moved to or from the shared list at once */
+#define MAGAZINE_BATCH   16         /* moved to or from the shared lists at once */
 #define SLAB_MAGIC       0x51AB51AB
-
-struct slab_page {
-    uint32_t magic;
-    uint32_t class_index;
-};
+#define KEEP_EMPTY       1          /* empty pages a class keeps instead of freeing */
 
 struct free_object {
     struct free_object *next;
 };
 
+struct slab_page {
+    uint32_t magic;
+    uint32_t class_index;
+    uint32_t objects;               /* how many fit in the page */
+    uint32_t free_count;            /* how many are on `free` now */
+    struct free_object *free;
+    struct slab_page *prev, *next;  /* the class's list of pages with free objects */
+};
+_Static_assert(sizeof(struct slab_page) <= SLAB_HEADER, "the slab page header must fit");
+
 struct slab_class {
     struct lock lock;
-    struct free_object *free;       /* the shared free list */
-    uint64_t pages;                 /* pages it has taken from the PMM */
+    struct slab_page *partial;      /* pages with at least one free object */
+    uint64_t empty;                 /* of those, how many are wholly free */
+    uint64_t pages;                 /* pages it holds now */
+    uint64_t pages_returned;        /* pages it gave back to the PMM */
     uint64_t allocs, frees;         /* counted with atomics */
-    uint64_t refills;               /* trips to the shared list */
+    uint64_t refills;               /* trips to the shared lists */
 };
 
 struct magazine {
@@ -226,49 +237,93 @@ static bool is_slab_object(const void *pointer) {
     return (uint64_t)pointer >= hhdm_offset && (uint64_t)pointer < HEAP_START;
 }
 
-/* Cut a new page into objects for class c and put them on its free list.
-   Holds the class lock. */
+static struct slab_page *page_of(const void *object) {
+    return (struct slab_page *)((uint64_t)object & ~(uint64_t)(PAGE_SIZE - 1));
+}
+
+static void partial_add(struct slab_class *k, struct slab_page *p) {
+    p->prev = NULL;
+    p->next = k->partial;
+    if (k->partial) k->partial->prev = p;
+    k->partial = p;
+}
+
+static void partial_remove(struct slab_class *k, struct slab_page *p) {
+    if (p->prev) p->prev->next = p->next;
+    else k->partial = p->next;
+    if (p->next) p->next->prev = p->prev;
+}
+
+/* A new page for class c, cut into objects, on the partial list. Holds
+   the class lock. */
 static bool slab_grow(struct slab_class *k, int c) {
     uint64_t frame = pmm_alloc();
     if (frame == 0) return false;
-    uint8_t *page = phys_to_virt(frame);
-    struct slab_page *header = (struct slab_page *)page;
-    header->magic = SLAB_MAGIC;
-    header->class_index = (uint32_t)c;
+    struct slab_page *p = phys_to_virt(frame);
+    p->magic = SLAB_MAGIC;
+    p->class_index = (uint32_t)c;
+    p->objects = p->free_count = 0;
+    p->free = NULL;
     size_t size = class_size(c);
     for (size_t offset = SLAB_HEADER; offset + size <= PAGE_SIZE; offset += size) {
-        struct free_object *o = (struct free_object *)(page + offset);
-        o->next = k->free;
-        k->free = o;
+        struct free_object *o = (struct free_object *)((uint8_t *)p + offset);
+        o->next = p->free;
+        p->free = o;
+        p->objects++;
+        p->free_count++;
     }
+    partial_add(k, p);
+    k->empty++;
     k->pages++;
     return true;
 }
 
-/* Fill this CPU's magazine from the shared list: up to a batch. */
+/* Fill this CPU's magazine from the class's pages: up to a batch. */
 static void magazine_refill(struct magazine *m, int c) {
     struct slab_class *k = &classes[c];
     lock_acquire(&k->lock);
     k->refills++;
     while (m->count < MAGAZINE_BATCH) {
-        if (k->free == NULL && !slab_grow(k, c)) break;
-        struct free_object *o = k->free;
-        k->free = o->next;
+        if (k->partial == NULL && !slab_grow(k, c)) break;
+        struct slab_page *p = k->partial;
+        if (p->free_count == p->objects) k->empty--;     /* not empty any more */
+        struct free_object *o = p->free;
+        p->free = o->next;
+        p->free_count--;
+        if (p->free_count == 0) partial_remove(k, p);    /* full: off the list */
         m->objects[m->count++] = o;
     }
     lock_release(&k->lock);
 }
 
-/* Give a batch from this CPU's full magazine back to the shared list. */
-static void magazine_drain(struct magazine *m, int c) {
+/* Give a batch from this CPU's full magazine back to the objects' pages,
+   and the pages that become empty back to the PMM. */
+static void magazine_drain(struct magazine *m, int c, uint32_t keep) {
     struct slab_class *k = &classes[c];
+    uint64_t release[MAGAZINE_SIZE];
+    int n = 0;
     lock_acquire(&k->lock);
-    while (m->count > MAGAZINE_SIZE - MAGAZINE_BATCH) {
+    while (m->count > keep) {
         struct free_object *o = m->objects[--m->count];
-        o->next = k->free;
-        k->free = o;
+        struct slab_page *p = page_of(o);
+        if (p->free_count == 0) partial_add(k, p);      /* was full: back on the list */
+        o->next = p->free;
+        p->free = o;
+        p->free_count++;
+        if (p->free_count == p->objects) {
+            if (k->empty < KEEP_EMPTY) {
+                k->empty++;
+            } else {
+                partial_remove(k, p);
+                p->magic = 0;
+                k->pages--;
+                k->pages_returned++;
+                release[n++] = (uint64_t)p - hhdm_offset;
+            }
+        }
     }
     lock_release(&k->lock);
+    for (int i = 0; i < n; i++) pmm_free(release[i]);     /* outside the lock */
 }
 
 static void *slab_alloc(int c) {
@@ -284,7 +339,7 @@ static void *slab_alloc(int c) {
 }
 
 static void slab_free(void *pointer) {
-    struct slab_page *header = (struct slab_page *)((uint64_t)pointer & ~(uint64_t)(PAGE_SIZE - 1));
+    struct slab_page *header = page_of(pointer);
     if (header->magic != SLAB_MAGIC || header->class_index >= SLAB_CLASSES) {
         kprintf("kfree: %p is not from kmalloc\n", pointer);
         return;
@@ -293,7 +348,7 @@ static void slab_free(void *pointer) {
     __atomic_add_fetch(&classes[c].frees, 1, __ATOMIC_RELAXED);
     uint64_t flags = interrupts_off();
     struct magazine *m = &magazines[cpu_current()->index][c];
-    if (m->count == MAGAZINE_SIZE) magazine_drain(m, c);
+    if (m->count == MAGAZINE_SIZE) magazine_drain(m, c, MAGAZINE_SIZE - MAGAZINE_BATCH);
     m->objects[m->count++] = pointer;
     interrupts_restore(flags);
 }
@@ -313,6 +368,22 @@ void kfree(void *pointer) {
     else heap_free(pointer);
 }
 
+/* Empty this CPU's magazines into the pages, so wholly free pages can go
+   back to the PMM. Runs on each CPU in turn (smp_call). */
+static void flush_this_cpu(void *arg) {
+    (void)arg;
+    uint64_t flags = interrupts_off();
+    for (int c = 0; c < SLAB_CLASSES; c++) {
+        magazine_drain(&magazines[cpu_current()->index][c], c, 0);
+    }
+    interrupts_restore(flags);
+}
+
+void slab_flush(void) {
+    flush_this_cpu(NULL);
+    smp_call_others(flush_this_cpu, NULL);
+}
+
 void slab_enable(bool on) {
     slab_on = on;       /* objects already handed out still go back where they came from */
 }
@@ -324,12 +395,12 @@ bool slab_enabled(void) {
 void slab_list(void) {
     kprintf("Slab caches %s (each CPU keeps up to %d free objects per size):\n",
             slab_on ? "on" : "off", MAGAZINE_SIZE);
-    kprintf("    size  pages      in use      allocs   shared-list trips\n");
+    kprintf("    size  pages  returned      in use      allocs   shared-list trips\n");
     for (int c = 0; c < SLAB_CLASSES; c++) {
         struct slab_class *k = &classes[c];
         uint64_t allocs = __atomic_load_n(&k->allocs, __ATOMIC_RELAXED);
         uint64_t frees = __atomic_load_n(&k->frees, __ATOMIC_RELAXED);
-        kprintf("  %6lu  %5lu  %10lu  %10lu  %10lu\n", (uint64_t)class_size(c), k->pages,
-                allocs - frees, allocs, k->refills);
+        kprintf("  %6lu  %5lu  %8lu  %10lu  %10lu  %10lu\n", (uint64_t)class_size(c), k->pages,
+                k->pages_returned, allocs - frees, allocs, k->refills);
     }
 }
