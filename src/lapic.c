@@ -99,8 +99,34 @@ void lapic_timer_start(void) {
     lapic_write(LAPIC_TIMER_INITIAL, counts_per_tick);   /* writing this starts it */
 }
 
+/* Tickless idle. An idle CPU has nothing to time-slice, so its timer
+   would only wake it 100 times a second to find nothing to do. The idle
+   thread stops it before it halts; anything that gives the CPU work
+   reaches it another way (an IPI from the CPU that made a thread ready,
+   or a device's interrupt), and the scheduler starts the timer again
+   when it switches to a real thread. The PIT's IRQ 0 keeps the clock and
+   wakes sleeping threads, so time does not stop. Interrupts are off in
+   both functions: only this CPU changes its own timer. */
+void lapic_timer_stop(void) {
+    struct cpu *c = cpu_current();
+    if (c->timer_stopped) return;
+    lapic_write(LAPIC_TIMER_INITIAL, 0);         /* 0 stops it */
+    c->timer_stopped = true;
+    c->tickless_sleeps++;
+}
+
+void lapic_timer_resume(void) {
+    struct cpu *c = cpu_current();
+    if (!c->timer_stopped) return;
+    c->timer_stopped = false;
+    c->timer_speedup = profile_running() ? PROFILE_SPEEDUP : 1;
+    c->timer_subtick = 0;
+    lapic_write(LAPIC_TIMER_INITIAL, counts_per_tick / c->timer_speedup);
+}
+
 void lapic_timer_tick(void) {
     struct cpu *c = cpu_current();
+    c->timer_interrupts++;
     /* The profiler wants samples more often than 100 Hz: each CPU speeds
        its own timer up (or back down) at its next interrupt, and passes
        only every PROFILE_SPEEDUP-th one on to the scheduler. */

@@ -13,6 +13,7 @@
 #include "tlb.h"
 #include "syscall.h"
 #include "tsc.h"
+#include "profile.h"
 
 #define STACK_SIZE KSTACK_SIZE        /* 16 KiB, with a guard page below (step 40) */
 #define TIME_SLICE 5            /* ticks: 50 ms at 100 Hz */
@@ -137,12 +138,32 @@ static void poke_cpu(int n) {
     else lapic_send_ipi(c->lapic_id, IPI_VECTOR);
 }
 
+/* CPU n is busy and now has a thread waiting. An idle CPU would steal
+   it at its next timer tick, but with its timer stopped (tickless idle)
+   that never comes: wake one idle CPU so it looks now. */
+static void wake_a_thief(int n) {
+    struct cpu *busy = &cpus[n];
+    if (busy->current == busy->idle) return;    /* n will run it itself */
+    /* Pairs with the fence in idle_main: either we see its timer_stopped,
+       or it sees our queue's new length and does not halt. */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    for (int i = 0; i < cpu_count; i++) {
+        struct cpu *c = &cpus[i];
+        if (c != busy && c->online && c->idle && c->current == c->idle && c->timer_stopped) {
+            if (c == cpu_current()) c->need_switch = true;
+            else lapic_send_ipi(c->lapic_id, IPI_VECTOR);
+            return;
+        }
+    }
+}
+
 /* Make t ready on its own CPU. Its queue lock must be held. Waking a
    thread where it ran before keeps its data in that CPU's caches. */
 static void make_ready(struct thread *t) {
     t->state = THREAD_READY;
     queue_add(&cpus[t->cpu].queue, t);
     poke_cpu(t->cpu);
+    wake_a_thief(t->cpu);
 }
 
 /* The CPU with the fewest threads: running ones count too. */
@@ -332,6 +353,7 @@ static void schedule(void) {
 
     next->state = THREAD_RUNNING;
     c->current = next;
+    if (next != c->idle) lapic_timer_resume();  /* tickless idle is over: time-slice again */
     /* If this thread is interrupted in user mode, this CPU will switch to
        the top of its own kernel stack. */
     if (next->stack) tss_set_rsp0((uint64_t)next->stack + STACK_SIZE);
@@ -508,6 +530,15 @@ static void reap_dead_threads(void) {
     }
 }
 
+/* Is a thread waiting in any other CPU's queue? */
+static bool work_elsewhere(void) {
+    struct cpu *me = cpu_current();
+    for (int i = 0; i < cpu_count; i++) {
+        if (&cpus[i] != me && __atomic_load_n(&cpus[i].queue.length, __ATOMIC_RELAXED) > 0) return true;
+    }
+    return false;
+}
+
 /* The idle thread: tidy up, look for work, and sleep until an interrupt. */
 static void idle_main(void *arg) {
     (void)arg;
@@ -515,6 +546,23 @@ static void idle_main(void *arg) {
         reap_dead_threads();
         if (cpu_current()->queue.length > 0 || steal_a_thread()) {
             thread_yield();             /* run what is in our queue now */
+            continue;
+        }
+        /* Nothing to do: stop the timer (lapic.c, tickless idle) and halt
+           until an interrupt. Interrupts are off from the last check until
+           hlt, and "sti; hlt" lets none in between: an IPI that comes
+           after the check wakes the hlt instead of being missed. The
+           profiler wants idle samples, so the timer runs while it does. */
+        __asm__ volatile ("cli");
+        if (cpu_current()->queue.length == 0) {
+            if (profile_running()) lapic_timer_resume();
+            else lapic_timer_stop();
+        }
+        /* A thread made ready on a busy CPU just now, before it could
+           see our timer stopped? Then look again instead of halting. */
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (work_elsewhere()) {
+            __asm__ volatile ("sti");
             continue;
         }
         __asm__ volatile ("sti; hlt");

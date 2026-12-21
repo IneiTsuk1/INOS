@@ -152,8 +152,9 @@ void cpu_list(void) {
         uint64_t total = tsc_now() - cpus[i].start_tsc;
         uint64_t idle = cpu_idle_tsc(i);
         uint64_t busy = total && idle < total ? 100 - idle * 100 / total : 0;
-        kprintf("  CPU %d  %s  %3lu%% busy  %4lu IPIs  %2d waiting  %3lu stolen  running %s\n",
+        kprintf("  CPU %d  %s  %3lu%% busy  %4lu IPIs  %2d waiting  %3lu stolen  %6lu timer irqs%s  running %s\n",
                 i, i == 0 ? "BSP" : "AP ", busy, cpus[i].ipis,
-                cpus[i].queue.length, cpus[i].steals, running);
+                cpus[i].queue.length, cpus[i].steals, cpus[i].timer_interrupts,
+                cpus[i].timer_stopped ? " (stopped)" : "", running);
     }
 }

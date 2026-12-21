@@ -100,6 +100,19 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
   symbol table, which Limine hands over), the busiest programs, and idle
   time. To profile one command: `prof start; bench disk; prof stop; prof`.
   `addr ADDRESS` names the function at a kernel address, for crash reports.
+- `kmalloc` serves sizes up to 1 KiB from slab caches: one free list per
+  power-of-two size, and in front of it a small stack of free objects on
+  each CPU, used without a lock. Bigger sizes still come from the heap.
+  `slabs` lists the caches; `bench alloc` times both ways.
+- The scheduler has priorities: `nice VALUE ID|NAME` (-10 runs first, 10
+  last; `spin 10` starts at 10, and programs can call `nice()`). A thread
+  that is passed over ages one step each time, so even nice 10 gets a turn.
+- CPU time is measured exactly, with the TSC at every thread switch: `ps`
+  shows it in ms, `top [SECONDS]` shows which threads used the CPUs, and
+  `killall NAME` stops programs by name.
+- Tickless idle: an idle CPU stops its local APIC timer instead of waking
+  100 times a second for nothing. `cpus` shows each CPU's timer interrupts
+  and whether its timer is stopped.
 
 ## Layout
 
