@@ -118,6 +118,13 @@ struct thread {
     struct thread *id_next;     /* the next in its bucket of the table by id */
 };
 
+/* Idle: find out whether the CPU has MONITOR/MWAIT (once, at boot), and
+   switch between mwait and hlt (false if there is no mwait). */
+void idle_init(void);
+bool idle_set_mwait(bool on);
+bool idle_mwait(void);
+bool idle_have_mwait(void);
+
 /* Turn the code that is running now (kmain) into thread 0, "main",
    and give this CPU (the BSP) an idle thread. */
 void threads_init(void);

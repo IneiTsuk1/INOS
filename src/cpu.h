@@ -68,6 +68,12 @@ struct cpu {
        how often it was found with interrupts off for too long. */
     volatile uint64_t heartbeat_tsc;
     uint64_t lockups;
+    /* Idle (thread.c): time its idle thread spent halted (hlt or mwait,
+       the C1 state), and how many times it halted. */
+    uint64_t halted_tsc;
+    volatile uint64_t halt_start;   /* when the halt going on now began, or 0 */
+    uint64_t halts;
+    volatile uint64_t idle_wake;    /* mwait watches this line          */
 };
 
 extern struct cpu cpus[MAX_CPUS];

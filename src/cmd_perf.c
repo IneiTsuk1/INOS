@@ -393,6 +393,21 @@ static void cmd_hugepages(int argc, char **argv) {
     kprintf("Huge pages: %s\n", what[vm_huge_mode()]);
 }
 
+/* idle [hlt|mwait]: how idle CPUs wait (mwait only if the CPU has it). */
+static void cmd_idle(int argc, char **argv) {
+    if (argc == 2 && (strcmp(argv[1], "hlt") == 0 || strcmp(argv[1], "mwait") == 0)) {
+        if (!idle_set_mwait(argv[1][0] == 'm')) {
+            shell_error("idle: this CPU has no MONITOR/MWAIT\n");
+            return;
+        }
+    } else if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    kprintf("Idle CPUs wait with %s%s.\n", idle_mwait() ? "mwait" : "hlt",
+            idle_have_mwait() ? "" : " (the CPU has no MONITOR/MWAIT)");
+}
+
 /* shm: the shared memory objects, and files mapped MAP_SHARED. */
 static void cmd_shm(int argc, char **argv) {
     (void)argc; (void)argv;
@@ -739,6 +754,7 @@ static void cmd_killall(int argc, char **argv) {
 
 const struct command perf_commands[] = {
     { "bench", "bench [mem|disk|alloc|pages|check]", "measure memory copies, disk reads and allocators", NEEDS_NOTHING, cmd_bench },
+    { "idle",   "idle [hlt|mwait]",  "how idle CPUs wait", NEEDS_NOTHING, cmd_idle },
     { "shm",    "shm",               "list shared memory objects and shared file mappings", NEEDS_NOTHING, cmd_shm },
     { "hugepages", "hugepages [never|madvise|always]", "when programs get 2 MiB pages", NEEDS_NOTHING, cmd_hugepages },
     { "loader", "loader [lazy|eager]", "load programs page by page as they run, or all at once", NEEDS_NOTHING, cmd_loader },

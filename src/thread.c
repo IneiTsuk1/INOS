@@ -167,8 +167,12 @@ static void unlock_pair(int a, int b) {
 static void poke_cpu(int n) {
     struct cpu *c = &cpus[n];
     if (c->current != c->idle) return;          /* busy: its timer will come */
-    if (c == cpu_current()) c->need_switch = true;
-    else lapic_send_ipi(c->lapic_id, IPI_VECTOR);
+    if (c == cpu_current()) {
+        c->need_switch = true;
+    } else {
+        __atomic_add_fetch(&c->idle_wake, 1, __ATOMIC_RELEASE);   /* wakes mwait */
+        lapic_send_ipi(c->lapic_id, IPI_VECTOR);
+    }
 }
 
 /* CPU n is busy and now has a thread waiting. An idle CPU would steal
@@ -183,8 +187,12 @@ static void wake_a_thief(int n) {
     for (int i = 0; i < cpu_count; i++) {
         struct cpu *c = &cpus[i];
         if (c != busy && c->online && c->idle && c->current == c->idle && c->timer_stopped) {
-            if (c == cpu_current()) c->need_switch = true;
-            else lapic_send_ipi(c->lapic_id, IPI_VECTOR);
+            if (c == cpu_current()) {
+                c->need_switch = true;
+            } else {
+                __atomic_add_fetch(&c->idle_wake, 1, __ATOMIC_RELEASE);
+                lapic_send_ipi(c->lapic_id, IPI_VECTOR);
+            }
             return;
         }
     }
@@ -384,6 +392,12 @@ static void schedule(void) {
     uint64_t now = tsc_now();
     old->run_tsc += now - c->switch_tsc;
     if (old == c->idle) c->idle_tsc += now - c->switch_tsc;
+    if (old == c->idle && c->halt_start) {
+        /* The interrupt that ended a halt is switching away from the idle
+           thread before idle_halt can count it: count it here. */
+        c->halted_tsc += now - c->halt_start;
+        c->halt_start = 0;
+    }
     c->switch_tsc = now;
 
     next->state = THREAD_RUNNING;
@@ -627,6 +641,59 @@ static bool work_elsewhere(void) {
     return false;
 }
 
+/* How an idle CPU waits. hlt stops it until an interrupt. mwait (where
+   CPUID says the CPU has MONITOR/MWAIT) also stops it, and real CPUs can
+   use it to enter deeper power-saving states; it also wakes when another
+   CPU writes the watched line (idle_wake), which poke_cpu does before its
+   IPI. The IPI stays: some CPUs (and QEMU) only wake mwait by interrupt. */
+static bool use_mwait;
+static bool have_mwait;
+
+void idle_init(void) {
+    uint32_t eax, ebx, ecx, edx;
+    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+    have_mwait = (ecx & (1u << 3)) != 0;        /* CPUID.1:ECX.MONITOR */
+    use_mwait = have_mwait;
+}
+
+bool idle_set_mwait(bool on) {
+    if (on && !have_mwait) return false;
+    use_mwait = on;
+    return true;
+}
+
+bool idle_mwait(void) {
+    return use_mwait;
+}
+
+bool idle_have_mwait(void) {
+    return have_mwait;
+}
+
+/* Halt until an interrupt (or a write to idle_wake), with interrupts off
+   on entry and on again afterwards; count the time. */
+static void idle_halt(struct cpu *c) {
+    uint64_t start = tsc_now();
+    c->halt_start = start;
+    if (use_mwait) {
+        __asm__ volatile ("monitor" : : "a"(&c->idle_wake), "c"(0), "d"(0));
+        /* A wake written after the last look but before monitor would be
+           missed: look once more now that the line is watched. */
+        if (c->queue.length == 0 && !c->need_switch) {
+            __asm__ volatile ("sti; mwait" : : "a"(0), "c"(0));   /* hint 0: C1 */
+        } else {
+            __asm__ volatile ("sti");
+        }
+    } else {
+        __asm__ volatile ("sti; hlt");
+    }
+    uint64_t flags = interrupts_off();          /* schedule() may have counted it already */
+    if (c->halt_start) c->halted_tsc += tsc_now() - c->halt_start;
+    c->halt_start = 0;
+    c->halts++;
+    interrupts_restore(flags);
+}
+
 /* The idle thread: tidy up, look for work, and sleep until an interrupt. */
 static void idle_main(void *arg) {
     (void)arg;
@@ -653,7 +720,7 @@ static void idle_main(void *arg) {
             __asm__ volatile ("sti");
             continue;
         }
-        __asm__ volatile ("sti; hlt");
+        idle_halt(cpu_current());
     }
 }
 

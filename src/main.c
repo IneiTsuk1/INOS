@@ -235,6 +235,7 @@ __attribute__((no_stack_protector)) void kmain(void) {
     keyboard_init();
     kprintf("Keyboard ready.\n");
 
+    idle_init();                            /* hlt or mwait in the idle loop */
     threads_init();                         /* kmain becomes thread 0 */
     smp_init();                             /* wake the other CPUs: they run threads too */
 
