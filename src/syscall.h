@@ -3,7 +3,8 @@
 #include <stdint.h>
 #include "idt.h"
 
-/* System call numbers: a user program puts one in rax before int 0x80.
+/* System call numbers: a user program puts one in rax before the syscall
+   instruction (or int 0x80, the older and slower way).
    Arguments go in rdi, rsi and rdx; the result comes back in rax.
    -1 means the call failed. */
 #define SYS_EXIT        0   /* exit(code)                                */
@@ -62,5 +63,10 @@ bool syscall_open_standard(struct thread *t);
    (step 51). Never waits: the idle thread calls it. */
 void syscall_close_all(struct thread *t);
 
-/* Called by interrupt_dispatch for vector 0x80. */
+/* Let programs use the syscall instruction on this CPU (beside int 0x80,
+   which still works). Each CPU calls it once. */
+void syscall_init_cpu(void);
+
+/* Called by interrupt_dispatch for vector 0x80, and by syscall_entry.asm
+   for the syscall instruction, with the same kind of frame. */
 void syscall_dispatch(struct interrupt_frame *frame);

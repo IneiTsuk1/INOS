@@ -86,6 +86,20 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 - `cache` shows the disk block cache: 4 KiB blocks, up to 4 MiB, least
   recently used first out. Writes go straight to the disk as well
   (write-through). `cache drop` empties it, `cache off` and `cache on` switch it.
+- Disk transfers use bus master DMA: the IDE controller copies the sectors
+  into memory itself and raises IRQ 14 when it is done, so the waiting
+  thread sleeps and its CPU is free. A test read at boot checks it works;
+  otherwise the driver uses PIO. `dma` shows which, `dma off` and `dma on`
+  switch it.
+- Programs enter the kernel with the `syscall` instruction, which skips
+  the IDT and the interrupt frame that `int 0x80` costs (that still works
+  too). `run sysbench` times both.
+- `prof start`, `prof stop` and `prof` profile the kernel: while it runs,
+  every CPU's timer samples 1000 times a second where that CPU is, and
+  `prof` lists the busiest kernel functions (named from the kernel's own
+  symbol table, which Limine hands over), the busiest programs, and idle
+  time. To profile one command: `prof start; bench disk; prof stop; prof`.
+  `addr ADDRESS` names the function at a kernel address, for crash reports.
 
 ## Layout
 

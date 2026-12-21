@@ -76,5 +76,7 @@ __attribute__((no_stack_protector)) void gdt_load(struct cpu *cpu) {
 }
 
 void tss_set_rsp0(uint64_t stack_top) {
-    cpu_current()->tss.rsp[0] = stack_top;
+    struct cpu *c = cpu_current();
+    c->tss.rsp[0] = stack_top;
+    c->syscall_stack = stack_top;   /* the syscall instruction's stack, too */
 }

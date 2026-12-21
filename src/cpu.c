@@ -13,6 +13,7 @@
 #include "smpcall.h"
 #include "protect.h"
 #include "canary.h"
+#include "syscall.h"
 
 struct cpu cpus[MAX_CPUS];
 int cpu_count;
@@ -23,6 +24,9 @@ _Static_assert(offsetof(struct cpu, stack_top) == 8, "smp.asm expects stack_top 
 _Static_assert(offsetof(struct cpu, stack_canary) == 16, "the Makefile expects the canary at gs:16");
 /* nmi.asm and interrupts.asm read in_nmi at offset 24. */
 _Static_assert(offsetof(struct cpu, in_nmi) == 24, "nmi.asm expects in_nmi at offset 24");
+/* syscall_entry.asm finds the kernel stack and a scratch slot here. */
+_Static_assert(offsetof(struct cpu, syscall_stack) == 32, "syscall_entry.asm expects syscall_stack at 32");
+_Static_assert(offsetof(struct cpu, syscall_user_rsp) == 40, "syscall_entry.asm expects syscall_user_rsp at 40");
 
 /* Ask Limine to start the other CPUs and park them, waiting for us. */
 __attribute__((used, section(".limine_requests")))
@@ -83,6 +87,7 @@ __attribute__((no_stack_protector)) void ap_main(struct cpu *c) {
     protect_init_cpu();         /* SMEP and SMAP on this CPU too (step 39) */
     tlb_init_cpu();             /* global pages and PCIDs too (step 44) */
     fsgsbase_init_cpu(fsgsbase_on);  /* the same FSGSBASE setting as the BSP (step 45) */
+    syscall_init_cpu();         /* the syscall instruction works here too */
     mce_init_cpu();             /* and machine checks */
     lapic_enable();
     lapic_timer_start();        /* its own timer, 100 times a second */

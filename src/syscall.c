@@ -1,5 +1,6 @@
 #include <stdbool.h>
 #include "syscall.h"
+#include "gdt.h"
 #include "thread.h"
 #include "timer.h"
 #include "vmm.h"
@@ -620,4 +621,44 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         break;
     }
     frame->rax = result;            /* the stub's pops put this in the user's rax */
+}
+
+/* ---- The syscall instruction ------------------------------------------- */
+
+#define MSR_EFER   0xC0000080
+#define MSR_STAR   0xC0000081           /* the selectors syscall and sysret load */
+#define MSR_LSTAR  0xC0000082           /* where syscall jumps                   */
+#define MSR_SFMASK 0xC0000084           /* RFLAGS bits syscall clears            */
+#define EFER_SCE   (1u << 0)            /* System Call Extensions: allow syscall */
+
+#define RFLAGS_TF  (1u << 8)
+#define RFLAGS_IF  (1u << 9)
+#define RFLAGS_DF  (1u << 10)
+#define RFLAGS_NT  (1u << 14)
+#define RFLAGS_AC  (1u << 18)
+
+void syscall_entry(void);               /* syscall_entry.asm */
+
+static uint64_t msr_read(uint32_t msr) {
+    uint32_t low, high;
+    __asm__ volatile ("rdmsr" : "=a"(low), "=d"(high) : "c"(msr));
+    return ((uint64_t)high << 32) | low;
+}
+
+static void msr_write(uint32_t msr, uint64_t value) {
+    __asm__ volatile ("wrmsr" : : "c"(msr), "a"((uint32_t)value), "d"((uint32_t)(value >> 32)));
+}
+
+void syscall_init_cpu(void) {
+    /* STAR bits 32-47: syscall loads CS from it and SS from it + 8 (0x08
+       and 0x10). Bits 48-63: sysret loads SS from it + 8 and CS from it
+       + 16, with RPL 3: 0x18 and 0x20, our user data and code. That is
+       why the GDT has user data before user code. */
+    msr_write(MSR_STAR, ((uint64_t)(USER_DATA - 8) << 48) | ((uint64_t)KERNEL_CODE << 32));
+    msr_write(MSR_LSTAR, (uint64_t)syscall_entry);
+    /* Interrupts off, like int 0x80's interrupt gate; no single-stepping
+       into the kernel; the direction flag clear for C; and AC clear, so
+       SMAP is on from the first instruction. */
+    msr_write(MSR_SFMASK, RFLAGS_IF | RFLAGS_TF | RFLAGS_DF | RFLAGS_NT | RFLAGS_AC);
+    msr_write(MSR_EFER, msr_read(MSR_EFER) | EFER_SCE);
 }

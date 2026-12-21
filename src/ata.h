@@ -25,3 +25,12 @@ bool ata_write(int drive, uint32_t lba, uint8_t count, const void *buffer);
 /* The same, straight to the disk: only the block cache calls these. */
 bool ata_read_disk(int drive, uint32_t lba, uint8_t count, void *buffer);
 bool ata_write_disk(int drive, uint32_t lba, uint8_t count, const void *buffer);
+
+/* DMA (bus mastering): used when the controller can do it. */
+bool ata_dma(void);                 /* in use now? */
+bool ata_set_dma(bool on);          /* false if asked for DMA it cannot do */
+
+struct ata_stats {
+    uint64_t dma_sectors, pio_sectors;
+};
+void ata_get_stats(struct ata_stats *out);
