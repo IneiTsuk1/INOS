@@ -81,6 +81,10 @@ static void cmd_mem(int argc, char **argv) {
     kprintf("%lu KiB of RAM free\n", pmm_free_frames() * 4);
     kprintf("Heap: %lu KiB mapped, %lu pages given back, %lu TLB shootdowns\n",
             mapped / 1024, returned, tlb_shootdown_count());
+    uint64_t areas, pages, whole;
+    vmalloc_stats(&areas, &pages, &whole);
+    kprintf("Big allocations: %lu single pages, %lu vmalloc areas of %lu pages in all\n",
+            whole, areas, pages);
 }
 
 static void cmd_lspci(int argc, char **argv) {

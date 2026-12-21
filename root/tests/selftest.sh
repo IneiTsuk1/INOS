@@ -85,7 +85,7 @@ prof start; run sysbench; bench disk; prof stop
 prof | grep "samples at"
 
 # kmalloc's slab caches: churn, then check memory still copies right
-bench alloc
+bench alloc | grep "all memory back"
 bench pages | grep "exact size"
 pmm | grep "in the CPUs"
 slabs flush

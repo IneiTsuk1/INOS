@@ -353,19 +353,162 @@ static void slab_free(void *pointer) {
     interrupts_restore(flags);
 }
 
+/* ---- Big allocations: whole pages ------------------------------------------
+
+   Above 1 KiB, kmalloc no longer uses the first-fit heap (a global lock, a
+   walk of every block, and holes that never quite fit the next request).
+
+   Up to one page: a whole frame from the PMM, reached through the HHDM.
+   Its address is page aligned, which a slab object never is (each slab
+   page starts with its header), so kfree tells the two apart by that.
+
+   Bigger: vmalloc. Frames need not be contiguous: they are mapped one by
+   one into a region of the kernel's address space kept for this, with an
+   unmapped guard page after each allocation, so an overrun faults instead
+   of corrupting the next one. Two bitmaps describe the region: which
+   pages are taken (guards included), and which page ends an allocation. */
+
+#define VMALLOC_START 0xffffc80000000000ull
+#define VMALLOC_PAGES (256ull * 1024)               /* 1 GiB of addresses */
+
+static uint64_t vm_used[VMALLOC_PAGES / 64];
+static uint64_t vm_last[VMALLOC_PAGES / 64];
+static uint64_t vm_hint;                            /* where the next search starts */
+static uint64_t vm_areas, vm_pages, page_allocs;    /* now in use */
+static struct lock vmalloc_lock;
+
+static bool bit_get(const uint64_t *map, uint64_t i) { return map[i / 64] & (1ull << (i % 64)); }
+static void bit_set(uint64_t *map, uint64_t i)       { map[i / 64] |= 1ull << (i % 64); }
+static void bit_clear(uint64_t *map, uint64_t i)     { map[i / 64] &= ~(1ull << (i % 64)); }
+
+/* Find `n` free pages in a row (first fit from the hint, then from the
+   start) and mark them taken, the last one as an end. With the lock. */
+static bool vm_reserve(uint64_t n, uint64_t *out) {
+    for (int pass = 0; pass < 2; pass++) {
+        uint64_t i = pass == 0 ? vm_hint : 0;
+        uint64_t stop = pass == 0 ? VMALLOC_PAGES : vm_hint;
+        while (i + n <= VMALLOC_PAGES && i < stop) {
+            uint64_t run = 0;
+            while (run < n && !bit_get(vm_used, i + run)) run++;
+            if (run == n) {
+                for (uint64_t k = 0; k < n; k++) bit_set(vm_used, i + k);
+                bit_set(vm_last, i + n - 1);
+                vm_hint = i + n;
+                *out = i;
+                return true;
+            }
+            i += run + 1;
+        }
+    }
+    return false;
+}
+
+static void vm_release(uint64_t first) {
+    uint64_t i = first;
+    for (;;) {
+        bool last = bit_get(vm_last, i);
+        bit_clear(vm_used, i);
+        bit_clear(vm_last, i);
+        if (last) break;
+        i++;
+    }
+    if (first < vm_hint) vm_hint = first;
+}
+
+void *vmalloc(size_t size) {
+    if (size == 0 || size > (VMALLOC_PAGES - 1) * PAGE_SIZE) return NULL;
+    uint64_t pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+    uint64_t first;
+    lock_acquire(&vmalloc_lock);
+    bool ok = vm_reserve(pages + 1, &first);         /* + the guard page */
+    lock_release(&vmalloc_lock);
+    if (!ok) return NULL;
+    uint64_t start = VMALLOC_START + first * PAGE_SIZE;
+    for (uint64_t i = 0; i < pages; i++) {
+        uint64_t frame = pmm_alloc_page();
+        if (frame == 0) {
+            /* Undo: nobody has seen these addresses, but this CPU mapped them. */
+            for (uint64_t k = 0; k < i; k++) pmm_free_page(vmm_unmap(start + k * PAGE_SIZE));
+            lock_acquire(&vmalloc_lock);
+            vm_release(first);
+            lock_release(&vmalloc_lock);
+            return NULL;
+        }
+        /* vmm_map may add a page table; the region's PDPT entries are
+           shared by every CPU, so two adding at once would race: lock. */
+        lock_acquire(&vmalloc_lock);
+        vmm_map(start + i * PAGE_SIZE, frame, PTE_WRITABLE | PTE_NO_EXECUTE);
+        lock_release(&vmalloc_lock);
+    }
+    __atomic_add_fetch(&vm_areas, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&vm_pages, pages, __ATOMIC_RELAXED);
+    return (void *)start;
+}
+
+static bool is_vmalloc(const void *pointer) {
+    uint64_t a = (uint64_t)pointer;
+    return a >= VMALLOC_START && a < VMALLOC_START + VMALLOC_PAGES * PAGE_SIZE;
+}
+
+void vfree(void *pointer) {
+    if (pointer == NULL) return;
+    uint64_t a = (uint64_t)pointer;
+    uint64_t first = (a - VMALLOC_START) / PAGE_SIZE;
+    if (!is_vmalloc(pointer) || (a & (PAGE_SIZE - 1)) || !bit_get(vm_used, first) ||
+        (first > 0 && bit_get(vm_used, first - 1) && !bit_get(vm_last, first - 1))) {
+        kprintf("vfree: %p is not from vmalloc\n", pointer);
+        return;
+    }
+    /* The pages up to the guard (the end bit is on the guard page). */
+    uint64_t pages = 0;
+    while (!bit_get(vm_last, first + pages)) pages++;
+    uint64_t frames[64];
+    for (uint64_t done = 0; done < pages;) {
+        uint64_t n = pages - done < 64 ? pages - done : 64;
+        uint64_t from = a + done * PAGE_SIZE;
+        for (uint64_t k = 0; k < n; k++) frames[k] = vmm_unmap(from + k * PAGE_SIZE);
+        tlb_shootdown(from, from + n * PAGE_SIZE);   /* before the frames are reused */
+        for (uint64_t k = 0; k < n; k++) pmm_free_page(frames[k]);
+        done += n;
+    }
+    lock_acquire(&vmalloc_lock);
+    vm_release(first);
+    lock_release(&vmalloc_lock);
+    __atomic_sub_fetch(&vm_areas, 1, __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&vm_pages, pages, __ATOMIC_RELAXED);
+}
+
+void vmalloc_stats(uint64_t *areas, uint64_t *pages, uint64_t *whole_pages) {
+    *areas = __atomic_load_n(&vm_areas, __ATOMIC_RELAXED);
+    *pages = __atomic_load_n(&vm_pages, __ATOMIC_RELAXED);
+    *whole_pages = __atomic_load_n(&page_allocs, __ATOMIC_RELAXED);
+}
+
 void *kmalloc(size_t size) {
     if (size == 0) return NULL;
-    if (slab_on && size <= SLAB_MAX_SIZE) {
-        void *object = slab_alloc(class_for(size));
-        if (object) return object;
+    if (!slab_on) return heap_alloc(size);           /* the old way, to compare */
+    if (size <= SLAB_MAX_SIZE) return slab_alloc(class_for(size));
+    if (size <= PAGE_SIZE) {
+        uint64_t frame = pmm_alloc_page();
+        if (frame == 0) return NULL;
+        __atomic_add_fetch(&page_allocs, 1, __ATOMIC_RELAXED);
+        return phys_to_virt(frame);
     }
-    return heap_alloc(size);
+    return vmalloc(size);
 }
 
 void kfree(void *pointer) {
     if (pointer == NULL) return;
-    if (is_slab_object(pointer)) slab_free(pointer);
-    else heap_free(pointer);
+    if (is_vmalloc(pointer)) {
+        vfree(pointer);
+    } else if (is_slab_object(pointer) && ((uint64_t)pointer & (PAGE_SIZE - 1)) == 0) {
+        __atomic_sub_fetch(&page_allocs, 1, __ATOMIC_RELAXED);
+        pmm_free_page((uint64_t)pointer - hhdm_offset);
+    } else if (is_slab_object(pointer)) {
+        slab_free(pointer);
+    } else {
+        heap_free(pointer);
+    }
 }
 
 /* Empty this CPU's magazines into the pages, so wholly free pages can go

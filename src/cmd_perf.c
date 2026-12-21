@@ -198,6 +198,32 @@ static void bench_alloc(void) {
                 on ? "slab caches" : "heap only  ", one, all, cpu_count);
     }
     slab_enable(was);
+
+    /* Big sizes: whole pages up to 4 KiB, vmalloc above. Every byte must
+       be writable and keep its value, and every page must come back. */
+    static const size_t sizes[] = { 1500, 4096, 4097, 20000, 300000 };
+    void *big[sizeof(sizes) / sizeof(sizes[0])];
+    /* Once first: vmalloc may add a page table, which stays. */
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) big[i] = kmalloc(sizes[i]);
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) kfree(big[i]);
+    uint64_t free_before = pmm_free_frames();
+    bool ok = true;
+    uint64_t start = tsc_now();
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        big[i] = kmalloc(sizes[i]);
+        if (big[i] == NULL) ok = false;
+        else memset(big[i], (int)i + 1, sizes[i]);
+    }
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        uint8_t *p = big[i];
+        if (p && (p[0] != i + 1 || p[sizes[i] - 1] != i + 1)) ok = false;
+        kfree(p);
+    }
+    uint64_t cycles = (tsc_now() - start) / (sizeof(sizes) / sizeof(sizes[0]));
+    /* The PMM's per-CPU caches may hold the pages; the count includes them. */
+    ok = ok && pmm_free_frames() == free_before;
+    kprintf("  big kmalloc (1.5 KiB to 300 KiB) %lu cycles an alloc+free: %s\n", cycles,
+            ok ? "pages and vmalloc, all memory back" : "WRONG");
 }
 
 struct names {
