@@ -11,6 +11,7 @@
 #include "vmm.h"
 #include "random.h"
 #include "shm.h"
+#include "swap.h"
 #include "inos/abi.h"
 #include "inos/errno.h"
 
@@ -23,6 +24,7 @@ struct vm_area {
     int prot;                       /* PROT_READ | PROT_WRITE | PROT_EXEC, or PROT_NONE */
     bool shared;                    /* MAP_SHARED: fork shares its pages, writable */
     bool huge;                      /* MAP_HUGETLB / MADV_HUGEPAGE: 2 MiB pages where they fit */
+    bool locked;                    /* mlock: its pages stay in RAM (never swapped) */
     struct mem_object *object;      /* MAP_SHARED of a file or shm object: its pages (shm.c) */
     bool has_file;
     bool image;
@@ -81,11 +83,179 @@ static void fill_image_page(struct vm_area *list, uint64_t page, uint8_t *data) 
     }
 }
 
+/* ---- Swap: which pages go out ---------------------------------------------
+
+   When free memory runs low, a program that needs a page first writes
+   some pages of programs to swap (swap.c). Which: private pages only (the
+   heap, the stack, private mappings and the program's own pages), 4 KiB
+   ones that nobody else maps; not mlock'ed ones, not shared ones (their
+   frame is all there is), not 2 MiB ones. A page used since the last look
+   (the CPU sets its accessed bit) gets a second chance: the bit is
+   cleared, and the page goes next time if it is still not used. */
+
+#define SWAP_LOW   512              /* free pages below this: make room first (2 MiB) */
+#define SWAP_BATCH 64               /* pages to write out each time (256 KiB) */
+#define BATCH      16               /* pages per TLB flush */
+
+static uint64_t reclaim_runs;
+static int last_victim;             /* round robin over the programs */
+
+struct taken {
+    uint64_t *pte, old, page;
+    uint64_t entry;
+};
+
+/* Write out a batch: the entries already point at swap slots (taken[i].
+   entry); flush the TLB so nobody can still reach the frames, then write
+   them and free them. A page that could not be written gets its frame
+   back. Returns how many went out. */
+static uint64_t write_batch(struct thread *t, bool self, struct taken *taken, int count,
+                            uint64_t low, uint64_t high) {
+    if (count == 0) return 0;
+    if (self) tlb_user_flush(t, low, high);
+    else tlb_flush_other(t, low, high);
+    uint64_t done = 0;
+    for (int i = 0; i < count; i++) {
+        uint64_t frame = taken[i].old & PTE_ADDRESS;
+        uint64_t entry = swap_write(phys_to_virt(frame));
+        if (entry == 0) {
+            __atomic_store_n(taken[i].pte, taken[i].old, __ATOMIC_RELEASE);   /* keep it in RAM */
+            continue;
+        }
+        __atomic_store_n(taken[i].pte, entry, __ATOMIC_RELEASE);
+        pmm_page_put(frame);
+        done++;
+    }
+    t->resident_pages -= done;
+    t->swapped_pages += done;
+    return done;
+}
+
+/* Take up to `want` pages of [start, end) in t's address space. In the
+   first pass (`second_chance`), used pages only lose their accessed bit. */
+static uint64_t pageout_range(struct thread *t, bool self, uint64_t start, uint64_t end,
+                              uint64_t want, bool second_chance) {
+    struct taken taken[BATCH];
+    int count = 0;
+    uint64_t done = 0, low = 0, high = 0;
+    for (uint64_t page = start; page < end && done + (uint64_t)count < want; page += PAGE_SIZE) {
+        uint64_t *pte = vmm_user_entry(t->address_space, page);
+        if (pte == NULL) {                      /* no page table (or a 2 MiB page): skip it all */
+            page = ((page + HUGE_SIZE) & ~(HUGE_SIZE - 1)) - PAGE_SIZE;
+            continue;
+        }
+        uint64_t old = __atomic_load_n(pte, __ATOMIC_ACQUIRE);
+        if ((old & (PTE_PRESENT | PTE_USER)) != (PTE_PRESENT | PTE_USER)) continue;
+        if (old & (PTE_SHARED | PTE_COW)) continue;
+        if (pmm_page_shared(old & PTE_ADDRESS)) continue;
+        if (second_chance && (old & PTE_ACCESSED)) {
+            __atomic_and_fetch(pte, ~PTE_ACCESSED, __ATOMIC_RELAXED);
+            continue;
+        }
+        /* Not present from now on: a touch faults, and the fault waits
+           for us (the owner is out of its system calls and faults). The
+           slot is known once the TLBs are flushed and the page written;
+           until then the entry is "swap, no slot" (an impossible slot
+           number, which swap.c refuses). */
+        if (!__atomic_compare_exchange_n(pte, &old, PTE_SWAP | PTE_ADDRESS, false,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            continue;                           /* the CPU just set accessed or dirty: leave it */
+        }
+        if (count == 0) low = page;
+        high = page + PAGE_SIZE;
+        taken[count++] = (struct taken){ pte, old, page, 0 };
+        if (count == BATCH) {
+            done += write_batch(t, self, taken, count, low, high);
+            count = 0;
+        }
+    }
+    done += write_batch(t, self, taken, count, low, high);
+    return done;
+}
+
+/* Take up to `want` of t's pages: its regions, heap and stack. */
+static uint64_t pageout_thread(struct thread *t, bool self, uint64_t want) {
+    uint64_t done = 0;
+    for (int pass = 0; pass < 2 && done < want; pass++) {
+        bool second_chance = pass == 0;
+        for (struct vm_area *a = t->areas; a && done < want; a = a->next) {
+            if (a->shared || a->object || a->locked || a->prot == PROT_NONE) continue;
+            done += pageout_range(t, self, a->start, a->end, want - done, second_chance);
+        }
+        if (done < want && t->brk > t->heap_base) {
+            done += pageout_range(t, self, t->heap_base, page_up(t->brk), want - done, second_chance);
+        }
+        if (done < want && t->user_stack_top) {
+            done += pageout_range(t, self, t->user_stack_top - USER_STACK_SIZE, t->user_stack_top,
+                                  want - done, second_chance);
+        }
+    }
+    return done;
+}
+
+/* Make room: write up to `want` pages of programs to swap, other programs
+   first (round robin), then our own. Not while we hold a mutex: writing
+   to the swap file takes the file system's, and it may be the one. */
+uint64_t vm_reclaim(uint64_t want) {
+    struct thread *me = thread_current();
+    if (!swap_enabled() || me == NULL || me->mutexes_held > 0) return 0;
+    __atomic_add_fetch(&reclaim_runs, 1, __ATOMIC_RELAXED);
+    uint64_t done = 0;
+    for (int tries = 0; tries < 8 && done < want; tries++) {
+        struct thread *victim = thread_reclaim_next(last_victim);
+        if (victim == NULL) break;
+        last_victim = victim->id;
+        done += pageout_thread(victim, false, want - done);
+        thread_reclaim_end(victim);
+    }
+    if (done < want && me->address_space && !me->no_swap) done += pageout_thread(me, true, want - done);
+    return done;
+}
+
+uint64_t vm_reclaim_runs(void) {
+    return reclaim_runs;
+}
+
+/* A frame for a program's page. Short of memory, with swap on: make room
+   first, and once more if there was none. */
+static uint64_t alloc_user_frame(void) {
+    if (swap_enabled() && pmm_free_frames() < SWAP_LOW) vm_reclaim(SWAP_BATCH);
+    uint64_t frame = pmm_alloc_page();
+    if (frame == 0 && swap_enabled() && vm_reclaim(SWAP_BATCH) > 0) frame = pmm_alloc_page();
+    return frame;
+}
+
+/* Read a page back from swap into a new frame (a fault on it). */
+static bool swap_in_page(struct thread *t, uint64_t page, uint64_t *entry, uint64_t flags) {
+    uint64_t swapped = *entry;
+    uint64_t frame = alloc_user_frame();
+    if (frame == 0) {
+        t->out_of_memory = true;
+        return false;
+    }
+    if (!swap_read(swapped, phys_to_virt(frame))) {
+        pmm_free_page(frame);
+        return false;                           /* an I/O error: SIGSEGV */
+    }
+    /* Nobody else changed the entry meanwhile: it is ours (we are in a
+       fault), and swap leaves programs in a fault alone. */
+    if (!vmm_map_user(t->address_space, page, frame, flags)) {
+        pmm_free_page(frame);
+        t->out_of_memory = true;
+        return false;
+    }
+    swap_slot_put(swapped);
+    t->swapped_pages--;
+    t->swap_ins++;
+    t->resident_pages++;
+    return true;
+}
+
 /* Make one page for region `a` (or the heap or stack, for NULL) in
    `space`: zeroed, then filled from its file. */
 static bool make_page(uint64_t space, struct vm_area *list, uint64_t page, uint64_t flags,
                       struct vm_area *a) {
-    uint64_t frame = pmm_alloc_page();
+    uint64_t frame = alloc_user_frame();
     if (frame == 0) return false;
     uint8_t *data = phys_to_virt(frame);
     memset(data, 0, PAGE_SIZE);
@@ -283,7 +453,7 @@ static bool copy_on_write(struct thread *t, uint64_t page, uint64_t *pte) {
         *pte = (*pte & ~PTE_COW) | PTE_WRITABLE;
         t->cow_reused++;
     } else {
-        uint64_t frame = pmm_alloc_page();
+        uint64_t frame = alloc_user_frame();
         if (frame == 0) return false;
         memcpy(phys_to_virt(frame), phys_to_virt(old), PAGE_SIZE);
         *pte = frame | (*pte & ~(PTE_ADDRESS | PTE_COW)) | PTE_WRITABLE;
@@ -296,10 +466,7 @@ static bool copy_on_write(struct thread *t, uint64_t page, uint64_t *pte) {
     return true;
 }
 
-bool vm_fault(uint64_t address, bool write) {
-    struct thread *t = thread_current();
-    t->out_of_memory = false;
-    if (t->address_space == 0 || address >= USER_SPACE_END) return false;
+static bool fault(struct thread *t, uint64_t address, bool write) {
     uint64_t page = address & ~(uint64_t)(PAGE_SIZE - 1);
     struct vm_area *a;
     uint64_t flags = promised(t, page, &a);
@@ -315,9 +482,24 @@ bool vm_fault(uint64_t address, bool write) {
         }
         return false;
     }
+    uint64_t *entry = vmm_user_entry(t->address_space, page);
+    if (entry && (*entry & PTE_SWAP)) return swap_in_page(t, page, entry, flags);
     if (a && a->object) return map_object_page(t, page, flags, a);
     if (try_huge_page(t, page, flags, a)) return true;
     return map_page(t, page, flags, a);
+}
+
+bool vm_fault(uint64_t address, bool write) {
+    struct thread *t = thread_current();
+    t->out_of_memory = false;
+    if (t->address_space == 0 || address >= USER_SPACE_END) return false;
+    /* Our page tables may change from here: swap must keep out (and we
+       wait if it is taking our pages right now). */
+    __atomic_add_fetch(&t->in_fault, 1, __ATOMIC_SEQ_CST);
+    thread_reclaim_wait(t);
+    bool ok = fault(t, address, write);
+    __atomic_sub_fetch(&t->in_fault, 1, __ATOMIC_SEQ_CST);
+    return ok;
 }
 
 bool vm_is_stack_guard(const struct thread *t, uint64_t address) {
@@ -357,6 +539,8 @@ static void unmap_range(struct thread *t, uint64_t start, uint64_t end) {
         /* (vmm_unmap_user splits a 2 MiB page the range only partly covers.) */
         for (; start < end && count < 64; start += PAGE_SIZE) {
             if ((start & (HUGE_SIZE - 1)) == 0 && start != batch_start) break;   /* maybe a 2 MiB page next */
+            uint64_t *entry = vmm_user_entry(t->address_space, start);
+            if (entry && (*entry & PTE_SWAP) && t->swapped_pages) t->swapped_pages--;   /* its slot goes too */
             uint64_t frame = vmm_unmap_user(t->address_space, start);
             if (frame) frames[count++] = frame;
         }
@@ -575,12 +759,46 @@ int64_t vm_range_call(uint64_t address, uint64_t length, int what) {
         return result;
     }
     if (what == VM_MLOCK || what == VM_WILLNEED) {
-        /* Nothing is ever paged out, so a locked page is one that is
-           there: map the range now. */
+        /* Map the range now (reading back what is in swap). mlock also
+           keeps it in RAM: its regions are marked so swap leaves them
+           alone; the heap and stack have no region, so locking any of
+           them keeps the whole program in. */
         for (uint64_t page = address; page < end; page += PAGE_SIZE) {
             struct vm_area *a;
             if (promised(t, page, &a) == 0) return -ENOMEM;
             if (!vmm_user_pte(t->address_space, page) && !vm_fault(page, false)) return -ENOMEM;
+        }
+        if (what == VM_MLOCK) {
+            if (!split_at(t, address) || !split_at(t, end)) return -ENOMEM;
+            for (struct vm_area *a = t->areas; a; a = a->next) {
+                if (a->start >= address && a->end <= end) a->locked = true;
+            }
+            for (uint64_t page = address; page < end; page += PAGE_SIZE) {
+                if (find_area(t, page) == NULL) {
+                    t->no_swap = true;
+                    break;
+                }
+            }
+        }
+        return 0;
+    }
+    if (what == VM_MUNLOCK) {
+        if (!split_at(t, address) || !split_at(t, end)) return -ENOMEM;
+        for (struct vm_area *a = t->areas; a; a = a->next) {
+            if (a->start >= address && a->end <= end) a->locked = false;
+        }
+        return 0;
+    }
+    if (what == VM_PAGEOUT) {
+        /* MADV_PAGEOUT: write the range's private pages to swap now. */
+        if (!covered(t, address, end)) return -ENOMEM;
+        if (!swap_enabled()) return 0;          /* advice: nothing to do */
+        if (t->mutexes_held > 0) return -EAGAIN;
+        for (struct vm_area *a = t->areas; a; a = a->next) {
+            uint64_t from = a->start > address ? a->start : address;
+            uint64_t to = a->end < end ? a->end : end;
+            if (from >= to || a->shared || a->object || a->locked) continue;
+            pageout_range(t, true, from, to, ~0ull, false);
         }
         return 0;
     }
@@ -640,6 +858,8 @@ bool vm_copy_areas(const struct thread *from, struct thread *to) {
     to->heap_limit = from->heap_limit;
     to->user_stack_top = from->user_stack_top;
     to->resident_pages = from->resident_pages;     /* every page is shared with it now */
+    to->swapped_pages = from->swapped_pages;       /* and every slot in swap */
+    to->no_swap = from->no_swap;
     return true;
 }
 
@@ -657,7 +877,8 @@ void user_exec_reset(struct thread *t) {
     vm_forget(t);                   /* the old address space, pages and all, is gone */
     vm_new_layout(t);
     t->page_faults = t->cow_copies = t->cow_reused = t->huge_faults = 0;
-    t->resident_pages = 0;
+    t->resident_pages = t->swapped_pages = t->swap_ins = 0;
+    t->no_swap = false;
 }
 
 void vm_stats(struct vm_stats *out) {
@@ -669,6 +890,8 @@ void vm_stats(struct vm_stats *out) {
     out->cow_reused = t->cow_reused;
     out->huge_pages = t->huge_faults;
     out->resident_pages = t->resident_pages;
+    out->swapped_pages = t->swapped_pages;
+    out->swap_ins = t->swap_ins;
     for (struct vm_area *a = t->areas; a; a = a->next) {
         if (a->image) continue;                     /* the program's own pages: image_pages */
         for (uint64_t page = a->start; page < a->end; page += PAGE_SIZE) {

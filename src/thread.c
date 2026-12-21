@@ -828,6 +828,53 @@ void thread_balance(void) {
     unlock_pair(busiest, idlest);
 }
 
+/* ---- Swap: taking pages from other programs ------------------------------
+
+   A thread that needs memory may write other programs' pages to swap.
+   It may change their page tables only while they cannot: not inside a
+   system call or page fault (where they map and unmap), and not freed.
+   Like Dekker's algorithm: the taker sets reclaim_busy and then looks at
+   in_syscall and in_fault; the owner counts itself in and then looks at
+   reclaim_busy, and waits while it is set. With a full fence on both
+   sides, at least one of them sees the other, so they never both go on.
+   A program running in user mode meanwhile is fine: a page it touches
+   after its entry was taken faults, and the fault waits. */
+
+struct thread *thread_reclaim_next(int after) {
+    struct thread *me = thread_current(), *found = NULL;
+    lock_acquire(&threads_lock);
+    struct thread *start = find_locked(after);
+    struct thread *begin = start ? start->next : first, *t = begin;
+    do {
+        if (t != me && t->id >= 0 && t->address_space && !t->no_swap && t->resident_pages > 0 &&
+            t->state != THREAD_NEW && t->state != THREAD_DEAD) {
+            int idle = 0;
+            if (__atomic_compare_exchange_n(&t->reclaim_busy, &idle, 1, false,
+                                            __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+                __atomic_thread_fence(__ATOMIC_SEQ_CST);
+                if (__atomic_load_n(&t->in_syscall, __ATOMIC_SEQ_CST) == 0 &&
+                    __atomic_load_n(&t->in_fault, __ATOMIC_SEQ_CST) == 0 && t->state != THREAD_DEAD) {
+                    found = t;
+                    break;
+                }
+                __atomic_store_n(&t->reclaim_busy, 0, __ATOMIC_SEQ_CST);
+            }
+        }
+        t = t->next;
+    } while (t != begin);                       /* round the ring once */
+    lock_release(&threads_lock);
+    return found;
+}
+
+void thread_reclaim_end(struct thread *t) {
+    __atomic_store_n(&t->reclaim_busy, 0, __ATOMIC_SEQ_CST);
+}
+
+void thread_reclaim_wait(struct thread *t) {
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&t->reclaim_busy, __ATOMIC_SEQ_CST)) thread_sleep(1);
+}
+
 /* ---- CPU affinity ------------------------------------------------------- */
 
 uint64_t cpus_online_mask(void) {
@@ -905,9 +952,10 @@ static void reap_dead_threads(void) {
     while (t != first) {
         struct thread *following = t->next;
         bool is_dead = false;
-        if (t->state == THREAD_DEAD) {
+        if (t->state == THREAD_DEAD && !__atomic_load_n(&t->reclaim_busy, __ATOMIC_SEQ_CST)) {
             /* thread_exit holds its CPU's queue lock until it has switched
-               away, so once we get that lock it is off its CPU for good. */
+               away, so once we get that lock it is off its CPU for good.
+               (One whose pages are being taken waits for the next round.) */
             struct run_queue *q = lock_home(t);
             is_dead = t->state == THREAD_DEAD;
             lock_release(&q->lock);
@@ -1046,6 +1094,10 @@ void thread_preempt(void) {
 
 void thread_exit(void) {
     struct thread *me = thread_current();
+    /* From here its address space is ours to change (vm_sync_all): count
+       ourselves in, as a system call does, so swap leaves it alone. */
+    __atomic_add_fetch(&me->in_syscall, 1, __ATOMIC_SEQ_CST);
+    if (me->address_space) thread_reclaim_wait(me);
     /* Shared file mappings: write back what the program wrote, while its
        address space is still there and this thread can still sleep. */
     if (me->address_space && me->areas) vm_sync_all(me);

@@ -8,12 +8,14 @@
 #define PTE_WRITABLE   (1ull << 1)   /* writes are allowed               */
 #define PTE_USER       (1ull << 2)   /* user programs may use it         */
 #define PTE_NO_CACHE   (1ull << 4)   /* for device memory                */
+#define PTE_ACCESSED   (1ull << 5)   /* set by the CPU when the page is used */
 #define PTE_DIRTY      (1ull << 6)   /* set by the CPU when the page is written */
 #define PTE_HUGE       (1ull << 7)   /* in a directory entry: a 2 MiB page */
 #define PTE_GLOBAL     (1ull << 8)   /* in every address space: kept in the TLB across CR3 loads (step 44) */
 /* Bits 9-11 are the kernel's own: the CPU ignores them. */
 #define PTE_COW        (1ull << 9)   /* read-only until written: then copied (fork) */
 #define PTE_SHARED     (1ull << 10)  /* a MAP_SHARED page: fork shares it writable */
+#define PTE_SWAP       (1ull << 11)  /* not present: the page is in swap slot (address >> 12) */
 #define PTE_ADDRESS    0x000FFFFFFFFFF000ull   /* the physical address in an entry */
 #define PTE_NO_EXECUTE (1ull << 63)  /* code may not run from it         */
 
@@ -76,6 +78,11 @@ uint64_t vmm_unmap_user(uint64_t space, uint64_t virt);
    page is mapped; NULL if not (or if a 2 MiB page there could not be
    split for lack of memory). Change it, then flush the TLB yourself. */
 uint64_t *vmm_user_pte(uint64_t space, uint64_t virt);
+
+/* The 4 KiB entry for `virt`, present or not (a swapped-out page has
+   one), without making tables or splitting a 2 MiB page: NULL if there
+   is no page table there, or a 2 MiB page is. */
+uint64_t *vmm_user_entry(uint64_t space, uint64_t virt);
 
 /* fork: a new address space with the same user pages as `space`. Pages
    are shared, not copied: private writable ones become copy-on-write in

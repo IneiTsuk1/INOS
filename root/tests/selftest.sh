@@ -71,6 +71,9 @@ run libctest
 run libctest bench
 run sigtest
 run mmaptest
+swapon /swapfile 16
+run mmaptest swap
+swapon | grep "read back"
 # POSIX calls through the C library: fork, execve, waitpid, mprotect, signals ...
 run posixtest
 syscalls | grep fork

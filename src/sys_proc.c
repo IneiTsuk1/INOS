@@ -254,7 +254,7 @@ int64_t sys_msync(struct interrupt_frame *f) {
 int64_t sys_madvise(struct interrupt_frame *f) {
     switch (ARG3) {
     case MADV_NORMAL: case MADV_RANDOM: case MADV_SEQUENTIAL:
-        return vm_range_call(ARG1, ARG2, VM_MUNLOCK);    /* only checks the range */
+        return vm_range_call(ARG1, ARG2, VM_ADVICE);     /* nothing to do */
     case MADV_WILLNEED:
         return vm_range_call(ARG1, ARG2, VM_WILLNEED);
     case MADV_DONTNEED:
@@ -263,6 +263,8 @@ int64_t sys_madvise(struct interrupt_frame *f) {
         return vm_range_call(ARG1, ARG2, VM_HUGEPAGE);
     case MADV_NOHUGEPAGE:
         return vm_range_call(ARG1, ARG2, VM_NOHUGEPAGE);
+    case MADV_PAGEOUT:
+        return vm_range_call(ARG1, ARG2, VM_PAGEOUT);
     }
     return -EINVAL;
 }

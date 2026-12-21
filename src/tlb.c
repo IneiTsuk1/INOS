@@ -172,6 +172,14 @@ void tlb_user_flush(struct thread *t, uint64_t start, uint64_t end) {
     interrupts_restore(flags);
 }
 
+void tlb_flush_other(struct thread *t, uint64_t start, uint64_t end) {
+    /* CPUs that ran it before keep its entries under its PCID: a new
+       generation makes them drop them when they load it again. One that
+       runs it now gets the shootdown (its current PCID is t's). */
+    if (have_pcid && t->pcid) __atomic_add_fetch(&pcid_gen[t->pcid], 1, __ATOMIC_RELEASE);
+    tlb_shootdown(start, end);
+}
+
 void tlb_stats(void) {
     kprintf("PCIDs: %s. Kernel pages are global.\n", have_pcid ? "on" : "not supported by this CPU");
     kprintf("CR3 loads: %lu kept the TLB, %lu flushed it\n", loads_kept, loads_flushed);

@@ -1284,11 +1284,12 @@ void syscall_dispatch(struct interrupt_frame *frame) {
     if (number < SYS_COUNT) stats[cpu_current()->index][number].calls++;
     struct thread *me = thread_current();
     if (number < SYS_COUNT && table[number].fn) {
-        me->in_syscall++;
+        __atomic_add_fetch(&me->in_syscall, 1, __ATOMIC_SEQ_CST);
         if (irqs_in_syscalls) __asm__ volatile ("sti" ::: "memory");
+        if (__atomic_load_n(&me->reclaim_busy, __ATOMIC_SEQ_CST)) thread_reclaim_wait(me);   /* swap is taking pages */
         result = table[number].fn(frame);
         __asm__ volatile ("cli" ::: "memory");
-        me->in_syscall--;
+        __atomic_sub_fetch(&me->in_syscall, 1, __ATOMIC_SEQ_CST);
     }
     if (number < SYS_COUNT) {       /* perhaps on another CPU now: count it there */
         struct syscall_stat *s = &stats[cpu_current()->index][number];

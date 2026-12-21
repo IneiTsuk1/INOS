@@ -4,7 +4,9 @@
    Exits with the number of failures. Its children: "mmaptest after-unmap"
    and "mmaptest write-readonly" must crash, "mmaptest deep" recurses,
    "mmaptest oom" touches more memory than there is (the kernel must end
-   it, and only it), "mmaptest limit" checks RLIMIT_AS. */
+   it, and only it), "mmaptest limit" checks RLIMIT_AS. "mmaptest swap"
+   tests swap (when it is on: swapon), and "mmaptest pressure" touches
+   more than the free memory, which only works with swap. */
 #include "libc.h"
 
 static int failures;
@@ -36,6 +38,56 @@ static __attribute__((noinline)) uint64_t deep(int n) {
     return deep(n - 1) + frame[0] + frame[3999];
 }
 
+/* Swap: pages written out with MADV_PAGEOUT come back as they were, in
+   this program and in a forked child. Returns the number of failures. */
+static int child_checks(uint64_t *p, uint64_t pages) {
+    for (uint64_t i = 0; i < pages; i++) {
+        if (p[i * 512] != i * 7 + 1 || p[i * 512 + 511] != i) return 1;
+    }
+    p[0] = 99;                                  /* its own copy now */
+    return 0;
+}
+
+static int test_swap(void) {
+    printf("Swap:\n");
+    enum { PAGES = 1024 };                      /* 4 MiB */
+    uint64_t *p = mmap(0, PAGES * 4096ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    for (uint64_t i = 0; i < PAGES; i++) {
+        p[i * 512] = i * 7 + 1;
+        p[i * 512 + 511] = i;
+    }
+    struct vm_stats before, after;
+    vmstat(&before);
+    check(madvise(p, PAGES * 4096ull, MADV_PAGEOUT) == 0, "MADV_PAGEOUT on 4 MiB");
+    vmstat(&after);
+    check(after.swapped_pages - before.swapped_pages == PAGES, "all 1024 pages went to swap");
+    check(before.resident_pages - after.resident_pages == PAGES, "and left RAM");
+    pid_t pid = fork();
+    if (pid == 0) _exit(child_checks(p, PAGES));
+    int status = -1;
+    check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "a forked child reads them back right");
+    bool same = true;
+    for (uint64_t i = 0; i < PAGES; i++) {
+        if (p[i * 512] != i * 7 + 1 || p[i * 512 + 511] != i) same = false;
+    }
+    vmstat(&after);
+    check(same, "so does the parent (the child's write is not seen)");
+    check(after.swap_ins - before.swap_ins == PAGES && after.swapped_pages == before.swapped_pages,
+          "1024 swap-ins: all back in RAM");
+    madvise(p, PAGES * 4096ull, MADV_PAGEOUT);
+    check(munmap(p, PAGES * 4096ull) == 0, "munmap of pages in swap");
+    vmstat(&after);
+    check(after.swapped_pages == before.swapped_pages, "frees their slots");
+    uint64_t *q = mmap(0, 16 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(mlock(q, 16 * 4096) == 0 && madvise(q, 16 * 4096, MADV_PAGEOUT) == 0, "mlock, then MADV_PAGEOUT");
+    vmstat(&after);
+    check(after.swapped_pages == before.swapped_pages, "locked pages stay in RAM");
+    munmap(q, 16 * 4096);
+    check(child("pressure") == 0, "8 MiB more than is free: it fits, with swap");
+    return failures;
+}
+
 int main(void) {
     char arguments[32];
     args(arguments, sizeof(arguments));
@@ -53,6 +105,21 @@ int main(void) {
         return 0;
     }
     if (strcmp(arguments, "deep") == 0) return deep(100) > 0 ? 0 : 1;
+    if (strcmp(arguments, "swap") == 0) return test_swap();
+    if (strcmp(arguments, "pressure") == 0) {
+        /* 8 MiB more than is free: some of it has to go to swap. */
+        struct vm_stats st;
+        vmstat(&st);
+        uint64_t pages = st.free_pages + 2048;
+        uint64_t *p = mmap(0, pages * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) return 2;
+        for (uint64_t i = 0; i < pages; i++) p[i * 512] = i * 2654435761u;
+        for (uint64_t i = 0; i < pages; i++) {
+            if (p[i * 512] != i * 2654435761u) return 3;    /* came back wrong */
+        }
+        vmstat(&st);
+        return st.swap_ins > 0 ? 0 : 4;
+    }
     if (strcmp(arguments, "oom") == 0) {
         /* 1 GiB, more than the machine has: touch it all. */
         uint64_t size = 1ull << 30;

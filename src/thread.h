@@ -117,6 +117,12 @@ struct thread {
     uint64_t huge_faults;       /* 2 MiB pages it got by touching memory */
     uint64_t resident_pages;    /* 4 KiB pages mapped in its address space now (ps) */
     bool out_of_memory;         /* its last page fault failed for lack of memory */
+    /* Swap (mmap.c, swap.c). */
+    uint64_t swapped_pages;     /* its pages in swap now                           */
+    uint64_t swap_ins;          /* pages it read back from swap                    */
+    bool no_swap;               /* mlock of its heap or stack: keep everything in  */
+    int in_fault;               /* inside vm_fault: its page tables may change     */
+    volatile int reclaim_busy;  /* another thread is taking its pages: wait        */
     struct thread *next;        /* all threads form a ring */
     struct thread *id_next;     /* the next in its bucket of the table by id */
 };
@@ -145,6 +151,16 @@ void thread_sleep(uint64_t ms);
 void thread_sleep_ns(uint64_t ns);
 /* From a CPU's timer interrupt: wake its sleepers that are due. */
 void thread_wake_sleepers(uint64_t now);
+/* Swap: the next user program after thread `after` (round robin) whose
+   pages may be taken now, marked so that until thread_reclaim_end it
+   neither starts a system call or page fault (they wait) nor is freed.
+   Never the caller. NULL if there is none. */
+struct thread *thread_reclaim_next(int after);
+void thread_reclaim_end(struct thread *t);
+/* The owner's side: call after counting itself into in_syscall or
+   in_fault; it waits while another thread takes its pages. */
+void thread_reclaim_wait(struct thread *t);
+
 /* Set t's alarm() time, in PIT ticks (0: none). */
 void thread_set_alarm(struct thread *t, uint64_t tick);
 

@@ -32,6 +32,10 @@
 #include "msix.h"
 #include "balance.h"
 #include "lapic.h"
+#include "swap.h"
+#include "inos/errno.h"
+#include "mmap.h"
+#include "path.h"
 
 /* Read a decimal number. False if `text` is not one. */
 static bool parse_number(const char *text, uint32_t *out) {
@@ -85,6 +89,38 @@ static void cmd_mem(int argc, char **argv) {
     vmalloc_stats(&areas, &pages, &whole);
     kprintf("Big allocations: %lu single pages, %lu vmalloc areas of %lu pages in all\n",
             whole, areas, pages);
+    if (swap_enabled()) {
+        struct swap_stats s;
+        swap_get_stats(&s);
+        kprintf("Swap: %lu of %lu KiB in use (%s)\n", s.used * 4, s.slots * 4, swap_path());
+    }
+}
+
+/* swapon [PATH [MiB]]: swap to a file (made, or grown, to MiB: 16 if not
+   given), or show how swap is doing. */
+static void cmd_swapon(int argc, char **argv) {
+    if (argc == 1) {
+        if (!swap_enabled()) {
+            kprintf("Swap is off. Turn it on with: swapon PATH [MiB]\n");
+            return;
+        }
+        struct swap_stats s;
+        swap_get_stats(&s);
+        kprintf("Swap file %s: %lu of %lu pages in use\n", swap_path(), s.used, s.slots);
+        kprintf("  %lu pages written out, %lu read back, %lu writes failed (full); "
+                "%lu times memory ran low\n", s.outs, s.ins, s.failed, vm_reclaim_runs());
+        return;
+    }
+    uint32_t mib = 16;
+    char path[PATH_MAX];
+    if (argc > 3 || (argc == 3 && !parse_number(argv[2], &mib)) || !shell_path(argv[1], path)) {
+        shell_usage(argv[0]);
+        return;
+    }
+    int error = swap_enable(path, mib);
+    if (error == -EBUSY) shell_error("swapon: swap is on already (%s)\n", swap_path());
+    else if (error) shell_error("swapon: cannot use %s (error %d)\n", path, -error);
+    else kprintf("Swapping to %s: %u MiB\n", path, mib);
 }
 
 static void cmd_lspci(int argc, char **argv) {
@@ -765,6 +801,7 @@ const struct command system_commands[] = {
     { "canary", "canary",            "show each thread's stack canary",          NEEDS_NOTHING, cmd_canary },
     { "aslr",   "aslr [on|off]",     "show or switch stack randomisation",       NEEDS_NOTHING, cmd_aslr },
     { "watchdog", "watchdog [on|off|test]", "the lockup detector: CPUs with interrupts off too long", NEEDS_NOTHING, cmd_watchdog },
+    { "swapon", "swapon [PATH [MiB]]", "swap to a file when RAM runs low, or show how swap is doing", NEEDS_NOTHING, cmd_swapon },
     { "ulimit", "ulimit [-v KiB|unlimited]", "limit the memory of programs started from now on", NEEDS_NOTHING, cmd_ulimit },
     { "msi",    "msi [CPU]",         "raise the edu card's MSI on each CPU",     NEEDS_NOTHING, cmd_msi },
     { "queues", "queues [QUEUE CPU]", "raise the network card's MSI-X interrupts", NEEDS_NOTHING, cmd_queues },

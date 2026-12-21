@@ -95,6 +95,7 @@ struct inos_dirent {
 #define MADV_WILLNEED   3       /* map the pages now                                */
 #define MADV_DONTNEED   4       /* drop the pages: private ones read back as zero, or from the file */
 #define MADV_HUGEPAGE   14      /* anonymous memory: use 2 MiB pages where they fit */
+#define MADV_PAGEOUT    21      /* write the private pages to swap now (if swap is on) */
 #define MADV_NOHUGEPAGE 15      /* only 4 KiB pages from now on                     */
 
 /* ---- Processes ------------------------------------------------------------ */
@@ -247,6 +248,8 @@ struct vm_stats {
     uint64_t cow_reused;        /* pages it wrote after fork that nobody shared anymore */
     uint64_t huge_pages;        /* 2 MiB pages it got by touching memory               */
     uint64_t resident_pages;    /* 4 KiB pages it has mapped now, in all (2 MiB = 512)  */
+    uint64_t swapped_pages;     /* its pages in swap now                               */
+    uint64_t swap_ins;          /* pages it read back from swap                        */
 };
 
 /* syscall_stats: one of these per call number, SYS_COUNT of them. */

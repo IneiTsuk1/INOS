@@ -1,5 +1,6 @@
 #include <stdbool.h>
 #include "vmm.h"
+#include "swap.h"
 #include "memory.h"
 #include "pmm.h"
 #include "string.h"
@@ -152,7 +153,10 @@ bool vmm_is_user_page(uint64_t virt, bool writable) {
 static void free_table(uint64_t table_phys, int level) {
     uint64_t *table = phys_to_virt(table_phys);
     for (int i = 0; i < 512; i++) {
-        if (!(table[i] & PTE_PRESENT)) continue;
+        if (!(table[i] & PTE_PRESENT)) {
+            if (level == 1 && (table[i] & PTE_SWAP)) swap_slot_put(table[i]);   /* a page in swap */
+            continue;
+        }
         uint64_t next = table[i] & PTE_ADDRESS_MASK;
         if (level == 2 && (table[i] & PTE_HUGE)) {
             /* A 2 MiB page: 512 frames, each its own to free (never shared:
@@ -210,6 +214,13 @@ uint64_t *vmm_user_pte(uint64_t space, uint64_t virt) {
     return (*pte & PTE_PRESENT) ? pte : NULL;
 }
 
+uint64_t *vmm_user_entry(uint64_t space, uint64_t virt) {
+    uint64_t *pdpt = next_table(phys_to_virt(space), (virt >> 39) & 511, false);
+    uint64_t *pd = pdpt ? next_table(pdpt, (virt >> 30) & 511, false) : NULL;
+    uint64_t *pt = pd ? next_table(pd, (virt >> 21) & 511, false) : NULL;
+    return pt ? &pt[(virt >> 12) & 511] : NULL;
+}
+
 uint64_t vmm_unmap_user_huge(uint64_t space, uint64_t virt) {
     uint64_t *pdpt = next_table(phys_to_virt(space), (virt >> 39) & 511, false);
     uint64_t *pd = pdpt ? next_table(pdpt, (virt >> 30) & 511, false) : NULL;
@@ -244,6 +255,13 @@ static bool fork_table(uint64_t *from, uint64_t *to, int level) {
             if (!split_huge(&from[i])) return false;
         }
         uint64_t entry = from[i];
+        if (level == 1 && !(entry & PTE_PRESENT) && (entry & PTE_SWAP)) {
+            /* A page in swap: both now have it there. Whichever touches
+               it first reads its own copy back (vm_fault). */
+            swap_slot_dup(entry);
+            to[i] = entry;
+            continue;
+        }
         if (!(entry & PTE_PRESENT)) continue;
         if (level == 1) {
             /* A page: both now map it. Private writable pages become
@@ -306,6 +324,7 @@ uint64_t vmm_unmap_user(uint64_t space, uint64_t virt) {
     if (pt == NULL) return 0;
     uint64_t old = pt[(virt >> 12) & 511];
     pt[(virt >> 12) & 511] = 0;
+    if (!(old & PTE_PRESENT) && (old & PTE_SWAP)) swap_slot_put(old);   /* it was in swap */
     return (old & PTE_PRESENT) ? (old & PTE_ADDRESS_MASK) : 0;
 }
 
