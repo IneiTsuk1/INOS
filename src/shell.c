@@ -814,9 +814,70 @@ static bool run_stage(struct token *tokens, int count, const struct captured *in
     return ok;
 }
 
+/* Is every command of this pipeline "run PROGRAM ...", with no
+   redirections? Then the programs run at once, joined by kernel pipes,
+   rather than one after another with each output caught first. */
+static int program_stages(struct token *tokens, int count) {
+    int stages = 1;
+    bool at_start = true;
+    for (int i = 0; i < count; i++) {
+        if (tokens[i].kind == TOKEN_PIPE) {
+            stages++;
+            at_start = true;
+            continue;
+        }
+        if (tokens[i].kind != TOKEN_WORD) return 0;
+        if (at_start) {
+            char text[1024];
+            bool quoted;
+            if (!word_text(&tokens[i], text, sizeof(text), &quoted) || quoted || strcmp(text, "run") != 0) return 0;
+            at_start = false;
+        }
+    }
+    return stages >= 2 ? stages : 0;
+}
+
+static bool run_programs_at_once(struct token *tokens, int count, int stages) {
+    struct shell_program *programs = kmalloc(sizeof(*programs) * (size_t)stages);
+    if (programs == NULL) {
+        shell_error("Out of memory\n");
+        return false;
+    }
+    static struct words w;
+    bool ok = true;
+    int stage = 0, start = 0;
+    while (ok && stage < stages) {
+        int end = start;
+        while (end < count && tokens[end].kind != TOKEN_PIPE) end++;
+        w.argc = 0;
+        word_used = 0;
+        for (int i = start; ok && i < end; i++) {
+            char text[1024];
+            bool quoted;
+            ok = word_text(&tokens[i], text, sizeof(text), &quoted) &&
+                 (quoted ? add_word(&w, text, strlen(text)) : expand_word(&w, text));
+        }
+        if (ok && w.argc < 2) {
+            shell_usage("run");
+            ok = false;
+        }
+        if (ok) ok = shell_program_path(w.argv[1], programs[stage].path);
+        if (ok) shell_join(w.argc, w.argv, 2, programs[stage].args, sizeof(programs[stage].args));
+        stage++;
+        start = end + 1;
+    }
+    command_failed = false;
+    command_status = 0;
+    if (ok) shell_run_programs(programs, stages);
+    kfree(programs);
+    return ok && !command_failed;
+}
+
 /* Run "A | B | C": each command's output is the input of the next.
    True if the last one worked. */
 static bool run_pipeline(struct token *tokens, int count) {
+    int programs = program_stages(tokens, count);
+    if (programs) return run_programs_at_once(tokens, count, programs);
     struct captured input = { NULL, 0, 0 };
     bool have_input = false, ok = true;
     int start = 0;

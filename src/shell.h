@@ -1,4 +1,6 @@
 #pragma once
+#include "path.h"
+#include "thread.h"
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -68,6 +70,17 @@ char *shell_read_input(void);
    it held, or adding to the end with `append`. Makes the file if needed.
    Prints an error and returns false if it cannot. (cmd_files.c) */
 bool shell_write_file(const char *name, const char *data, size_t length, bool append);
+
+/* "run A | run B | run C": programs that run at once, each one's output
+   going down a kernel pipe into the next (cmd_system.c). The first reads
+   what was piped into the line, or the keyboard; the last prints as the
+   shell does, so "> file" and the screen work as for any command. */
+struct shell_program {
+    char path[PATH_MAX];            /* found already: the program's file */
+    char args[ARGS_MAX];            /* the text after its name */
+};
+bool shell_program_path(const char *name, char *path);
+void shell_run_programs(const struct shell_program *programs, int count);
 
 /* Join argv[from] to argv[argc - 1] with spaces, into `out` (`size` bytes). */
 void shell_join(int argc, char **argv, int from, char *out, size_t size);

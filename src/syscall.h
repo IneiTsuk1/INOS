@@ -20,6 +20,12 @@ struct thread;
 /* For spawn: give `child` its files 0-2 from `parent` (see spawn_request). */
 bool syscall_inherit_files(struct thread *parent, struct thread *child, const int fds[3]);
 
+/* Before `t` first runs: make its descriptor `fd` one end of pipe `p`
+   (a new user of that end), in place of what was there. The shell joins
+   the programs of "run A | run B" this way. */
+struct pipe;
+bool syscall_give_pipe(struct thread *t, int fd, struct pipe *p, bool writer);
+
 /* For fork: give `child` all of `parent`'s descriptors. */
 bool syscall_fork_files(struct thread *parent, struct thread *child);
 
