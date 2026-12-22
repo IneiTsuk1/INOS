@@ -107,6 +107,19 @@ class Machine:
                 {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": name}}}]})
             time.sleep(0.03)
 
+    def keys(self, text):
+        """Type on the keyboard, whoever has the keys."""
+        names = {" ": "spc", "\n": "ret", "/": "slash", "-": "minus", ".": "dot", "\t": "tab"}
+        for ch in text:
+            self.key(names.get(ch, ch))
+
+    def control(self, name):
+        """Ctrl and a key."""
+        for key, down in (("ctrl", True), (name, True), (name, False), ("ctrl", False)):
+            self.qmp_command("input-send-event", {"events": [
+                {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": key}}}]})
+            time.sleep(0.03)
+
     def pointer(self, x, y, screen, buttons=None):
         """Move QEMU's absolute pointer to (x, y) on a screen of this
         size, and set the left button if `buttons` is given."""
@@ -190,8 +203,8 @@ def test_serial_and_power_button(args):
         check("arrow keys over the serial port edit the line",
               m.command("echo abd\x1b[Dc", "abcd"), m)
         check("the serial port's input counts bytes", m.command("serial", "console input in use"), m)
-        # The machine boots to the desktop, with the terminal minimised: give it the keys.
-        m.command("windows raise Terminal", "root:")
+        # The machine boots to the desktop, which has the keyboard: leave it for the text console.
+        m.command("desktop", "exited with code 0")
         time.sleep(0.5)
         start = len(m.out)
         m.usb_type("echo usb keys\n")
@@ -241,7 +254,8 @@ def test_boot_to_desktop(args):
         start = len(m.out)
         m.command("windows", "\nroot:")
         listing = m.out[start:].decode(errors="replace")
-        check("the terminal waits minimised", re.search(r"Terminal: .*minimised", listing) is not None, m)
+        check("with its clock and picture", re.search(r"Clock: at", listing) is not None
+              and re.search(r"Picture: at", listing) is not None, m)
 
         # The start menu: 200 pixels wide under the inos button, lines 26 high.
         def line(i):
@@ -275,16 +289,12 @@ def test_boot_to_desktop(args):
         check("the arrow keys and Enter start a program", m.window("Bounce") is not None, m)
         click(30, 14)
         click(*line(2))
-        check("Terminal in the menu brings the terminal back", m.command("windows", "(focus)")
+        time.sleep(1)
+        check("Terminal in the menu opens a terminal", m.command("windows", "(focus)")
               and re.search(r"Terminal: at [^\n]*\(focus\)", m.out.decode(errors="replace")) is not None, m)
-        start = len(m.out)
-        for ch in "echo":
-            m.key(ch)
-        m.key("spc")
-        for ch in "typed":
-            m.key(ch)
-        m.key("ret")
-        check("and what is typed goes to it", m.read_until("\ntyped", STEP_TIMEOUT, start), m)
+        m.keys("cp /etc/group /tmp/typed\n")
+        time.sleep(1)
+        check("and what is typed goes to its shell", m.command("ls /tmp", "typed"), m)
         click(30, 14)
         m.pointer(*line(6), screen, True)            # no letting go: the machine is off by then
         check("Shut down in the menu switches the machine off", m.wait_exit() == 0, m)
@@ -304,7 +314,7 @@ def test_user_display_server(args):
         m.command("gfx info", "Caching")
         size = re.search(r"Screen: (\d+)x(\d+)", m.out[start:].decode(errors="replace"))
         screen = (int(size.group(1)), int(size.group(2)))
-        m.command("desktop", "root:")               # leave the kernel's desktop: it has the screen
+        m.command("desktop", "exited with code 0")  # leave the desktop: it has the screen
         time.sleep(1)
         check("a program becomes the display server", m.command("run displaytest serve 60", "displaytest: serving"), m)
         time.sleep(0.5)
@@ -374,7 +384,6 @@ def test_desktop(args):
         m.command("gfx info", "Caching")
         size = re.search(r"Screen: (\d+)x(\d+)", m.out[start:].decode(errors="replace"))
         screen = (int(size.group(1)), int(size.group(2)))
-        m.command("windows raise Terminal", "root:")
         m.command("start wintest ui 60", "Started wintest")
         time.sleep(2)
         win = m.window("wintest ui")
@@ -417,9 +426,10 @@ def test_desktop(args):
         m.pointer(cx + cw + 6 - 16 - 5 - 16 - 5 + 8, cy + 12, screen, False)
         time.sleep(0.5)
         check("the minimise box minimises", m.command("windows", "Clock: at %d,%d, %d x %d pixels, minimised" % (cx, cy, cw, ch)), m)
-        # The taskbar: buttons in the order the windows opened (Terminal, Picture, Clock, wintest ui).
-        m.pointer(72 + 2 * (132 + 6) + 30, 14, screen, True)
-        m.pointer(72 + 2 * (132 + 6) + 30, 14, screen, False)
+        # The taskbar: buttons in the order the windows opened; the clock and the picture start together).
+        clock = 0 if re.search(r"1  Clock: at", m.out.decode(errors="replace")) else 1
+        m.pointer(72 + clock * (132 + 6) + 30, 14, screen, True)
+        m.pointer(72 + clock * (132 + 6) + 30, 14, screen, False)
         time.sleep(0.5)
         start = len(m.out)
         m.command("windows", "root:")
@@ -431,6 +441,88 @@ def test_desktop(args):
         m.stop()
 
 
+def test_terminal(args):
+    """The terminal window: a program with /bin/sh on a pseudo-terminal."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (terminal test)", False, m)
+            return
+        start = len(m.out)
+        m.command("gfx info", "Caching")
+        size = re.search(r"Screen: (\d+)x(\d+)", m.out[start:].decode(errors="replace"))
+        screen = (int(size.group(1)), int(size.group(2)))
+        m.command("start terminal", "Started terminal")
+        time.sleep(1.5)
+        win = m.window("Terminal")
+        check("the terminal opens its window", win is not None and win[2:] == (640, 384), m)
+        if win is None:
+            return
+        x, y, w, h = win
+        check("in the console's colours", m.screen_pixel(x + 3 + w - 40, y + 24 + 200) == (30, 58, 138), m)
+
+        m.keys("mkdir /tmp/one\n")
+        m.key("up")                                  # the line again
+        m.key("backspace")
+        m.key("backspace")
+        m.key("backspace")
+        m.keys("two\n")
+        m.key("up")
+        m.key("home")
+        m.key("delete")
+        m.keys("m\n")                                # and unchanged: it fails, but harmlessly
+        time.sleep(1)
+        start = len(m.out)
+        m.command("ls /tmp", "two")
+        check("typing, history and editing work", b"one" in m.out[start:], m)
+        m.keys("sleep 500\n")
+        time.sleep(1)
+        m.control("c")
+        m.keys("mkdir /tmp/three\n")
+        time.sleep(1)
+        check("Ctrl+C ends a program in it", m.command("ls /tmp", "three"), m)
+        m.keys("cat\n")
+        time.sleep(0.5)
+        m.control("d")
+        m.keys("mkdir /tmp/four\n")
+        time.sleep(1)
+        check("Ctrl+D ends its input", m.command("ls /tmp", "four"), m)
+
+        m.command("windows resize Terminal 480 200", "root:")
+        time.sleep(1)
+        check("it takes a new size", (m.window("Terminal") or (0, 0, 0, 0))[2:] == (480, 200), m)
+        m.keys("exit\n")
+        time.sleep(1)
+        check("exit closes the window", m.window("Terminal", 1) is None, m)
+
+        m.command("start terminal sleep 77", "Started terminal")
+        time.sleep(1.5)
+        x, y, w, h = m.window("Terminal")
+        cx, cy = x + w + 6 - 16 - 5 + 8, y + 12
+        m.pointer(cx, cy, screen, True)
+        m.pointer(cx, cy, screen, False)
+        time.sleep(1.5)
+        start = len(m.out)
+        m.command("ps", "desktop")
+        m.read_until("\nroot:", 5, start)
+        check("its close box closes it, and ends what ran in it",
+              m.window("Terminal", 1) is None and re.search(rb"  sleep\r?\n", m.out[start:]) is None, m)
+
+        # The desktop is a program: if it dies, the machine goes on.
+        ids = re.findall(rb"\n +(\d+) [^\n]*  desktop", m.out[start:])
+        m.command("kill %s" % ids[0].decode(), "ended by signal 9")
+        time.sleep(1)
+        check("killing the desktop brings the text console back",
+              m.screen_pixel(screen[0] - 3, screen[1] - 3) == (30, 58, 138), m)
+        start = len(m.out)
+        m.command("ps", "powerbtn")
+        m.read_until("\nroot:", 5, start + 8)
+        check("and its programs end too", b"  clock" not in m.out[start:], m)
+        check("and it starts again", m.command("desktop", "root:") and m.window("Terminal") is not None, m)
+    finally:
+        m.stop()
+
+
 def main():
     args = sys.argv[1:]
     test_serial_and_power_button(args)
@@ -438,6 +530,7 @@ def main():
     test_user_display_server(args)
     test_acpi_reset(args)
     test_desktop(args)
+    test_terminal(args)
     passed = sum(results)
     print("hwtest: %d passed, %d failed" % (passed, len(results) - passed))
     sys.exit(0 if passed == len(results) else 1)

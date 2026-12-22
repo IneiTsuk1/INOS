@@ -38,15 +38,6 @@ void console_move_cursor(uint64_t column, uint64_t row);
    and draw everything. Text printed meanwhile is kept, and shows then. */
 void console_pause(bool pause);
 
-/* Draw into `target`, such as a window's canvas, instead of the screen
-   (step 55); NULL goes back to the whole screen. */
-void console_set_target(const struct canvas *target);
-
 /* For a kernel that is about to halt: put the text on the whole screen,
    whoever has it now, so its last message can be read. */
 void console_take_over(void);
-
-/* A number that grows whenever the console changes pixels, so the desktop
-   can tell when to show its window again. */
-uint64_t console_changes(void);
-

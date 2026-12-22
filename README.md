@@ -26,7 +26,7 @@ part of it is explained step by step there.
 | Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
 | Devices | USB through xHCI (keyboards, mice, sticks as block devices), Intel HD Audio playing WAV files through `/dev/audio`, a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
 | Network | e1000e driver, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP with sliding window and congestion control, a web server, sockets for programs |
-| Graphics | A write-combining framebuffer, back-buffered drawing, the Spleen 8x16 font, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a compositing window manager that redraws only what changed, windows that can be moved, resized and minimised to a taskbar, programs' windows whose pixels are shared with the compositor, and a small toolkit (buttons, text boxes, lists, menus) for programs ([docs/desktop.md](docs/desktop.md)) |
+| Graphics | A write-combining framebuffer, back-buffered drawing, the Spleen 8x16 font, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a desktop that is a program itself: a display server in user space that redraws only what changed, windows that can be moved, resized and minimised to a taskbar, whose pixels programs share with it, a terminal window on a pseudo-terminal, and a small toolkit (buttons, text boxes, lists, menus) for programs ([docs/desktop.md](docs/desktop.md), [docs/gui.md](docs/gui.md)) |
 
 ## Build and run
 
@@ -58,18 +58,26 @@ To boot to the shell on the whole screen instead, press a key in the first two
 seconds and pick `inos (text console)`. inos goes there by itself when it
 finds no root file system.
 
-In the Terminal window, at the `root:/home>` prompt:
+On the desktop:
 
-- `help` lists every command, and `man COMMAND` explains one.
-- `desktop` leaves the desktop for the text console, and starts it again.
-  `paint`, `view` and `gfx balls` need the whole screen, so leave it first.
+- Terminal in the start menu opens a shell, `/bin/sh`: `ls /bin` lists the
+  programs. Pipelines such as `ls /bin | sort -r | head -n 3`, `if`, `for`,
+  functions and `$(...)` work, and so do history, Tab and Ctrl+R.
 - Drag windows by their title bars, resize
   them by their bottom right corner, minimise them with `_` and bring them
   back from the taskbar along the top. `windows` lists them (and can move,
-  resize, minimise and raise them), `gfx stats` shows the frame rate and
-  draw time.
-- In the desktop terminal, run `sketch` or `bounce` to start programs that
-  open their own windows.
+  resize, minimise and raise them), `windows stats` shows the frame rate
+  and draw time.
+- In the terminal, `sketch &` and `bounce &` start programs that open their
+  own windows.
+
+The kernel has a shell too, with many more commands. It is on the text console
+(Text console in the start menu) and on the serial port, which is the terminal
+that you started QEMU from. At its `root:/home>` prompt:
+
+- `help` lists every command, and `man COMMAND` explains one.
+- `desktop` starts the desktop, or ends it. `paint`, `view` and `gfx balls`
+  need the whole screen, so end it first.
 - `view /pictures/sunset.bmp` shows a picture, `paint` lets you draw with the
   mouse, `gfx balls` measures the frame rate.
 - `ping 10.0.2.2`, `fetch`, `nslookup` and `get` use the network. The web

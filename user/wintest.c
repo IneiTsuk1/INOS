@@ -13,6 +13,9 @@
 #include "gui.h"
 #include "ui.h"
 #include "fcntl.h"
+#include "display_protocol.h"
+#include "poll.h"
+#include "sys/mman.h"
 
 #define W 200
 #define H 100
@@ -112,6 +115,88 @@ static int toolkit(int seconds) {
     return 0;
 }
 
+/* ---- Programs that do not play by the rules: the display server must not mind ---- */
+
+/* Shared memory of `bytes`, sealed or not. */
+static int memory_of(size_t bytes, bool sealed) {
+    int fd = shm_open("/wintest", O_RDWR | O_CREAT | O_EXCL, 0600);
+    shm_unlink("/wintest");
+    ftruncate(fd, (off_t)bytes);
+    if (sealed) fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK);
+    return fd;
+}
+
+/* Send one message on a new channel. The channel. */
+static int say(struct display_message *m, size_t length, int fd) {
+    int c = channel_connect(DISPLAY_CHANNEL);
+    channel_send(c, m, length, fd);
+    if (fd >= 0) close(fd);
+    return c;
+}
+
+/* The error in the answer; -1 if the server closed the channel instead. */
+static int answer(int c) {
+    struct display_message m;
+    ssize_t n = channel_receive(c, &m, sizeof(m), NULL);
+    close(c);
+    return n == sizeof(m) && m.type == DISPLAY_OPENED ? m.error : -1;
+}
+
+static bool still_works(void) {
+    int window = window_create(W, H, "still here", 0);
+    struct window_event e;
+    bool ok = window >= 0 && wait_for(window, EVENT_FOCUS, &e, 5000);
+    window_close(window);
+    return ok;
+}
+
+static void rogues(void) {
+    struct display_message open = { .type = DISPLAY_OPEN, .x = -1, .width = W, .height = H, .text = "rogue" };
+    size_t bytes = W * H * 4;
+    int fd = memory_of(bytes, true);
+    check("sealed memory cannot shrink, only grow",
+          ftruncate(fd, 0) == -1 && errno == EPERM && ftruncate(fd, 2 * (off_t)bytes) == 0);
+    close(fd);
+    check("pixels that could shrink are refused", answer(say(&open, sizeof(open), memory_of(bytes, false))) == EINVAL);
+    check("so are too few of them", answer(say(&open, sizeof(open), memory_of(bytes - 4096, true))) == EINVAL);
+    check("and none at all", answer(say(&open, sizeof(open), -1)) == EINVAL);
+    struct display_message odd = open;
+    odd.width = odd.height = 0x7FFFFFFF;
+    check("and an impossible size", answer(say(&odd, sizeof(odd), memory_of(bytes, true))) == EINVAL);
+    check("half a message ends the channel", answer(say(&open, 7, -1)) == -1);
+    odd = (struct display_message){ .type = DISPLAY_UPDATE, .width = 10, .height = 10 };
+    check("so does drawing without a window", answer(say(&odd, sizeof(odd), -1)) == -1);
+
+    /* One that never reads its events: many times more than fit. */
+    int deaf = window_create(W, H, "deaf", 0);
+    odd = (struct display_message){ .type = DISPLAY_UPDATE, .x = -0x7FFFFFFF, .y = 5,
+                                    .width = 0x7FFFFFFF, .height = 0x7FFFFFFF };
+    channel_send(deaf, &odd, sizeof(odd), -1);
+    int manager = channel_connect(DISPLAY_CHANNEL);
+    struct display_message m = { .type = DISPLAY_LIST };
+    int id = 0;
+    channel_send(manager, &m, sizeof(m), -1);
+    while (channel_receive(manager, &m, sizeof(m), NULL) == sizeof(m) && m.type == DISPLAY_WINDOW) {
+        if (strcmp(m.text, "deaf") == 0) id = m.id;
+    }
+    bool all = id != 0;
+    for (int i = 0; i < 200 && all; i++) {
+        m = (struct display_message){ .type = i % 2 ? DISPLAY_RESTORE : DISPLAY_MINIMISE, .id = id };
+        all = channel_send(manager, &m, sizeof(m), -1) == sizeof(m) &&
+              channel_receive(manager, &m, sizeof(m), NULL) == sizeof(m) && m.error == 0;
+    }
+    close(manager);
+    check("a program that reads no events stops nobody", all && still_works());
+    window_close(deaf);
+
+    int many[30], count = 0;
+    while (count < 26 && (many[count] = window_create(130, 50, "many", 0)) >= 0) count++;
+    check("too many windows are refused, not fatal", count > 8 && count < 26);
+    while (count > 0) window_close(many[--count]);
+    usleep(300000);
+    check("and there is room again", still_works());
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "serve") == 0) return serve(atoi(argv[2]));
     if (argc == 3 && strcmp(argv[1], "ui") == 0) return toolkit(atoi(argv[2]));
@@ -157,8 +242,10 @@ int main(int argc, char **argv) {
     check("a size too big is refused", window_resize(window, 5000, 100) < 0);
     window_unmap(pixels, W, H);
     window_unmap(bigger, 300, 150);
+    check("a closed desktop window number is not a window", window_update(999, 0, 0, 1, 1) < 0);
     free(picture);
-    close(window);
+    window_close(window);
+    rogues();
     printf("wintest: %s\n", failures ? "FAILED" : "ok");
     return failures ? 1 : 0;
 }

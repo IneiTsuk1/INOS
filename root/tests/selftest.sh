@@ -248,9 +248,14 @@ run play /home/welcome.txt > /tmp/e.txt; grep "not a WAV" /tmp/e.txt
 # carry open files, and the screen, keyboard and mouse for one program
 run displaytest
 
-# The desktop (items 61-65): programs' windows share their pixels with
-# the compositor (wintest checks it from inside), and windows can be
-# resized, minimised, raised and moved; gfx stats counts frames
+# Pseudo-terminals, and /bin/sh editing lines on one: what a terminal
+# window is built on
+run ptytest
+
+# The desktop, a program (/bin/desktop): programs' windows share their
+# pixels with it (wintest checks it from inside, and tries to break it),
+# and windows can be resized, minimised, raised and moved; gfx stats counts
+# its frames
 desktop
 sleep 1
 windows | grep "Terminal: at"
@@ -261,12 +266,13 @@ sleep 1
 windows | grep "wintest: at"
 windows resize wintest 320 200
 sleep 1
-windows | grep "320 x 200 pixels, shared, resizable"
+windows | grep "320 x 200 pixels, resizable"
 windows minimise wintest
 windows | grep "minimised"
 windows restore wintest
 windows | grep "wintest: at"
 windows resize Terminal 640 320
+sleep 1
 windows | grep "640 x 320"
 windows move Terminal 60 80
 windows | grep "Terminal: at 60,80"

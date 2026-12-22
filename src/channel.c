@@ -119,6 +119,13 @@ int64_t channel_connect(const char *name, const struct channel_peer *me, struct 
     return 0;
 }
 
+bool channel_listening(const char *name) {
+    lock_acquire(&listeners_lock);
+    bool found = find_listener(name) != NULL;
+    lock_release(&listeners_lock);
+    return found;
+}
+
 int64_t channel_accept(struct listener *l, bool nonblock, struct channel **out) {
     int64_t result = 0;
     lock_acquire(&listeners_lock);

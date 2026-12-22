@@ -8,19 +8,19 @@ static bool at_line_start = true;
 
 static int copy_out(FILE *in, const char *name) {
     char buffer[4096];
-    size_t n;
-    while ((n = fread(buffer, 1, sizeof(buffer), in)) > 0) {
-        if (!number) {
-            fwrite(buffer, 1, n, stdout);
-            continue;
-        }
-        for (size_t i = 0; i < n; i++) {
+    ssize_t n;
+    bool typed = isatty(fileno(in));            /* show each line at once, not after 4096 bytes */
+    while ((n = read(fileno(in), buffer, sizeof(buffer))) > 0 || (n < 0 && errno == EINTR)) {
+        if (n < 0) continue;
+        if (!number) fwrite(buffer, 1, (size_t)n, stdout);
+        for (ssize_t i = 0; number && i < n; i++) {
             if (at_line_start) printf("%6ld\t", line_number++);
             putchar(buffer[i]);
             at_line_start = buffer[i] == '\n';
         }
+        if (typed) fflush(stdout);
     }
-    if (ferror(in)) {
+    if (n < 0) {
         fprintf(stderr, "cat: %s: %s\n", name, strerror(errno));
         return 1;
     }

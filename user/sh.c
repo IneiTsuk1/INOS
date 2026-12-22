@@ -20,6 +20,7 @@
    arithmetic, then split into fields, then wildcards, then quotes go. */
 #include <limits.h>
 #include "libc.h"
+#include "lineedit.h"
 
 /* ---- Memory for parse trees ---- */
 
@@ -2769,12 +2770,64 @@ static bool read_input_line(void) {
     return any;
 }
 
-static void prompt(const char *name, const char *fallback) {
-    if (!interactive) return;
+/* Tab: a command's name (a builtin, or a program in $PATH), or a file. */
+static void complete_word(const char *word, int word_number, line_add_fn add) {
+    const char *slash = strrchr(word, '/'), *path = get_var("PATH");
+    char dir[512], name[1024];
+    if (word_number == 0 && slash == NULL) {
+        for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++) add(builtins[i].name);
+        for (const char *p = path ? path : "/bin"; *p; ) {
+            size_t n = strcspn(p, ":");
+            snprintf(dir, sizeof(dir), "%.*s", (int)n, p);
+            DIR *d = opendir(dir);
+            struct dirent *e;
+            while (d && (e = readdir(d)) != NULL) if (e->d_name[0] != '.') add(e->d_name);
+            if (d) closedir(d);
+            p += n + (p[n] == ':');
+        }
+        return;
+    }
+    int before = slash ? (int)(slash + 1 - word) : 0;       /* "src/" in "src/ma" */
+    snprintf(dir, sizeof(dir), "%.*s", before, word);
+    DIR *d = opendir(before ? dir : ".");
+    struct dirent *e;
+    while (d && (e = readdir(d)) != NULL) {
+        struct stat st;
+        if (e->d_name[0] == '.' && word[before] != '.') continue;
+        if (snprintf(name, sizeof(name) - 1, "%s%s", dir, e->d_name) >= (int)sizeof(name) - 1) continue;
+        if (stat(name, &st) == 0 && S_ISDIR(st.st_mode)) strcat(name, "/");
+        add(name);
+    }
+    if (d) closedir(d);
+}
+
+static bool can_edit;               /* the terminal gives us single keys: line_edit works */
+
+/* The next line of commands, with a prompt if someone types them. False at
+   the end. After Ctrl+C the line is empty and *cancelled is set. */
+static bool read_command_line(const char *name, const char *fallback, bool *cancelled) {
+    *cancelled = false;
+    if (!interactive) return read_input_line();
     const char *format = get_var(name);
     char *shown = expand_string(format ? format : fallback, NULL);
-    fputs(shown, stderr);
+    bool ok;
+    if (can_edit) {
+        static char line[4096];
+        fflush(NULL);
+        enum line_result result = line_edit(shown, line, sizeof(line), complete_word);
+        ok = result != LINE_END;
+        *cancelled = result == LINE_CANCELLED;
+        if (result == LINE_OK) {
+            line_history_add(line);
+            text_string(&in.buffer, line);
+        }
+        if (ok) text_char(&in.buffer, '\n');
+    } else {
+        fputs(shown, stderr);
+        ok = read_input_line();
+    }
     free(shown);
+    return ok;
 }
 
 /* Parse and run commands from `in` until its end. In stdin mode, lines
@@ -2785,8 +2838,8 @@ static int run_input(void) {
         if (!in.from_file && in.pos >= in.buffer.length) {
             in.buffer.length = in.pos = 0;      /* all used: start the buffer again */
             if (in.buffer.s) in.buffer.s[0] = '\0';
-            prompt("PS1", "$ ");
-            if (!read_input_line()) break;
+            bool cancelled;
+            if (!read_command_line("PS1", "$ ", &cancelled)) break;
         }
         size_t start = in.pos;
         int line = in.line;
@@ -2806,10 +2859,17 @@ static int run_input(void) {
                 break;
             }
             /* Not finished: read another line and parse it all again. */
-            prompt("PS2", "> ");
             in.pos = start;
             in.line = line;
-            if (!read_input_line()) {
+            bool cancelled;
+            bool more = read_command_line("PS2", "> ", &cancelled);
+            if (cancelled) {                    /* Ctrl+C: forget all of it */
+                in.pos = in.buffer.length;
+                in.incomplete = false;
+                n = NULL;
+                break;
+            }
+            if (!more) {
                 in.incomplete = false;
                 syntax_error("unexpected end of the input");
                 break;
@@ -2927,6 +2987,7 @@ int main(int argc, char **argv) {
     if (interactive) {
         signal(SIGINT, SIG_IGN);                /* Ctrl+C is for the command running */
         signal(SIGQUIT, SIG_IGN);
+        can_edit = line_can_edit();
     }
     in.line = 1;
     in.name = "sh";

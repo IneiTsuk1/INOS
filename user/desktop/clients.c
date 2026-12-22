@@ -1,0 +1,222 @@
+#include "desktop.h"
+
+/* A connected program. It has a window once it has sent DISPLAY_OPEN. */
+struct client {
+    int channel;                    /* -1: a free entry */
+    struct window *window;
+};
+static struct client clients[MAX_CLIENTS];
+static int listener = -1;
+
+#define MESSAGES_A_TURN 64          /* from one program, before the others get theirs */
+
+bool clients_start(void) {
+    for (int i = 0; i < MAX_CLIENTS; i++) clients[i].channel = -1;
+    listener = channel_listen(DISPLAY_CHANNEL);
+    return listener >= 0 && fcntl(listener, F_SETFL, O_NONBLOCK) == 0;
+}
+
+/* ---- Events, to a program ---------------------------------------------------------- */
+
+/* Send as many as its channel has room for. The rest wait in the window:
+   we never wait for a program. */
+static void send_waiting(struct window *w) {
+    int sent = 0;
+    while (w->opened && sent < w->event_count) {
+        const struct window_event *e = &w->events[sent];
+        struct display_message m = { .type = DISPLAY_EVENT, .event = e->type, .key = e->key,
+                                     .x = e->x, .y = e->y, .buttons = e->buttons };
+        if (channel_send(w->channel, &m, sizeof(m), -1) < 0 && errno == EAGAIN) break;
+        sent++;                                 /* sent, or nobody is there: clients_handle sees that */
+    }
+    w->event_count -= sent;
+    memmove(w->events, w->events + sent, (size_t)w->event_count * sizeof(w->events[0]));
+}
+
+void send_event(struct window *w, struct window_event e) {
+    struct window_event *last = w->event_count > 0 ? &w->events[w->event_count - 1] : NULL;
+    /* A program that is behind needs only the newest position and size. */
+    bool newer = last && last->type == e.type &&
+                 ((e.type == EVENT_MOUSE && last->buttons == e.buttons) || e.type == EVENT_RESIZE);
+    /* The last places are for what a program must not miss. */
+    bool small = e.type == EVENT_KEY || e.type == EVENT_MOUSE;
+    if (newer) *last = e;
+    else if (w->event_count < (small ? EVENT_QUEUE - 8 : EVENT_QUEUE)) w->events[w->event_count++] = e;
+    send_waiting(w);
+}
+
+void send_close(struct window *w) {
+    if (w->close_sent) return;
+    w->close_sent = true;
+    send_event(w, (struct window_event){ .type = EVENT_CLOSE });
+}
+
+/* ---- Messages, from a program ------------------------------------------------------- */
+
+static bool reply(struct client *c, const struct display_message *m) {
+    return channel_send(c->channel, m, sizeof(*m), -1) == sizeof(*m);
+}
+
+/* Map pixels a program sent. They must be as big as it says, and sealed:
+   otherwise it could shrink them later, and our next look at them would be
+   our last. NULL if they are not. Closes nothing. */
+static uint32_t *map_pixels(int fd, int width, int height) {
+    struct stat st;
+    if (fd < 0 || width < 1 || height < 1 || width > DISPLAY_MAX_SIDE || height > DISPLAY_MAX_SIDE) return NULL;
+    size_t bytes = (size_t)width * (size_t)height * 4;
+    int seals = fcntl(fd, F_GET_SEALS);
+    if (seals < 0 || !(seals & F_SEAL_SHRINK)) return NULL;
+    if (fstat(fd, &st) < 0 || (uint64_t)st.st_size < bytes) return NULL;
+    void *p = mmap(NULL, bytes, PROT_READ, MAP_SHARED, fd, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+
+static bool open_window(struct client *c, struct display_message *m, int fd) {
+    uint32_t *pixels = c->window ? NULL : map_pixels(fd, m->width, m->height);
+    struct display_message answer = { .type = DISPLAY_OPENED, .error = EINVAL };
+    if (pixels) {
+        c->window = window_add(c->channel, m, pixels);
+        if (c->window) {
+            answer.error = 0;
+            answer.id = c->window->id;
+        } else {
+            munmap(pixels, (size_t)m->width * (size_t)m->height * 4);
+            answer.error = ENOMEM;
+        }
+    }
+    if (!reply(c, &answer)) return false;
+    if (c->window) {
+        /* Now the events, such as that it has the keys. */
+        c->window->opened = true;
+        send_waiting(c->window);
+    }
+    return true;
+}
+
+static void update_part(struct window *w, const struct display_message *m) {
+    int64_t x0 = m->x, y0 = m->y, x1 = x0 + m->width, y1 = y0 + m->height;     /* no overflow */
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > w->content.width) x1 = w->content.width;
+    if (y1 > w->content.height) y1 = w->content.height;
+    if (w->minimised || x1 <= x0 || y1 <= y0) return;
+    add_damage(w->x + BORDER + (int)x0, w->y + TITLE_H + (int)y0, (int)(x1 - x0), (int)(y1 - y0));
+}
+
+/* The windows command. */
+static bool manage(struct client *c, const struct display_message *m) {
+    struct channel_peer who;
+    struct display_message done = { .type = DISPLAY_DONE };
+    struct window *w = window_with_id(m->id);
+    if (channel_peer(c->channel, &who) < 0 || who.uid != 0) {
+        done.error = EPERM;
+    } else if (m->type == DISPLAY_LIST) {
+        for (w = bottom; w; w = w->next) {
+            struct display_message one = {
+                .type = DISPLAY_WINDOW, .id = w->id, .x = w->x, .y = w->y,
+                .width = w->content.width, .height = w->content.height,
+                .flags = (w->resizable ? WINDOW_RESIZABLE : 0) | (w->minimised ? DISPLAY_MINIMISED : 0) |
+                         (w == focus ? DISPLAY_FOCUSED : 0) };
+            snprintf(one.text, sizeof(one.text), "%s", w->title);
+            if (!reply(c, &one)) return false;
+        }
+    } else if (m->type == DISPLAY_STATS) {
+        struct display_message line = { .type = DISPLAY_LINE };
+        for (int i = 0; stats_line(i, line.text, sizeof(line.text)); i++) if (!reply(c, &line)) return false;
+    } else if (w == NULL) {
+        done.error = ENOENT;
+    } else if (m->type == DISPLAY_MINIMISE) {
+        set_minimised(w, true);
+    } else if (m->type == DISPLAY_RESTORE || m->type == DISPLAY_RAISE) {
+        set_minimised(w, false);
+        raise_window(w);
+    } else if (m->type == DISPLAY_MOVE) {
+        if (m->x < -DISPLAY_MAX_SIDE || m->x > DISPLAY_MAX_SIDE) done.error = EINVAL;
+        else move_window(w, m->x, m->y);
+    } else if (m->type == DISPLAY_ASK_RESIZE) {
+        if (!request_resize(w, m->width, m->height)) done.error = ENOTSUP;
+    } else {
+        done.error = EINVAL;
+    }
+    return reply(c, &done);
+}
+
+/* False if the program broke the protocol: its channel is closed. */
+static bool handle_message(struct client *c, struct display_message *m, int fd) {
+    if (m->type == DISPLAY_OPEN) return open_window(c, m, fd);
+    if (m->type >= DISPLAY_LIST) return manage(c, m);
+    if (c->window == NULL) return false;
+    if (m->type == DISPLAY_UPDATE) {
+        update_part(c->window, m);
+        return true;
+    }
+    if (m->type == DISPLAY_RESIZE) {
+        uint32_t *pixels = map_pixels(fd, m->width, m->height);
+        if (pixels) replace_pixels(c->window, pixels, m->width, m->height);
+        return pixels != NULL;
+    }
+    return false;
+}
+
+static void drop_client(struct client *c) {
+    if (c->window) window_remove(c->window);
+    close(c->channel);
+    c->channel = -1;
+    c->window = NULL;
+}
+
+static void read_client(struct client *c) {
+    for (int i = 0; i < MESSAGES_A_TURN; i++) {
+        struct display_message m;
+        int fd = -1;
+        ssize_t n = channel_receive(c->channel, &m, sizeof(m), &fd);
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+        bool ok = n == sizeof(m);               /* 0: the program has gone */
+        if (ok) {
+            m.text[sizeof(m.text) - 1] = '\0';
+            ok = handle_message(c, &m, fd);
+        }
+        if (fd >= 0) close(fd);                 /* a mapping keeps what it needs */
+        if (!ok) {
+            drop_client(c);
+            return;
+        }
+    }
+}
+
+static void accept_clients(void) {
+    for (;;) {
+        int channel = channel_accept(listener);
+        if (channel < 0) return;
+        struct client *c = NULL;
+        for (int i = 0; i < MAX_CLIENTS && c == NULL; i++) if (clients[i].channel < 0) c = &clients[i];
+        if (c && fcntl(channel, F_SETFL, O_NONBLOCK) == 0) *c = (struct client){ channel, NULL };
+        else close(channel);                    /* too many: the program sees it closed */
+    }
+}
+
+int clients_poll(struct pollfd *fds) {
+    int n = 0;
+    fds[n++] = (struct pollfd){ .fd = listener, .events = POLLIN };
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        struct client *c = &clients[i];
+        if (c->channel < 0) continue;
+        bool behind = c->window && c->window->opened && c->window->event_count > 0;
+        fds[n++] = (struct pollfd){ .fd = c->channel, .events = (short)(POLLIN | (behind ? POLLOUT : 0)) };
+    }
+    return n;
+}
+
+void clients_handle(const struct pollfd *fds, int count) {
+    for (int f = 1; f < count; f++) {
+        if (fds[f].revents == 0) continue;
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            struct client *c = &clients[i];
+            if (c->channel != fds[f].fd) continue;
+            if (c->window && (fds[f].revents & POLLOUT)) send_waiting(c->window);
+            if (fds[f].revents & (POLLIN | POLLHUP)) read_client(c);
+            break;
+        }
+    }
+    if (fds[0].revents) accept_clients();       /* last: a new channel may reuse a number */
+}

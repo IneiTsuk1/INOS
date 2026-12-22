@@ -1,0 +1,45 @@
+/* Drawing on any rectangle of 0x00RRGGBB pixels: a window, the screen, or
+   a part of either. Everything is clipped, so a shape may hang over the
+   edges. (The kernel's gfx.c has the same for its own few pictures.) */
+#pragma once
+#include <stdint.h>
+
+struct canvas {
+    uint32_t *pixels;
+    int width, height;
+    int pitch;                      /* pixels from one row to the next */
+};
+
+#ifndef RGB
+#define RGB(r, g, b) ((uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
+#endif
+
+#define CANVAS_TEXT_W 8             /* one character, at scale 1 */
+#define CANVAS_TEXT_H 16
+
+void canvas_fill(struct canvas *c, int x, int y, int w, int h, uint32_t colour);
+/* The same, letting (255 - alpha) of what is behind show through. */
+void canvas_fill_alpha(struct canvas *c, int x, int y, int w, int h, uint32_t colour, int alpha);
+void canvas_line(struct canvas *c, int x0, int y0, int x1, int y1, uint32_t colour);
+
+/* Text in the 8x16 font, each font pixel a scale x scale square. Only the
+   letters are drawn: what is behind them shows. */
+void canvas_text(struct canvas *c, int x, int y, const char *text, uint32_t colour, int scale);
+int canvas_text_width(const char *text, int scale);
+
+/* One character, with its background: for a terminal's cells. */
+void canvas_glyph(struct canvas *c, int x, int y, unsigned char character, uint32_t colour, uint32_t behind);
+
+/* The part (x, y, w, h) of `c`, cut to fit. It shares c's pixels, and
+   nothing drawn on it lands outside it. Width 0 if nothing is left. */
+struct canvas canvas_part(const struct canvas *c, int x, int y, int w, int h);
+
+/* Copy all of `from` to (x, y). */
+void canvas_blit(struct canvas *to, int x, int y, const struct canvas *from);
+
+/* Draw `from` scaled to w x h, mixing by each pixel's alpha (its top byte). */
+void canvas_image(struct canvas *to, int x, int y, int w, int h, const struct canvas *from);
+
+/* Read a 24- or 32-bit .bmp file: *out has pixels from malloc, with alpha.
+   NULL, or what is wrong with it. */
+const char *bmp_load(const char *path, struct canvas *out);

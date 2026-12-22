@@ -79,13 +79,3 @@ const char *bmp_load(const uint8_t *file, size_t size, struct canvas *out) {
     out->pitch = (int)width;
     return NULL;
 }
-
-const char *bmp_load_file(const char *path, struct canvas *out) {
-    struct vfs_node node;
-    if (!vfs_find(path, &node) || node.is_directory) return "no such file";
-    uint8_t *file = vfs_read_file(&node);
-    if (file == NULL) return "cannot read it";
-    const char *problem = bmp_load(file, node.size, out);
-    kfree(file);
-    return problem;
-}

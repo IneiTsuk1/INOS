@@ -3,7 +3,7 @@
 #include "keyboard.h"
 #include "mouse.h"
 #include "bmp.h"
-#include "wm.h"
+#include "desktop.h"
 #include "heap.h"
 #include "vfs.h"
 #include "path.h"
@@ -108,7 +108,8 @@ static void cmd_gfx(int argc, char **argv) {
         return;
     }
     if (argc == 2 && strcmp(argv[1], "stats") == 0) {
-        wm_stats();
+        char *args[] = { "run", "windows", "stats" };
+        shell_run_program(3, args);
         return;
     }
     if (argc >= 2) {
@@ -336,49 +337,34 @@ static void cmd_view(int argc, char **argv) {
     for (int i = 0; i < count; i++) kfree(pictures[i].pixels);
 }
 
-/* ---- desktop: windows (step 55) ------------------------------------------ */
+/* ---- desktop: windows ------------------------------------------ */
 
 static void cmd_desktop(int argc, char **argv) {
     (void)argc; (void)argv;
-    if (wm_running()) {
-        wm_stop();                  /* the shell goes back to the whole screen */
+    if (desktop_running()) {
+        desktop_stop();             /* the shell goes back to the screen */
         return;
     }
-    if (!wm_start(true)) shell_error("desktop: the screen is in use, or there is no memory\n");
+    if (!desktop_start(true)) shell_error("desktop: /bin/desktop did not start, or the screen is in use\n");
 }
 
-/* windows [minimise|restore|raise WINDOW | move WINDOW X Y | resize WINDOW W H]:
-   list the windows, or manage one (item 63) by its number or its title. */
+/* windows ...: /bin/windows, which asks the display server. A command here
+   too, since the shell's other window commands always were. */
 static void cmd_windows(int argc, char **argv) {
-    if (argc == 1) {
-        wm_list();
-        return;
-    }
-    int id = 0, a = 0, b = 0;
-    bool two = strcmp(argv[1], "move") == 0 || strcmp(argv[1], "resize") == 0;
-    if (argc != (two ? 5 : 3) || (two && (!shell_parse_int(argv[3], &a) || !shell_parse_int(argv[4], &b)))) {
+    char *args[8] = { "run", "windows" };
+    if (argc > 7) {
         shell_usage(argv[0]);
         return;
     }
-    if (!shell_parse_int(argv[2], &id)) id = wm_find(argv[2]);
-    bool ok;
-    if (strcmp(argv[1], "minimise") == 0) ok = wm_minimise(id, true);
-    else if (strcmp(argv[1], "restore") == 0) ok = wm_minimise(id, false);
-    else if (strcmp(argv[1], "raise") == 0) ok = wm_raise(id);
-    else if (strcmp(argv[1], "move") == 0) ok = wm_move(id, a, b);
-    else if (strcmp(argv[1], "resize") == 0) ok = wm_resize(id, a, b);
-    else {
-        shell_usage(argv[0]);
-        return;
-    }
-    if (!ok) shell_error("windows: no window %s, or it cannot do that\n", argv[2]);
+    for (int i = 1; i < argc; i++) args[i + 1] = argv[i];
+    shell_run_program(argc + 1, args);
 }
 
 const struct command gfx_commands[] = {
     { "gfx", "gfx [info | stats | balls [N] [dirty]]", "draw shapes, bounce N balls and count frames, show the screen's size and caching, or the desktop's frame rate and draw time", NEEDS_NOTHING, cmd_gfx },
     { "paint", "paint",             "draw with the mouse",                      NEEDS_NOTHING, cmd_paint },
     { "view",  "view FILE...",      "show .bmp pictures, one on top of another", NEEDS_FILES,  cmd_view },
-    { "desktop", "desktop",         "start the desktop, or leave it",           NEEDS_NOTHING, cmd_desktop },
-    { "windows", "windows [minimise|restore|raise W | move W X Y | resize W WIDTH HEIGHT]", "list the desktop's windows, or manage one by number or title", NEEDS_NOTHING, cmd_windows },
+    { "desktop", "desktop",         "start the desktop, or leave it",           NEEDS_FILES, cmd_desktop },
+    { "windows", "windows [minimise|restore|raise W | move W X Y | resize W WIDTH HEIGHT]", "list the desktop's windows, or manage one by number or title", NEEDS_FILES, cmd_windows },
     { NULL, NULL, NULL, NEEDS_NOTHING, NULL },
 };
