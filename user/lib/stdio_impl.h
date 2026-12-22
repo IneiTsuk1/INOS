@@ -21,7 +21,9 @@ struct __file {
     int ungot;                      /* a character from ungetc, or -1    */
     pid_t pid;                      /* popen's child, or 0               */
     char *remove_path;              /* tmpfile: removed on fclose        */
-    pthread_mutex_t lock;
+    pthread_mutex_t lock;           /* taken through __stdio_lock: recursive */
+    pthread_t owner;                /* the thread holding it, or NULL */
+    int depth;                      /* how many times it holds it */
     struct __file *next;            /* every open stream, for fflush(NULL) */
     char one[1];                    /* the buffer of an unbuffered stream */
 };

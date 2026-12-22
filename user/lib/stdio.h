@@ -97,6 +97,12 @@ FILE *popen(const char *command, const char *mode);
 int pclose(FILE *f);
 void perror(const char *prefix);
 
-/* inos: read a line (without its '\n') from standard input into `line`.
-   -1 at the end of input. */
-int64_t read_line(char *line, size_t size);
+/* POSIX: the same calls without taking the stream's lock (the caller
+   holds it, with flockfile), and the lock itself. */
+int getc_unlocked(FILE *f);
+int getchar_unlocked(void);
+int putc_unlocked(int c, FILE *f);
+int putchar_unlocked(int c);
+void flockfile(FILE *f);
+void funlockfile(FILE *f);
+int ftrylockfile(FILE *f);

@@ -9,6 +9,10 @@
 #include "inos/abi.h"
 #include "inos/syscalls.h"        /* to read syscall_stats by number */
 
+/* Read a line (without its '\n') from standard input into `line`.
+   -1 at the end of input. (stdio.c) */
+int64_t read_line(char *line, size_t size);
+
 /* The old short names for the standard descriptors. */
 #define STDIN  0
 #define STDOUT 1

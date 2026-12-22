@@ -305,10 +305,37 @@ static void test_time(void) {
     check(strcmp(setlocale(LC_ALL, ""), "C") == 0 && localeconv()->decimal_point[0] == '.', "locale C");
 }
 
+/* popen and system go through /bin/sh. */
+static void test_programs(void) {
+    FILE *p = popen("echo one; echo two", "r");
+    check(p != NULL, "popen for reading");
+    if (p) {
+        char a[16] = "", b[16] = "";
+        check(fgets(a, sizeof(a), p) && fgets(b, sizeof(b), p) && strcmp(a, "one\n") == 0 &&
+              strcmp(b, "two\n") == 0, "reads the command's output");
+        int status = pclose(p);
+        check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "pclose gives its status");
+    }
+    p = popen("cat > /tmp/stdiotest-popen.txt", "w");
+    check(p != NULL, "popen for writing");
+    if (p) {
+        fprintf(p, "through a pipe %d\n", 42);
+        pclose(p);
+        FILE *f = fopen("/tmp/stdiotest-popen.txt", "r");
+        char line[64] = "";
+        check(f && fgets(line, sizeof(line), f) && strcmp(line, "through a pipe 42\n") == 0, "and the command got it");
+        if (f) fclose(f);
+        remove("/tmp/stdiotest-popen.txt");
+    }
+    int status = system("exit 3");
+    check(WIFEXITED(status) && WEXITSTATUS(status) == 3, "system gives the exit status");
+    check(system(NULL) != 0, "system(NULL): there is a shell");
+}
+
 static void at_exit_one(void) { printf("stdiotest: atexit ran\n"); }
 
 int main(void) {
-    printf("stdiotest: floating-point printf, strtod, scanf, maths, FILEs, setjmp, time\n");
+    printf("stdiotest: floating-point printf, strtod, scanf, maths, FILEs, setjmp, time, popen\n");
     test_printf_float();
     test_strtod();
     test_scanf();
@@ -316,6 +343,7 @@ int main(void) {
     test_files();
     test_setjmp();
     test_time();
+    test_programs();
     printf("stdiotest: %d checks, %d failure%s\n", checks, failures, failures == 1 ? "" : "s");
     atexit(at_exit_one);
     /* Buffered output that only exit() writes out. */

@@ -14,8 +14,24 @@ FILE *stdin = &std_in, *stdout = &std_out, *stderr = &std_err;
 static pthread_mutex_t streams_lock = PTHREAD_MUTEX_INITIALIZER;
 static FILE *streams;
 
-void __stdio_lock(FILE *f) { pthread_mutex_lock(&f->lock); }
-void __stdio_unlock(FILE *f) { pthread_mutex_unlock(&f->lock); }
+/* A stream's lock can be taken again by the thread that holds it, as
+   POSIX's flockfile needs: Lua locks a stream, then calls ungetc. */
+void __stdio_lock(FILE *f) {
+    pthread_t self = pthread_self();
+    if (__atomic_load_n(&f->owner, __ATOMIC_RELAXED) == self) {
+        f->depth++;
+        return;
+    }
+    pthread_mutex_lock(&f->lock);
+    __atomic_store_n(&f->owner, self, __ATOMIC_RELAXED);
+    f->depth = 1;
+}
+
+void __stdio_unlock(FILE *f) {
+    if (--f->depth > 0) return;
+    __atomic_store_n(&f->owner, NULL, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&f->lock);
+}
 
 /* ---- Buffers ---- */
 
@@ -463,6 +479,31 @@ int puts(const char *s) {
     }
     __stdio_unlock(stdout);
     return done == n + 1 ? (int)n + 1 : EOF;
+}
+
+/* ---- Unlocked, with flockfile ---- */
+
+int getc_unlocked(FILE *f) { return __stdio_getc(f); }
+int getchar_unlocked(void) { return __stdio_getc(stdin); }
+
+int putc_unlocked(int c, FILE *f) {
+    char ch = (char)c;
+    return __stdio_write(f, &ch, 1) == 1 ? (unsigned char)ch : EOF;
+}
+
+int putchar_unlocked(int c) { return putc_unlocked(c, stdout); }
+void flockfile(FILE *f) { __stdio_lock(f); }
+void funlockfile(FILE *f) { __stdio_unlock(f); }
+int ftrylockfile(FILE *f) {
+    pthread_t self = pthread_self();
+    if (__atomic_load_n(&f->owner, __ATOMIC_RELAXED) == self) {
+        f->depth++;
+        return 0;
+    }
+    if (pthread_mutex_trylock(&f->lock) != 0) return -1;
+    __atomic_store_n(&f->owner, self, __ATOMIC_RELAXED);
+    f->depth = 1;
+    return 0;
 }
 
 /* ---- Where we are ---- */
