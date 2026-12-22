@@ -6,6 +6,7 @@
 #include "irq.h"
 #include "thread.h"
 #include "lock.h"
+#include "inos/abi.h"
 
 #define KEYBOARD_DATA 0x60
 
@@ -50,16 +51,35 @@ static const char shift_map[MAP_SIZE] = {
 };
 #endif
 
-#define LEFT_SHIFT  0x2A
-#define RIGHT_SHIFT 0x36
-#define CONTROL     0x1D   /* left Ctrl; right Ctrl is 0xE0 then 0x1D */
-#define LEFT_WINDOWS  0x5B          /* these two after an E0 byte */
-#define RIGHT_WINDOWS 0x5C
-#define CAPS_LOCK   0x3A
-#define RELEASED    0x80   /* bit 7 set: the key was let go */
-#define EXTENDED    0xE0   /* prefix for extra keys such as the arrows */
+#define CAPS_LOCK 0x39              /* these are usages, not scan codes */
+#define USAGE_LEFT_CTRL 0xE0        /* the 8 modifiers are 0xE0 to 0xE7 */
+#define USAGE_LEFT_WINDOWS 0xE3
+#define USAGE_RIGHT_WINDOWS 0xE7
 
-static bool shift_held, ctrl_held, windows_held, caps_lock, extended;
+#define EXTENDED 0xE0   /* comes before the scan code of arrow keys and others */
+#define RELEASED 0x80   /* this bit is set when the key is let go */
+
+/* The USB HID usage of each scan code, and of those after an E0 byte. */
+static const uint8_t usages[0x59] = {
+    0,    0x29, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E, 0x2A,
+    0x2B, 0x14, 0x1A, 0x08, 0x15, 0x17, 0x1C, 0x18, 0x0C, 0x12, 0x13, 0x2F, 0x30, 0x28,
+    0xE0, 0x04, 0x16, 0x07, 0x09, 0x0A, 0x0B, 0x0D, 0x0E, 0x0F, 0x33, 0x34, 0x35,
+    0xE1, 0x31, 0x1D, 0x1B, 0x06, 0x19, 0x05, 0x11, 0x10, 0x36, 0x37, 0x38, 0xE5,
+    0x55, 0xE2, 0x2C, 0x39,
+    0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43,     /* F1 to F10 */
+    0x53, 0x47,
+    0x5F, 0x60, 0x61, 0x56, 0x5C, 0x5D, 0x5E, 0x57, 0x59, 0x5A, 0x5B, 0x62, 0x63,   /* keypad */
+    [0x56] = 0x64, 0x44, 0x45,                                      /* the extra key, F11, F12 */
+};
+static const uint8_t extended_usages[0x5E] = {
+    [0x1C] = 0x58, [0x1D] = 0xE4, [0x35] = 0x54, [0x37] = 0x46, [0x38] = 0xE6, [0x47] = 0x4A,
+    [0x48] = 0x52, [0x49] = 0x4B, [0x4B] = 0x50, [0x4D] = 0x4F, [0x4F] = 0x4D, [0x50] = 0x51,
+    [0x51] = 0x4E, [0x52] = 0x49, [0x53] = 0x4C, [0x5B] = 0xE3, [0x5C] = 0xE7, [0x5D] = 0x65,
+};
+
+/* Which keys are down on the PS/2 keyboard: a bit for each usage. */
+static uint8_t held[32];
+static bool caps_lock, extended;
 static volatile bool interrupted;   /* Ctrl+C was pressed */
 
 /* The second byte of each extended key we know, and the code we give it. */
@@ -120,12 +140,45 @@ static void key_typed(uint8_t c) {
     key_to(c, true);
 }
 
-void keyboard_type(int key) {
-    if (key > 0 && key < 256) key_typed((uint8_t)key);
+static keyboard_event_sink event_sink;      /* a program has the keyboard */
+
+void keyboard_set_event_sink(keyboard_event_sink new_sink) {
+    __atomic_store_n(&event_sink, new_sink, __ATOMIC_RELEASE);
+}
+
+void keyboard_event(const struct key_event *e) {
+    keyboard_event_sink to = __atomic_load_n(&event_sink, __ATOMIC_ACQUIRE);
+    if (to) {
+        to(e);
+        return;
+    }
+    if (e->state == INPUT_RELEASED || e->key <= 0 || e->key > 255) return;
+    if (e->key == KEY_MENU && e->state == INPUT_REPEATED) return;   /* once a press */
+    key_typed((uint8_t)e->key);
+}
+
+uint8_t keyboard_modifiers(uint8_t usb_bits, bool caps) {
+    return (uint8_t)((usb_bits & 0x11 ? INPUT_CTRL : 0) | (usb_bits & 0x22 ? INPUT_SHIFT : 0) |
+                     (usb_bits & 0x44 ? INPUT_ALT : 0) | (usb_bits & 0x88 ? INPUT_WINDOWS : 0) |
+                     (caps ? INPUT_CAPS : 0));
 }
 
 void keyboard_type_shell(int key) {
     if (key > 0 && key < 256) key_to((uint8_t)key, false);
+}
+
+/* What a key types: a character, a KEY_ code, or 0. */
+static int typed_by(uint8_t scan, bool after_e0, uint8_t usage, uint8_t modifiers) {
+    if (usage == USAGE_LEFT_WINDOWS || usage == USAGE_RIGHT_WINDOWS) return KEY_MENU;
+    if (after_e0) return extended_key(scan);
+    if (scan >= sizeof(normal_map)) return 0;
+    char c = modifiers & INPUT_SHIFT ? shift_map[scan] : normal_map[scan];
+    /* Caps Lock flips the case of letters only. */
+    if ((modifiers & INPUT_CAPS) && c >= 'a' && c <= 'z') c -= 32;
+    else if ((modifiers & INPUT_CAPS) && c >= 'A' && c <= 'Z') c += 32;
+    /* Ctrl + letter: the letter's control code. */
+    if ((modifiers & INPUT_CTRL) && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) c = CTRL(c);
+    return (unsigned char)c;
 }
 
 static void keyboard_irq(void) {
@@ -136,36 +189,27 @@ static void keyboard_irq(void) {
     uint8_t code = inb(KEYBOARD_DATA);
 
     if (code == EXTENDED) { extended = true; return; }
+    bool was_extended = extended, released = code & RELEASED;
+    extended = false;
+    uint8_t scan = code & ~RELEASED;
+    uint8_t usage = was_extended ? (scan < sizeof(extended_usages) ? extended_usages[scan] : 0)
+                                 : (scan < sizeof(usages) ? usages[scan] : 0);
+    if (usage == 0) return;             /* no key we know */
 
-    bool released = code & RELEASED;
-    uint8_t key = code & ~RELEASED;
+    /* A key that is held sends its code again and again. */
+    uint8_t bit = (uint8_t)(1 << (usage & 7));
+    bool was_down = held[usage >> 3] & bit;
+    if (released) held[usage >> 3] &= (uint8_t)~bit;
+    else held[usage >> 3] |= bit;
+    if (usage == CAPS_LOCK && !released && !was_down) caps_lock = !caps_lock;
 
-    if (extended) {                     /* the second byte of an extended key */
-        extended = false;
-        if (key == CONTROL) { ctrl_held = !released; return; }   /* right Ctrl */
-        if (key == LEFT_WINDOWS || key == RIGHT_WINDOWS) {
-            /* Once a press: held down, the keyboard repeats it. */
-            if (!released && !windows_held) key_typed(KEY_MENU);
-            windows_held = !released;
-            return;
-        }
-        int special = extended_key(key);
-        if (special && !released) key_typed(special);
-        return;
-    }
-    if (key == LEFT_SHIFT || key == RIGHT_SHIFT) { shift_held = !released; return; }
-    if (key == CONTROL) { ctrl_held = !released; return; }
-    if (released) return;
-    if (key == CAPS_LOCK) { caps_lock = !caps_lock; return; }
-    if (key >= sizeof(normal_map)) return;
-
-    char c = shift_held ? shift_map[key] : normal_map[key];
-    /* Caps Lock flips the case of letters only. */
-    if (caps_lock && c >= 'a' && c <= 'z') c -= 32;
-    else if (caps_lock && c >= 'A' && c <= 'Z') c += 32;
-    /* Ctrl + letter: the letter's control code. */
-    if (ctrl_held && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) c = CTRL(c);
-    if (c) key_typed(c);
+    struct key_event e = {
+        .code = usage,
+        .state = released ? INPUT_RELEASED : was_down ? INPUT_REPEATED : INPUT_PRESSED,
+        .modifiers = keyboard_modifiers(held[USAGE_LEFT_CTRL >> 3], caps_lock),
+    };
+    if (!released) e.key = typed_by(scan, was_extended, usage, e.modifiers);
+    keyboard_event(&e);
 }
 
 bool keyboard_interrupted(void) {

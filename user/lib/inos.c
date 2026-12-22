@@ -85,6 +85,39 @@ int window_event(int window, struct window_event *e, uint64_t ms) {
     return (int)__syscall_ret(__syscall3(SYS_EVENT, window, (long)e, (long)ms));
 }
 
+int display_open(struct display_info *info) {
+    return (int)__syscall_ret(__syscall1(SYS_DISPLAY_OPEN, info));
+}
+
+uint32_t *display_map(int display, const struct display_info *info) {
+    void *p = mmap(NULL, (size_t)info->pitch * info->height, PROT_READ | PROT_WRITE, MAP_SHARED, display, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+
+int display_present(int display, int x, int y, int width, int height) {
+    return (int)__syscall_ret(__syscall6(SYS_DISPLAY_PRESENT, display, x, y, width, height, 0));
+}
+
+int display_cursor(int display, int x, int y, bool visible) {
+    return (int)__syscall_ret(__syscall4(SYS_DISPLAY_CURSOR, display, x, y, visible));
+}
+
+int channel_listen(const char *name) { return (int)__syscall_ret(__syscall1(SYS_CHANNEL_LISTEN, name)); }
+int channel_connect(const char *name) { return (int)__syscall_ret(__syscall1(SYS_CHANNEL_CONNECT, name)); }
+int channel_accept(int listener) { return (int)__syscall_ret(__syscall1(SYS_CHANNEL_ACCEPT, listener)); }
+
+ssize_t channel_send(int channel, const void *data, size_t length, int fd) {
+    return __syscall_ret(__syscall4(SYS_CHANNEL_SEND, channel, (long)data, (long)length, fd));
+}
+
+ssize_t channel_receive(int channel, void *buffer, size_t size, int *fd) {
+    return __syscall_ret(__syscall4(SYS_CHANNEL_RECEIVE, channel, (long)buffer, (long)size, (long)fd));
+}
+
+int channel_peer(int channel, struct channel_peer *peer) {
+    return (int)__syscall_ret(__syscall2(SYS_CHANNEL_PEER, channel, peer));
+}
+
 int socket(int type) { return (int)__syscall_ret(__syscall1(SYS_SOCKET, type)); }
 int bind(int s, uint16_t port) { return (int)__syscall_ret(__syscall2(SYS_BIND, s, port)); }
 int listen(int s) { return (int)__syscall_ret(__syscall1(SYS_LISTEN, s)); }

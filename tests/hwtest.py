@@ -292,6 +292,64 @@ def test_boot_to_desktop(args):
         m.stop()
 
 
+def test_user_display_server(args):
+    """displaytest serve: a small display server and its client, as two
+    programs, with real input."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (display server test)", False, m)
+            return
+        start = len(m.out)
+        m.command("gfx info", "Caching")
+        size = re.search(r"Screen: (\d+)x(\d+)", m.out[start:].decode(errors="replace"))
+        screen = (int(size.group(1)), int(size.group(2)))
+        m.command("desktop", "root:")               # leave the kernel's desktop: it has the screen
+        time.sleep(1)
+        check("a program becomes the display server", m.command("run displaytest serve 60", "displaytest: serving"), m)
+        time.sleep(0.5)
+        check("its client's shared pixels reach the screen", m.screen_pixel(480, 300) == (37, 99, 235), m)
+        check("and the rest is the server's", m.screen_pixel(200, 600) == (15, 23, 42), m)
+        m.pointer(400, 260, screen, True)
+        m.pointer(400, 260, screen, False)
+        time.sleep(0.5)
+        check("a click goes to the client, which draws again", m.screen_pixel(480, 300) == (22, 163, 74), m)
+        start = len(m.out)
+        for button in ("wheel-down", "wheel-up"):
+            for down in (True, False):
+                m.qmp_command("input-send-event", {"events": [
+                    {"type": "btn", "data": {"down": down, "button": button}}]})
+            check("the server sees the %s turn" % button.replace("-", " "),
+                  m.read_until("displaytest: wheel %d" % (1 if button == "wheel-down" else -1), 5, start), m)
+        def key(name, down):
+            m.qmp_command("input-send-event", {"events": [
+                {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": name}}}]})
+            time.sleep(0.05)
+        key("shift", True)
+        key("a", True)
+        key("a", False)
+        key("shift", False)
+        check("it sees Shift go down", m.read_until("key 0xe1 state 1 modifiers 1 types 0", 5, start), m)
+        check("Shift+A types A", m.read_until("key 0x4 state 1 modifiers 1 types 65", 5, start), m)
+        check("it sees A let go", m.read_until("key 0x4 state 0 modifiers 1 types 0", 5, start), m)
+        check("and Shift let go", m.read_until("key 0xe1 state 0 modifiers 0 types 0", 5, start), m)
+        m.key("esc")
+        check("it ends, and gives the screen back", m.read_until("displaytest: served", 10, start), m)
+        time.sleep(0.5)
+        check("to the text console", m.screen_pixel(screen[0] - 3, screen[1] - 3) == (30, 58, 138), m)
+        # A display server that dies must not take the screen with it.
+        m.command("start displaytest serve 60", "displaytest: serving")
+        time.sleep(0.5)
+        started = re.findall(r"Started displaytest as thread (\d+)", m.out.decode(errors="replace"))
+        m.command("kill %s" % started[-1], "ended by signal 9")
+        time.sleep(1)
+        check("a killed display server gives it back too",
+              m.screen_pixel(screen[0] - 3, screen[1] - 3) == (30, 58, 138), m)
+        check("and the desktop can start again", m.command("desktop", "root:") and m.window("Clock") is not None, m)
+    finally:
+        m.stop()
+
+
 def test_acpi_reset(args):
     m = Machine(args)
     try:
@@ -377,6 +435,7 @@ def main():
     args = sys.argv[1:]
     test_serial_and_power_button(args)
     test_boot_to_desktop(args)
+    test_user_display_server(args)
     test_acpi_reset(args)
     test_desktop(args)
     passed = sum(results)

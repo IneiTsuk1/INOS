@@ -29,6 +29,8 @@
 #include "poll.h"
 #include "keyboard.h"
 #include "perm.h"
+#include "channel.h"
+#include "display.h"
 
 /* The system call layer. A program puts a call number in rax and its
    arguments in rdi, rsi, rdx, r10, r8 and r9, and runs syscall (or int
@@ -49,6 +51,9 @@ enum file_kind {
     FILE_PIPE_READ,                 /* the reading end of a pipe        */
     FILE_PIPE_WRITE,                /* the writing end                  */
     FILE_SHM,                       /* a shared memory object (shm_open) */
+    FILE_CHANNEL,                   /* one end of a channel             */
+    FILE_LISTENER,                  /* where a server accepts channels  */
+    FILE_DISPLAY,                   /* the screen, keyboard and mouse   */
 };
 
 /* An open file: what open, pipe or socket made. Descriptors point at it
@@ -61,6 +66,9 @@ struct open_file {
     struct window *window;          /* FILE_WINDOW only                  */
     struct pipe *pipe;              /* FILE_PIPE_READ and _WRITE only    */
     struct mem_object *object;      /* FILE_SHM only                     */
+    struct channel *channel;        /* FILE_CHANNEL only, and which end  */
+    int side;
+    struct listener *listener;      /* FILE_LISTENER only                */
     uint64_t offset;                /* where the next read or write goes; a
                                        directory: the next entry's number */
     int flags;                      /* O_ACCMODE bits, O_APPEND, O_NONBLOCK */
@@ -372,6 +380,8 @@ static int64_t read_input(char *buffer, uint64_t length) {
 static int64_t socket_read(struct socket *s, uint64_t buffer, uint64_t length,
                            uint64_t address);
 
+static int64_t read_input_events(struct open_file *file, uint64_t buffer, uint64_t length);
+
 static int64_t sys_read(struct interrupt_frame *f) {
     uint64_t fd = ARG1, buffer = ARG2, length = ARG3;
     struct open_file *file = get_file(fd);
@@ -383,6 +393,8 @@ static int64_t sys_read(struct interrupt_frame *f) {
     if (file->kind == FILE_WINDOW || file->kind == FILE_OUTPUT || file->kind == FILE_ERRORS) {
         return -EBADF;
     }
+    if (file->kind == FILE_CHANNEL || file->kind == FILE_LISTENER) return -EINVAL;   /* channel_receive */
+    if (file->kind == FILE_DISPLAY) return read_input_events(file, buffer, length);
     if (length > IO_MAX) length = IO_MAX;
     if (!user_buffer_ok(buffer, length, true)) return -EFAULT;
     if (file->kind == FILE_INPUT) {
@@ -420,7 +432,8 @@ static int64_t write_fd(uint64_t fd, uint64_t data, uint64_t length) {
     if (f == NULL) return -EBADF;
     if (f->kind != FILE_SOCKET && !can_write(f)) return -EBADF;
     if (f->kind == FILE_DIR || f->kind == FILE_WINDOW) return -EBADF;
-    if (f->kind == FILE_SHM) return -EINVAL;                /* use mmap */
+    if (f->kind == FILE_SHM || f->kind == FILE_DISPLAY) return -EINVAL;             /* use mmap */
+    if (f->kind == FILE_CHANNEL || f->kind == FILE_LISTENER) return -EINVAL;        /* channel_send */
     if (length > IO_MAX) length = IO_MAX;
     char *copy = copy_in(data, length);
     if (copy == NULL) return -EFAULT;
@@ -550,6 +563,10 @@ static int64_t sys_shm_unlink(struct interrupt_frame *f) {
 
 /* Let go of one open file: when its last descriptor goes, close it (a
    socket, window or pipe end) and free it. */
+static void drop_file(void *file) {
+    free_file(file);
+}
+
 static void free_file(struct open_file *f) {
     if (f == NULL || __atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
     if (f->kind == FILE_SOCKET) socket_close(f->socket);
@@ -558,6 +575,10 @@ static void free_file(struct open_file *f) {
         pipe_close(f->pipe, f->kind == FILE_PIPE_WRITE);
     }
     if (f->kind == FILE_SHM) mem_object_put(f->object);
+    /* A message can carry a file, but never a channel: so this goes one deep. */
+    if (f->kind == FILE_CHANNEL) channel_close(f->channel, f->side, drop_file);
+    if (f->kind == FILE_LISTENER) channel_stop_listening(f->listener, drop_file);
+    if (f->kind == FILE_DISPLAY) display_close();
     if (f->kind == FILE_DISK || f->kind == FILE_DIR) vfs_release(&f->node);
     kfree(f);
 }
@@ -850,6 +871,9 @@ static int file_poll(struct open_file *f, bool *recheck) {
     }
     case FILE_OUTPUT:
     case FILE_ERRORS:     return POLLOUT;
+    case FILE_CHANNEL:    return channel_poll(f->channel, f->side);
+    case FILE_LISTENER:   return channel_listener_poll(f->listener);
+    case FILE_DISPLAY:    return display_has_input() ? POLLIN : 0;
     case FILE_WINDOW:     return 0;          /* events come with event(), not read */
     case FILE_DISK:
     case FILE_DIR:
@@ -1472,6 +1496,195 @@ static int64_t sys_event(struct interrupt_frame *f) {
     }
 }
 
+/* ---- The display ------------------------------------------------------------- */
+
+/* display_open(info): take the screen, keyboard and mouse. Only root may:
+   whoever has them sees every key and covers the whole screen. mmap the
+   descriptor (MAP_SHARED) to draw, read it for input, close it to give
+   them back. */
+static int64_t sys_display_open(struct interrupt_frame *f) {
+    if (!perm_root()) return -EPERM;
+    struct display_info info;
+    struct open_file *file = new_file(FILE_DISPLAY, O_RDWR);
+    if (file == NULL) return -ENOMEM;
+    int64_t error = display_open(&info);
+    if (error) {
+        kfree(file);
+        return error;
+    }
+    int64_t fd = copy_to_user(ARG1, &info, sizeof(info)) ? install_file(file, true) : -EFAULT;
+    if (fd < 0) free_file(file);
+    return fd;
+}
+
+static bool is_display(uint64_t fd) {
+    struct open_file *file = get_file(fd);
+    return file != NULL && file->kind == FILE_DISPLAY;
+}
+
+/* Coordinates from a program, cut to a range in which adding two of them
+   cannot overflow an int. */
+static int small(uint64_t value) {
+    int64_t v = (int64_t)value;
+    return v < -100000 ? -100000 : v > 100000 ? 100000 : (int)v;
+}
+
+static int64_t sys_display_present(struct interrupt_frame *f) {
+    if (!is_display(ARG1)) return -EBADF;
+    display_present(small(ARG2), small(ARG3), small(ARG4), small(ARG5));
+    return 0;
+}
+
+static int64_t sys_display_cursor(struct interrupt_frame *f) {
+    if (!is_display(ARG1)) return -EBADF;
+    display_cursor(small(ARG2), small(ARG3), ARG4 != 0);
+    return 0;
+}
+
+static int64_t read_input_events(struct open_file *file, uint64_t buffer, uint64_t length) {
+    struct input_event events[16];
+    uint64_t count = length / sizeof(events[0]);
+    if (count == 0) return -EINVAL;
+    if (count > 16) count = 16;
+    if (!user_buffer_ok(buffer, count * sizeof(events[0]), true)) return -EFAULT;
+    int64_t n = display_read(events, (int)count, file->flags & O_NONBLOCK);
+    if (n <= 0) return n;
+    return copy_to_user(buffer, events, (uint64_t)n * sizeof(events[0])) ? n * (int64_t)sizeof(events[0]) : -EFAULT;
+}
+
+/* ---- Channels ------------------------------------------------------------------ */
+
+static struct channel_peer caller(void) {
+    struct thread *p = process_current();
+    return (struct channel_peer){ .pid = p->id, .uid = p->euid, .gid = p->egid };
+}
+
+static int64_t channel_name(uint64_t address, char *name) {
+    int64_t error = copy_string_from_user(name, address, CHANNEL_NAME_MAX);
+    return error == -ENAMETOOLONG ? -EINVAL : error;
+}
+
+static int64_t sys_channel_listen(struct interrupt_frame *f) {
+    char name[CHANNEL_NAME_MAX];
+    int64_t error = channel_name(ARG1, name);
+    if (error) return error;
+    struct channel_peer me = caller();
+    struct open_file *file = new_file(FILE_LISTENER, O_RDWR);
+    if (file == NULL) return -ENOMEM;
+    error = channel_listen(name, &me, &file->listener);
+    if (error) {
+        kfree(file);
+        return error;
+    }
+    int64_t fd = install_file(file, true);
+    if (fd < 0) free_file(file);
+    return fd;
+}
+
+static int64_t sys_channel_connect(struct interrupt_frame *f) {
+    char name[CHANNEL_NAME_MAX];
+    int64_t error = channel_name(ARG1, name);
+    if (error) return error;
+    struct channel_peer me = caller();
+    struct open_file *file = new_file(FILE_CHANNEL, O_RDWR);
+    if (file == NULL) return -ENOMEM;
+    error = channel_connect(name, &me, &file->channel);
+    if (error) {
+        kfree(file);
+        return error;
+    }
+    file->side = 0;
+    int64_t fd = install_file(file, true);
+    if (fd < 0) free_file(file);
+    return fd;
+}
+
+static int64_t sys_channel_accept(struct interrupt_frame *f) {
+    struct open_file *l = get_file(ARG1);
+    if (l == NULL) return -EBADF;
+    if (l->kind != FILE_LISTENER) return -EINVAL;
+    struct open_file *file = new_file(FILE_CHANNEL, O_RDWR);
+    if (file == NULL) return -ENOMEM;
+    int64_t error = channel_accept(l->listener, l->flags & O_NONBLOCK, &file->channel);
+    if (error) {
+        kfree(file);
+        return error;
+    }
+    file->side = 1;
+    int64_t fd = install_file(file, true);
+    if (fd < 0) free_file(file);
+    return fd;
+}
+
+/* channel_send(channel, data, length, fd): a message of 1 to
+   CHANNEL_MESSAGE_MAX bytes, and with fd >= 0 the open file behind it: the
+   receiver gets a descriptor of its own for the same file. Only files,
+   pipes and shared memory: a channel sent through itself would never be
+   freed. */
+static int64_t sys_channel_send(struct interrupt_frame *f) {
+    struct open_file *c = get_file(ARG1), *carried = NULL;
+    uint64_t length = ARG3;
+    int fd = (int)ARG4;
+    if (c == NULL) return -EBADF;
+    if (c->kind != FILE_CHANNEL || length == 0) return -EINVAL;
+    if (length > CHANNEL_MESSAGE_MAX) return -EMSGSIZE;
+    if (fd >= 0) {
+        carried = get_file((uint64_t)fd);
+        if (carried == NULL) return -EBADF;
+        if (carried->kind != FILE_DISK && carried->kind != FILE_SHM &&
+            carried->kind != FILE_PIPE_READ && carried->kind != FILE_PIPE_WRITE) return -EINVAL;
+    }
+    struct channel_message *m = kmalloc(sizeof(*m) + length);
+    if (m == NULL) return -ENOMEM;
+    m->length = (uint32_t)length;
+    m->file = carried;
+    int64_t error = copy_from_user(m->data, ARG2, length) ? 0 : -EFAULT;
+    if (error == 0) {
+        if (carried) __atomic_add_fetch(&carried->refs, 1, __ATOMIC_RELAXED);     /* the message's */
+        error = channel_send(c->channel, c->side, m, c->flags & O_NONBLOCK);
+        if (error && carried) free_file(carried);
+    }
+    if (error) kfree(m);
+    return error ? error : (int64_t)length;
+}
+
+/* channel_receive(channel, buffer, size, fd): the next message's length,
+   or 0 if the other end is closed. *fd is a descriptor for the file it
+   carried, or -1 (also if we have no room for one more descriptor). */
+static int64_t sys_channel_receive(struct interrupt_frame *f) {
+    struct open_file *c = get_file(ARG1);
+    uint64_t size = ARG3 < CHANNEL_MESSAGE_MAX ? ARG3 : CHANNEL_MESSAGE_MAX;
+    if (c == NULL) return -EBADF;
+    if (c->kind != FILE_CHANNEL) return -EINVAL;
+    if (!user_buffer_ok(ARG2, size, true) || (ARG4 && !user_buffer_ok(ARG4, sizeof(int), true))) return -EFAULT;
+    struct channel_message *m;
+    int64_t error = channel_receive(c->channel, c->side, (uint32_t)size, c->flags & O_NONBLOCK, &m);
+    if (error) return error;
+    int64_t length = m ? m->length : 0;
+    int fd = -1;
+    if (m && m->file) {
+        if (ARG4) fd = (int)install_file(m->file, true);
+        if (fd < 0) {
+            free_file(m->file);
+            fd = -1;
+        }
+    }
+    bool ok = m == NULL || copy_to_user(ARG2, m->data, m->length);
+    if (ARG4 && !copy_to_user(ARG4, &fd, sizeof(fd))) ok = false;
+    kfree(m);
+    if (!ok && fd >= 0) close_fd((uint64_t)fd);
+    return ok ? length : -EFAULT;
+}
+
+static int64_t sys_channel_peer(struct interrupt_frame *f) {
+    struct open_file *c = get_file(ARG1);
+    if (c == NULL) return -EBADF;
+    if (c->kind != FILE_CHANNEL) return -EINVAL;
+    struct channel_peer peer;
+    channel_get_peer(c->channel, c->side, &peer);
+    return copy_to_user(ARG2, &peer, sizeof(peer)) ? 0 : -EFAULT;
+}
+
 /* Two deliberately buggy system calls, for the exploit demo (step 39).
    Real kernels get bugs like these by accident: a pointer the kernel
    trusts, that a program has made point into its own memory. They are
@@ -1495,6 +1708,10 @@ int64_t syscall_shared_object(int fd, bool write, struct mem_object **out) {
     if (f->kind == FILE_WINDOW) {                   /* its pixels (item 62) */
         *out = wm_object(f->window);
         return *out ? 0 : -EACCES;
+    }
+    if (f->kind == FILE_DISPLAY) {
+        *out = display_object();
+        return 0;
     }
     if (f->kind != FILE_DISK && f->kind != FILE_SHM) return -EACCES;
     if (!can_read(f) || (write && !can_write(f))) return -EACCES;
@@ -1641,6 +1858,15 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_EVENT, sys_event, "event"),
     CALL(SYS_WINDOW_UPDATE, sys_window_update, "window_update"),
     CALL(SYS_WINDOW_RESIZE, sys_window_resize, "window_resize"),
+    CALL(SYS_DISPLAY_OPEN, sys_display_open, "display_open"),
+    CALL(SYS_DISPLAY_PRESENT, sys_display_present, "display_present"),
+    CALL(SYS_DISPLAY_CURSOR, sys_display_cursor, "display_cursor"),
+    CALL(SYS_CHANNEL_LISTEN, sys_channel_listen, "channel_listen"),
+    CALL(SYS_CHANNEL_CONNECT, sys_channel_connect, "channel_connect"),
+    CALL(SYS_CHANNEL_ACCEPT, sys_channel_accept, "channel_accept"),
+    CALL(SYS_CHANNEL_SEND, sys_channel_send, "channel_send"),
+    CALL(SYS_CHANNEL_RECEIVE, sys_channel_receive, "channel_receive"),
+    CALL(SYS_CHANNEL_PEER, sys_channel_peer, "channel_peer"),
     CALL(SYS_VMSTAT, sys_vmstat, "vmstat"),
     CALL(SYS_SYSCALL_STATS, sys_syscall_stats, "syscall_stats"),
 #ifdef INOS_DEMO_BUGS

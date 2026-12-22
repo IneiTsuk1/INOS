@@ -330,3 +330,45 @@ struct net_address {
 };
 #define SOCKET_TCP 1
 #define SOCKET_UDP 2
+
+/* ---- The display (display_open) and channels ---- */
+
+struct display_info {
+    uint32_t width, height;     /* in pixels, each 0x00RRGGBB in 32 bits */
+    uint32_t pitch;             /* bytes from one row to the next */
+    int32_t mouse_x, mouse_y;   /* where the pointer is now */
+};
+
+/* What read gives on a display: whole events, as many as fit. */
+#define INPUT_KEY   1           /* a key went down or up: code, state, modifiers, key */
+#define INPUT_MOUSE 2           /* the pointer moved, a button changed, or the wheel
+                                   turned: x, y, buttons, wheel */
+struct input_event {
+    int32_t type;
+    uint32_t code;              /* which key: its USB HID usage number, whatever the layout */
+    uint32_t state;             /* INPUT_RELEASED, _PRESSED or _REPEATED (held down) */
+    uint32_t modifiers;         /* INPUT_SHIFT ...: held with it; its own bit, for one */
+    int32_t key;                /* pressed: what it types, with the layout and modifiers: a
+                                   character, a code above 127 (KEY_UP ... in
+                                   keyboard.h), or 0 for nothing */
+    int32_t x, y;               /* on the screen: 0,0 is the top left */
+    uint32_t buttons;           /* held: 1 left, 2 right, 4 middle */
+    int32_t wheel;              /* steps turned: positive is down, towards the hand */
+};
+#define INPUT_RELEASED 0
+#define INPUT_PRESSED  1
+#define INPUT_REPEATED 2
+#define INPUT_SHIFT    1
+#define INPUT_CTRL     2
+#define INPUT_ALT      4
+#define INPUT_WINDOWS  8
+#define INPUT_CAPS     16       /* Caps Lock is on */
+
+#define CHANNEL_NAME_MAX    32  /* with its first '/' and the '\0' */
+#define CHANNEL_MESSAGE_MAX 4096 /* bytes in one message */
+
+/* channel_peer: who had the other end when the channel was made. */
+struct channel_peer {
+    int32_t pid;
+    uint32_t uid, gid;
+};

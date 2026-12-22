@@ -11,6 +11,7 @@
 struct mouse_event {
     int x, y;                       /* on the screen: 0,0 is the top left */
     uint8_t buttons;
+    int8_t wheel;                   /* steps turned since the last event: positive is down */
 };
 
 /* Find the PS/2 mouse, switch it on, and keep its position inside a
@@ -23,11 +24,18 @@ bool mouse_init(int width, int height);
 bool mouse_absolute(void);
 
 /* A movement from another mouse (a USB one): dx and dy in pixels, down
-   and right positive, and the buttons held (MOUSE_ bits). */
-void mouse_move(int dx, int dy, uint8_t buttons);
+   and right positive, the wheel (down positive), and the buttons held
+   (MOUSE_ bits). */
+void mouse_move(int dx, int dy, int wheel, uint8_t buttons);
 
 /* Where the pointer is now (step 55). */
 void mouse_where(int *x_out, int *y_out);
+
+/* A function that gets every movement and button change instead of
+   mouse_poll, in the interrupt handler: it must not sleep. NULL: no sink.
+   It returns false to leave the event for mouse_poll. */
+typedef bool (*mouse_sink_fn)(const struct mouse_event *e);
+void mouse_set_sink(mouse_sink_fn sink);
 
 /* Take the next movement or button change, if any. */
 bool mouse_poll(struct mouse_event *e);

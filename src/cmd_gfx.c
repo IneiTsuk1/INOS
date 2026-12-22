@@ -204,7 +204,7 @@ static void cmd_paint(int argc, char **argv) {
     gfx_fill(&area, 0, 0, area.width, area.height, RGB(255, 255, 255));
     gfx_present_all();
 
-    struct mouse_event e, last = { -1, -1, 0 };
+    struct mouse_event e, last = { -1, -1, 0, 0 };
     uint64_t packets = 0;
     for (;;) {
         int key = keyboard_poll();

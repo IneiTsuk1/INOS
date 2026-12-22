@@ -2,6 +2,7 @@
 #include "usb.h"
 #include "heap.h"
 #include "keyboard.h"
+#include "inos/abi.h"
 #include "mouse.h"
 #include "print.h"
 #include "string.h"
@@ -16,7 +17,7 @@
                6 keys held down, as HID usage codes
      mouse:    3 bytes: buttons, X movement, Y movement (signed)
    A thread asks each one for its next report, every few milliseconds.
-   Keys go where PS/2 keys go (keyboard_type), movements where PS/2
+   Keys go where PS/2 keys go (keyboard_event), movements where PS/2
    movements go (mouse_move). A USB keyboard does not repeat a held key
    by itself as a PS/2 one does: we repeat it after 500 ms, 30 times a
    second. */
@@ -27,7 +28,6 @@
 #define HID_MOUSE        2
 #define HID_SET_IDLE     0x0A
 #define HID_SET_PROTOCOL 0x0B
-#define HID_WINDOWS      0x88            /* modifier bits: left and right Windows key */
 #define MAX_HID          4
 #define POLL_MS          4
 #define REPEAT_DELAY_MS  500
@@ -40,8 +40,8 @@ struct hid {
     uint16_t report_size;
     bool waiting;                       /* a transfer is out */
     uint8_t keys[6];                    /* keys held in the last report */
-    uint8_t modifiers;                  /* and the modifier keys (HID_WINDOWS, ...) */
-    int repeat_key;                     /* the last key pressed, while held */
+    uint8_t modifiers;                  /* and the modifier keys, a bit each */
+    uint8_t repeat_key;                 /* the last key pressed, while held: its usage */
     uint64_t repeat_at;                 /* TSC of its next repeat */
     uint64_t reports;
 };
@@ -88,37 +88,57 @@ static int key_of(uint8_t usage, uint8_t modifiers) {
     return (unsigned char)c;
 }
 
+static void report_key(const struct hid *h, uint8_t usage, uint8_t state) {
+    struct key_event e = { .code = usage, .state = state,
+                           .modifiers = keyboard_modifiers(h->modifiers, caps_lock) };
+    if (state != INPUT_RELEASED) {
+        e.key = usage == 0xE3 || usage == 0xE7 ? KEY_MENU : key_of(usage, h->modifiers);
+    }
+    keyboard_event(&e);
+}
+
+static bool in_report(const uint8_t *keys, uint8_t usage) {
+    for (int i = 0; i < 6; i++) if (keys[i] == usage) return true;
+    return false;
+}
+
+/* A report says which keys are down: what changed since the last one was
+   pressed or let go. */
 static void keyboard_report(struct hid *h, const uint8_t *r, uint32_t length) {
     if (length < 8) return;
     if (r[2] == 1) return;                       /* "too many keys": keep what we had */
-    if ((r[0] & HID_WINDOWS) && !(h->modifiers & HID_WINDOWS)) keyboard_type(KEY_MENU);
+    uint8_t changed = h->modifiers ^ r[0];
     h->modifiers = r[0];
-    for (int i = 2; i < 8; i++) {
-        uint8_t usage = r[i];
-        if (usage == 0) continue;
-        bool held = false;
-        for (int k = 0; k < 6; k++) held |= h->keys[k] == usage;
-        if (held) continue;                      /* not new */
-        if (usage == 0x39) {                     /* Caps Lock */
-            caps_lock = !caps_lock;
-            continue;
+    for (int bit = 0; bit < 8; bit++) {          /* usages 0xE0 to 0xE7 */
+        if (changed & (1 << bit)) {
+            report_key(h, (uint8_t)(0xE0 + bit), r[0] & (1 << bit) ? INPUT_PRESSED : INPUT_RELEASED);
         }
-        int key = key_of(usage, r[0]);
-        if (key == 0) continue;
-        keyboard_type(key);
-        h->repeat_key = key;
+    }
+    uint8_t before[6];
+    memcpy(before, h->keys, 6);
+    memcpy(h->keys, r + 2, 6);
+    for (int i = 0; i < 6; i++) {
+        uint8_t usage = before[i];
+        if (usage == 0 || in_report(h->keys, usage)) continue;
+        report_key(h, usage, INPUT_RELEASED);
+        if (h->repeat_key == usage) h->repeat_key = 0;
+    }
+    for (int i = 0; i < 6; i++) {
+        uint8_t usage = h->keys[i];
+        if (usage == 0 || in_report(before, usage)) continue;
+        if (usage == 0x39) caps_lock = !caps_lock;
+        report_key(h, usage, INPUT_PRESSED);
+        if (usage == 0x39) continue;
+        h->repeat_key = usage;
         h->repeat_at = tsc_now() + tsc_per_ms * REPEAT_DELAY_MS;
     }
-    /* Stop repeating when no key is held. */
-    bool any = false;
-    for (int i = 2; i < 8; i++) any |= r[i] != 0;
-    if (!any) h->repeat_key = 0;
-    memcpy(h->keys, r + 2, 6);
 }
 
 static void mouse_report(const uint8_t *r, uint32_t length) {
     if (length < 3) return;
-    mouse_move((int8_t)r[1], (int8_t)r[2], r[0] & 7);   /* USB: down is positive, as on screen */
+    /* A fourth byte, where there is one, is the wheel: up is positive. */
+    mouse_move((int8_t)r[1], (int8_t)r[2], length > 3 ? -(int8_t)r[3] : 0,
+               r[0] & 7);                        /* USB: down is positive, as on screen */
 }
 
 static void hid_thread(void *arg) {
@@ -136,7 +156,7 @@ static void hid_thread(void *arg) {
                 else mouse_report(data, length);
             }
             if (h->repeat_key && tsc_now() >= h->repeat_at) {
-                keyboard_type(h->repeat_key);
+                report_key(h, h->repeat_key, INPUT_REPEATED);
                 h->repeat_at = tsc_now() + tsc_per_ms * REPEAT_EVERY_MS;
             }
         }

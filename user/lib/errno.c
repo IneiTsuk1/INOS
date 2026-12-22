@@ -22,6 +22,7 @@ long syscall(long number, ...) {
 }
 
 static const struct { int number; const char *text; } messages[] = {
+    { EMSGSIZE, "Message too long" },
     { EPERM, "Operation not permitted" }, { ENOENT, "No such file or directory" },
     { ESRCH, "No such process" }, { EINTR, "Interrupted system call" },
     { EIO, "Input/output error" }, { E2BIG, "Argument list too long" },
