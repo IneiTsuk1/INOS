@@ -6,8 +6,10 @@
 #include "lock.h"
 #include "mmap.h"
 #include "path.h"
+#include "perm.h"
 #include "string.h"
 #include "syscall.h"
+#include "syscall_internal.h"
 #include "thread.h"
 #include "tlb.h"
 #include "user.h"
@@ -104,6 +106,7 @@ int64_t process_spawn(const char *path, const char *args, const int fds[3], int 
     struct thread *me = process_current();
     struct vfs_node file;
     if (!process_find_program(me->cwd, path, &file)) return -ENOENT;
+    if (!perm_may(&file, PERM_EXEC)) return -EACCES;
     struct child_status *st;
     int slot = new_child_record(me, &st);
     if (slot < 0) return -EAGAIN;
@@ -357,8 +360,9 @@ int64_t process_execve(const char *given, const struct program_args *args) {
     if (me->owner) return -EBUSY;
     char path[PATH_MAX];
     struct vfs_node file;
-    if (!path_resolve(me->cwd, given, path) || !vfs_find(path, &file)) return -ENOENT;
-    if (file.is_directory) return -EACCES;
+    if (!path_resolve(me->cwd, given, path)) return -ENAMETOOLONG;
+    if (!vfs_find(path, &file)) return path_error(path);
+    if (file.is_directory || !perm_may(&file, PERM_EXEC)) return -EACCES;
     /* POSIX: the other threads end first. Wait until they are freed:
        they use the address space that is about to go. */
     if (__atomic_load_n(&me->extra_threads, __ATOMIC_SEQ_CST) > 0) {

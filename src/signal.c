@@ -84,12 +84,18 @@ int64_t signal_kill(int64_t id, uint64_t sig) {
     struct thread *me = process_current();
     if (id == 0 || id < -1) {                   /* a process group: ours, or -id */
         int group = id == 0 ? me->group : (int)-id;
-        if (sig == 0) return thread_pgid_of(group) >= 0 || group == me->group ? 0 : -ESRCH;
-        return thread_signal_group(group, (int)sig) > 0 ? 0 : -ESRCH;
+        if (sig == 0 && group == me->group) return 0;
+        /* Only the members this user may signal (item 71); EPERM if
+           there were some, but none of them. */
+        bool denied;
+        int sent = thread_signal_group_checked(group, (int)sig, &denied);
+        return sent > 0 ? 0 : denied ? -EPERM : -ESRCH;
     }
     if (id == -1) return -EPERM;                /* "every process": not for programs */
     if (id > 0x7FFFFFFF) return -ESRCH;
-    if (sig == 0) return thread_exists((int)id) ? 0 : -ESRCH;   /* is it there? */
+    if (!thread_exists((int)id)) return -ESRCH;
+    if (!thread_may_act_on((int)id)) return -EPERM;     /* another user's (item 71) */
+    if (sig == 0) return 0;                     /* it is there, and may be signalled */
     return thread_signal((int)id, (int)sig) ? 0 : -ESRCH;
 }
 

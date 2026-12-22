@@ -55,6 +55,8 @@ int setuid(uid_t uid);
 int seteuid(uid_t uid);
 int setgid(gid_t gid);
 int setegid(gid_t gid);
+int chown(const char *path, uid_t owner, gid_t group);   /* -1 (as uid_t) keeps one */
+int fchown(int fd, uid_t owner, gid_t group);
 
 unsigned sleep(unsigned seconds);
 int usleep(uint64_t microseconds);

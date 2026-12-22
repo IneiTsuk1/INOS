@@ -78,6 +78,10 @@ int lstat(const char *path, struct stat *out) { return (int)CALL2(SYS_LSTAT, pat
 int fstat(int fd, struct stat *out) { return (int)CALL2(SYS_FSTAT, fd, out); }
 int mkdir(const char *path, mode_t mode) { return (int)CALL2(SYS_MKDIR, path, mode); }
 mode_t umask(mode_t mask) { return (mode_t)__syscall1(SYS_UMASK, mask); }
+int chmod(const char *path, mode_t mode) { return (int)CALL2(SYS_CHMOD, path, mode); }
+int fchmod(int fd, mode_t mode) { return (int)CALL2(SYS_FCHMOD, fd, mode); }
+int chown(const char *path, uid_t owner, gid_t group) { return (int)CALL3(SYS_CHOWN, path, (int32_t)owner, (int32_t)group); }
+int fchown(int fd, uid_t owner, gid_t group) { return (int)CALL3(SYS_FCHOWN, fd, (int32_t)owner, (int32_t)group); }
 
 /* ---- Ids ---- */
 /* The process id never changes, so it is asked for once and kept (as

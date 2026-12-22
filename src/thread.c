@@ -1230,6 +1230,43 @@ bool thread_exists(int id) {
     return found;
 }
 
+/* POSIX's rule for kill (item 71): root may signal anything; anyone else
+   only a process whose real or effective user id is theirs. */
+static bool may_act_on_locked(const struct thread *me, struct thread *t) {
+    const struct thread *p = thread_process(t);
+    return me->euid == 0 || me->uid == p->uid || me->uid == p->euid ||
+           me->euid == p->uid || me->euid == p->euid;
+}
+
+bool thread_may_act_on(int id) {
+    struct thread *me = process_current();
+    if (me == NULL) return true;
+    lock_acquire(&threads_lock);
+    struct thread *t = find_locked(id);
+    bool ok = t == NULL || t->state == THREAD_DEAD || may_act_on_locked(me, t);
+    lock_release(&threads_lock);
+    return ok;
+}
+
+int thread_signal_group_checked(int group, int sig, bool *denied) {
+    struct thread *me = process_current();
+    int ids[64], count = 0;
+    *denied = false;
+    lock_acquire(&threads_lock);
+    struct thread *t = first;
+    do {
+        if (t->group == group && t->address_space != 0 && t->state != THREAD_DEAD && count < 64) {
+            if (me == NULL || may_act_on_locked(me, t)) ids[count++] = t->id;
+            else *denied = true;
+        }
+        t = t->next;
+    } while (t != first);
+    lock_release(&threads_lock);
+    int sent = 0;
+    for (int i = 0; i < count; i++) sent += sig == 0 ? 1 : thread_signal(ids[i], sig);
+    return sent;
+}
+
 bool thread_kill(int id) {
     return thread_kill_signal(id, SIGKILL);
 }

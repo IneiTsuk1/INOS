@@ -75,8 +75,8 @@ static void cmd_date(int argc, char **argv) {
 
 static void cmd_whoami(int argc, char **argv) {
     (void)argc; (void)argv;
-    /* There are no user accounts yet: everything runs as the all-powerful
-       user that Unix calls root. (Changing $USER does not change that.) */
+    /* The kernel shell is the machine's root console: it, and what it
+       starts, runs as root. `login` starts a shell as someone else. */
     kprintf("root\n");
 }
 
@@ -546,6 +546,17 @@ static void cmd_run(int argc, char **argv) {
     run_program(argc, argv, true);
 }
 
+/* login [USER]: run /bin/login, which asks for a password and starts the
+   user's shell as them (item 71). When it ends, this root console is back. */
+static void cmd_login(int argc, char **argv) {
+    char *args[3] = { "run", "login", argc > 1 ? argv[1] : NULL };
+    if (argc > 2) {
+        shell_usage(argv[0]);
+        return;
+    }
+    run_program(argc > 1 ? 3 : 2, args, true);
+}
+
 static void cmd_start(int argc, char **argv) {
     run_program(argc, argv, false);
 }
@@ -826,7 +837,9 @@ static void cmd_smash(int argc, char **argv) {
     thread_sleep(200);
 }
 
-/* aslr [on|off]: show or switch stack randomisation (step 41). */
+/* aslr [on|off]: show or switch stack randomisation (step 41), and say
+   where the kernel itself is (KASLR, item 75). The kernel shell is the
+   machine's root console, so it may see that; programs cannot. */
 static void cmd_aslr(int argc, char **argv) {
     if (argc == 2 && (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "off") == 0)) {
         user_set_aslr(strcmp(argv[1], "on") == 0);
@@ -836,6 +849,10 @@ static void cmd_aslr(int argc, char **argv) {
     }
     kprintf("ASLR: %s\n", user_aslr() ? "on, each program gets its stack at a random place"
                                        : "off, every program gets the same stack");
+    uint64_t slide = vmm_kernel_slide();
+    kprintf("KASLR: the kernel is at %p, ", (void *)vmm_kernel_base());
+    if (slide) kprintf("%lu KiB above where it was linked\n", slide / 1024);
+    else shell_error("where it was linked: not moved (kaslr: no in limine.conf?)\n");
 }
 
 /* watchdog [on|off|test]: the lockup detector (nmi.c). */
@@ -1038,6 +1055,7 @@ const struct command system_commands[] = {
     { "race",   "race [lock]",       "show a race between two threads",          NEEDS_NOTHING, cmd_race },
     { "run",    "run PROGRAM [ARGS]", "run a program and wait (Ctrl+C stops it)", NEEDS_FILES,  cmd_run },
     { "time",   "time run PROGRAM [ARGS]", "run a program and show its real, user and kernel time", NEEDS_FILES, cmd_time },
+    { "login",  "login [USER]",      "log in as a user: their password, then their shell", NEEDS_FILES, cmd_login },
     { "start",  "start PROGRAM [ARGS]", "run a program in the background",       NEEDS_FILES,   cmd_start },
     { "kill",   "kill [-SIGNAL] ID", "send a signal (9: stop) to the program running as thread ID", NEEDS_NOTHING, cmd_kill },
     { "cpus",   "cpus",              "list the processors",                      NEEDS_NOTHING, cmd_cpus },

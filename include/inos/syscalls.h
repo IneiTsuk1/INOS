@@ -47,6 +47,7 @@ enum syscall_number {
     SYS_FCNTL       = 29,
     SYS_FTRUNCATE   = 30,
     SYS_POLL        = 31,
+    SYS_IOCTL       = 32,   /* only the terminal's TCGETS and TCSETS (item 71) */
 
     /* Processes (40-69) */
     SYS_EXIT        = 40,
@@ -141,8 +142,8 @@ enum syscall_number {
     SYS_SYSCALL_STATS = 205,/* how often each call has been made               */
     SYS_WINDOW_UPDATE = 206,/* show part of a window's shared pixels (item 62)  */
     SYS_WINDOW_RESIZE = 207,/* give a window a new size (item 63)              */
-    SYS_BUGGY_PEEK  = 240,  /* demo only: a kernel bug that reads a pointer (step 39) */
-    SYS_BUGGY_CALL  = 241,  /* demo only: a kernel bug that calls a pointer (step 39) */
+    SYS_BUGGY_PEEK  = 240,  /* demo builds only (make DEMO_BUGS=1): reads a pointer (step 39) */
+    SYS_BUGGY_CALL  = 241,  /* demo builds only (make DEMO_BUGS=1): calls a pointer (step 39) */
 
     SYS_COUNT       = 256   /* the size of the table */
 };

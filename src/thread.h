@@ -97,6 +97,7 @@ struct thread {
     uint64_t input_length, input_offset;
     bool keyboard_input;        /* no pipe: read standard input from the keyboard */
     bool reading_keyboard;      /* inside a keyboard read now: let it end itself */
+    bool keyboard_no_echo;      /* tcsetattr cleared ECHO: typed lines are not shown */
     int *exit_code;             /* where exit() puts its code, or NULL */
     char env[ENV_MAX];          /* exported variables: "NAME=value\n" lines */
     /* Waiting in the kernel for something that may never come (a pipe, a
@@ -264,6 +265,13 @@ void thread_stop_self(int sig);
 
 /* The same for every program in a group (Ctrl+C). Returns how many got it. */
 int thread_signal_group(int group, int sig);
+
+/* For kill() from a program (item 71). May the calling process signal
+   thread `id` (true if there is no such thread: the caller then says
+   ESRCH)? And signal only the members of `group` that it may: how many
+   were signalled (sig 0: only counted), and *denied if any were left out. */
+bool thread_may_act_on(int id);
+int thread_signal_group_checked(int group, int sig, bool *denied);
 
 /* Should a wait end now, because the thread was killed or signalled? */
 bool thread_interrupted(void);

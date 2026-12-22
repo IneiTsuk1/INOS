@@ -14,6 +14,7 @@ struct tmp_node {
     uint64_t id;
     char name[VFS_NAME_MAX];
     uint16_t mode;
+    uint32_t uid, gid;
     uint32_t mtime;
     uint8_t *data;                  /* a file's bytes, or a link's target */
     uint64_t size, capacity;
@@ -47,6 +48,8 @@ static void fill(struct tmpfs *fs, const struct tmp_node *n, struct vfs_node *ou
     out->is_directory = is_dir(n);
     out->size = is_dir(n) ? 0 : n->size;
     out->mode = n->mode;
+    out->uid = n->uid;
+    out->gid = n->gid;
     out->links = is_dir(n) ? 2 : 1;
     out->mtime = n->mtime;
     out->id = n->id;
@@ -273,6 +276,18 @@ static void tmpfs_unmount(void *instance) {
     kfree(fs);
 }
 
+static bool tmpfs_setattr(struct vfs_node *node, uint16_t mode, uint32_t uid, uint32_t gid) {
+    struct tmp_node *n = by_id(node->fs, node->id);
+    if (n == NULL) return false;
+    n->mode = (uint16_t)((n->mode & VFS_MODE_TYPE) | (mode & 07777));
+    n->uid = uid;
+    n->gid = gid;
+    node->mode = n->mode;
+    node->uid = uid;
+    node->gid = gid;
+    return true;
+}
+
 const struct vfs_ops tmpfs_ops = {
     .type     = "tmpfs",
     .root     = tmpfs_root,
@@ -285,6 +300,7 @@ const struct vfs_ops tmpfs_ops = {
     .remove   = tmpfs_remove,
     .rename   = tmpfs_rename,
     .symlink  = tmpfs_symlink,
+    .setattr  = tmpfs_setattr,
     .unmount  = tmpfs_unmount,
     .shared_reads = true,       /* reads only copy; changes have the mount alone */
 };

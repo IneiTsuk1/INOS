@@ -108,6 +108,7 @@ int64_t sys_sched_setaffinity(struct interrupt_frame *f) {
     if (ARG2 < sizeof(uint64_t)) return -EINVAL;
     uint64_t mask;
     if (!copy_from_user(&mask, ARG3, sizeof(mask))) return -EFAULT;
+    if (!thread_may_act_on(id)) return -EPERM;  /* another user's program (item 71) */
     return thread_set_affinity(id, mask);
 }
 
@@ -144,6 +145,8 @@ int64_t sys_setpriority(struct interrupt_frame *f) {
     int nice = (int)(int64_t)ARG3;
     if (nice < -10) nice = -10;     /* inos has -10 to 10: anything else is clamped */
     if (nice > 10) nice = 10;
+    if (!thread_may_act_on((int)id)) return -EPERM;     /* another user's program (item 71) */
+    if (nice < 0 && process_current()->euid != 0) return -EPERM;   /* only root raises priority */
     return thread_set_nice((int)id, nice) ? 0 : -ESRCH;
 }
 
