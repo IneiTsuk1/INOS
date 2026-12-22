@@ -1684,8 +1684,9 @@ static int64_t sys_buggy_call(struct interrupt_frame *f) {
 }
 #endif
 
-/* For mmap of a file: the disk file behind descriptor fd. */
-int64_t syscall_shared_object(int fd, bool write, struct mem_object **out) {
+/* For a shared mmap: the pages behind descriptor fd, and whether it was
+   opened only for reading. */
+int64_t syscall_shared_object(int fd, bool write, struct mem_object **out, bool *read_only) {
     struct open_file *f = fd >= 0 ? get_file((uint64_t)fd) : NULL;
     if (f == NULL) return -EBADF;
     if (f->kind == FILE_DISPLAY) {
@@ -1694,6 +1695,7 @@ int64_t syscall_shared_object(int fd, bool write, struct mem_object **out) {
     }
     if (f->kind != FILE_DISK && f->kind != FILE_SHM) return -EACCES;
     if (!can_read(f) || (write && !can_write(f))) return -EACCES;
+    *read_only = !can_write(f);
     if (f->kind == FILE_SHM) {
         mem_object_get(f->object);
         *out = f->object;

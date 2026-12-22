@@ -25,6 +25,8 @@ struct vm_area {
     uint64_t start, end;
     int prot;                       /* PROT_READ | PROT_WRITE | PROT_EXEC, or PROT_NONE */
     bool shared;                    /* MAP_SHARED: fork shares its pages, writable */
+    bool read_only;                 /* an object from a descriptor that may not write: nor may
+                                       mprotect allow it, ever */
     bool huge;                      /* MAP_HUGETLB / MADV_HUGEPAGE: 2 MiB pages where they fit */
     bool locked;                    /* mlock: its pages stay in RAM (never swapped) */
     struct mem_object *object;      /* MAP_SHARED of a file or shm object: its pages (shm.c) */
@@ -681,7 +683,7 @@ static int64_t mmap_locked(uint64_t address, uint64_t length, int prot, int flag
     if (sharing == MAP_SHARED && !(flags & MAP_ANONYMOUS)) {
         /* A shm object, or a file: every program mapping it shares its
            pages (and a file's are written back). */
-        int64_t error = syscall_shared_object(fd, (prot & PROT_WRITE) != 0, &a->object);
+        int64_t error = syscall_shared_object(fd, (prot & PROT_WRITE) != 0, &a->object, &a->read_only);
         if (error < 0) {
             kfree(a);
             return error;
@@ -749,6 +751,9 @@ static int64_t mprotect_locked(uint64_t address, uint64_t length, int prot) {
     uint64_t end = page_up(address + length);
     if (address == end) return 0;
     if (!covered(t, address, end)) return -ENOMEM;   /* POSIX: part of it is not mapped */
+    for (struct vm_area *a = t->areas; a && (prot & PROT_WRITE); a = a->next) {
+        if (a->read_only && a->start < end && a->end > address) return -EACCES;
+    }
     if (!split_at(t, address) || !split_at(t, end)) return -ENOMEM;
     for (struct vm_area *a = t->areas; a; a = a->next) {
         if (a->start < address || a->end > end) continue;

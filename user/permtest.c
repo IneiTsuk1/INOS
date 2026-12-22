@@ -3,6 +3,7 @@
    may and may not do; then login, su and passwd are run as they would be
    from a terminal, with their input from a pipe. */
 #include "libc.h"
+#include "sys/mman.h"
 
 static int passed, failed;
 
@@ -62,6 +63,18 @@ static int as_guest(void) {
     check(failed_with(unlink("/bin/sh"), EACCES), "nor delete /bin/sh");
     check(failed_with(mkdir("/etc/x", 0755), EACCES), "nor make directories in /etc");
     check(failed_with(rename("/etc/passwd", "/home/guest/p"), EACCES), "nor move /etc/passwd away");
+
+    /* A mapping shows the file itself: it may never become writable if the
+       descriptor was not. */
+    fd = open("/etc/passwd", O_RDONLY);
+    void *map = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    check(map != MAP_FAILED && mprotect(map, 4096, PROT_READ | PROT_WRITE) == -1 && errno == EACCES,
+          "nor make a shared mapping of it writable");
+    munmap(map, 4096);
+    map = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0);
+    check(map != MAP_FAILED && mprotect(map, 4096, PROT_READ | PROT_WRITE) == 0, "but a private one it may");
+    munmap(map, 4096);
+    close(fd);
 
     umask(022);
     fd = open("/home/guest/mine", O_WRONLY | O_CREAT | O_TRUNC, 0666);
