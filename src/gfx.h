@@ -77,6 +77,14 @@ void gfx_info(void);
    is no memory for the back buffer. */
 struct canvas *gfx_begin(void);
 
+/* The screen's size. False if there is no screen. */
+bool gfx_screen_size(int *width, int *height);
+
+/* The same as gfx_begin, but the back buffer is the caller's: width x
+   height pixels with no gaps, which must stay until gfx_end. False if there
+   is no screen or someone else has it. */
+bool gfx_begin_with(uint32_t *pixels);
+
 /* Copy a rectangle of the back buffer to the screen, or all of it. */
 void gfx_present(int x, int y, int w, int h);
 void gfx_present_all(void);

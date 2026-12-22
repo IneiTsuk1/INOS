@@ -244,6 +244,10 @@ sleep 1
 sound | grep "2 WAV files"
 run play /home/welcome.txt > /tmp/e.txt; grep "not a WAV" /tmp/e.txt
 
+# What a display server in user space needs (docs/gui.md): channels that
+# carry open files, and the screen, keyboard and mouse for one program
+run displaytest
+
 # The desktop (items 61-65): programs' windows share their pixels with
 # the compositor (wintest checks it from inside), and windows can be
 # resized, minimised, raised and moved; gfx stats counts frames
@@ -251,6 +255,7 @@ desktop
 sleep 1
 windows | grep "Terminal: at"
 run wintest
+run displaytest serve 1 > /tmp/e.txt; grep "cannot take the display" /tmp/e.txt
 start wintest serve 5
 sleep 1
 windows | grep "wintest: at"

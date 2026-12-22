@@ -1,5 +1,8 @@
 # The desktop
 
+This is the desktop as it is now, inside the kernel. [gui.md](gui.md) says
+how it is moving out to programs, and what is ready.
+
 What the "Graphics, window manager and desktop" items of the review
 changed (61–64, and the toolkit half of 65), and how the pieces fit.
 

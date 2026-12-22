@@ -24,6 +24,8 @@
 
 #define MOUSE_SET_DEFAULTS 0xF6
 #define MOUSE_ENABLE       0xF4     /* start sending movement packets    */
+#define MOUSE_GET_ID       0xF2
+#define MOUSE_SET_RATE     0xF3     /* packets a second: the next byte   */
 #define MOUSE_ACK          0xFA
 
 static int screen_width, screen_height;
@@ -34,6 +36,7 @@ static uint8_t buttons;
 #define QUEUE_SIZE 64
 static struct mouse_event queue[QUEUE_SIZE];
 static uint32_t head, tail;
+static mouse_sink_fn sink;             /* gets the events instead; under mouse_lock */
 static struct lock mouse_lock;      /* the IRQ may run on another CPU than mouse_poll */
 
 /* ---- QEMU's absolute pointer, the "vmmouse" -----------------------------
@@ -89,7 +92,7 @@ static bool vmmouse_init(void) {
     return true;
 }
 
-static void queue_event(void);
+static void queue_event(int wheel);
 
 /* Take every position the vmmouse has queued: 4 words each, buttons and
    flags, then X and Y from 0 to 0xFFFF across the window, then the wheel. */
@@ -103,7 +106,7 @@ static void vmmouse_read(void) {
         buttons = (uint8_t)(((r.a & VMMOUSE_LEFT) ? MOUSE_LEFT : 0) |
                             ((r.a & VMMOUSE_RIGHT) ? MOUSE_RIGHT : 0) |
                             ((r.a & VMMOUSE_MIDDLE) ? MOUSE_MIDDLE : 0));
-        queue_event();
+        queue_event((int8_t)r.d);
     }
 }
 
@@ -140,7 +143,10 @@ static bool mouse_command(uint8_t byte) {
              bit 4 X is negative, bit 5 Y is negative, bits 6-7 overflow
      byte 1: X movement, the low 8 bits of a 9-bit number
      byte 2: Y movement, the same, with up as positive */
-static uint8_t packet[3];
+/* A mouse with a wheel sends a fourth byte: the wheel's steps, down as
+   positive. It only does so once asked, in an odd way (wheel_init). */
+static uint8_t packet[4];
+static int packet_size = 3;
 static int got;                     /* bytes of the packet so far */
 
 static void mouse_irq(void) {
@@ -153,7 +159,7 @@ static void mouse_irq(void) {
        bit 3 set, to get back in step. */
     if (got == 0 && !(byte & 0x08)) return;
     packet[got++] = byte;
-    if (got < 3) return;
+    if (got < packet_size) return;
     got = 0;
     if (absolute) {
         /* The packet only says "something happened": read the vmmouse. */
@@ -176,17 +182,37 @@ static void mouse_irq(void) {
     if (x >= screen_width) x = screen_width - 1;
     if (y >= screen_height) y = screen_height - 1;
     buttons = packet[0] & 0x07;
-    queue_event();
+    /* The low 4 bits are the wheel, signed (on a 5-button mouse the next two
+       are buttons, but we did not ask for that kind of packet). */
+    queue_event(packet_size == 4 ? ((packet[3] & 0x0F) ^ 8) - 8 : 0);
     lock_release(&mouse_lock);
 }
 
 /* Queue the current position and buttons. Called with mouse_lock held. */
-static void queue_event(void) {
+static void queue_event(int wheel) {
+    if (wheel < -100) wheel = -100;
+    if (wheel > 100) wheel = 100;
+    struct mouse_event e = { x, y, buttons, (int8_t)wheel };
+    if (sink && sink(&e)) return;
     uint32_t next = (head + 1) % QUEUE_SIZE;
     if (next != tail) {             /* full: drop it, the next one has the position too */
-        queue[head] = (struct mouse_event){ x, y, buttons };
+        queue[head] = e;
         head = next;
     }
+}
+
+/* Microsoft's way to switch the wheel on: set the sample rate to 200, 100
+   and then 80. An old mouse just does that; a mouse with a wheel then
+   answers 3 when asked what it is, and sends 4 bytes from there on. */
+static bool wheel_init(void) {
+    static const uint8_t knock[] = { 200, 100, 80 };
+    for (int i = 0; i < 3; i++) {
+        if (!mouse_command(MOUSE_SET_RATE) || !mouse_command(knock[i])) return false;
+    }
+    bool wheel = mouse_command(MOUSE_GET_ID) && can_read() && inb(PS2_DATA) == 3;
+    mouse_command(MOUSE_SET_RATE);                  /* the usual rate again */
+    mouse_command(100);
+    return wheel;
 }
 
 bool mouse_init(int width, int height) {
@@ -206,7 +232,9 @@ bool mouse_init(int width, int height) {
 
     /* Talk to the mouse with its IRQ off, so the answers wait for us in
        0x60 instead of going to mouse_irq. */
-    if (!mouse_command(MOUSE_SET_DEFAULTS) || !mouse_command(MOUSE_ENABLE)) return false;
+    if (!mouse_command(MOUSE_SET_DEFAULTS)) return false;
+    if (wheel_init()) packet_size = 4;
+    if (!mouse_command(MOUSE_ENABLE)) return false;
 
     absolute = vmmouse_init();      /* QEMU's absolute pointer, if it is there */
     while (inb(PS2_STATUS) & STATUS_OUTPUT_FULL) inb(PS2_DATA);   /* throw away leftovers */
@@ -217,7 +245,7 @@ bool mouse_init(int width, int height) {
     return true;
 }
 
-void mouse_move(int dx, int dy, uint8_t new_buttons) {
+void mouse_move(int dx, int dy, int wheel, uint8_t new_buttons) {
     lock_acquire(&mouse_lock);
     x += dx;
     y += dy;
@@ -226,7 +254,7 @@ void mouse_move(int dx, int dy, uint8_t new_buttons) {
     if (x >= screen_width) x = screen_width - 1;
     if (y >= screen_height) y = screen_height - 1;
     buttons = new_buttons & 0x07;
-    queue_event();
+    queue_event(wheel);
     lock_release(&mouse_lock);
 }
 
@@ -234,6 +262,12 @@ void mouse_where(int *x_out, int *y_out) {
     lock_acquire(&mouse_lock);
     *x_out = x;
     *y_out = y;
+    lock_release(&mouse_lock);
+}
+
+void mouse_set_sink(mouse_sink_fn new_sink) {
+    lock_acquire(&mouse_lock);
+    sink = new_sink;
     lock_release(&mouse_lock);
 }
 

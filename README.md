@@ -124,6 +124,9 @@ numbers, the error convention, the start-up stack, and what each call does
 and does not do yet. The `syscalls` shell command shows how often programs
 made each call and what it cost.
 
+[docs/gui.md](docs/gui.md) is the plan for the desktop: a display server and
+a desktop environment that are programs, not part of the kernel.
+
 `posixtest`, `threadtest`, `proctest`, `sigtest`, `libctest`, `stdiotest`, `fputest`, `mmaptest` and `fattest` show them in use
 (the self-test runs them all). [docs/userland.md](docs/userland.md) describes the C library's
 choices (stdout stays unbuffered unless a program asks), the shell and the tools.

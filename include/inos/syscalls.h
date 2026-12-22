@@ -132,6 +132,12 @@ enum syscall_number {
     /* IPC (180-199) */
     SYS_SHM_OPEN    = 180,
     SYS_SHM_UNLINK  = 181,
+    SYS_CHANNEL_LISTEN  = 182,  /* channels: messages between programs on this */
+    SYS_CHANNEL_CONNECT = 183,  /* machine, which can carry an open file       */
+    SYS_CHANNEL_ACCEPT  = 184,
+    SYS_CHANNEL_SEND    = 185,
+    SYS_CHANNEL_RECEIVE = 186,
+    SYS_CHANNEL_PEER    = 187,
 
     /* inos's own calls (200-249): no POSIX equivalent */
     SYS_SPAWN       = 200,  /* start a program as a child, with its standard files */
@@ -142,6 +148,9 @@ enum syscall_number {
     SYS_SYSCALL_STATS = 205,/* how often each call has been made               */
     SYS_WINDOW_UPDATE = 206,/* show part of a window's shared pixels (item 62)  */
     SYS_WINDOW_RESIZE = 207,/* give a window a new size (item 63)              */
+    SYS_DISPLAY_OPEN = 208, /* take the screen, keyboard and mouse (a display server) */
+    SYS_DISPLAY_PRESENT = 209, /* show part of its picture                     */
+    SYS_DISPLAY_CURSOR = 210,  /* move or hide the pointer                     */
     SYS_BUGGY_PEEK  = 240,  /* demo builds only (make DEMO_BUGS=1): reads a pointer (step 39) */
     SYS_BUGGY_CALL  = 241,  /* demo builds only (make DEMO_BUGS=1): calls a pointer (step 39) */
 

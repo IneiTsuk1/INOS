@@ -76,6 +76,29 @@ void window_unmap(uint32_t *pixels, int width, int height);
 int window_update(int window, int x, int y, int width, int height);
 int window_resize(int window, int width, int height);
 
+/* ---- The display: for a display server (docs/gui.md) ----
+   Take the whole screen, the keyboard and the mouse (root only; EBUSY
+   while the desktop or another program has them). Then: map the picture
+   and draw in it, display_present what changed, and read (or poll) the
+   descriptor for struct input_event. Closing it brings the console back. */
+int display_open(struct display_info *info);
+uint32_t *display_map(int display, const struct display_info *info);
+int display_present(int display, int x, int y, int width, int height);
+int display_cursor(int display, int x, int y, bool visible);
+
+/* ---- Channels: messages between programs on this machine ----
+   A server listens on a name such as "/display"; a client connects to it.
+   Messages arrive whole and in order. One can carry an open file: `fd` to
+   send one, or -1; on receiving, *fd is a new descriptor, or -1.
+   channel_receive gives the length, or 0 once the other end is closed.
+   poll works on both kinds of descriptor, and fcntl's O_NONBLOCK. */
+int channel_listen(const char *name);
+int channel_connect(const char *name);
+int channel_accept(int listener);
+ssize_t channel_send(int channel, const void *data, size_t length, int fd);
+ssize_t channel_receive(int channel, void *buffer, size_t size, int *fd);
+int channel_peer(int channel, struct channel_peer *peer);
+
 /* ---- Sockets (step 51), still in their first shapes ---- */
 int socket(int type);                         /* SOCKET_TCP or SOCKET_UDP */
 int bind(int s, uint16_t port);

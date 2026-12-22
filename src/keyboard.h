@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 
 /* Which layout the keys are printed with: 0 for a US keyboard, 1 for a
    UK keyboard. UK keyboards have an extra key next to left Shift (\ and |)
@@ -26,13 +27,31 @@
 /* Start handling key presses from the PS/2 keyboard (IRQ 1). */
 void keyboard_init(void);
 
-/* A key from another source (the serial port, a USB keyboard), as a
-   character or one of the KEY_ codes: it goes where PS/2 keys go (the
-   desktop, or the buffer keyboard_getchar reads). Safe in interrupts. */
-void keyboard_type(int key);
+/* What a keyboard driver (PS/2 here, USB in usb_hid.c) reports: every key
+   that goes down, up, or repeats while held. `code` is the key's USB HID
+   usage number, whatever keyboard it is on; `state` and `modifiers` are the
+   INPUT_ values in inos/abi.h; `key` is what it types: a character, a KEY_
+   code, or 0. Safe in interrupts. */
+struct key_event {
+    uint8_t code;
+    uint8_t state;
+    uint8_t modifiers;
+    int key;
+};
+void keyboard_event(const struct key_event *e);
 
-/* The same, but always for the shell, even while a desktop window has
-   the keys: the serial console is the shell's own (item 51). */
+/* A function that gets every key event, in the interrupt handler: a program
+   has the keyboard (display.c). Then nothing goes to the sink below, or to
+   keyboard_getchar. NULL: none. */
+typedef void (*keyboard_event_sink)(const struct key_event *e);
+void keyboard_set_event_sink(keyboard_event_sink sink);
+
+/* INPUT_ bits for the modifier byte of a USB keyboard's report: one bit for
+   each usage from 0xE0 (left Ctrl) to 0xE7 (right Windows). */
+uint8_t keyboard_modifiers(uint8_t usb_bits, bool caps_lock);
+
+/* A key typed on the serial port: always for the shell, even while a
+   desktop window has the keys (item 51). */
 void keyboard_type_shell(int key);
 
 /* Wait for the next key and return it: a character, a control code,

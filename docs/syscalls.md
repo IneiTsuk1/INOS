@@ -276,6 +276,14 @@ accounts.
 | --- | --- | --- | --- |
 | 180 | `shm_open(name, flags, mode)` | yes | `O_RDWR` or `O_RDONLY`, with `O_CREAT`, `O_EXCL` and `O_TRUNC`. The descriptor has `FD_CLOEXEC` set. Size it with `ftruncate` (up to 256 MiB), map it with `mmap(MAP_SHARED)`. `fstat` gives its size; `read` and `write` give `EINVAL` |
 | 181 | `shm_unlink(name)` | yes | The name goes at once; the memory when its last mapping and descriptor do |
+| 182 | `channel_listen(name)` | inos's own | A descriptor on which channels to `name` (a `/` and up to 30 characters) arrive. `EADDRINUSE` if the name is taken; closing it frees the name |
+| 183 | `channel_connect(name)` | inos's own | A new channel to whoever listens; it can be sent on at once. `ECONNREFUSED` if nobody does, `EAGAIN` with 16 waiting |
+| 184 | `channel_accept(listener)` | inos's own | The server's end of the next channel |
+| 185 | `channel_send(channel, data, length, fd)` | inos's own | One message of 1 to 4096 bytes, kept whole and in order. With `fd` >= 0 it carries that open file (a file, a pipe end or shared memory; not a channel). Waits with 64 unread, or `EAGAIN` with `O_NONBLOCK`. `EPIPE` (no signal) once the other end is closed |
+| 186 | `channel_receive(channel, buffer, size, &fd)` | inos's own | The next message's length, or 0 once the other end is closed. `fd` is a new descriptor for the file it carried, or -1. `EMSGSIZE` if `size` is too small: the message stays |
+| 187 | `channel_peer(channel, &peer)` | inos's own | Who has the other end: process id, user and group, from the kernel |
+
+Channel descriptors have `FD_CLOEXEC` set, and work with `poll`.
 
 The shell's `shm` lists the objects and the shared file mappings.
 
@@ -298,6 +306,9 @@ then the rest of IPC: the `sem_` calls and `eventfd`.
 | 201-203 | `window`, `draw`, `event` | Windows on the desktop (`window_create`/`window_open`, `window_draw` and `window_event` in the library). `window`'s fourth argument takes `WINDOW_RESIZABLE`. The window's number can be mapped with `mmap(MAP_SHARED)` to draw in its pixels directly (`window_map`) |
 | 206 | `window_update` | Show the part of a window's mapped pixels that changed (x, y, width, height; cut to the window) |
 | 207 | `window_resize` | Give a window a new size, usually after `EVENT_RESIZE`; its pixels are new pages, so map them again |
+| 208 | `display_open` | Take the screen, keyboard and mouse, for a display server ([gui.md](gui.md)). Root only; `EBUSY` while the desktop or another program has them. `mmap(MAP_SHARED)` the descriptor to draw, `read` or `poll` it for `struct input_event`, close it (or end) to bring the console back |
+| 209 | `display_present` | Show part of the display's picture (x, y, width, height; cut to the screen) |
+| 210 | `display_cursor` | Move the pointer, or hide it |
 | 204 | `vmstat` | Paging counters |
 | 205 | `syscall_stats` | Calls, errors and TSC time for each call number |
 | 240, 241 | `buggy_peek`, `buggy_call` | Deliberately unsafe calls, for the `exploit` demo (step 39). Only in a kernel built with `make DEMO_BUGS=1`; otherwise `-ENOSYS` |

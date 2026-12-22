@@ -247,20 +247,31 @@ void gfx_info(void) {
     kprintf("Caching: %s\n", name);
 }
 
-struct canvas *gfx_begin(void) {
-    if (!have_screen || __atomic_exchange_n(&in_use, true, __ATOMIC_ACQUIRE)) return NULL;
-    if (back.pixels == NULL) {                  /* made the first time, then kept */
-        back.pixels = kmalloc((size_t)screen.width * screen.height * 4);
-        if (back.pixels == NULL) {
-            __atomic_store_n(&in_use, false, __ATOMIC_RELEASE);
-            return NULL;
-        }
-        back.width = screen.width;
-        back.height = screen.height;
-        back.pitch = screen.width;              /* no gaps between rows in RAM */
-    }
+bool gfx_screen_size(int *width, int *height) {
+    *width = screen.width;
+    *height = screen.height;
+    return have_screen;
+}
+
+bool gfx_begin_with(uint32_t *pixels) {
+    if (!have_screen || __atomic_exchange_n(&in_use, true, __ATOMIC_ACQUIRE)) return false;
+    /* No gaps between rows in RAM. */
+    back = (struct canvas){ pixels, screen.width, screen.height, screen.width };
     console_pause(true);
-    return &back;
+    return true;
+}
+
+struct canvas *gfx_begin(void) {
+    static uint32_t *own;                       /* made the first time, then kept */
+    if (!have_screen) return NULL;
+    if (__atomic_load_n(&own, __ATOMIC_ACQUIRE) == NULL) {
+        uint32_t *made = kmalloc((size_t)screen.width * screen.height * 4), *none = NULL;
+        if (made == NULL) return NULL;
+        if (!__atomic_compare_exchange_n(&own, &none, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            kfree(made);                        /* someone else just made it */
+        }
+    }
+    return gfx_begin_with(own) ? &back : NULL;
 }
 
 /* Draw the part of the arrow that lies inside the rectangle, on the screen. */
