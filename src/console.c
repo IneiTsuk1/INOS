@@ -13,14 +13,12 @@
 #define FOREGROUND 0x00E5E7EB   /* light grey */
 #define BACKGROUND 0x001E3A8A   /* dark blue  */
 
-/* Where we draw: the whole screen, or (step 55) a window's canvas. */
-struct surface {
+/* The screen we draw on. */
+static struct {
     uint8_t *address;
     uint64_t width, height;         /* in pixels */
     uint64_t pitch;                 /* bytes from one row to the next */
-};
-static struct surface whole_screen, *screen = &whole_screen, window_area;
-static volatile uint64_t changes;   /* counts pixel changes, for the desktop */
+} screen;
 static uint64_t columns, rows;      /* how many characters fit         */
 static uint64_t cursor_x, cursor_y; /* where the next character goes   */
 static bool ready = false;
@@ -52,12 +50,11 @@ static uint16_t *text_line(uint64_t line) {
 
 /* Address of the first pixel of row y. */
 static uint32_t *pixel_row(uint64_t y) {
-    return (uint32_t *)(screen->address + y * screen->pitch);
+    return (uint32_t *)(screen.address + y * screen.pitch);
 }
 
 static void fill_rect(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint32_t colour) {
     if (paused) return;
-    changes++;
     for (uint64_t row = y; row < y + h; row++) {
         uint32_t *line = pixel_row(row);
         for (uint64_t col = x; col < x + w; col++) line[col] = colour;
@@ -67,7 +64,6 @@ static void fill_rect(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint32_t c
 /* Draw character c in the text cell at (cx, cy), in the given colours. */
 static void draw_char_in(char c, uint64_t cx, uint64_t cy, uint32_t fg, uint32_t bg) {
     if (paused) return;
-    changes++;
     const uint8_t *glyph = font_glyph(c);
     for (int gy = 0; gy < CHAR_H; gy++) {
         uint32_t *p = pixel_row(cy * CHAR_H + gy) + cx * CHAR_W;
@@ -94,7 +90,6 @@ static void draw_cell(uint16_t cell, uint64_t cx, uint64_t cy) {
    is under it. */
 static void invert_cell(uint64_t cx, uint64_t cy) {
     if (paused) return;
-    changes++;
     for (uint64_t y = cy * CHAR_H; y < (cy + 1) * CHAR_H; y++) {
         uint32_t *line = pixel_row(y);
         for (uint64_t x = cx * CHAR_W; x < (cx + 1) * CHAR_W; x++) {
@@ -118,11 +113,10 @@ static void draw_cursor(void) {
 /* Move every line of text up by one and clear the bottom line. The top
    line is not lost: it stays in text[] until SCROLLBACK lines later. */
 static void scroll(void) {
-    uint64_t line_bytes = CHAR_H * screen->pitch;
+    uint64_t line_bytes = CHAR_H * screen.pitch;
     if (!paused) {
         memmove(pixel_row(0), pixel_row(CHAR_H), (rows - 1) * line_bytes);
-        changes++;
-    }
+        }
     fill_rect(0, (rows - 1) * CHAR_H, columns * CHAR_W, CHAR_H, BACKGROUND);
     top++;
     memset(text_line(top + rows - 1), 0, sizeof(text[0]));
@@ -175,7 +169,7 @@ static void start_page(bool forget) {
     top += rows;
     if (forget) oldest = top;
     for (uint64_t y = 0; y < rows; y++) memset(text_line(top + y), 0, sizeof(text[0]));
-    fill_rect(0, 0, screen->width, screen->height, BACKGROUND);
+    fill_rect(0, 0, screen.width, screen.height, BACKGROUND);
     cursor_x = cursor_y = 0;
     cursor_drawn = false;
     draw_cursor();
@@ -267,63 +261,19 @@ void console_pause(bool pause) {
     lock_release(&console_lock);
 }
 
-/* Draw on `target` from now on (step 55), or on the whole screen again
-   (NULL). The number of columns and rows changes with its size; the
-   line with the cursor stays in view. */
-void console_set_target(const struct canvas *target) {
-    if (!ready) return;
-    lock_acquire(&console_lock);
-    if (target) {
-        window_area = (struct surface){ (uint8_t *)target->pixels, (uint64_t)target->width,
-                                        (uint64_t)target->height, (uint64_t)target->pitch * 4 };
-        screen = &window_area;
-        paused = false;             /* a window of our own: draw even while graphics run */
-    } else {
-        screen = &whole_screen;     /* back to the whole screen */
-    }
-    uint64_t new_columns = screen->width / CHAR_W, new_rows = screen->height / CHAR_H;
-    if (new_columns > MAX_COLUMNS) new_columns = MAX_COLUMNS;
-    looking_back = 0;
-    if (cursor_y >= new_rows) {
-        /* Fewer rows: move the view down so the cursor's line is the last. */
-        top += cursor_y - (new_rows - 1);
-        cursor_y = new_rows - 1;
-    } else if (new_rows > rows) {
-        /* More rows: show more of the lines above, as far as we keep them. */
-        uint64_t more = new_rows - rows, can = top - oldest;
-        if (more > can) more = can;
-        top -= more;
-        cursor_y += more;
-    }
-    if (cursor_x >= new_columns) cursor_x = new_columns - 1;
-    /* Lines below the cursor's line are empty: clear any old text there. */
-    for (uint64_t y = cursor_y + 1; y < new_rows; y++) memset(text_line(top + y), 0, sizeof(text[0]));
-    columns = new_columns;
-    rows = new_rows;
-    cursor_drawn = false;
-    if (!paused) {
-        fill_rect(0, 0, screen->width, screen->height, BACKGROUND);
-        redraw_screen();
-        draw_cursor();
-    }
-    lock_release(&console_lock);
-}
-
 void console_take_over(void) {
     if (!ready) return;
     gfx_stop();                     /* nobody else draws on it any more */
-    paused = false;
-    console_set_target(NULL);       /* draws all the text */
-}
-
-uint64_t console_changes(void) {
-    return changes;
+    console_pause(false);           /* draws all the text */
 }
 
 void console_init(struct limine_framebuffer *fb, bool quiet) {
     /* We only know how to draw 32-bit pixels. */
     if (fb->bpp != 32) return;
-    whole_screen = (struct surface){ fb->address, fb->width, fb->height, fb->pitch };
+    screen.address = fb->address;
+    screen.width = fb->width;
+    screen.height = fb->height;
+    screen.pitch = fb->pitch;
     columns = fb->width / CHAR_W;
     rows = fb->height / CHAR_H;
     if (columns > MAX_COLUMNS) columns = MAX_COLUMNS;   /* text[] is this wide */

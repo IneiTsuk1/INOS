@@ -19,8 +19,9 @@
 #include "memory.h"
 #include "tlb.h"
 #include "socket.h"
-#include "wm.h"
 #include "pipe.h"
+#include "pty.h"
+#include "console.h"
 #include "signal.h"
 #include "mmap.h"
 #include "shm.h"
@@ -47,13 +48,14 @@ enum file_kind {
     FILE_OUTPUT,                    /* standard output                  */
     FILE_ERRORS,                    /* standard error                   */
     FILE_SOCKET,                    /* a socket, from socket or accept (step 51) */
-    FILE_WINDOW,                    /* a window on the desktop (step 56) */
     FILE_PIPE_READ,                 /* the reading end of a pipe        */
     FILE_PIPE_WRITE,                /* the writing end                  */
     FILE_SHM,                       /* a shared memory object (shm_open) */
     FILE_CHANNEL,                   /* one end of a channel             */
     FILE_LISTENER,                  /* where a server accepts channels  */
     FILE_DISPLAY,                   /* the screen, keyboard and mouse   */
+    FILE_PTY_MASTER,                /* a pseudo-terminal: the window's end */
+    FILE_PTY_SLAVE,                 /* ... and the end programs run on  */
 };
 
 /* An open file: what open, pipe or socket made. Descriptors point at it
@@ -63,12 +65,12 @@ struct open_file {
     enum file_kind kind;
     struct vfs_node node;           /* FILE_DISK and FILE_DIR            */
     struct socket *socket;          /* FILE_SOCKET only                  */
-    struct window *window;          /* FILE_WINDOW only                  */
     struct pipe *pipe;              /* FILE_PIPE_READ and _WRITE only    */
     struct mem_object *object;      /* FILE_SHM only                     */
     struct channel *channel;        /* FILE_CHANNEL only, and which end  */
     int side;
     struct listener *listener;      /* FILE_LISTENER only                */
+    struct pty *pty;                /* FILE_PTY_MASTER and _SLAVE only   */
     uint64_t offset;                /* where the next read or write goes; a
                                        directory: the next entry's number */
     int flags;                      /* O_ACCMODE bits, O_APPEND, O_NONBLOCK */
@@ -100,6 +102,10 @@ static bool can_read(const struct open_file *f) {
 
 static bool can_write(const struct open_file *f) {
     return (f->flags & O_ACCMODE) != O_RDONLY;
+}
+
+static bool is_pty(const struct open_file *f) {
+    return f->kind == FILE_PTY_MASTER || f->kind == FILE_PTY_SLAVE;
 }
 
 bool syscall_open_standard(struct thread *t) {
@@ -319,7 +325,7 @@ __attribute__((noreturn)) void exit_program(int64_t code) {
     }
     if (t->exit_code) *t->exit_code = code;
     if (t->status) t->status->signal = 0;        /* it exited: no signal ended it */
-    if (t->prints_for == NULL) {                 /* started with "start": say so */
+    if (t->prints_for == NULL && t->status == NULL) {   /* started with "start": say so */
         kprintf("[kernel] thread %d exited with code %ld\n", t->id, code);
     }
     thread_exit();                               /* the idle thread frees its files */
@@ -337,7 +343,7 @@ __attribute__((noreturn)) void exit_program_signal(int sig) {
     }
     if (t->exit_code) *t->exit_code = 128 + sig;  /* as Unix shells report it */
     if (t->status) t->status->signal = sig;
-    if (t->prints_for == NULL) {
+    if (t->prints_for == NULL && t->status == NULL) {
         kprintf("[kernel] thread %d ended by signal %d\n", t->id, sig);
     }
     thread_exit();
@@ -390,9 +396,7 @@ static int64_t sys_read(struct interrupt_frame *f) {
     if (!can_read(file)) return -EBADF;
     if (file->kind == FILE_DIR) return -EISDIR;
     if (file->kind == FILE_SHM) return -EINVAL;             /* use mmap */
-    if (file->kind == FILE_WINDOW || file->kind == FILE_OUTPUT || file->kind == FILE_ERRORS) {
-        return -EBADF;
-    }
+    if (file->kind == FILE_OUTPUT || file->kind == FILE_ERRORS) return -EBADF;
     if (file->kind == FILE_CHANNEL || file->kind == FILE_LISTENER) return -EINVAL;   /* channel_receive */
     if (file->kind == FILE_DISPLAY) return read_input_events(file, buffer, length);
     if (length > IO_MAX) length = IO_MAX;
@@ -405,12 +409,14 @@ static int64_t sys_read(struct interrupt_frame *f) {
         if (n > 0 && !copy_to_user(buffer, chunk, n)) return -EFAULT;
         return n;
     }
-    if (file->kind == FILE_PIPE_READ) {
+    if (file->kind == FILE_PIPE_READ || is_pty(file)) {
         /* Up to a whole pipe's worth at once. A kill waits for the call
            to end (in_syscall), so this buffer is always freed. */
         char *chunk = kmalloc(length ? length : 1);
         if (chunk == NULL) return -ENOMEM;
-        int64_t n = pipe_read(file->pipe, chunk, length, file->flags & O_NONBLOCK);
+        bool nonblock = file->flags & O_NONBLOCK;
+        int64_t n = is_pty(file) ? pty_read(file->pty, file->kind == FILE_PTY_MASTER, chunk, length, nonblock)
+                                 : pipe_read(file->pipe, chunk, length, nonblock);
         if (n > 0 && !copy_to_user(buffer, chunk, n)) n = -EFAULT;
         kfree(chunk);
         return n;
@@ -431,7 +437,7 @@ static int64_t write_fd(uint64_t fd, uint64_t data, uint64_t length) {
     struct open_file *f = get_file(fd);
     if (f == NULL) return -EBADF;
     if (f->kind != FILE_SOCKET && !can_write(f)) return -EBADF;
-    if (f->kind == FILE_DIR || f->kind == FILE_WINDOW) return -EBADF;
+    if (f->kind == FILE_DIR) return -EBADF;
     if (f->kind == FILE_SHM || f->kind == FILE_DISPLAY) return -EINVAL;             /* use mmap */
     if (f->kind == FILE_CHANNEL || f->kind == FILE_LISTENER) return -EINVAL;        /* channel_send */
     if (length > IO_MAX) length = IO_MAX;
@@ -448,6 +454,8 @@ static int64_t write_fd(uint64_t fd, uint64_t data, uint64_t length) {
         /* Nobody will ever read it: SIGPIPE, which ends the program
            unless it catches or ignores it; then the call says EPIPE. */
         if (n == -EPIPE) thread_signal(thread_current()->id, SIGPIPE);
+    } else if (is_pty(f)) {
+        n = pty_write(f->pty, f->kind == FILE_PTY_MASTER, copy, length, f->flags & O_NONBLOCK);
     } else {
         if (f->flags & O_APPEND) f->offset = f->node.size;
         n = vfs_write(&f->node, f->offset, copy, length);
@@ -562,7 +570,7 @@ static int64_t sys_shm_unlink(struct interrupt_frame *f) {
 }
 
 /* Let go of one open file: when its last descriptor goes, close it (a
-   socket, window or pipe end) and free it. */
+   socket or pipe end) and free it. */
 static void drop_file(void *file) {
     free_file(file);
 }
@@ -570,10 +578,10 @@ static void drop_file(void *file) {
 static void free_file(struct open_file *f) {
     if (f == NULL || __atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
     if (f->kind == FILE_SOCKET) socket_close(f->socket);
-    if (f->kind == FILE_WINDOW) wm_close(f->window);       /* never waits */
     if (f->kind == FILE_PIPE_READ || f->kind == FILE_PIPE_WRITE) {
         pipe_close(f->pipe, f->kind == FILE_PIPE_WRITE);
     }
+    if (is_pty(f)) pty_close(f->pty, f->kind == FILE_PTY_MASTER);
     if (f->kind == FILE_SHM) mem_object_put(f->object);
     /* A message can carry a file, but never a channel: so this goes one deep. */
     if (f->kind == FILE_CHANNEL) channel_close(f->channel, f->side, drop_file);
@@ -691,7 +699,7 @@ static int64_t sys_fstat(struct interrupt_frame *f) {
             st.st_size = mem_object_size(file->object);
         } else if (file->kind == FILE_PIPE_READ || file->kind == FILE_PIPE_WRITE) st.st_mode = S_IFIFO | 0600;
         else if (file->kind == FILE_SOCKET) st.st_mode = S_IFSOCK | 0777;
-        else st.st_mode = S_IFCHR | 0620;      /* the terminal, or a window */
+        else st.st_mode = S_IFCHR | 0620;      /* a terminal */
     }
     return copy_to_user(ARG2, &st, sizeof(st)) ? 0 : -EFAULT;
 }
@@ -804,45 +812,69 @@ static int64_t sys_dup2(struct interrupt_frame *f) {
     return (int64_t)to;
 }
 
-static int64_t make_pipe(uint64_t fds_address, int flags) {
+/* Give the process descriptors for both files, and write the two numbers
+   at fds_address. On an error neither file is left. */
+static int64_t install_pair(uint64_t fds_address, struct open_file *a, struct open_file *b, bool cloexec) {
     struct thread *t = process_current();
-    if (flags & ~(O_CLOEXEC | O_NONBLOCK)) return -EINVAL;
     /* Take two slots (held, while we copy the numbers out: that may
        sleep, so the lock cannot be kept). */
     lock_acquire(&t->files_lock);
-    int r = free_fd(t), w = -EMFILE;
-    if (r >= 0) {
-        t->files[r] = FILE_RESERVED;
-        w = free_fd(t);
-        if (w >= 0) t->files[w] = FILE_RESERVED;
-        else t->files[r] = NULL;
+    int first = free_fd(t), second = -EMFILE;
+    if (first >= 0) {
+        t->files[first] = FILE_RESERVED;
+        second = free_fd(t);
+        if (second >= 0) t->files[second] = FILE_RESERVED;
+        else t->files[first] = NULL;
     }
     lock_release(&t->files_lock);
-    if (w < 0) return w;
+    int64_t error = second < 0 ? second : 0;
+    int fds[2] = { first, second };
+    if (error == 0) {
+        if (!copy_to_user(fds_address, fds, sizeof(fds))) error = -EFAULT;
+        lock_acquire(&t->files_lock);
+        t->files[first] = error ? NULL : a;
+        t->files[second] = error ? NULL : b;
+        t->fd_flags[first] = t->fd_flags[second] = !error && cloexec ? FD_CLOEXEC : 0;
+        lock_release(&t->files_lock);
+    }
+    if (error) {
+        free_file(a);
+        free_file(b);
+    }
+    return error;
+}
+
+static int64_t make_pipe(uint64_t fds_address, int flags) {
+    if (flags & ~(O_CLOEXEC | O_NONBLOCK)) return -EINVAL;
     struct pipe *p = pipe_create();
-    struct open_file *fr = new_file(FILE_PIPE_READ, O_RDONLY | (flags & O_NONBLOCK));
-    struct open_file *fw = new_file(FILE_PIPE_WRITE, O_WRONLY | (flags & O_NONBLOCK));
-    int fds[2] = { r, w };
-    bool ok = p != NULL && fr != NULL && fw != NULL && copy_to_user(fds_address, fds, sizeof(fds));
-    if (ok) fr->pipe = fw->pipe = p;
-    lock_acquire(&t->files_lock);
-    t->files[r] = ok ? fr : NULL;
-    t->files[w] = ok ? fw : NULL;
-    t->fd_flags[r] = t->fd_flags[w] = ok && (flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
-    lock_release(&t->files_lock);
-    if (!ok) {
-        kfree(fr);
-        kfree(fw);
-        if (p) {
-            /* Its buffer too: closing both ends frees the whole pipe. (A
-               plain kfree of p lost 64 KiB on every pipe() given a bad
-               address: the fuzzer found it, item 72.) */
+    struct open_file *r = new_file(FILE_PIPE_READ, O_RDONLY | (flags & O_NONBLOCK));
+    struct open_file *w = new_file(FILE_PIPE_WRITE, O_WRONLY | (flags & O_NONBLOCK));
+    if (p == NULL || r == NULL || w == NULL) {
+        kfree(r);
+        kfree(w);
+        if (p) {                                /* closing both ends frees the whole pipe */
             pipe_close(p, false);
             pipe_close(p, true);
         }
-        return p && fr && fw ? -EFAULT : -ENOMEM;
+        return -ENOMEM;
     }
-    return 0;
+    r->pipe = w->pipe = p;
+    return install_pair(fds_address, r, w, flags & O_CLOEXEC);
+}
+
+/* openpty(fds): a new pseudo-terminal: fds[0] is its master, for whoever
+   shows it, and fds[1] its slave, for the programs that run on it. */
+static int64_t sys_openpty(struct interrupt_frame *f) {
+    struct pty *p = pty_create();
+    struct open_file *master = new_file(FILE_PTY_MASTER, O_RDWR), *slave = new_file(FILE_PTY_SLAVE, O_RDWR);
+    if (p == NULL || master == NULL || slave == NULL) {
+        kfree(master);
+        kfree(slave);
+        kfree(p);                               /* nobody else has seen it */
+        return -ENOMEM;
+    }
+    master->pty = slave->pty = p;
+    return install_pair(ARG1, master, slave, false);
 }
 
 /* ---- poll ------------------------------------------------------------------- */
@@ -874,7 +906,8 @@ static int file_poll(struct open_file *f, bool *recheck) {
     case FILE_CHANNEL:    return channel_poll(f->channel, f->side);
     case FILE_LISTENER:   return channel_listener_poll(f->listener);
     case FILE_DISPLAY:    return display_has_input() ? POLLIN : 0;
-    case FILE_WINDOW:     return 0;          /* events come with event(), not read */
+    case FILE_PTY_MASTER: return pty_poll(f->pty, true);
+    case FILE_PTY_SLAVE:  return pty_poll(f->pty, false);
     case FILE_DISK:
     case FILE_DIR:
     case FILE_SHM:        break;
@@ -960,6 +993,11 @@ static int64_t sys_fcntl(struct interrupt_frame *f) {
         }
         return 0;
     }
+    case F_ADD_SEALS:
+        if (file->kind != FILE_SHM || !can_write(file)) return -EINVAL;
+        return mem_object_add_seals(file->object, (uint32_t)ARG3);
+    case F_GET_SEALS:
+        return file->kind == FILE_SHM ? mem_object_seals(file->object) : -EINVAL;
     }
     return -EINVAL;
 }
@@ -1105,14 +1143,46 @@ static int64_t sys_chdir(struct interrupt_frame *f) {
     return 0;
 }
 
-/* ioctl(fd, request, arg): only the terminal's settings, so that a
-   program can read a password without showing it (tcsetattr). */
+/* The same for a pseudo-terminal, from either end. */
+static int64_t pty_ioctl(struct pty *pty, uint64_t request, uint64_t arg) {
+    struct thread *p = process_current();
+    struct termios t;
+    struct winsize size;
+    switch (request) {
+    case TCGETS:
+        pty_get_settings(pty, &t);
+        return copy_to_user(arg, &t, sizeof(t)) ? 0 : -EFAULT;
+    case TCSETS: case TCSETSW: case TCSETSF:
+        if (!copy_from_user(&t, arg, sizeof(t))) return -EFAULT;
+        pty_set_settings(pty, &t, request == TCSETSF);
+        return 0;
+    case TIOCGWINSZ:
+        pty_get_size(pty, &size);
+        return copy_to_user(arg, &size, sizeof(size)) ? 0 : -EFAULT;
+    case TIOCSWINSZ:
+        if (!copy_from_user(&size, arg, sizeof(size))) return -EFAULT;
+        pty_set_size(pty, &size);
+        return 0;
+    case TIOCSCTTY:
+        if (p->sid != p->id) return -EPERM;     /* only a session's leader, after setsid */
+        pty_set_group(pty, p->group);
+        return 0;
+    default:
+        return -ENOTTY;
+    }
+}
+
+/* ioctl(fd, request, arg): a terminal's settings and size. The text
+   console's lines are always edited by the kernel: tcsetattr can only stop
+   it showing them (for a password). */
 static int64_t sys_ioctl(struct interrupt_frame *f) {
     struct open_file *file = get_file(ARG1);
     if (file == NULL) return -EBADF;
+    if (is_pty(file)) return pty_ioctl(file->pty, ARG2, ARG3);
     if (file->kind != FILE_INPUT && file->kind != FILE_OUTPUT && file->kind != FILE_ERRORS) return -ENOTTY;
     struct thread *p = process_current();
     struct termios t;
+    struct winsize size;
     switch (ARG2) {
     case TCGETS:
         memset(&t, 0, sizeof(t));
@@ -1122,6 +1192,9 @@ static int64_t sys_ioctl(struct interrupt_frame *f) {
         if (!copy_from_user(&t, ARG3, sizeof(t))) return -EFAULT;
         p->keyboard_no_echo = !(t.c_lflag & ECHO);
         return 0;
+    case TIOCGWINSZ:
+        size = (struct winsize){ .ws_row = (uint16_t)console_rows(), .ws_col = (uint16_t)console_columns() };
+        return copy_to_user(ARG3, &size, sizeof(size)) ? 0 : -EFAULT;
     default:
         return -ENOTTY;
     }
@@ -1397,105 +1470,6 @@ static int64_t sys_socktimeout(struct interrupt_frame *f) {
     return 0;
 }
 
-/* ---- Windows (step 56) ------------------------------------------------------ */
-
-#define WINDOW_MAX_W 1024
-#define WINDOW_MAX_H 700
-
-/* window(width, height, title, flags): open a window on the desktop, with
-   a drawing area of width x height pixels. Its number works like a
-   file's: close it, or end the program, and the window goes away. Its
-   pixels can be mapped with mmap(MAP_SHARED) on that number (item 62);
-   flags: WINDOW_RESIZABLE gives it a resize corner (item 63). */
-static int64_t sys_window(struct interrupt_frame *f) {
-    uint64_t width = ARG1, height = ARG2, flags = ARG4;
-    char title[32];
-    int64_t error = copy_string_from_user(title, ARG3, sizeof(title));
-    if (error) return error;
-    if (width == 0 || height == 0 || width > WINDOW_MAX_W || height > WINDOW_MAX_H) return -EINVAL;
-    if (flags & ~(uint64_t)WINDOW_RESIZABLE) return -EINVAL;
-    if (free_fd(process_current()) < 0) return -EMFILE;    /* no room: open no window */
-    struct open_file *file = new_file(FILE_WINDOW, O_RDWR);
-    if (file == NULL) return -ENOMEM;
-    struct window *w = wm_open_shared(title, (int)width, (int)height, (unsigned)flags);
-    if (w == NULL) {                /* no desktop, or no memory */
-        kfree(file);
-        return -ENOTSUP;
-    }
-    file->window = w;
-    int64_t fd = install_file(file, false);
-    if (fd < 0) {                   /* another thread took the last slot */
-        wm_close(w);
-        kfree(file);
-    }
-    return fd;
-}
-
-/* The window with number `fd`, or NULL if that is not a window. */
-static struct window *get_window(uint64_t fd) {
-    struct open_file *f = get_file(fd);
-    return f != NULL && f->kind == FILE_WINDOW ? f->window : NULL;
-}
-
-/* draw(window, pixels): copy a whole picture, width x height pixels of
-   0x00RRGGBB, into the window, and show it. */
-static int64_t sys_draw(struct interrupt_frame *f) {
-    struct window *w = get_window(ARG1);
-    if (w == NULL) return -EBADF;
-    wm_lock_content(w);                             /* no resize while we copy */
-    struct canvas *c = wm_canvas(w);
-    bool ok = copy_from_user(c->pixels, ARG2, (uint64_t)c->width * c->height * 4);
-    wm_unlock_content(w);
-    if (!ok) return -EFAULT;
-    wm_show(w);
-    return 0;
-}
-
-/* window_update(window, x, y, width, height): the program drew in the
-   window's shared pixels (item 62): show that part. It is cut to the
-   drawing area; nothing left is not an error. */
-static int64_t sys_window_update(struct interrupt_frame *f) {
-    struct window *w = get_window(ARG1);
-    if (w == NULL) return -EBADF;
-    int64_t x = (int64_t)ARG2, y = (int64_t)ARG3, width = (int64_t)ARG4, height = (int64_t)ARG5;
-    if (width < 0 || height < 0 || x < -WINDOW_MAX_W || y < -WINDOW_MAX_H ||
-        x > WINDOW_MAX_W || y > WINDOW_MAX_H || width > 2 * WINDOW_MAX_W || height > 2 * WINDOW_MAX_H) {
-        return -EINVAL;
-    }
-    wm_show_part(w, (int)x, (int)y, (int)width, (int)height);
-    return 0;
-}
-
-/* window_resize(window, width, height): give the window a drawing area of
-   that size (item 63), usually after EVENT_RESIZE asked. The pixels are
-   new pages: map the window again (mappings of the old ones stay valid
-   until unmapped). */
-static int64_t sys_window_resize(struct interrupt_frame *f) {
-    struct window *w = get_window(ARG1);
-    uint64_t width = ARG2, height = ARG3;
-    if (w == NULL) return -EBADF;
-    if (width == 0 || height == 0 || width > WINDOW_MAX_W || height > WINDOW_MAX_H) return -EINVAL;
-    return wm_resize_content(w, (int)width, (int)height) ? 0 : -ENOMEM;
-}
-
-/* event(window, event, ms): wait up to `ms` milliseconds for the window's
-   next event, and copy it to `event`. 1 if one came, 0 if not. */
-static int64_t sys_event(struct interrupt_frame *f) {
-    struct window *w = get_window(ARG1);
-    uint64_t ms = ARG3;
-    if (w == NULL) return -EBADF;
-    if (ms > 3600000) ms = 3600000;                         /* an hour at most: no overflow */
-    uint64_t give_up = timer_ticks() + (ms + 9) / 10;      /* ticks are 10 ms */
-    struct window_event e;
-    for (;;) {
-        if (wm_next_event(w, &e)) return copy_to_user(ARG2, &e, sizeof(e)) ? 1 : -EFAULT;
-        if (timer_ticks() >= give_up) return 0;
-        /* As for sockets: a real kernel would sleep until an event comes.
-           Looking every 10 ms is simpler, and costs little. */
-        thread_sleep(10);
-    }
-}
-
 /* ---- The display ------------------------------------------------------------- */
 
 /* display_open(info): take the screen, keyboard and mouse. Only root may:
@@ -1705,10 +1679,6 @@ static int64_t sys_buggy_call(struct interrupt_frame *f) {
 int64_t syscall_shared_object(int fd, bool write, struct mem_object **out) {
     struct open_file *f = fd >= 0 ? get_file((uint64_t)fd) : NULL;
     if (f == NULL) return -EBADF;
-    if (f->kind == FILE_WINDOW) {                   /* its pixels (item 62) */
-        *out = wm_object(f->window);
-        return *out ? 0 : -EACCES;
-    }
     if (f->kind == FILE_DISPLAY) {
         *out = display_object();
         return 0;
@@ -1853,11 +1823,6 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_SOCKTIMEOUT, sys_socktimeout, "socktimeout"),
     /* inos's own */
     CALL(SYS_SPAWN, sys_spawn, "spawn"),
-    CALL(SYS_WINDOW, sys_window, "window"),
-    CALL(SYS_DRAW, sys_draw, "draw"),
-    CALL(SYS_EVENT, sys_event, "event"),
-    CALL(SYS_WINDOW_UPDATE, sys_window_update, "window_update"),
-    CALL(SYS_WINDOW_RESIZE, sys_window_resize, "window_resize"),
     CALL(SYS_DISPLAY_OPEN, sys_display_open, "display_open"),
     CALL(SYS_DISPLAY_PRESENT, sys_display_present, "display_present"),
     CALL(SYS_DISPLAY_CURSOR, sys_display_cursor, "display_cursor"),
@@ -1867,6 +1832,7 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_CHANNEL_SEND, sys_channel_send, "channel_send"),
     CALL(SYS_CHANNEL_RECEIVE, sys_channel_receive, "channel_receive"),
     CALL(SYS_CHANNEL_PEER, sys_channel_peer, "channel_peer"),
+    CALL(SYS_OPENPTY, sys_openpty, "openpty"),
     CALL(SYS_VMSTAT, sys_vmstat, "vmstat"),
     CALL(SYS_SYSCALL_STATS, sys_syscall_stats, "syscall_stats"),
 #ifdef INOS_DEMO_BUGS

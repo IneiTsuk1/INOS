@@ -104,10 +104,10 @@ entry, so it returns `ENOSYS`.
 | 23 | `umask(mask)` | yes | Kept, inherited, and applied to new files and directories |
 | 24-27 | `chmod`, `fchmod`, `chown`, `fchown` | yes | Only the owner or root may `chmod`. Only root may give a file away; its owner may change its group to their own. A change of owner drops set-user-id and set-group-id. On ext2 and tmpfs; FAT gives `EPERM` |
 | 28 | `sync()` | yes | The block cache writes through, so there is nothing to wait for |
-| 29 | `fcntl(fd, cmd, arg)` | yes | `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL` (`O_APPEND`, `O_NONBLOCK`) |
+| 29 | `fcntl(fd, cmd, arg)` | yes | `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). For shared memory, `F_ADD_SEALS` with `F_SEAL_SHRINK` (it can never get smaller: `ftruncate` gives `EPERM`) and `F_SEAL_SEAL` (no more seals), and `F_GET_SEALS` |
 | 30 | `ftruncate(fd, len)` | partial | Only to 0, or to the current size |
 | 31 | `poll(fds, n, timeout)` | yes | Up to 64 descriptors. `POLLIN`, `POLLOUT`, and `POLLERR`, `POLLHUP`, `POLLNVAL` always. Timeout in ms: 0 just looks, -1 waits for ever. A signal gives `EINTR`. Pipes wake a poll at once; sockets and the keyboard are looked at every 10 ms. Files are always ready; windows never (use `event`) |
-| 32 | `ioctl(fd, request, arg)` | partial | Only the terminal's `TCGETS` and `TCSETS` (`tcgetattr`, `tcsetattr`), and of those only `ECHO`: off while a password is typed. Anything else gives `ENOTTY` |
+| 32 | `ioctl(fd, request, arg)` | partial | For terminals; anything else gives `ENOTTY`. `TCGETS` and `TCSETS` (`tcgetattr`, `tcsetattr`): on the text console only `ECHO` counts; a pseudo-terminal has `ICANON`, `ECHO`, `ECHONL`, `ISIG`, `ICRNL`, `OPOST` and `ONLCR`. `TIOCGWINSZ`: its size in characters. For pseudo-terminals also `TIOCSWINSZ` (sends `SIGWINCH`) and `TIOCSCTTY` (a session leader's group gets its signals) |
 
 A process can have 32 descriptors open (`RLIMIT_NOFILE`). Its threads share
 them: a call that uses a descriptor holds a reference to its open file
@@ -282,6 +282,7 @@ accounts.
 | 185 | `channel_send(channel, data, length, fd)` | inos's own | One message of 1 to 4096 bytes, kept whole and in order. With `fd` >= 0 it carries that open file (a file, a pipe end or shared memory; not a channel). Waits with 64 unread, or `EAGAIN` with `O_NONBLOCK`. `EPIPE` (no signal) once the other end is closed |
 | 186 | `channel_receive(channel, buffer, size, &fd)` | inos's own | The next message's length, or 0 once the other end is closed. `fd` is a new descriptor for the file it carried, or -1. `EMSGSIZE` if `size` is too small: the message stays |
 | 187 | `channel_peer(channel, &peer)` | inos's own | Who has the other end: process id, user and group, from the kernel |
+| 188 | `openpty(fds)` | inos's own | A pseudo-terminal: `fds[0]` is the master (what is typed, and what to show), `fds[1]` the slave (a terminal for programs). The master reads 0 once every slave descriptor is closed; when the master closes, the group gets `SIGHUP`, and the slave reads 0 and gives `EIO` for writes |
 
 Channel descriptors have `FD_CLOEXEC` set, and work with `poll`.
 
@@ -300,13 +301,13 @@ then the rest of IPC: the `sem_` calls and `eventfd`.
 
 ### inos's own calls
 
+Numbers 201-203, 206 and 207 were windows, when the desktop was in the kernel.
+They give `ENOSYS`, and will not be used again.
+
 | # | Call | What it does |
 | --- | --- | --- |
 | 200 | `spawn` | Start a program with chosen standard files (see Processes) |
-| 201-203 | `window`, `draw`, `event` | Windows on the desktop (`window_create`/`window_open`, `window_draw` and `window_event` in the library). `window`'s fourth argument takes `WINDOW_RESIZABLE`. The window's number can be mapped with `mmap(MAP_SHARED)` to draw in its pixels directly (`window_map`) |
-| 206 | `window_update` | Show the part of a window's mapped pixels that changed (x, y, width, height; cut to the window) |
-| 207 | `window_resize` | Give a window a new size, usually after `EVENT_RESIZE`; its pixels are new pages, so map them again |
-| 208 | `display_open` | Take the screen, keyboard and mouse, for a display server ([gui.md](gui.md)). Root only; `EBUSY` while the desktop or another program has them. `mmap(MAP_SHARED)` the descriptor to draw, `read` or `poll` it for `struct input_event`, close it (or end) to bring the console back |
+| 208 | `display_open` | Take the screen, keyboard and mouse, for a display server ([gui.md](gui.md)). Root only; `EBUSY` while another program, such as the desktop, has them. `mmap(MAP_SHARED)` the descriptor to draw, `read` or `poll` it for `struct input_event`, close it (or end) to bring the console back |
 | 209 | `display_present` | Show part of the display's picture (x, y, width, height; cut to the screen) |
 | 210 | `display_cursor` | Move the pointer, or hide it |
 | 204 | `vmstat` | Paging counters |

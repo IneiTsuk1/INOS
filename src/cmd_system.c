@@ -427,6 +427,10 @@ static void run_program(int argc, char **argv, bool wait) {
     if (exit_code != 0) shell_exit_status(exit_code);
 }
 
+void shell_run_program(int argc, char **argv) {
+    run_program(argc, argv, true);
+}
+
 /* Each program's ends of the pipes, given to it before it first runs. */
 struct pipe_ends {
     struct pipe *in, *out;          /* NULL: keep the shell's own */

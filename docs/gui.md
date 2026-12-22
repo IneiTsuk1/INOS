@@ -1,11 +1,12 @@
 # The GUI architecture
 
 Where the desktop is going, and how far it is. [desktop.md](desktop.md)
-describes the desktop as it is today, inside the kernel (`src/wm.c`).
+describes the desktop as it is today.
 
 | Layer | What is in it | Runs as |
 | --- | --- | --- |
-| Desktop environment | Taskbar, launcher, notifications, settings, login | programs |
+| Session | Init, background services, login, starting the desktop | programs |
+| Desktop environment | Wallpaper, taskbar, launcher, desktop icons, system tray, notifications, settings | programs |
 | Applications | File manager, editor, terminal, system monitor, browser | programs |
 | Toolkit and graphics libraries | Widgets, fonts, drawing, the window API | library (`user/lib`) |
 | Display server | Windows, input, composition, display management | one program |
@@ -25,32 +26,36 @@ The rules:
 
 ## Stages
 
-The kernel's window manager keeps working until the display server does
-everything it does. New window features go in the display server only, so
-that nothing is written twice.
-
 1. **Kernel interfaces** (done): the display, full input events with the
    mouse wheel and key releases, and channels.
-2. **Display server:** what `wm.c` does today, as a program: windows,
-   stacking, focus, moving, resizing, minimising, damage. The library's window
-   calls keep their shapes and talk to it instead, so programs need no
-   change. The terminal becomes a program, which needs pseudo-terminals. Then
-   `wm.c` and system calls 201-203, 206 and 207 go.
-3. **Foundation:** the stable application API, UTF-8 text and a font
+2. **Display server** (done): `/bin/desktop` does what the kernel's window
+   manager did: windows, stacking, focus, moving, resizing, minimising,
+   damage. The library's window calls kept their shapes, so programs did not
+   change. The terminal is a program, on a pseudo-terminal. The taskbar and
+   the start menu are still drawn by the server, until stage 6.
+3. **Init and session manager:** the kernel starts one program, init, instead
+   of ending in its own shell. Init starts the background services and the
+   session manager, which shows the login screen and starts the display server,
+   the desktop and your startup programs, as you and not as root. It says when a
+   program crashed, starts a crashed desktop again, and on shutdown lets
+   programs close first. The kernel's shell stays on the serial port and behind
+   the text entry of the boot menu.
+4. **Foundation:** the stable application API, UTF-8 text and a font
    renderer, themes and standard decorations, more widgets, dialogs, the
-   clipboard, and drag and drop.
-4. **Window management:** maximise and restore, snapping, keyboard shortcuts,
+   clipboard, drag and drop, and better focus and input management.
+5. **Window management:** maximise and restore, snapping, keyboard shortcuts,
    workspaces, application icons, smoother resizing, and frame pacing.
    Changing the resolution and several monitors need a display driver first:
    the screen today is the one framebuffer the bootloader set up.
-5. **Desktop environment:** taskbar, launcher, notifications, settings, and a
-   login screen, so that the desktop no longer runs as root.
-6. **Applications:** file manager, editor, system monitor, and last a browser.
+6. **Desktop environment:** wallpaper, taskbar, launcher, desktop icons and
+   system tray as programs, settings, then notifications.
+7. **Applications:** the file manager and the system monitor first, then an
+   editor, and last a browser.
 
 The foundation comes after the display server because the clipboard, drag
 and drop, focus and decorations all live in it.
 
-## What the kernel offers now (stage 1)
+## What the kernel offers
 
 ### The display (`src/display.c`)
 
@@ -82,9 +87,36 @@ already removed, so nobody else can open it. `channel_peer` tells the server
 which process and user it talks to, on the kernel's word. A server should use
 `O_NONBLOCK`, so a client that stops reading cannot stop everyone.
 
+### Shared memory that cannot shrink (`src/shm.c`)
+
+`fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK)` promises that a shared memory object
+will never get smaller. Without that, a client could cut off the memory that
+the server is reading, and crash it.
+
+### Pseudo-terminals (`src/pty.c`)
+
+`openpty` makes a terminal with a program at the other end instead of a screen
+and a keyboard. Between the two sits what a Unix terminal does: collecting a
+line, showing what is typed, and turning Ctrl+C into a signal.
+
+### Starting the desktop (`src/desktop.c`)
+
+The kernel starts `/bin/desktop`, asks it to stop, and knows whether it runs.
+That is all it knows about the desktop, and stage 3 takes that over too.
+
+## How programs talk to the server
+
+`user/lib/display_protocol.h` is the whole protocol. One channel is one window:
+a program connects to `/display`, sends the title, the size and its pixels, and
+gets the window's number back. Then it sends "this part changed" or new pixels
+of another size, and receives events. Closing the channel closes the window.
+Programs use the calls in `inos.h` (`window_create`, `window_map`,
+`window_update`, `window_event` ...), which speak this for them, so the messages
+may still change; stage 4 makes the API a promise.
+
 ## Try it
 
-`run displaytest` checks all of the above, after leaving the desktop with
+`run displaytest` checks the display and channels, after leaving the desktop with
 `desktop`. `run displaytest serve 30` is a very small display server with one
 client in a process of its own: click the blue rectangle, turn the wheel, and
 press Escape to end it. `tests/hwtest.py` does the same with QEMU's keyboard

@@ -1,0 +1,180 @@
+#include "canvas.h"
+#include "libc.h"
+#include "../../src/font8x16.h"
+
+static bool clip(const struct canvas *c, int *x, int *y, int *w, int *h) {
+    if (*x < 0) { *w += *x; *x = 0; }
+    if (*y < 0) { *h += *y; *y = 0; }
+    if (*x + *w > c->width)  *w = c->width - *x;
+    if (*y + *h > c->height) *h = c->height - *y;
+    return *w > 0 && *h > 0;
+}
+
+static uint32_t *at(const struct canvas *c, int x, int y) {
+    return c->pixels + (size_t)y * (size_t)c->pitch + x;
+}
+
+void canvas_fill(struct canvas *c, int x, int y, int w, int h, uint32_t colour) {
+    if (!clip(c, &x, &y, &w, &h)) return;
+    for (int row = y; row < y + h; row++) {
+        uint32_t *p = at(c, x, row);
+        for (int i = 0; i < w; i++) p[i] = colour;
+    }
+}
+
+/* `alpha` parts of `over` and 255 - alpha of `under`, rounded. */
+static uint32_t mix(uint32_t over, uint32_t under, uint32_t alpha) {
+    return (over * alpha + under * (255 - alpha) + 127) / 255;
+}
+
+static uint32_t blend(uint32_t over, uint32_t under, uint32_t alpha) {
+    if (alpha == 255) return over & 0xFFFFFF;
+    if (alpha == 0) return under;
+    return mix(over >> 16 & 0xFF, under >> 16 & 0xFF, alpha) << 16 |
+           mix(over >> 8 & 0xFF, under >> 8 & 0xFF, alpha) << 8 |
+           mix(over & 0xFF, under & 0xFF, alpha);
+}
+
+void canvas_fill_alpha(struct canvas *c, int x, int y, int w, int h, uint32_t colour, int alpha) {
+    if (!clip(c, &x, &y, &w, &h)) return;
+    for (int row = y; row < y + h; row++) {
+        uint32_t *p = at(c, x, row);
+        for (int i = 0; i < w; i++) p[i] = blend(colour, p[i], (uint32_t)alpha);
+    }
+}
+
+void canvas_line(struct canvas *c, int x0, int y0, int x1, int y1, uint32_t colour) {
+    int dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
+    int dy = y1 > y0 ? y0 - y1 : y1 - y0, sy = y0 < y1 ? 1 : -1;
+    int error = dx + dy;
+    for (;;) {                                  /* Bresenham's line */
+        if (x0 >= 0 && y0 >= 0 && x0 < c->width && y0 < c->height) *at(c, x0, y0) = colour;
+        if (x0 == x1 && y0 == y1) break;
+        int twice = 2 * error;
+        if (twice >= dy) { error += dy; x0 += sx; }
+        if (twice <= dx) { error += dx; y0 += sy; }
+    }
+}
+
+void canvas_text(struct canvas *c, int x, int y, const char *text, uint32_t colour, int scale) {
+    for (; *text; text++, x += CANVAS_TEXT_W * scale) {
+        if (x >= c->width || x + CANVAS_TEXT_W * scale <= 0) continue;
+        const uint8_t *glyph = font8x16[(uint8_t)*text < 128 ? (uint8_t)*text : '?'];
+        for (int gy = 0; gy < CANVAS_TEXT_H; gy++) {
+            for (int gx = 0; gx < CANVAS_TEXT_W; gx++) {
+                if ((glyph[gy] << gx) & 0x80) canvas_fill(c, x + gx * scale, y + gy * scale, scale, scale, colour);
+            }
+        }
+    }
+}
+
+int canvas_text_width(const char *text, int scale) {
+    return (int)strlen(text) * CANVAS_TEXT_W * scale;
+}
+
+void canvas_glyph(struct canvas *c, int x, int y, unsigned char character, uint32_t colour, uint32_t behind) {
+    if (x < 0 || y < 0 || x + CANVAS_TEXT_W > c->width || y + CANVAS_TEXT_H > c->height) return;
+    const uint8_t *glyph = font8x16[character < 128 ? character : '?'];
+    for (int gy = 0; gy < CANVAS_TEXT_H; gy++) {
+        uint32_t *p = at(c, x, y + gy);
+        for (int gx = 0; gx < CANVAS_TEXT_W; gx++) p[gx] = (glyph[gy] << gx) & 0x80 ? colour : behind;
+    }
+}
+
+struct canvas canvas_part(const struct canvas *c, int x, int y, int w, int h) {
+    if (!clip(c, &x, &y, &w, &h)) return (struct canvas){ c->pixels, 0, 0, c->pitch };
+    return (struct canvas){ at(c, x, y), w, h, c->pitch };
+}
+
+void canvas_blit(struct canvas *to, int x, int y, const struct canvas *from) {
+    int left = x, top = y, w = from->width, h = from->height;
+    if (!clip(to, &x, &y, &w, &h)) return;
+    for (int row = 0; row < h; row++) {
+        memcpy(at(to, x, y + row), at(from, x - left, y - top + row), (size_t)w * 4);
+    }
+}
+
+void canvas_image(struct canvas *to, int x, int y, int w, int h, const struct canvas *from) {
+    if (w <= 0 || h <= 0) return;
+    int cx = x, cy = y, cw = w, ch = h;
+    if (!clip(to, &cx, &cy, &cw, &ch)) return;
+    for (int row = cy; row < cy + ch; row++) {  /* the nearest pixel of the picture */
+        const uint32_t *source = at(from, 0, (int)((int64_t)(row - y) * from->height / h));
+        uint32_t *p = at(to, 0, row);
+        for (int col = cx; col < cx + cw; col++) {
+            uint32_t pixel = source[(int64_t)(col - x) * from->width / w];
+            p[col] = blend(pixel, p[col], pixel >> 24);
+        }
+    }
+}
+
+/* ---- .bmp files (as the kernel's bmp.c) ------------------------------------------ */
+
+struct file_header {
+    char magic[2];                  /* "BM" */
+    uint32_t file_size, reserved;
+    uint32_t pixels_at;             /* where the pixel rows start */
+} __attribute__((packed));
+
+struct info_header {
+    uint32_t size;                  /* 40, or more for newer versions */
+    int32_t width;
+    int32_t height;                 /* negative: the top row comes first */
+    uint16_t planes, bits;
+    uint32_t compression;           /* 0: plain; 3: the masks below */
+    uint32_t image_size, x_resolution, y_resolution, colours, important;
+    uint32_t red_mask, green_mask, blue_mask, alpha_mask;       /* newer headers only */
+} __attribute__((packed));
+
+#define BMP_MAX_SIDE 4096
+#define BMP_MAX_FILE (96 * 1024 * 1024)
+
+static const char *decode(const uint8_t *file, size_t size, struct canvas *out) {
+    const struct file_header *f = (const struct file_header *)file;
+    const struct info_header *h = (const struct info_header *)(file + sizeof(*f));
+    /* A file can say anything: check every number first. */
+    if (size < sizeof(*f) + 40 || f->magic[0] != 'B' || f->magic[1] != 'M') return "not a BMP file";
+    if (h->size < 40 || h->size > size - sizeof(*f) || h->planes != 1) return "damaged header";
+    if (h->bits != 24 && h->bits != 32) return "only 24- and 32-bit pictures are supported";
+    bool has_alpha = false;
+    if (h->compression == 3 && h->bits == 32) {
+        if (size < sizeof(*f) + 52) return "no colour masks";
+        if (h->red_mask != 0x00FF0000 || h->green_mask != 0x0000FF00 || h->blue_mask != 0x000000FF)
+            return "unusual colour masks";
+        has_alpha = h->size >= 56 && h->alpha_mask == 0xFF000000;
+    } else if (h->compression != 0) {
+        return "compressed pictures are not supported";
+    }
+    bool top_down = h->height < 0;
+    int64_t width = h->width, height = top_down ? -(int64_t)h->height : h->height;
+    if (width <= 0 || height <= 0 || width > BMP_MAX_SIDE || height > BMP_MAX_SIDE) return "bad size";
+    size_t pixel_bytes = h->bits / 8, row_bytes = ((size_t)width * pixel_bytes + 3) & ~(size_t)3;
+    if (f->pixels_at > size || size - f->pixels_at < row_bytes * (size_t)height) return "file too short";
+
+    uint32_t *pixels = malloc((size_t)(width * height) * 4);
+    if (pixels == NULL) return "not enough memory";
+    for (int64_t y = 0; y < height; y++) {
+        const uint8_t *p = file + f->pixels_at + row_bytes * (size_t)(top_down ? y : height - 1 - y);
+        for (int64_t x = 0; x < width; x++, p += pixel_bytes) {
+            uint32_t alpha = has_alpha ? p[3] : 255;
+            pixels[y * width + x] = alpha << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
+        }
+    }
+    *out = (struct canvas){ pixels, (int)width, (int)height, (int)width };
+    return NULL;
+}
+
+const char *bmp_load(const char *path, struct canvas *out) {
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return strerror(errno);
+    struct stat st;
+    const char *problem = "cannot read it";
+    if (fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= BMP_MAX_FILE) {
+        uint8_t *file = malloc((size_t)st.st_size);
+        if (file == NULL) problem = "not enough memory";
+        else if (fread(file, 1, (size_t)st.st_size, f) == (size_t)st.st_size) problem = decode(file, (size_t)st.st_size, out);
+        free(file);
+    }
+    fclose(f);
+    return problem;
+}

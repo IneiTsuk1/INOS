@@ -52,39 +52,6 @@ int syscall_stats(struct syscall_stat *out, int count) {
     return (int)__syscall_ret(__syscall2(SYS_SYSCALL_STATS, out, count));
 }
 
-int window_create(int width, int height, const char *title, int flags) {
-    return (int)__syscall_ret(__syscall4(SYS_WINDOW, width, height, (long)title, flags));
-}
-
-int window_open(int width, int height, const char *title) {
-    return window_create(width, height, title, 0);
-}
-
-uint32_t *window_map(int window, int width, int height) {
-    void *p = mmap(NULL, (size_t)width * height * 4, PROT_READ | PROT_WRITE, MAP_SHARED, window, 0);
-    return p == MAP_FAILED ? NULL : p;
-}
-
-void window_unmap(uint32_t *pixels, int width, int height) {
-    if (pixels) munmap(pixels, (size_t)width * height * 4);
-}
-
-int window_update(int window, int x, int y, int width, int height) {
-    return (int)__syscall_ret(__syscall6(SYS_WINDOW_UPDATE, window, x, y, width, height, 0));
-}
-
-int window_resize(int window, int width, int height) {
-    return (int)__syscall_ret(__syscall3(SYS_WINDOW_RESIZE, window, width, height));
-}
-
-int window_draw(int window, const uint32_t *pixels) {
-    return (int)__syscall_ret(__syscall2(SYS_DRAW, window, pixels));
-}
-
-int window_event(int window, struct window_event *e, uint64_t ms) {
-    return (int)__syscall_ret(__syscall3(SYS_EVENT, window, (long)e, (long)ms));
-}
-
 int display_open(struct display_info *info) {
     return (int)__syscall_ret(__syscall1(SYS_DISPLAY_OPEN, info));
 }

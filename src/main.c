@@ -25,7 +25,7 @@
 #include "timer.h"
 #include "keyboard.h"
 #include "shell.h"
-#include "wm.h"
+#include "desktop.h"
 #include "ksyms.h"
 #include "syscall.h"
 #include "pci.h"
@@ -286,10 +286,10 @@ __attribute__((no_stack_protector)) void kmain(void) {
     if (have_files && dns_save_config()) kprintf("dns: wrote /etc/resolv.conf\n");
 
     if (selftest) shell_selftest(have_disk, have_files);
-    /* The desktop is what people meet first; the shell waits in its
-       Terminal window. Without files there are no programs to offer, and the
+    /* The desktop is what people meet first; this shell stays on the text
+       console and the serial port. Without files there are no programs to offer, and the
        messages say what went wrong with the disk: show those instead. */
-    if (to_desktop && have_files && wm_start(false)) {
+    if (to_desktop && have_files && desktop_start(false)) {
         kprintf("Desktop started.\n");
         console_new_page();                 /* the messages stay a scroll away */
     } else if (to_desktop) {

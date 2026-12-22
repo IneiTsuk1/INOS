@@ -42,6 +42,12 @@ void mem_object_put(struct mem_object *obj);
 /* Its size in bytes, and (shm only) a new size: pages past the end go. */
 uint64_t mem_object_size(struct mem_object *obj);
 int64_t mem_object_resize(struct mem_object *obj, uint64_t size);
+
+/* Seals (F_SEAL_ bits, shm only): what may never happen to it again. A
+   program that maps memory it was sent needs F_SEAL_SHRINK, or the sender
+   could take the pages away under it. 0, -EINVAL, or -EPERM if sealed. */
+int64_t mem_object_add_seals(struct mem_object *obj, uint32_t seals);
+uint32_t mem_object_seals(struct mem_object *obj);
 bool mem_object_is_file(const struct mem_object *obj);
 
 /* The frame for page `index`, made (zeroed, or read from the file) if it

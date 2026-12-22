@@ -47,7 +47,7 @@ enum syscall_number {
     SYS_FCNTL       = 29,
     SYS_FTRUNCATE   = 30,
     SYS_POLL        = 31,
-    SYS_IOCTL       = 32,   /* only the terminal's TCGETS and TCSETS (item 71) */
+    SYS_IOCTL       = 32,   /* only the terminal's requests (inos/abi.h) */
 
     /* Processes (40-69) */
     SYS_EXIT        = 40,
@@ -138,16 +138,13 @@ enum syscall_number {
     SYS_CHANNEL_SEND    = 185,
     SYS_CHANNEL_RECEIVE = 186,
     SYS_CHANNEL_PEER    = 187,
+    SYS_OPENPTY         = 188,  /* a pseudo-terminal: its master and slave ends */
 
     /* inos's own calls (200-249): no POSIX equivalent */
     SYS_SPAWN       = 200,  /* start a program as a child, with its standard files */
-    SYS_WINDOW      = 201,  /* open a window on the desktop                    */
-    SYS_DRAW        = 202,  /* show a picture in it                            */
-    SYS_EVENT       = 203,  /* wait for its next event                         */
+    /* 201-203, 206 and 207 were windows, when the desktop was in the kernel. */
     SYS_VMSTAT      = 204,  /* this program's paging counters                  */
     SYS_SYSCALL_STATS = 205,/* how often each call has been made               */
-    SYS_WINDOW_UPDATE = 206,/* show part of a window's shared pixels (item 62)  */
-    SYS_WINDOW_RESIZE = 207,/* give a window a new size (item 63)              */
     SYS_DISPLAY_OPEN = 208, /* take the screen, keyboard and mouse (a display server) */
     SYS_DISPLAY_PRESENT = 209, /* show part of its picture                     */
     SYS_DISPLAY_CURSOR = 210,  /* move or hide the pointer                     */

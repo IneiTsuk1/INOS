@@ -1,14 +1,14 @@
-/* Windows on the desktop for user programs (step 56): the system calls,
-   and a few drawing functions that work on a picture in the program's
-   own memory. The program draws its whole picture, then hands it to the
-   kernel with window_draw. */
+/* Windows on the desktop for user programs (step 56): their events, and a
+   few drawing functions that work on a picture in the program's own
+   memory. The program draws its whole picture, then shows it with
+   window_draw. */
 #pragma once
 #include "libc.h"
 #include "../src/font8x16.h"        /* the same 8x16 font as the kernel (item 64) */
 
 #define RGB(r, g, b) ((uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
 
-/* What window_event gives; the kernel's struct window_event is the same. */
+/* What window_event gives. */
 #define EVENT_KEY   1               /* a key was pressed: `key`              */
 #define EVENT_MOUSE 2               /* moved, or a button changed: x, y, buttons */
 #define EVENT_CLOSE 3               /* the close box: time to end            */
@@ -17,6 +17,19 @@
 #define EVENT_FOCUS 5               /* key 1: our window gets the keys now; 0: no more */
 #define MOUSE_LEFT  1
 #define MOUSE_RIGHT 2
+
+/* `key` is a character, a control code (Ctrl+A is 1), or one of these, as
+   the kernel's keyboard.h gives them. */
+#define KEY_UP     0x80             /* as the kernel's keyboard.h gives them */
+#define KEY_DOWN   0x81
+#define KEY_LEFT   0x82
+#define KEY_RIGHT  0x83
+#define KEY_HOME   0x84
+#define KEY_END    0x85
+#define KEY_DELETE 0x86
+#define KEY_PAGE_UP   0x87
+#define KEY_PAGE_DOWN 0x88
+#define KEY_MENU      0x89        /* the Windows key: the desktop keeps it */
 
 struct window_event {
     int type;

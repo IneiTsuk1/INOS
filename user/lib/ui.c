@@ -14,16 +14,6 @@
 #define MENU_W    160
 #define DOUBLE_MS 400
 
-#define KEY_UP     0x80             /* as the kernel's keyboard.h gives them */
-#define KEY_DOWN   0x81
-#define KEY_LEFT   0x82
-#define KEY_RIGHT  0x83
-#define KEY_HOME   0x84
-#define KEY_END    0x85
-#define KEY_DELETE 0x86
-#define KEY_PAGE_UP   0x87
-#define KEY_PAGE_DOWN 0x88
-
 static int64_t now_ms(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -168,7 +158,7 @@ int ui_open(struct ui *ui, const char *title, int width, int height, int flags) 
     if (ui->window < 0) return -1;
     ui->pixels = window_map(ui->window, width, height);
     if (ui->pixels == NULL) {
-        close(ui->window);
+        window_close(ui->window);
         return -1;
     }
     ui->width = width;
@@ -178,7 +168,7 @@ int ui_open(struct ui *ui, const char *title, int width, int height, int flags) 
 
 void ui_close(struct ui *ui) {
     window_unmap(ui->pixels, ui->width, ui->height);
-    close(ui->window);
+    window_close(ui->window);
 }
 
 void ui_add(struct ui *ui, struct ui_widget *w) {

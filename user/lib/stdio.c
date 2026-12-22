@@ -111,6 +111,7 @@ static bool refill(FILE *f) {
         return false;
     }
     if (f->write_used && flush_locked(f) == EOF) return false;
+    if (f->flags & FILE_EOF) return false;      /* until clearerr: Ctrl+D ends a terminal's input once */
     /* About to wait for input: show what was printed first (a prompt). */
     if (f == stdin && stdout->write_used) fflush(stdout);
     have_buffer(f);
@@ -322,7 +323,8 @@ size_t fread(void *to, size_t size, size_t count, FILE *f) {
             continue;
         }
         /* A big read goes straight into the caller's memory. */
-        if (f->buffer && want - got >= f->size && (f->flags & FILE_READ) && f->write_used == 0) {
+        if (f->buffer && want - got >= f->size && (f->flags & FILE_READ) && f->write_used == 0 &&
+            !(f->flags & FILE_EOF)) {
             ssize_t n;
             do n = read(f->fd, out + got, want - got); while (n < 0 && errno == EINTR);
             if (n <= 0) {

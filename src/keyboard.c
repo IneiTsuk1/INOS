@@ -115,17 +115,9 @@ static void buffer_put(uint8_t c) {
     head = next;
 }
 
-static keyboard_sink sink;          /* step 55: the desktop can take keys */
-
-void keyboard_set_sink(keyboard_sink new_sink) {
-    sink = new_sink;
-}
-
-/* Put a key in the buffer, and wake the thread waiting for one. With
-   `to_desktop`, the desktop may take it for a window instead. */
-static void key_to(uint8_t c, bool to_desktop) {
-    if (to_desktop && sink && sink(c)) return;  /* the desktop took it for a window */
-    if (c == KEY_MENU) return;                  /* no desktop: it means nothing */
+/* Put a key in the buffer, and wake the thread waiting for one. */
+static void key_typed(uint8_t c) {
+    if (c == KEY_MENU) return;                  /* it means nothing in the shell */
     if (c == CTRL('c')) interrupted = true;     /* one store: no lock needed */
     lock_acquire(&keyboard_lock);
     buffer_put(c);
@@ -134,10 +126,6 @@ static void key_to(uint8_t c, bool to_desktop) {
         waiting = NULL;
     }
     lock_release(&keyboard_lock);
-}
-
-static void key_typed(uint8_t c) {
-    key_to(c, true);
 }
 
 static keyboard_event_sink event_sink;      /* a program has the keyboard */
@@ -153,7 +141,6 @@ void keyboard_event(const struct key_event *e) {
         return;
     }
     if (e->state == INPUT_RELEASED || e->key <= 0 || e->key > 255) return;
-    if (e->key == KEY_MENU && e->state == INPUT_REPEATED) return;   /* once a press */
     key_typed((uint8_t)e->key);
 }
 
@@ -164,7 +151,7 @@ uint8_t keyboard_modifiers(uint8_t usb_bits, bool caps) {
 }
 
 void keyboard_type_shell(int key) {
-    if (key > 0 && key < 256) key_to((uint8_t)key, false);
+    if (key > 0 && key < 256) key_typed((uint8_t)key);
 }
 
 /* What a key types: a character, a KEY_ code, or 0. */

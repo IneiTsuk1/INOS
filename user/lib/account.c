@@ -17,6 +17,7 @@ int account_read_line(const char *prompt, char *out, size_t size, bool secret) {
     if (secret && tcgetattr(0, &saved) == 0) {
         quiet = saved;
         quiet.c_lflag &= ~(tcflag_t)ECHO;
+        quiet.c_lflag |= ECHONL;                        /* but still go to the next line */
         restore = tcsetattr(0, TCSAFLUSH, &quiet) == 0;
     }
     size_t n = 0;

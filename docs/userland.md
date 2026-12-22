@@ -131,7 +131,9 @@ split at `IFS`, matched against files, and their quotes removed.
   `read` (`-r`, `-p`), `wait`, `eval`, `.` and `source`, `exec`, `return`,
   `break N`, `continue N`, `type`, `umask`.
 - `sh` alone reads commands (with `$PS1` and `$PS2` prompts on a
-  terminal, where Ctrl+C stops the running command but not the shell);
+  terminal, where Ctrl+C stops the running command but not the shell). In a
+  terminal window it edits lines too: arrows, history, Ctrl+R and Tab
+  (`lineedit.c`); on the text console the kernel does the editing;
   `sh FILE ARGS` runs a script; `sh -c 'TEXT' NAME ARGS` runs text. A text
   file without `#!` that is run by name is run as a script.
 - Not there yet: job control (`fg`, `bg`, Ctrl+Z), aliases, arrays, `printf`

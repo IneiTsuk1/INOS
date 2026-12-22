@@ -1,6 +1,7 @@
-/* The terminal's settings. inos's terminal edits a line at a time and
-   always will; what a program can change is whether typed text is shown
-   (ECHO): off while a password is typed. */
+/* The terminal's settings. In a terminal window all of these work: turn
+   ICANON off to read single keys. The text console always edits a line at a
+   time, and there a program can only turn ECHO off (for a password): read
+   the settings back to see which took. */
 #pragma once
 #include "inos/abi.h"           /* struct termios, ECHO, ICANON ... */
 

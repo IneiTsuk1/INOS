@@ -120,6 +120,9 @@ USER_CFLAGS := --target=x86_64-unknown-none-elf -std=gnu11 -O2 -Wall -Wextra \
 USER_PROGRAMS := $(filter-out start,$(basename $(notdir $(wildcard user/*.c))))
 USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
 USER_HEADERS := src/font8x16.h $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
+# A program too big for one file has a directory: user/desktop/*.c make /bin/desktop.
+DESKTOP_OBJECTS := $(patsubst user/desktop/%.c,user/build/desktop/%.o,$(wildcard user/desktop/*.c))
+USER_ELFS += user/build/desktop.elf
 LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*.c))
 
 user/build/start.o: user/start.c $(USER_HEADERS) Makefile
@@ -129,6 +132,14 @@ user/build/start.o: user/start.c $(USER_HEADERS) Makefile
 user/build/lib/%.o: user/lib/%.c $(USER_HEADERS) Makefile
 	@mkdir -p user/build/lib
 	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+user/build/desktop/%.o: user/desktop/%.c $(wildcard user/desktop/*.h) $(USER_HEADERS) Makefile
+	@mkdir -p user/build/desktop
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+user/build/desktop.elf: $(DESKTOP_OBJECTS) user/build/start.o $(LIBC_OBJECTS) user/linker.ld
+	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
+	      user/build/start.o $(DESKTOP_OBJECTS) $(LIBC_OBJECTS) -o $@
 
 user/build/%.o: user/%.c $(USER_HEADERS) Makefile
 	@mkdir -p user/build
@@ -187,7 +198,7 @@ root.img: $(ROOT_FILES) $(USER_ELFS) user/build/lua.elf
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
 	         build/root/root build/root/home/guest
 	cp -r root/. build/root/
-	for p in $(USER_PROGRAMS) lua; do cp user/build/$$p.elf build/root/bin/$$p; done
+	for p in $(USER_PROGRAMS) desktop lua; do cp user/build/$$p.elf build/root/bin/$$p; done
 	mkdir -p build/root/sounds
 	python3 tools/make_wav.py build/root/sounds/tone.wav 440 0.5 44100 2
 	python3 tools/make_wav.py build/root/sounds/mono.wav 660 0.3 22050 1

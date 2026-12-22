@@ -36,6 +36,9 @@ int64_t channel_listen(const char *name, const struct channel_peer *me, struct l
    listens, -EAGAIN if too many wait to be accepted. */
 int64_t channel_connect(const char *name, const struct channel_peer *me, struct channel **out);
 
+/* Does anyone listen on `name`? */
+bool channel_listening(const char *name);
+
 /* The next channel somebody connected: we are its side 1. Waits, unless
    `nonblock` (-EAGAIN). -EINTR if a signal came. */
 int64_t channel_accept(struct listener *l, bool nonblock, struct channel **out);

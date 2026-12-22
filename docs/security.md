@@ -89,7 +89,7 @@ the system can be tried; they are not secrets.
 
 `ls -l` shows owners and groups by name, and `s`/`t` for the extra bits.
 The C library has `pwd.h`, `grp.h`, `shadow.h`, `crypt.h` and `termios.h`
-(`tcsetattr` turns echo off for passwords: the kernel's only `ioctl`).
+(`tcsetattr` turns echo off for passwords).
 
 ### The disk image
 

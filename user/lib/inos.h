@@ -60,12 +60,19 @@ int vmstat(struct vm_stats *out);
    entries (SYS_COUNT at most). Returns how many. */
 int syscall_stats(struct syscall_stat *out, int count);
 
-/* ---- Windows (step 56; shared pixels and resizing: items 62 and 63) ---- */
+/* ---- Windows ----
+   A window's number is a descriptor: its channel to the display server
+   (docs/gui.md). window_open fails if there is no desktop. poll says
+   when an event is waiting. */
 struct window_event;
 #define WINDOW_RESIZABLE 1          /* window_create: give it a resize corner */
+#define WINDOW_BEHIND    2          /* open below the other windows, without taking the keys */
 int window_open(int width, int height, const char *title);
 int window_create(int width, int height, const char *title, int flags);
+/* The same with the frame's top left corner at (x, y), if it fits there. */
+int window_create_at(int x, int y, int width, int height, const char *title, int flags);
 int window_draw(int window, const uint32_t *pixels);
+/* 1: an event came within `ms` milliseconds; 0: none. */
 int window_event(int window, struct window_event *e, uint64_t ms);
 /* The window's pixels, mapped into our memory: width x height of
    0x00RRGGBB, row after row. Draw there, then window_update the part that
@@ -75,6 +82,9 @@ uint32_t *window_map(int window, int width, int height);
 void window_unmap(uint32_t *pixels, int width, int height);
 int window_update(int window, int x, int y, int width, int height);
 int window_resize(int window, int width, int height);
+/* close() closes a window too, but keeps its pixels mapped until another
+   window opens. */
+int window_close(int window);
 
 /* ---- The display: for a display server (docs/gui.md) ----
    Take the whole screen, the keyboard and the mouse (root only; EBUSY

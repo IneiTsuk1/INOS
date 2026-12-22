@@ -24,6 +24,11 @@
 #define F_SETFD      2
 #define F_GETFL      3          /* its open flags (O_ACCMODE, O_APPEND)      */
 #define F_SETFL      4          /* only O_APPEND and O_NONBLOCK may change   */
+#define F_ADD_SEALS  1033       /* shared memory: F_SEAL_ bits, for ever     */
+#define F_GET_SEALS  1034
+#define F_SEAL_SEAL   1         /* no more seals                             */
+#define F_SEAL_SHRINK 2         /* it never gets smaller: whoever maps it can
+                                   trust that its pages stay                 */
 #define FD_CLOEXEC   1          /* closed by execve                          */
 
 #define F_OK 0                  /* access: does it exist?                    */
@@ -196,12 +201,22 @@ struct inos_stack {
 #define S_ISVTX 01000
 
 /* ---- The terminal (ioctl) ------------------------------------------------- */
-/* tcgetattr and tcsetattr, as on Linux. inos's terminal always edits a
-   line at a time; only ECHO can be switched (off for a password). */
+/* tcgetattr and tcsetattr, as on Linux. The text console always edits a
+   line at a time, and only ECHO can be switched (off for a password). A
+   pseudo-terminal (openpty) also obeys ISIG, ICANON, ICRNL, OPOST and ONLCR;
+   its control characters are fixed. */
 #define TCGETS   0x5401
 #define TCSETS   0x5402
 #define TCSETSW  0x5403
 #define TCSETSF  0x5404
+#define TIOCSCTTY  0x540E           /* our process group gets its Ctrl+C       */
+#define TIOCGWINSZ 0x5413           /* how many characters fit: struct winsize */
+#define TIOCSWINSZ 0x5414
+
+struct winsize {
+    uint16_t ws_row, ws_col;
+    uint16_t ws_xpixel, ws_ypixel;
+};
 
 #define NCCS 19
 struct termios {
@@ -210,6 +225,9 @@ struct termios {
     uint8_t c_cc[NCCS];
 };
 
+#define ICRNL   0000400             /* c_iflag: Enter's \r is read as \n       */
+#define OPOST   0000001             /* c_oflag                                 */
+#define ONLCR   0000004             /* c_oflag: \n is shown as \r\n            */
 #define ISIG    0000001
 #define ICANON  0000002
 #define ECHO    0000010

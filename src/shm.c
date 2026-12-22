@@ -11,6 +11,7 @@
 #include "pmm.h"
 #include "print.h"
 #include "string.h"
+#include "inos/abi.h"
 #include "inos/errno.h"
 
 #define SHM_NAME_MAX 32
@@ -23,6 +24,7 @@ struct mem_object {
     char name[SHM_NAME_MAX];
     bool is_file;
     bool fixed;                     /* made from given frames: never resized */
+    uint32_t seals;                 /* F_SEAL_ bits: what may no longer change; under `mutex` */
     struct vfs_node file;           /* is_file: the file it shows          */
     struct mutex mutex;             /* guards what follows                 */
     uint64_t size;                  /* bytes                                */
@@ -155,7 +157,11 @@ int64_t shm_open_object(const char *name, bool create, bool exclusive, bool trun
         objects = obj;
         lock_release(&objects_lock);
     }
-    if (truncate) mem_object_resize(obj, 0);
+    int64_t error = truncate ? mem_object_resize(obj, 0) : 0;
+    if (error) {                                /* sealed: it may not shrink */
+        mem_object_put(obj);
+        return error;
+    }
     *out = obj;
     return 0;
 }
@@ -242,7 +248,9 @@ int64_t mem_object_resize(struct mem_object *obj, uint64_t size) {
     if (size > SHM_MAX_SIZE) return -EFBIG;
     mutex_lock(&obj->mutex);
     int64_t result = 0;
-    if (!grow_table(obj, pages_for(size))) {
+    if (size < obj->size && (obj->seals & F_SEAL_SHRINK)) {
+        result = -EPERM;
+    } else if (!grow_table(obj, pages_for(size))) {
         result = -ENOMEM;
     } else {
         /* Pages past the new end go (mappings keep theirs until unmapped,
@@ -257,6 +265,19 @@ int64_t mem_object_resize(struct mem_object *obj, uint64_t size) {
     }
     mutex_unlock(&obj->mutex);
     return result;
+}
+
+int64_t mem_object_add_seals(struct mem_object *obj, uint32_t seals) {
+    if (obj->is_file || (seals & ~(uint32_t)(F_SEAL_SEAL | F_SEAL_SHRINK))) return -EINVAL;
+    mutex_lock(&obj->mutex);                    /* no resize is half done */
+    int64_t result = obj->seals & F_SEAL_SEAL ? -EPERM : 0;
+    if (result == 0) obj->seals |= seals;
+    mutex_unlock(&obj->mutex);
+    return result;
+}
+
+uint32_t mem_object_seals(struct mem_object *obj) {
+    return __atomic_load_n(&obj->seals, __ATOMIC_RELAXED);
 }
 
 uint64_t mem_object_page(struct mem_object *obj, uint64_t index, bool *oom) {

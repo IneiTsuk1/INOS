@@ -1,20 +1,29 @@
 # The desktop
 
-This is the desktop as it is now, inside the kernel. [gui.md](gui.md) says
-how it is moving out to programs, and what is ready.
-
-What the "Graphics, window manager and desktop" items of the review
-changed (61–64, and the toolkit half of 65), and how the pieces fit.
+The desktop is a program, `/bin/desktop`. It is the display server: it has
+the screen, the keyboard and the mouse, and manages every program's windows.
+[gui.md](gui.md) says why, and what comes next.
 
 ```
- programs        user/lib/ui.c (toolkit)  ->  window_map / window_update / window_resize
-                                                    |  mmap(MAP_SHARED) of the window
- system calls    syscall.c: window, draw, event, window_update, window_resize
-                                                    |
- compositor      wm.c: windows, damage, focus, taskbar, resize, minimise
-                                                    |  rectangles that changed
- drawing         gfx.c (+ font.c)  ->  back buffer  ->  framebuffer (write-combining)
+ programs         terminal, clock, sketch ...  +  user/lib/ui.c (toolkit)
+                        |  window_create, window_map, window_update, window_event
+ library          user/lib/window.c
+                        |  one channel for each window (display_protocol.h),
+                        |  and the window's pixels in shared memory
+ display server   /bin/desktop (user/desktop): windows, damage, focus,
+                        |  taskbar, start menu, moving, resizing, minimising
+                        |  display_present, display_cursor, struct input_event
+ kernel           display.c -> gfx.c -> framebuffer (write-combining)
 ```
+
+| File in `user/desktop` | What it does |
+| --- | --- |
+| `main.c` | Starts, waits for something to happen (`poll`), stops |
+| `clients.c` | The programs' channels, and what may be asked on them |
+| `windows.c` | The pile of windows, and which one has the keys |
+| `compose.c` | What changed on the screen, and drawing it again |
+| `input.c` | The mouse and the keyboard |
+| `shell.c` | The taskbar, the start menu, and starting programs |
 
 ## Booting to the desktop
 
@@ -23,19 +32,25 @@ The desktop is the first thing people see. The kernel's command line
 
 | Command line | Boots to |
 | --- | --- |
-| nothing | the desktop, with the terminal minimised |
+| nothing | the desktop, with a clock and a picture |
 | `text` | the shell on the whole screen, with the kernel's messages |
 | `selftest` | the self-test |
 
 - **Quiet boot:** the boot menu is hidden (`quiet: yes`); a key in the first
   2 seconds shows it. The console starts paused and `gfx_boot_splash` draws a
-  picture. The messages still go to the serial port, and are kept: scroll back
-  in the terminal (Page Up) to read them.
+  picture. The messages still go to the serial port, and are kept: leave the
+  desktop (`Text console` in the start menu) and scroll back with Page Up.
 - **When there is no desktop:** without a root file system, or if the desktop
   cannot start, the console takes the screen and shows the messages.
 - **Kernel panics:** `console_take_over` stops all other drawing and puts the
-  text on the whole screen. Before, a panic under the desktop only reached the
-  serial port, and the screen just froze.
+  text on the whole screen.
+- **If the desktop crashes** or is killed, the text console is back, with the
+  kernel's shell. The programs' windows are gone, and so are the programs that
+  end when their window does. Type `desktop` to start it again.
+
+The kernel's part is `src/desktop.c`: it starts `/bin/desktop`, and waits until
+programs can open windows. `desktop` in the kernel's shell does the same, and
+asks a running one to close its windows and end.
 
 ## The start menu
 
@@ -48,16 +63,34 @@ Label = program arguments
 ```
 
 Programs that are not on the disk are left out. The desktop's own entries
-(Terminal, Clock, Text console, Restart, Shut down) follow them. `menu.c`
-knows the entries and starts programs; `wm.c` draws the menu. Entries that
-wait for the disk run in a thread of their own, so the desktop never stops.
+(Terminal, Clock, Text console, Restart, Shut down) follow them. "Terminal"
+opens a new one each time; "Clock" brings back the one there is. If a program
+cannot start, the bar at the top says so.
 
-There is no login on the desktop yet: like the kernel shell, it is root's, and
-so are the programs its menu starts.
+There is no login on the desktop yet: it is root's, and so are the terminal and
+the programs its menu starts. `su guest` in a terminal gives up those rights.
+
+## The terminal
+
+`/bin/terminal [PROGRAM ARGS...]` is a window with a shell in it: `/bin/sh`,
+or the program it is given. The window closes when that ends, and closing the
+window ends what runs in it (`SIGHUP`).
+
+- **It is not the kernel's shell.** Commands that are part of the kernel
+  (`ps`, `ping`, `edit`, `lspci`, `prof`, `shutdown` ...) are on the text
+  console and the serial port, as before.
+- **Editing:** `/bin/sh` edits lines there as the kernel's shell does: arrows,
+  history, Ctrl+R, Tab for commands and files (`user/lib/lineedit.c`).
+- **Output:** colours and cursor movement by ANSI escape sequences, and Page Up
+  and Page Down for what scrolled away. Resizing the window tells the program
+  the new size (`SIGWINCH`).
+- **Underneath** is a pseudo-terminal (`openpty`, `src/pty.c`): the shell sees
+  a terminal, and Ctrl+C, Ctrl+D, Backspace and hidden passwords work as on any
+  Unix. `ptytest` checks it.
 
 ## Faster compositing (item 61)
 
-The compositor (`wm.c`, one thread, up to 100 frames a second) only
+The display server (one thread, up to 100 frames a second) only
 draws when something changed, and only the rectangles that changed:
 
 - Damage is a list of up to 32 rectangles. A new one that overlaps
@@ -69,46 +102,60 @@ draws when something changed, and only the rectangles that changed:
   A program redrawing its own window costs exactly the pixels it changed.
 - Windows that do not overlap a rectangle are skipped. The resize outline
   damages only its four edges.
-- Rows are copied with `memcpy` (8 bytes at a time) into the back buffer
-  and from there to the write-combining framebuffer (item 48).
+- Rows are copied with `memcpy` into the display's picture, and
+  `display_present` copies the changed parts to the write-combining
+  framebuffer (item 48).
 
-`gfx stats` prints the frames and rectangles in the last second, the
+`windows stats` (or `gfx stats` in the kernel's shell) prints the frames and rectangles in the last second, the
 pixels composed, and the draw time per frame (average and worst, from the
 TSC), and how many rectangles took the one-copy path.
 
 ## Shared window buffers (item 62)
 
-A program's window keeps its pixels in whole, contiguous pages from the
-page allocator, wrapped in a memory object (`mem_object_for_frames` in
-`shm.c`). The program maps the window's descriptor with
-`mmap(MAP_SHARED)` (`window_map` in the library), draws straight into the
-pixels, and calls `window_update(window, x, y, w, h)` for the part that
-changed. Nothing is copied through a system call. `window_draw` still
-works: it copies a whole picture into the same pages.
+A window's pixels are shared memory that the program makes itself. The library
+does that in `window_create`: `shm_open`, `ftruncate`, take the name away, and
+send the descriptor over the channel. The program draws straight into the
+pixels (`window_map`), and calls `window_update(window, x, y, w, h)` for the
+part that changed. No pixels are copied through a system call or a channel.
+`window_draw` still works: it copies a whole picture into the same memory.
 
-The pages are reference-counted. Closing the window, ending the program or
-resizing lets go of them, and the last mapping to go frees them.
+The server must not trust that memory. A program could make it smaller after
+sending it, and the server would crash on the missing pages. So it only takes
+memory that is large enough and sealed with `F_SEAL_SHRINK` (`fcntl`), which
+nobody can undo, and maps it read-only.
+
+The memory is reference-counted: the last mapping to go frees it.
+
+## Programs that misbehave
+
+- **One that hangs** stops only its own window. The server never waits for a
+  program: events it does not read are kept (64 for each window; mouse
+  movements in a row become one), and then dropped.
+- **One that sends nonsense** loses its window. Every size and position is
+  checked first.
+- **One that crashes** loses its windows, because its channels close.
+- **Other programs' windows:** listing and managing them (`windows`) is for
+  root only. A program only ever hears of its own.
+
+`wintest` tries each of these.
 
 ## Window management (item 63)
 
 - **Moving:** drag the title bar, as before.
-- **Resizing:** windows that ask for it (`WINDOW_RESIZABLE`, and the
-  terminal) have a corner at the bottom right. Dragging it shows an
-  outline, and letting go resizes:
-  - The terminal is resized at once, and the console reflows to the new
-    number of columns and rows.
-  - A program is sent `EVENT_RESIZE` with the new size. It calls
-    `window_resize`, which gives it new pages (what fitted of the old
-    picture is copied), and maps them again.
+- **Resizing:** windows that ask for it (`WINDOW_RESIZABLE`) have a corner at
+  the bottom right. Dragging it shows an outline. When you let go, the program
+  is sent `EVENT_RESIZE` with the new size. It calls `window_resize`, which
+  makes new pixels (what fitted of the old picture is copied), and maps them
+  again.
 - **Minimising:** the `_` box hides a window. Its button on the taskbar
   (the top bar, one button per window, in the order they opened) brings
   it back. Clicking the button of the window with the keys minimises it.
   Clicking any other button brings that window to the front.
 - **Focus:** the top window that is not minimised gets the keys, and its
   frame is blue. Programs are told with `EVENT_FOCUS` (`key` 1 or 0).
-  Typing on the serial console always goes to the shell.
-- **From the shell:**
-  - `windows` lists the windows (size, shared, resizable, minimised, focus).
+  Typing on the serial console always goes to the kernel's shell.
+- **From a shell** (the terminal's or the kernel's):
+  - `windows` lists the windows (size, resizable, minimised, focus).
   - `windows minimise|restore|raise W`, `windows move W X Y` and
     `windows resize W WIDTH HEIGHT` manage a window by its number or title.
 
@@ -118,7 +165,7 @@ The console, window titles, the shell's drawing commands and programs all
 use the Spleen 8x16 font (BSD 2-clause). `get-deps.sh` downloads it and
 `tools/bdf_to_c.py` turns it into `src/font8x16.h`. The console is now 8x16
 pixels per character, so a 1280x800 screen shows 160x50 characters. The
-desktop terminal opens at 80x24. Glyphs are drawn a row at a time, not one
+desktop's terminal opens at 80x24. Glyphs are drawn a row at a time, not one
 small rectangle per font pixel.
 
 If you already have a checkout, run `./get-deps.sh` again to get the font.
@@ -137,13 +184,14 @@ only that widget.
   opened, menu item, resized, closed).
 - **Example:** `wintest ui N` is a small program built with it.
 
-The file manager app is left for later.
-
 ## Tests
 
 - **`run wintest` (self-test):** maps a window's pixels, updates parts of
   them, checks focus events, that `window_draw` lands in the same pages,
-  and that resizing keeps what fits and leaves old mappings valid.
+  and that resizing keeps what fits and leaves old mappings valid. Then it
+  misbehaves in every way it can, and checks that the desktop goes on.
+- **`run ptytest` (self-test):** pseudo-terminals, and `/bin/sh` editing lines
+  on one.
 - **The self-test also:**
   - resizes, minimises, restores, moves and raises windows with the
     `windows` command, including a program that accepts `EVENT_RESIZE`;
@@ -156,3 +204,6 @@ The file manager app is left for later.
   - typing into its text box and clicking its button reach the program;
   - dragging its corner resizes it;
   - the minimise box and the taskbar work.
+- **`tests/hwtest.py`, terminal:** typing, history, Ctrl+C and Ctrl+D in the
+  terminal, resizing it, closing it, and killing the desktop to see the text
+  console come back.
