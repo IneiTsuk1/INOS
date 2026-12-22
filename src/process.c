@@ -1,4 +1,5 @@
 #include "process.h"
+#include "fpu.h"
 #include "cpu.h"
 #include "heap.h"
 #include "idt.h"
@@ -192,6 +193,7 @@ int64_t process_fork(const struct interrupt_frame *frame) {
     child->prints_for = me->prints_for;
     child->nice = caller->nice;
     child->fs_base = read_msr(MSR_FS_BASE);     /* ours, live: the fields are stale */
+    fpu_fork(child);                            /* and our floating-point state */
     child->gs_base = read_msr(MSR_KERNEL_GS_BASE);
     memcpy(child->args, me->args, sizeof(child->args));
     memcpy(child->cwd, me->cwd, sizeof(child->cwd));

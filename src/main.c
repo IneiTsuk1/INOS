@@ -15,6 +15,7 @@
 #include "vmm.h"
 #include "refclock.h"
 #include "power.h"
+#include "fpu.h"
 #include "hda.h"
 #include "sound.h"
 #include "usb.h"
@@ -219,6 +220,7 @@ __attribute__((no_stack_protector)) void kmain(void) {
     vmm_init(memmap_request.response, kernel_address_request.response);
     kprintf("Page tables used %lu frames\n", before - pmm_free_frames());
     tlb_init_cpu();                         /* global kernel pages, and PCIDs (step 44) */
+    fpu_init_cpu();                         /* SSE for programs, saved lazily (item 66) */
     if (!vmm_init_pat_cpu()) kprintf("PAT: not supported by this CPU\n");
     else if (gfx_write_combining()) kprintf("Framebuffer: write-combining\n");
     kprintf("TLB: kernel pages are global; PCIDs %s\n",

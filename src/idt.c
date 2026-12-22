@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "idt.h"
+#include "fpu.h"
 #include "signal.h"
 #include "mmap.h"
 #include "profile.h"
@@ -191,12 +192,17 @@ static void dispatch(struct interrupt_frame *frame) {
         }
     }
 
+    /* Device not available: a program's first floating-point instruction
+       (item 66). It gets a clean state and the instruction runs again. */
+    if (frame->vector == 7 && fpu_trap((frame->cs & 3) == 3)) return;
+
     /* An exception in user mode is the program's fault, not the kernel's:
        report it and end that thread, but keep the kernel running. */
     if ((frame->cs & 3) == 3) {
         /* POSIX: the fault is a signal. If the program handles it, its
            handler runs on the way back (interrupt_dispatch). */
-        int sig = frame->vector == 0 ? SIGFPE : frame->vector == 6 ? SIGILL :
+        int sig = frame->vector == 0 || frame->vector == 16 || frame->vector == 19 ? SIGFPE :
+                  frame->vector == 6 ? SIGILL :
                   frame->vector == 3 || frame->vector == 1 ? SIGTRAP : SIGSEGV;
         if (signal_fault(sig)) return;
         /* As errors: if the program's output goes into a pipe, this

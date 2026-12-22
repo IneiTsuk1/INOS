@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include "cpu.h"
+#include "fpu.h"
 #include "limine.h"
 #include "print.h"
 #include "heap.h"
@@ -89,6 +90,7 @@ __attribute__((no_stack_protector)) void ap_main(struct cpu *c) {
     protect_init_cpu();         /* SMEP and SMAP on this CPU too (step 39) */
     tlb_init_cpu();             /* global pages and PCIDs too (step 44) */
     vmm_init_pat_cpu();         /* the same PAT as the BSP: write-combining is entry 1 */
+    fpu_init_cpu();             /* SSE for programs (item 66) */
     fsgsbase_init_cpu(fsgsbase_on);  /* the same FSGSBASE setting as the BSP (step 45) */
     syscall_init_cpu();         /* the syscall instruction works here too */
     mce_init_cpu();             /* and machine checks */

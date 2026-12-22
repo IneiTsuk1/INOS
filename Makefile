@@ -88,9 +88,10 @@ QEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -device edu
 # with start.c and the C library in user/lib (libc.h). Each function is in
 # its own section, and --gc-sections drops the ones a program never calls.
 # They go on the ext2 disk as /bin/NAME.
+# Programs may use floating point (item 66): the kernel saves their x87
+# and SSE state when it switches threads (fpu.c).
 USER_CFLAGS := --target=x86_64-unknown-none-elf -std=gnu11 -O2 -Wall -Wextra \
                -ffreestanding -fno-stack-protector -fPIE \
-               -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
                -ffunction-sections -fdata-sections -Iuser -Iuser/lib -Iinclude
 USER_PROGRAMS := $(filter-out start,$(basename $(notdir $(wildcard user/*.c))))
 USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
