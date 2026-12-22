@@ -166,6 +166,16 @@ run posixtest
 run threadtest
 # Floating point in programs: each thread has its own x87/SSE registers
 run fputest
+# The C library: stdio FILEs, printf's floating point, strtod, maths, popen
+run stdiotest
+# The user-space shell and the tools in /bin, through real pipes
+run sh /tests/shtest.sh
+# The kernel shell's pipes of programs run at once: head ends after three
+# lines and seq, which would count for ever, gets SIGPIPE
+run seq 1 1000000000 | run head -n 3
+run seq 1 100 | run grep 5 | run wc -l
+# Lua 5.4, built on the C library
+run lua /tests/luatest.lua
 syscalls | grep fork
 # Programs load page by page: time spawning both ways
 loader eager
