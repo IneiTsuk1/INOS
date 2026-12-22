@@ -1,11 +1,15 @@
 /* terminal [PROGRAM [ARGS...]]: a terminal window, running /bin/sh or the
    program given. It has the master end of a pseudo-terminal: it writes the
    keys there, and draws what the programs print, with the usual escape
-   codes (cursor movement, erasing, colours). Page Up and Page Down look
-   back through earlier output. The window closes when the program ends. */
+   codes (cursor movement, erasing, colours). Page Up, Page Down and the
+   mouse wheel look back through earlier output. Dragging selects text (a
+   double click a word), Ctrl+Shift+C copies it and Ctrl+Shift+V pastes:
+   without Shift, these keys are for the program. The window closes when the
+   program ends. */
 #include "libc.h"
 #include "gui.h"
 #include "canvas.h"
+#include "display_protocol.h"
 #include "poll.h"
 #include "pty.h"
 #include "utf8.h"
@@ -45,6 +49,12 @@ static bool cursor_shown = true;
 static struct cell pen = { ' ', FOREGROUND, BACKGROUND, 0 };
 static bool dirty[MAX_ROWS];        /* rows to draw again */
 
+/* A place in the text, between two characters: `line` counts as `top` does,
+   so it stays with the text when that scrolls. */
+struct place { long line; int column; };
+static struct place selected_from, selected_to;     /* the same: nothing is selected */
+static bool selecting;              /* the button is still down */
+
 static struct cell *line_at(long number) {
     return lines[number % HISTORY];
 }
@@ -64,16 +74,69 @@ static void new_line(long line) {
     for (int x = 0; x < MAX_COLUMNS; x++) line_at(line)[x] = blank;
 }
 
+/* ---- What is selected ---------------------------------------------------------------- */
+
+static bool is_before(struct place a, struct place b) {
+    return a.line < b.line || (a.line == b.line && a.column < b.column);
+}
+
+/* In order. False if there is none. */
+static bool selection(struct place *from, struct place *to) {
+    bool forwards = is_before(selected_from, selected_to);
+    *from = forwards ? selected_from : selected_to;
+    *to = forwards ? selected_to : selected_from;
+    if (from->line < oldest) *from = (struct place){ oldest, 0 };   /* the start has been forgotten */
+    return is_before(*from, *to);
+}
+
+static void select_none(void) {
+    if (selected_from.line == selected_to.line && selected_from.column == selected_to.column) return;
+    selected_from = selected_to;
+    dirty_all();
+}
+
+/* The text of line `line` from one column to another, as UTF-8, without the
+   spaces that only fill the line. */
+static size_t line_text(long line, int from, int to, char *out) {
+    const struct cell *cells = line_at(line);
+    size_t n = 0;
+    while (to > from && cells[to - 1].c == ' ') to--;
+    for (int x = from; x < to; x++) n += (size_t)utf8_put(out + n, cells[x].c);
+    return n;
+}
+
+static void copy_selection(void) {
+    struct place from, to;
+    if (!selection(&from, &to)) return;
+    char *text = malloc((size_t)(to.line - from.line + 1) * ((size_t)columns * 3 + 2));
+    if (text == NULL) return;
+    size_t n = 0;
+    for (long line = from.line; line <= to.line; line++) {
+        n += line_text(line, line == from.line ? from.column : 0, line == to.line ? to.column : columns, text + n);
+        if (line < to.line) text[n++] = '\n';
+    }
+    if (n > 0) clipboard_copy(window, text, n);
+    free(text);
+}
+
 /* ---- Drawing ------------------------------------------------------------------------ */
 
 static void draw_row(int row) {
-    const struct cell *line = line_at(top - looking_back + row);
+    long number = top - looking_back + row;
+    const struct cell *line = line_at(number);
+    struct place from, to;
+    bool any = selection(&from, &to);
     for (int x = 0; x < columns; x++) {
         struct cell c = line[x];
         int ink = c.ink, paper = c.paper;
         if ((c.style & BOLD) && ink < 8) ink += 8;
         bool cursor = cursor_shown && looking_back == 0 && row == cursor_y &&
                       x == (cursor_x < columns ? cursor_x : columns - 1);
+        struct place here = { number, x };
+        if (any && !is_before(here, from) && is_before(here, to)) {
+            canvas_glyph(&canvas, x * CELL_W, row * CELL_H, c.c, palette[BACKGROUND], palette[FOREGROUND]);
+            continue;
+        }
         if (!(c.style & INVERSE) != !cursor) {
             int swap = ink;
             ink = paper;
@@ -298,6 +361,7 @@ static bool take_size(int width, int height) {
     int new_rows = height / CELL_H < MAX_ROWS ? height / CELL_H : MAX_ROWS;
     columns = width / CELL_W < MAX_COLUMNS ? width / CELL_W : MAX_COLUMNS;
     looking_back = 0;
+    select_none();
     if (cursor_y >= new_rows) {                 /* keep the cursor's line in view */
         top += cursor_y - (new_rows - 1);
         cursor_y = new_rows - 1;
@@ -321,8 +385,20 @@ static bool take_size(int width, int height) {
 
 /* ---- Keys --------------------------------------------------------------------------------------- */
 
-static char pending[4096];          /* typed, and the pseudo-terminal had no room yet */
-static size_t pending_length;
+static char *pending;               /* typed or pasted, and the pseudo-terminal had no room yet */
+static size_t pending_length, pending_room;
+
+static void add_pending(const char *bytes, size_t n) {
+    if (pending_length + n > pending_room) {
+        size_t room = pending_length + n + 256;
+        char *bigger = room <= 2 * CLIPBOARD_MAX ? realloc(pending, room) : NULL;
+        if (bigger == NULL) return;             /* the program does not read */
+        pending = bigger;
+        pending_room = room;
+    }
+    memcpy(pending + pending_length, bytes, n);
+    pending_length += n;
+}
 
 static void send_pending(void) {
     if (pending_length == 0) return;
@@ -332,7 +408,67 @@ static void send_pending(void) {
     memmove(pending, pending + n, pending_length);
 }
 
-static void type(int key) {
+/* What was pasted goes to the program as if it was typed: Enter for a new
+   line, and no other control characters, which could do anything. */
+static void paste(void) {
+    size_t length;
+    char *text = clipboard_take(window, &length);
+    if (text == NULL) return;
+    look_back(-looking_back);
+    size_t n = 0;
+    for (size_t i = 0; i < length; i++) {
+        char c = text[i];
+        if (c == '\n') c = '\r';
+        else if ((unsigned char)c < ' ' && c != '\t') continue;
+        if (c == 0x7F) continue;
+        text[n++] = c;
+    }
+    add_pending(text, n);
+    free(text);
+    send_pending();
+}
+
+static bool in_word(uint16_t c) {
+    return c > 0x7F || isalnum(c) || strchr("_-./~", c) != NULL;
+}
+
+/* The mouse selects text, with the left button. */
+static void mouse(const struct window_event *e) {
+    static int last_buttons;
+    static uint64_t last_press;
+    static struct place last;
+    bool down = e->buttons & MOUSE_LEFT, pressed = down && !(last_buttons & MOUSE_LEFT);
+    last_buttons = e->buttons;
+    if (!down) selecting = false;
+    if (!down || (!pressed && !selecting)) return;
+    if (!pressed && e->y < 0) look_back(1);         /* dragging past the edges scrolls */
+    if (!pressed && e->y >= rows * CELL_H) look_back(-1);
+    int row = e->y < 0 ? 0 : e->y / CELL_H, column = e->x < 0 ? 0 : (e->x + CELL_W / 2) / CELL_W;
+    if (row >= rows) row = rows - 1;
+    if (column > columns) column = columns;
+    struct place at = { top - looking_back + row, column };
+    dirty_all();
+    if (pressed && !(e->modifiers & INPUT_SHIFT)) {
+        bool twice = uptime() - last_press < 400 && at.line == last.line && abs(at.column - last.column) <= 1;
+        last_press = twice ? 0 : uptime();
+        last = at;
+        selected_from = selected_to = at;
+        selecting = !twice;
+        const struct cell *line = line_at(at.line);
+        for (int x = e->x / CELL_W; twice && x < columns && in_word(line[x].c); x++) selected_to.column = x + 1;
+        for (int x = e->x / CELL_W; twice && x >= 0 && x < columns && in_word(line[x].c); x--) selected_from.column = x;
+        return;
+    }
+    selected_to = at;
+    selecting = true;
+}
+
+static void type(int key, int modifiers) {
+    if ((modifiers & INPUT_CTRL) && (modifiers & INPUT_SHIFT) && (key == ('C' & 0x1F) || key == ('V' & 0x1F))) {
+        if (key == ('C' & 0x1F)) copy_selection();
+        else clipboard_ask(window);
+        return;
+    }
     char one[5] = { 0 };
     const char *bytes = one;
     switch (key) {
@@ -352,10 +488,8 @@ static void type(int key) {
         utf8_put(one, key);
     }
     look_back(-looking_back);
-    size_t n = strlen(bytes);
-    if (pending_length + n > sizeof(pending)) return;       /* the program does not read */
-    memcpy(pending + pending_length, bytes, n);
-    pending_length += n;
+    select_none();
+    add_pending(bytes, strlen(bytes));
     send_pending();
 }
 
@@ -413,7 +547,10 @@ int main(int argc, char **argv) {
         struct window_event e;
         while (window_event(window, &e, 0) == 1) {
             if (e.type == EVENT_CLOSE) return 0;        /* the shell gets SIGHUP */
-            if (e.type == EVENT_KEY) type(e.key);
+            if (e.type == EVENT_KEY) type(e.key, e.modifiers);
+            if (e.type == EVENT_MOUSE) mouse(&e);
+            if (e.type == EVENT_WHEEL) look_back(-3 * e.wheel);
+            if (e.type == EVENT_PASTE) paste();
             if (e.type == EVENT_RESIZE) take_size(e.x, e.y);
         }
         send_pending();

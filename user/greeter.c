@@ -57,7 +57,7 @@ int main(void) {
         /* The same words whatever was wrong: a guesser learns nothing. */
         bool ok = account_check(user.text, password.text);
         memset(password.text, 0, sizeof(password.text));
-        password.cursor = 0;
+        ui_text_set(&password, "");
         if (ok && getpwnam(user.text)) {
             fputs(user.text, stdout);
             fflush(stdout);

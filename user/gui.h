@@ -15,8 +15,13 @@
 #define EVENT_RESIZE 4              /* the resize corner was let go: x, y are the new
                                        width and height; call window_resize to take it */
 #define EVENT_FOCUS 5               /* key 1: our window gets the keys now; 0: no more */
-#define MOUSE_LEFT  1
-#define MOUSE_RIGHT 2
+#define EVENT_WHEEL 6               /* the mouse wheel turned over our window, which may
+                                       not have the keys: x, y, and `wheel` steps, positive
+                                       towards the hand (down) */
+#define EVENT_PASTE 7               /* what clipboard_ask asked for: clipboard_take it */
+#define MOUSE_LEFT   1
+#define MOUSE_RIGHT  2
+#define MOUSE_MIDDLE 4
 
 /* `key` is a character, a control code (Ctrl+A is 1), or one of these, as
    the kernel's keyboard.h gives them. */
@@ -36,6 +41,8 @@ struct window_event {
     int key;
     int x, y;                       /* inside the drawing area: 0,0 is its top left */
     int buttons;
+    int wheel;
+    int modifiers;                  /* held: INPUT_SHIFT, INPUT_CTRL, INPUT_ALT ... (inos/abi.h) */
 };
 
 /* window_open(width, height, title), window_draw(window, pixels) and

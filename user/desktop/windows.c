@@ -95,6 +95,26 @@ struct window *window_at(int x, int y) {
     return hit;
 }
 
+struct window *dialog_of(const struct window *w) {
+    for (struct window *d = bottom; d; d = d->next) if (d->owner == w) return d;
+    return NULL;
+}
+
+struct window *window_root(struct window *w) {
+    while (w && w->owner) w = w->owner;
+    return w;
+}
+
+/* The window this new dialog belongs to, if it may: one of the same
+   program, which has no other. */
+static struct window *owner_for(int channel, const struct display_message *open) {
+    struct channel_peer who, whose;
+    struct window *owner = open->flags & WINDOW_DIALOG ? window_with_id(open->id) : NULL;
+    if (owner == NULL || dialog_of(owner) || channel_peer(channel, &who) < 0 ||
+        channel_peer(owner->channel, &whose) < 0 || who.pid != whose.pid) return NULL;
+    return owner;
+}
+
 struct window *window_add(int channel, const struct display_message *open, uint32_t *pixels) {
     struct window *w = calloc(1, sizeof(*w));
     if (w == NULL) return NULL;
@@ -105,8 +125,14 @@ struct window *window_add(int channel, const struct display_message *open, uint3
     memcpy(w->title, open->text, length);
     w->content = (struct canvas){ pixels, open->width, open->height, open->width };
     w->resizable = open->flags & WINDOW_RESIZABLE;
+    w->owner = owner_for(channel, open);
     int x = open->x, y = open->y;
-    if (login_screen) {                         /* in the middle */
+    if (w->owner) {                             /* in the middle of it */
+        struct rect o = frame_rect(w->owner), f = frame_rect(w);
+        x = o.x + (o.w - f.w) / 2;
+        y = o.y + (o.h - f.h) / 2;
+        if (x < 0) x = 0;
+    } else if (login_screen) {                         /* in the middle */
         x = (screen.width - open->width) / 2;
         y = (screen.height - open->height) / 2;
     } else if (x < 0) {
@@ -134,6 +160,8 @@ struct window *window_add(int channel, const struct display_message *open, uint3
     }
     damage_window(w);
     damage_bar();
+    if (w->owner && w->owner->minimised) w->minimised = true;
+    else if (w->owner) raise_window(w);         /* the two together, on top */
     update_focus();
     return w;
 }
@@ -146,6 +174,8 @@ static void unlink_window(struct window *w) {
 }
 
 void window_remove(struct window *w) {
+    struct window *dialog = dialog_of(w);
+    if (dialog) dialog->owner = NULL;           /* it is on its own now */
     input_forget(w);
     unlink_window(w);
     if (!w->minimised) damage_window(w);
@@ -156,20 +186,27 @@ void window_remove(struct window *w) {
     free(w);
 }
 
-void raise_window(struct window *w) {
+static void put_on_top(struct window *w) {
     if (top_window() == w) return;
     unlink_window(w);
     struct window *top = top_window();
     if (top) top->next = w;
     else bottom = w;
     damage_window(w);                           /* it may have been partly hidden */
+}
+
+void raise_window(struct window *w) {
+    if (top_window() == w && w->owner == NULL) return;
+    for (w = window_root(w); w; w = dialog_of(w)) put_on_top(w);
     update_focus();
 }
 
 void set_minimised(struct window *w, bool minimised) {
     if (w->minimised == minimised) return;
-    damage_window(w);
-    w->minimised = minimised;
+    for (w = window_root(w); w; w = dialog_of(w)) {
+        damage_window(w);
+        w->minimised = minimised;
+    }
     damage_bar();
     update_focus();
 }

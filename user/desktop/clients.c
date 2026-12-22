@@ -24,9 +24,12 @@ static void send_waiting(struct window *w) {
     int sent = 0;
     while (w->opened && sent < w->event_count) {
         const struct window_event *e = &w->events[sent];
+        int fd = -1;
         struct display_message m = { .type = DISPLAY_EVENT, .event = e->type, .key = e->key,
-                                     .x = e->x, .y = e->y, .buttons = e->buttons };
-        if (channel_send(w->channel, &m, sizeof(m), -1) < 0 && errno == EAGAIN) break;
+                                     .x = e->x, .y = e->y, .buttons = e->buttons,
+                                     .wheel = e->wheel, .modifiers = e->modifiers };
+        if (e->type == EVENT_PASTE && w == focus) fd = clipboard_get(&m.width);
+        if (channel_send(w->channel, &m, sizeof(m), fd) < 0 && errno == EAGAIN) break;
         sent++;                                 /* sent, or nobody is there: clients_handle sees that */
     }
     w->event_count -= sent;
@@ -39,7 +42,11 @@ void send_event(struct window *w, struct window_event e) {
     bool newer = last && last->type == e.type &&
                  ((e.type == EVENT_MOUSE && last->buttons == e.buttons) || e.type == EVENT_RESIZE);
     /* The last places are for what a program must not miss. */
-    bool small = e.type == EVENT_KEY || e.type == EVENT_MOUSE;
+    bool small = e.type == EVENT_KEY || e.type == EVENT_MOUSE || e.type == EVENT_WHEEL || e.type == EVENT_PASTE;
+    if (last && last->type == EVENT_WHEEL && e.type == EVENT_WHEEL) {
+        e.wheel += last->wheel;                 /* but every step of the wheel */
+        newer = true;
+    }
     if (newer) *last = e;
     else if (w->event_count < (small ? EVENT_QUEUE - 8 : EVENT_QUEUE)) w->events[w->event_count++] = e;
     send_waiting(w);
@@ -154,6 +161,14 @@ static bool handle_message(struct client *c, struct display_message *m, int fd) 
         uint32_t *pixels = map_pixels(fd, m->width, m->height);
         if (pixels) replace_pixels(c->window, pixels, m->width, m->height);
         return pixels != NULL;
+    }
+    if (m->type == DISPLAY_COPY) {
+        if (c->window == focus) clipboard_put(fd, m->width);
+        return true;
+    }
+    if (m->type == DISPLAY_PASTE) {
+        send_event(c->window, (struct window_event){ .type = EVENT_PASTE });
+        return true;
     }
     return false;
 }

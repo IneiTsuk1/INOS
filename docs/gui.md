@@ -39,9 +39,9 @@ The rules:
    services start again, and programs close before the machine goes off
    ([session.md](session.md)).
 4. **Foundation** (started): UTF-8 text, a font renderer and themes are done
-   ([desktop.md](desktop.md#text-and-fonts)). Next are more widgets and
-   dialogs, the clipboard, drag and drop, better focus and input management,
-   standard decorations and the stable application API.
+   ([desktop.md](desktop.md#text-and-fonts)), and so are more widgets,
+   dialogs, the clipboard and the mouse wheel. Next are drag and drop, standard
+   decorations and the stable application API.
 5. **Window management:** maximise and restore, snapping, keyboard shortcuts,
    workspaces, application icons, smoother resizing, and frame pacing.
    Changing the resolution and several monitors need a display driver first:

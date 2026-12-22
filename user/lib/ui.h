@@ -1,6 +1,8 @@
 /* A small toolkit for windows on the desktop (item 65): labels, buttons,
-   one-line text boxes, lists and a menu bar, drawn straight into the
-   window's shared pixels (window_map), showing only what changed.
+   text boxes and areas, lists, check boxes, radio buttons, sliders,
+   progress bars and a menu bar, drawn straight into the window's shared
+   pixels (window_map), showing only what changed. Ready-made dialogs, such
+   as for choosing a file, are in dialog.h.
 
    A program makes a struct ui with ui_open, adds widgets (each a struct
    ui_widget it owns, placed with ui_place), and then loops on ui_wait,
@@ -18,29 +20,45 @@
        }
        ui_close(&ui);
 
-   Tab moves the keys from widget to widget; Enter presses a button or
-   opens a list's item. Clicking a widget gives it the keys. */
+   Tab moves the keys from widget to widget, and Shift+Tab back; Enter
+   presses a button or opens a list's item; Space changes a check box, and
+   the arrows a slider or the choice among radio buttons. Clicking a widget
+   gives it the keys. In text: Shift with the arrows (or dragging) selects,
+   and Ctrl+C, X, V and A copy, cut, paste and select all. The wheel
+   scrolls the list or text under the pointer. */
 #pragma once
 #include "libc.h"
 #include "gui.h"
 
 #define UI_MAX_WIDGETS 32
 #define UI_TEXT_MAX    128
+#define UI_AREA_MAX    (4 << 20)   /* bytes in a text area */
 #define UI_MENU_BAR_H  22          /* the menu bar's height, when there is one */
 #define UI_LINE_H      18          /* one line of a list */
 
-enum ui_kind { UI_LABEL, UI_BUTTON, UI_TEXTBOX, UI_LIST };
+enum ui_kind { UI_LABEL, UI_BUTTON, UI_TEXTBOX, UI_LIST, UI_CHECKBOX, UI_RADIO, UI_SLIDER, UI_PROGRESS, UI_TEXTAREA };
 
 struct ui_widget {
     enum ui_kind kind;
     int x, y, w, h;                /* in the window, set with ui_place */
-    const char *label;             /* labels and buttons */
-    char text[UI_TEXT_MAX];        /* text boxes: what is typed */
-    int cursor;                    /* text boxes: where the next character goes */
+    const char *label;             /* labels (over several lines if they are high enough),
+                                      buttons, check boxes and radio buttons */
+    char text[UI_TEXT_MAX];        /* text boxes: what is typed (ui_text) */
+    int cursor;                    /* text: where the next character goes, a byte position */
+    int anchor;                    /* text: from here to the cursor is selected */
+    char *area;                    /* text areas: ui_text, on the heap (ui_text_free) */
+    int area_length, area_room;
+    int left, want_x;              /* text: pixels scrolled away; where Up and Down aim */
     const char *const *items;      /* lists: the lines, `count` of them */
-    int count, selected, top;      /* lists: the chosen line, and the first shown */
+    int count, selected, top;      /* lists: the chosen line, and the first shown (text areas too) */
     bool pressed;                  /* a button held down */
+    int value, min, max;           /* sliders and progress bars; check boxes and radio
+                                      buttons: 1 if it is on */
+    int group;                     /* radio buttons: only one with this number is on */
     bool secret;                   /* text boxes: show stars, for a password */
+    bool read_only;                /* text: it can be selected and copied, not changed */
+    bool edited;                   /* text: a key changed it */
+    bool disabled;                 /* dim, and takes no keys or mouse */
     bool hidden;
 };
 
@@ -48,6 +66,11 @@ struct ui_widget {
 #define UI_BUTTON_INIT(text)  { .kind = UI_BUTTON, .label = (text) }
 #define UI_TEXTBOX_INIT       { .kind = UI_TEXTBOX }
 #define UI_LIST_INIT          { .kind = UI_LIST, .selected = -1 }
+#define UI_CHECKBOX_INIT(text, on)      { .kind = UI_CHECKBOX, .label = (text), .value = (on) }
+#define UI_RADIO_INIT(text, number, on) { .kind = UI_RADIO, .label = (text), .group = (number), .value = (on) }
+#define UI_SLIDER_INIT(least, most, now)   { .kind = UI_SLIDER, .min = (least), .max = (most), .value = (now) }
+#define UI_PROGRESS_INIT(most)          { .kind = UI_PROGRESS, .max = (most) }
+#define UI_TEXTAREA_INIT                { .kind = UI_TEXTAREA, .want_x = -1 }
 
 /* A menu on the menu bar: a title, and items; each item has a number
    the program chose, which ui_wait gives back when it is picked. */
@@ -67,9 +90,12 @@ struct ui {
     struct ui_menu *menus;         /* the menu bar (ui_menus), or NULL */
     int menu_count, open_menu;     /* open_menu: the dropped-down menu, or -1 */
     int held;                      /* the widget a mouse button went down on, or -1 */
+    bool on_bar;                   /* on its scroll bar; */
+    int bar_grab;                  /* and this far below the top of its knob */
     int last_buttons;
     int64_t last_click_ms;         /* for double clicks on lists */
     int last_click_line;
+    int last_click_x, last_click_y;
 };
 
 enum ui_action_kind {
@@ -79,6 +105,8 @@ enum ui_action_kind {
     UI_SELECTED,                   /* a list's chosen line changed */
     UI_OPENED,                     /* a list's line was double-clicked, or Enter */
     UI_MENU,                       /* a menu item was picked: `id` */
+    UI_CHANGED,                    /* text was edited, or a check box, radio button or slider
+                                      changed: its `value` is `id` */
     UI_RESIZED,                    /* the window has a new size: place the widgets again */
     UI_KEY,                        /* a key no widget took: `key` */
     UI_CLOSED,                     /* the close box */
@@ -88,11 +116,14 @@ struct ui_action {
     enum ui_action_kind kind;
     struct ui_widget *widget;
     int id, key;
+    int modifiers;                 /* with UI_KEY: INPUT_SHIFT, INPUT_CTRL ... */
 };
 
 /* Open a window (flags: WINDOW_RESIZABLE) and map its pixels. -1 if
    there is no desktop. */
 int ui_open(struct ui *ui, const char *title, int width, int height, int flags);
+/* The same for a dialog of `owner` (window_dialog in inos.h). */
+int ui_open_dialog(struct ui *ui, struct ui *owner, const char *title, int width, int height, int flags);
 void ui_close(struct ui *ui);
 
 void ui_add(struct ui *ui, struct ui_widget *w);
@@ -109,8 +140,15 @@ void ui_list_set(struct ui_widget *list, const char *const *items, int count);
 /* Give a widget the keys. */
 void ui_focus(struct ui *ui, const struct ui_widget *w);
 
-/* Set a text box's text. */
-void ui_text_set(struct ui_widget *box, const char *text);
+/* The text of a text box or area, and setting it. */
+const char *ui_text(const struct ui_widget *w);
+void ui_text_set(struct ui_widget *w, const char *text);
+/* Free a text area's text: when the window closes. */
+void ui_text_free(struct ui_widget *area);
+
+/* How many lines `text` takes when it is `width` pixels wide: a label
+   that shows it all is that many times UI_LINE_H high. */
+int ui_label_lines(const char *text, int width);
 
 /* Wait up to ms for something to happen. */
 struct ui_action ui_wait(struct ui *ui, uint64_t ms);
