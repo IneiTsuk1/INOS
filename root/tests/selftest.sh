@@ -176,6 +176,17 @@ run seq 1 1000000000 | run head -n 3
 run seq 1 100 | run grep 5 | run wc -l
 # Lua 5.4, built on the C library
 run lua /tests/luatest.lua
+# Security (items 71 to 75). Users and permissions: what the guest user may
+# not do, and login, su and passwd
+run permtest
+# Stack canaries in programs catch a buffer overrun
+run ssptest
+# The kernel is at a random address (KASLR), and the exploit demo's buggy
+# calls are only in a DEMO_BUGS=1 kernel
+aslr | grep "above where it was linked"
+run exploit read 2> /tmp/e.txt; grep "no demo bugs" /tmp/e.txt
+# Random system calls as the user nobody: no crash, no hang, no leak
+run fuzz 10
 syscalls | grep fork
 # Programs load page by page: time spawning both ways
 loader eager

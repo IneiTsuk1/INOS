@@ -626,6 +626,23 @@ static void test_poll(void) {
     close(fds[1]);
     check(poll(p, 1, 1000) == 1 && (p[0].revents & POLLHUP), "the writer closed: POLLHUP");
     close(fds[0]);
+
+    /* Many descriptors at once: each is looked at, not only the first four. */
+    int many[8][2];
+    struct pollfd all[8];
+    for (int i = 0; i < 8; i++) {
+        pipe(many[i]);
+        all[i] = (struct pollfd){ many[i][1], POLLOUT, 0 };
+    }
+    int writable = poll(all, 8, 0);
+    bool every = writable == 8;
+    for (int i = 0; i < 8; i++) {
+        every = every && all[i].revents == POLLOUT;
+        close(many[i][0]);
+        close(many[i][1]);
+    }
+    check(every, "eight pipes at once: all eight writable");
+
     struct pollfd bad = { 50, POLLIN, 0 };
     check(poll(&bad, 1, 0) == 1 && bad.revents == POLLNVAL, "a closed descriptor: POLLNVAL");
 
