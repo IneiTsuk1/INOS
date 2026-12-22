@@ -10,6 +10,7 @@ PHDRS
     text            PT_LOAD FLAGS(5);  /* read + execute */
     rodata          PT_LOAD FLAGS(4);  /* read only */
     data            PT_LOAD FLAGS(6);  /* read + write */
+    dynamic         PT_DYNAMIC FLAGS(6);
 }
 
 SECTIONS
@@ -37,9 +38,17 @@ SECTIONS
         *(.rodata .rodata.*)
     } :rodata
 
+    .dynsym   : { *(.dynsym) } :rodata
+    .dynstr   : { *(.dynstr) } :rodata
+    .hash     : { *(.hash) } :rodata
+    .gnu.hash : { *(.gnu.hash) } :rodata
+    .rela.dyn : { *(.rela.dyn) } :rodata
+
     . = ALIGN(4096);
     rodata_end = .;
     data_start = .;
+    .dynamic : { *(.dynamic) } :data :dynamic
+    .got : { *(.got) *(.got.plt) } :data
     .data : {
         *(.data .data.*)
     } :data

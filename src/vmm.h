@@ -45,6 +45,14 @@ int64_t vmm_caching(uint64_t virt);
 void vmm_init(struct limine_memmap_response *memmap,
               struct limine_executable_address_response *kernel_address);
 
+/* Where linker.ld puts the kernel. The kernel is position independent
+   (item 75), and Limine loads it a random distance above this (KASLR). */
+#define KERNEL_LINK_BASE 0xffffffff80000000ull
+
+/* Where the kernel really is, and how far Limine moved it (0: not at all). */
+uint64_t vmm_kernel_base(void);
+uint64_t vmm_kernel_slide(void);
+
 /* Map one 4 KiB page: virtual address virt -> physical address phys.
    False if a page table could not be made (out of memory). A 2 MiB page
    of the direct map in the way is split into 4 KiB ones first. */
