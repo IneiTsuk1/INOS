@@ -164,6 +164,8 @@ pstree | grep "Kernel threads"
 run posixtest
 # Threads in programs: pthreads, futexes, and what ends them all
 run threadtest
+# Floating point in programs: each thread has its own x87/SSE registers
+run fputest
 syscalls | grep fork
 # Programs load page by page: time spawning both ways
 loader eager

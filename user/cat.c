@@ -1,40 +1,55 @@
-/* cat [FILE...]: print files, or with no files, standard input. */
+/* cat [-n] [FILE...]: print files one after another, or standard input
+   with no files (or for "-"). -n numbers the lines. */
 #include "libc.h"
 
-/* Copy everything from file descriptor `from` to standard output. */
-static int copy_out(int from) {
-    char buffer[512];
-    int64_t n;
-    while ((n = read(from, buffer, sizeof(buffer))) > 0) {
-        write_file(STDOUT, buffer, n);
+static bool number;
+static long line_number = 1;
+static bool at_line_start = true;
+
+static int copy_out(FILE *in, const char *name) {
+    char buffer[4096];
+    size_t n;
+    while ((n = fread(buffer, 1, sizeof(buffer), in)) > 0) {
+        if (!number) {
+            fwrite(buffer, 1, n, stdout);
+            continue;
+        }
+        for (size_t i = 0; i < n; i++) {
+            if (at_line_start) printf("%6ld\t", line_number++);
+            putchar(buffer[i]);
+            at_line_start = buffer[i] == '\n';
+        }
     }
-    return n < 0 ? 1 : 0;               /* n is 0 at the end, -1 on an error */
+    if (ferror(in)) {
+        fprintf(stderr, "cat: %s: %s\n", name, strerror(errno));
+        return 1;
+    }
+    return 0;
 }
 
-int main(void) {
-    char list[64];
-    if (args(list, sizeof(list)) <= 0) {
-        return copy_out(STDIN);         /* "ls | run cat", or typed lines */
+int main(int argc, char **argv) {
+    int c;
+    while ((c = getopt(argc, argv, "n")) != -1) {
+        if (c == 'n') number = true;
+        else return 2;
     }
+    setvbuf(stdout, NULL, _IOFBF, 0);           /* exit writes out the rest */
+    if (optind == argc) return copy_out(stdin, "standard input");
     int result = 0;
-    /* The arguments are one string: split it at the spaces. */
-    char *name = list;
-    while (*name) {
-        char *end = name;
-        while (*end && *end != ' ') end++;
-        char after = *end;
-        *end = '\0';
-        int file = open(name, O_RDONLY);
-        if (file < 0) {
-            print_error("cat: cannot open ");
-            print_error(name);
-            print_error("\n");
-            result = 1;
-        } else {
-            if (copy_out(file) != 0) result = 1;
-            close(file);
+    for (int i = optind; i < argc; i++) {
+        if (strcmp(argv[i], "-") == 0) {
+            result |= copy_out(stdin, "standard input");
+            continue;
         }
-        name = after ? end + 1 : end;
+        FILE *f = fopen(argv[i], "r");
+        if (f == NULL) {
+            fflush(stdout);
+            fprintf(stderr, "cat: %s: %s\n", argv[i], strerror(errno));
+            result = 1;
+            continue;
+        }
+        result |= copy_out(f, argv[i]);
+        fclose(f);
     }
     return result;
 }

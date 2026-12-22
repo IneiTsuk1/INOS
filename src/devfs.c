@@ -12,8 +12,27 @@ struct device {
     int64_t (*write)(uint64_t offset, const void *buffer, uint64_t length);
 };
 
+/* /dev/null: reads nothing, swallows writes. /dev/zero: reads zeros. */
+static int64_t null_read(uint64_t offset, void *buffer, uint64_t length) {
+    (void)offset, (void)buffer, (void)length;
+    return 0;
+}
+
+static int64_t null_write(uint64_t offset, const void *buffer, uint64_t length) {
+    (void)offset, (void)buffer;
+    return (int64_t)length;
+}
+
+static int64_t zero_read(uint64_t offset, void *buffer, uint64_t length) {
+    (void)offset;
+    memset(buffer, 0, length);
+    return (int64_t)length;
+}
+
 static const struct device devices[] = {
     { "audio", sound_present, NULL, sound_write },
+    { "null", NULL, null_read, null_write },
+    { "zero", NULL, zero_read, null_write },
 };
 #define DEVICE_COUNT (sizeof(devices) / sizeof(devices[0]))
 
