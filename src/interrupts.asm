@@ -149,8 +149,10 @@ STUB_NO_ERROR 255
 global stub_128
 STUB_NO_ERROR 128
 
-; A table of the 48 stub addresses, so C can loop over them.
-section .rodata
+; A table of the 48 stub addresses, so C can loop over them. The kernel
+; is position independent (KASLR, item 75): these addresses are fixed up
+; when it is loaded, so the table lives with the data, not in .rodata.
+section .data.rel.ro progbits alloc noexec write align=8
 global interrupt_stubs
 interrupt_stubs:
 %assign i 0

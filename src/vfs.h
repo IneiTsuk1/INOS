@@ -29,6 +29,7 @@ struct vfs_node {
     uint64_t size;                  /* in bytes; 0 for directories         */
     uint16_t mode;                  /* type and permissions, as in ext2    */
     uint16_t links;                 /* how many names it has               */
+    uint32_t uid, gid;              /* its owner and group (perm.h)        */
     uint32_t mtime;                 /* last changed, in Unix time          */
     uint64_t id;                    /* the driver's own number for it      */
     const struct vfs_ops *ops;      /* the driver that knows how to use it */
@@ -85,6 +86,10 @@ struct vfs_ops {
     /* Make `name` in `dir` one more name (a hard link) for the file `file`. */
     bool (*link)(const struct vfs_node *dir, const char *name, size_t length,
                  const struct vfs_node *file);
+    /* Give the node new permission bits (the low 12 of `mode`; its type
+       stays), owner and group, and update `node` to match. Optional: a
+       file system without owners (FAT) leaves it NULL. */
+    bool (*setattr)(struct vfs_node *node, uint16_t mode, uint32_t uid, uint32_t gid);
 
     /* Both optional. sync: put everything changed on the disk and mark the
        file system clean (its state on the disk says so). unmount: the
@@ -135,7 +140,9 @@ void vfs_release(const struct vfs_node *node);
 
 /* Find a file or directory by its path, such as "/docs/notes.txt".
    A path without a leading '/' is treated as if it had one. Symbolic
-   links on the way are followed, the last one too. */
+   links on the way are followed, the last one too. Every directory the
+   path passes through must allow the caller to search it (perm.h): this
+   and every call below that takes a path fails without that. */
 bool vfs_find(const char *path, struct vfs_node *out);
 
 /* Like vfs_find, but if the last name is a symbolic link, give the link
@@ -165,6 +172,11 @@ int64_t vfs_write(struct vfs_node *file, uint64_t offset, const void *buffer, ui
 
 /* Make a file empty. */
 bool vfs_truncate(struct vfs_node *file);
+
+/* Set a node's permission bits (low 12 bits of mode), owner and group:
+   see struct vfs_ops. False if its file system cannot (or is read-only).
+   It checks no permission: the caller does (chmod, chown). */
+bool vfs_setattr(struct vfs_node *node, uint16_t mode, uint32_t uid, uint32_t gid);
 
 /* Delete the file or empty directory at `path`. */
 bool vfs_remove(const char *path);

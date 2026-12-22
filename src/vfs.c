@@ -2,6 +2,7 @@
 #include "heap.h"
 #include "mutex.h"
 #include "path.h"
+#include "perm.h"
 #include "print.h"
 #include "string.h"
 #include "inos/errno.h"
@@ -265,6 +266,7 @@ restart:;
         size_t name_length = 0;
         while (p[name_length] != '\0' && p[name_length] != '/') name_length++;
         if (!out->is_directory) return false;       /* "hello.txt/x" makes no sense */
+        if (!perm_may(out, PERM_EXEC)) return false;    /* may not pass through it */
         struct vfs_node next;
         if (!out->ops->lookup(out, name, name_length, &next)) return false;
         stamp(&next, m);
@@ -489,6 +491,15 @@ bool vfs_truncate(struct vfs_node *file) {
     struct held h;
     if (lock_node_alone(file, &h) == NULL) return false;
     bool ok = file->ops->truncate(file);
+    unlock_node(&h);
+    return ok;
+}
+
+bool vfs_setattr(struct vfs_node *node, uint16_t mode, uint32_t uid, uint32_t gid) {
+    if (node->ops->setattr == NULL) return false;
+    struct held h;
+    if (lock_node_alone(node, &h) == NULL) return false;
+    bool ok = node->ops->setattr(node, mode, uid, gid);
     unlock_node(&h);
     return ok;
 }

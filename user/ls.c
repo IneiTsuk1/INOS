@@ -4,6 +4,32 @@
    directory itself, not what is in it. Names go one to a line. */
 #include "libc.h"
 
+/* Names for owners and groups. Most files in a listing have the same
+   ones, so the last answer is kept instead of reading /etc/passwd again. */
+static const char *user_name(uid_t uid) {
+    static char name[16];
+    static uid_t last = (uid_t)-1;
+    if (uid != last) {
+        struct passwd *pw = getpwuid(uid);
+        if (pw) snprintf(name, sizeof(name), "%s", pw->pw_name);
+        else snprintf(name, sizeof(name), "%u", (unsigned)uid);
+        last = uid;
+    }
+    return name;
+}
+
+static const char *group_name(gid_t gid) {
+    static char name[16];
+    static gid_t last = (gid_t)-1;
+    if (gid != last) {
+        struct group *gr = getgrgid(gid);
+        if (gr) snprintf(name, sizeof(name), "%s", gr->gr_name);
+        else snprintf(name, sizeof(name), "%u", (unsigned)gid);
+        last = gid;
+    }
+    return name;
+}
+
 static bool long_form, all, directory_itself;
 
 static void print_entry(const char *dir, const char *name) {
@@ -30,7 +56,13 @@ static void print_entry(const char *dir, const char *name) {
     time_t when = st.st_mtime;
     char date[32] = "";
     if (gmtime_r(&when, &tm)) strftime(date, sizeof(date), "%Y-%m-%d %H:%M", &tm);
-    printf("%s %3u %10ld %s %s", mode, (unsigned)st.st_nlink, (long)st.st_size, date, name);
+    /* setuid, setgid and sticky show in the x places, as on Unix. */
+    if (st.st_mode & S_ISUID) mode[3] = mode[3] == 'x' ? 's' : 'S';
+    if (st.st_mode & S_ISGID) mode[6] = mode[6] == 'x' ? 's' : 'S';
+    if (st.st_mode & S_ISVTX) mode[9] = mode[9] == 'x' ? 't' : 'T';
+    printf("%s %3u %-8s %-8s %10ld %s %s", mode, (unsigned)st.st_nlink,
+           user_name(st.st_uid), group_name(st.st_gid),
+           (long)st.st_size, date, name);
     if (S_ISLNK(st.st_mode)) {
         char target[1024];
         ssize_t n = readlink(path, target, sizeof(target) - 1);

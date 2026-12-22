@@ -219,6 +219,8 @@ __attribute__((no_stack_protector)) void kmain(void) {
     uint64_t before = pmm_free_frames();
     vmm_init(memmap_request.response, kernel_address_request.response);
     kprintf("Page tables used %lu frames\n", before - pmm_free_frames());
+    kprintf("KASLR: kernel at %p, moved %lu KiB from its link address\n",
+            (void *)vmm_kernel_base(), vmm_kernel_slide() / 1024);
     tlb_init_cpu();                         /* global kernel pages, and PCIDs (step 44) */
     fpu_init_cpu();                         /* SSE for programs, saved lazily (item 66) */
     if (!vmm_init_pat_cpu()) kprintf("PAT: not supported by this CPU\n");
@@ -229,7 +231,8 @@ __attribute__((no_stack_protector)) void kmain(void) {
     heap_init();
     if (executable_file_request.response && executable_file_request.response->executable_file) {
         struct limine_file *f = executable_file_request.response->executable_file;
-        kprintf("ksyms: %d kernel functions named\n", ksyms_init(f->address, f->size));
+        kprintf("ksyms: %d kernel functions named\n",
+                ksyms_init(f->address, f->size, kernel_address_request.response->virtual_base));
     }
 
     irq_init();

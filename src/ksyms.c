@@ -41,7 +41,20 @@ struct ksym {
 static struct ksym *syms;
 static int count;
 
-int ksyms_init(const void *elf_file, uint64_t size) {
+/* The lowest address a loaded segment was linked at: the kernel's base
+   before Limine moved it. 0 if the file has no loaded segment. */
+static uint64_t linked_base(const uint8_t *file, uint64_t size, const struct elf_header *h) {
+    if (h->phentsize != sizeof(struct elf_program_header) ||
+        h->phoff + (uint64_t)h->phnum * sizeof(struct elf_program_header) > size) return 0;
+    const struct elf_program_header *ph = (const void *)(file + h->phoff);
+    uint64_t lowest = UINT64_MAX;
+    for (int i = 0; i < h->phnum; i++) {
+        if (ph[i].type == 1 && ph[i].vaddr < lowest) lowest = ph[i].vaddr;    /* PT_LOAD */
+    }
+    return lowest == UINT64_MAX ? 0 : lowest;
+}
+
+int ksyms_init(const void *elf_file, uint64_t size, uint64_t virtual_base) {
     const uint8_t *file = elf_file;
     const struct elf_header *h = elf_file;
     if (file == NULL || size < sizeof(*h) || memcmp(h->ident, "\x7f" "ELF", 4) != 0 ||
@@ -49,6 +62,9 @@ int ksyms_init(const void *elf_file, uint64_t size) {
         h->shoff + (uint64_t)h->shnum * sizeof(struct elf_section_header) > size) {
         return 0;
     }
+    uint64_t base = linked_base(file, size, h);
+    if (base == 0) return 0;
+    uint64_t slide = virtual_base - base;           /* 0 without KASLR (wraps if below: fine) */
     const struct elf_section_header *sections = (const void *)(file + h->shoff);
     for (int i = 0; i < h->shnum; i++) {
         const struct elf_section_header *s = &sections[i];
@@ -68,12 +84,13 @@ int ksyms_init(const void *elf_file, uint64_t size) {
             const struct elf_symbol *e = &table[j];
             if (!is_code(e, sections, h->shnum) || e->name >= strings->size) continue;
             /* Insertion sort: a few hundred names, once, at boot. */
+            uint64_t start = e->value + slide;
             int k = count++;
-            while (k > 0 && syms[k - 1].start > e->value) {
+            while (k > 0 && syms[k - 1].start > start) {
                 syms[k] = syms[k - 1];
                 k--;
             }
-            syms[k] = (struct ksym){ e->value, e->size, (const char *)(file + strings->offset + e->name) };
+            syms[k] = (struct ksym){ start, e->size, (const char *)(file + strings->offset + e->name) };
         }
         return count;
     }

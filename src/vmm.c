@@ -435,8 +435,19 @@ static uint64_t read_msr(uint32_t msr) {
     return ((uint64_t)high << 32) | low;
 }
 
+static uint64_t kernel_base = KERNEL_LINK_BASE;
+
+uint64_t vmm_kernel_base(void) {
+    return kernel_base;
+}
+
+uint64_t vmm_kernel_slide(void) {
+    return kernel_base - KERNEL_LINK_BASE;
+}
+
 void vmm_init(struct limine_memmap_response *memmap,
               struct limine_executable_address_response *ka) {
+    kernel_base = ka->virtual_base;
     /* Limine turns on the NX feature (bit 11 of the EFER register) if the CPU has it. */
     nx_flag = (read_msr(0xC0000080) & (1 << 11)) ? PTE_NO_EXECUTE : 0;
 
@@ -466,7 +477,11 @@ void vmm_init(struct limine_memmap_response *memmap,
            take 4 KiB pages. */
         for (uint64_t phys = start; phys < end;) {
             bool ok;
-            if ((phys & (HUGE_SIZE - 1)) == 0 && end - phys >= HUGE_SIZE) {
+            /* Limine may put the direct map anywhere (it randomises it
+               along with the kernel): a big page also needs its virtual
+               address aligned. */
+            if ((phys & (HUGE_SIZE - 1)) == 0 && (hhdm_offset & (HUGE_SIZE - 1)) == 0 &&
+                end - phys >= HUGE_SIZE) {
                 ok = map_huge_in(pml4, phys + hhdm_offset, phys, PTE_WRITABLE | PTE_NO_EXECUTE);
                 if (ok) {
                     phys += HUGE_SIZE;

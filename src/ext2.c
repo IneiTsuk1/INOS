@@ -84,6 +84,27 @@ struct __attribute__((packed)) inode {
 };
 _Static_assert(sizeof(struct inode) == 128, "the classic inode is 128 bytes");
 
+/* Linux keeps the high 16 bits of the owner and group in osd2. */
+#define OSD2_UID_HIGH   4
+#define OSD2_GID_HIGH   6
+
+static uint32_t inode_uid(const struct inode *in) {
+    return in->uid | (uint32_t)(in->osd2[OSD2_UID_HIGH] | in->osd2[OSD2_UID_HIGH + 1] << 8) << 16;
+}
+
+static uint32_t inode_gid(const struct inode *in) {
+    return in->gid | (uint32_t)(in->osd2[OSD2_GID_HIGH] | in->osd2[OSD2_GID_HIGH + 1] << 8) << 16;
+}
+
+static void set_owner(struct inode *in, uint32_t uid, uint32_t gid) {
+    in->uid = (uint16_t)uid;
+    in->gid = (uint16_t)gid;
+    in->osd2[OSD2_UID_HIGH] = (uint8_t)(uid >> 16);
+    in->osd2[OSD2_UID_HIGH + 1] = (uint8_t)(uid >> 24);
+    in->osd2[OSD2_GID_HIGH] = (uint8_t)(gid >> 16);
+    in->osd2[OSD2_GID_HIGH + 1] = (uint8_t)(gid >> 24);
+}
+
 #define MODE_TYPE       0xF000
 #define MODE_DIRECTORY  0x4000
 #define MODE_FILE       0x8000
@@ -343,6 +364,8 @@ static bool make_node(struct ext2_fs *fs, uint32_t number, const char *name, siz
     out->is_directory = (in.mode & MODE_TYPE) == MODE_DIRECTORY;
     out->size = out->is_directory ? 0 : in.size;
     out->mode = in.mode;
+    out->uid = inode_uid(&in);
+    out->gid = inode_gid(&in);
     out->links = in.links_count;
     out->mtime = in.mtime;
     out->id = number;
@@ -1184,6 +1207,21 @@ static bool ext2_link(const struct vfs_node *dir, const char *name, size_t lengt
     return write_inode(fs, file->id, &in, false);
 }
 
+/* chmod and chown (item 71): the permission bits, owner and group. */
+static bool ext2_setattr(struct vfs_node *node, uint16_t mode, uint32_t uid, uint32_t gid) {
+    struct ext2_fs *fs = node->fs;
+    struct inode in;
+    if (!read_inode(fs, (uint32_t)node->id, &in)) return false;
+    in.mode = (uint16_t)((in.mode & MODE_TYPE) | (mode & 07777));
+    set_owner(&in, uid, gid);
+    in.ctime = rtc_now();
+    if (!write_inode(fs, (uint32_t)node->id, &in, false)) return false;
+    node->mode = in.mode;
+    node->uid = uid;
+    node->gid = gid;
+    return true;
+}
+
 const struct vfs_ops ext2_ops = {
     .type     = "ext2",
     .root     = ext2_root,
@@ -1197,6 +1235,7 @@ const struct vfs_ops ext2_ops = {
     .rename   = ext2_rename,
     .symlink  = ext2_symlink,
     .link     = ext2_link,
+    .setattr  = ext2_setattr,
     .sync     = ext2_sync,
     .unmount  = ext2_unmount,
     .shared_reads = true,       /* reads only use kmalloc buffers, and pointer_lock */

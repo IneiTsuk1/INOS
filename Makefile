@@ -10,9 +10,17 @@ CFLAGS := --target=x86_64-unknown-linux-gnu -std=gnu11 -O2 -g -Iinclude \
           -mstack-protector-guard=tls -mstack-protector-guard-reg=gs \
           -mstack-protector-guard-offset=16 \
           -fno-stack-check \
-          -fno-pic -fno-pie -mcmodel=kernel -mno-red-zone \
+          -fPIE -fvisibility=hidden -mno-red-zone \
           -mno-80387 -mno-mmx -mno-sse -mno-sse2
-LDFLAGS := -nostdlib -static -z max-page-size=0x1000 -T linker.ld
+# The two deliberately buggy system calls of the exploit demo (step 39) are
+# only built in with `make DEMO_BUGS=1` (item 74). The flag file makes a
+# change of setting rebuild syscall.c.
+DEMO_BUGS ?= 0
+ifeq ($(DEMO_BUGS),1)
+CFLAGS += -DINOS_DEMO_BUGS
+endif
+
+LDFLAGS := -nostdlib -pie --no-dynamic-linker -z text -z max-page-size=0x1000 -T linker.ld
 ASFLAGS := -f elf64 -g -F dwarf
 
 # ---- Files ------------------------------------------------------------------
@@ -22,7 +30,9 @@ OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES))
 .PHONY: run-hw all run debug test clean
 all: myos.iso
 
-build/%.c.o: src/%.c $(wildcard src/*.h) $(wildcard include/inos/*.h)
+# Objects depend on the Makefile too: a change of flags (such as -fPIE for
+# KASLR) must not leave old objects behind that no longer link.
+build/%.c.o: src/%.c $(wildcard src/*.h) $(wildcard include/inos/*.h) Makefile
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -37,7 +47,16 @@ src/font8x16.h:
 
 build/font.c.o build/console.c.o build/gfx.c.o: src/font8x16.h
 
-build/%.asm.o: src/%.asm
+build/demo_bugs.flag: FORCE
+	@mkdir -p build
+	@echo $(DEMO_BUGS) | cmp -s - $@ || echo $(DEMO_BUGS) > $@
+
+build/syscall.c.o: build/demo_bugs.flag
+
+.PHONY: FORCE
+FORCE:
+
+build/%.asm.o: src/%.asm Makefile
 	@mkdir -p build
 	$(AS) $(ASFLAGS) $< -o $@
 
@@ -92,23 +111,26 @@ QEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -device edu
 # and SSE state when it switches threads (fpu.c). -nostdlibinc keeps the
 # host's /usr/include out: every header comes from user/lib (or is one of
 # the compiler's own, such as stdint.h and float.h).
+# Stack canaries (item 73): the guard is the global __stack_chk_guard in
+# user/lib/ssp.c, which _start fills with random bytes.
 USER_CFLAGS := --target=x86_64-unknown-none-elf -std=gnu11 -O2 -Wall -Wextra \
-               -ffreestanding -fno-stack-protector -fPIE -nostdlibinc \
+               -ffreestanding -fstack-protector-strong -mstack-protector-guard=global \
+               -fPIE -nostdlibinc \
                -ffunction-sections -fdata-sections -Iuser -Iuser/lib -Iinclude
 USER_PROGRAMS := $(filter-out start,$(basename $(notdir $(wildcard user/*.c))))
 USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
 USER_HEADERS := src/font8x16.h $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
 LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*.c))
 
-user/build/start.o: user/start.c $(USER_HEADERS)
+user/build/start.o: user/start.c $(USER_HEADERS) Makefile
 	@mkdir -p user/build
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/build/lib/%.o: user/lib/%.c $(USER_HEADERS)
+user/build/lib/%.o: user/lib/%.c $(USER_HEADERS) Makefile
 	@mkdir -p user/build/lib
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/build/%.o: user/%.c $(USER_HEADERS)
+user/build/%.o: user/%.c $(USER_HEADERS) Makefile
 	@mkdir -p user/build
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
@@ -156,16 +178,23 @@ disk.img: $(DISK_FILES)
 # in build/root: everything in root/, plus the programs in /bin.
 # If mke2fs is not on your PATH, run: make MKE2FS=/path/to/mke2fs
 MKE2FS ?= mke2fs
+# debugfs then gives every file inos's owner and mode (tools/disk_owners.py,
+# item 71): it comes with mke2fs (e2fsprogs), from the same folder.
+DEBUGFS ?= $(patsubst %mke2fs,%debugfs,$(MKE2FS))
 
 root.img: $(ROOT_FILES) $(USER_ELFS) user/build/lua.elf
 	rm -rf build/root root.img
-	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev
+	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
+	         build/root/root build/root/home/guest
 	cp -r root/. build/root/
 	for p in $(USER_PROGRAMS) lua; do cp user/build/$$p.elf build/root/bin/$$p; done
 	mkdir -p build/root/sounds
 	python3 tools/make_wav.py build/root/sounds/tone.wav 440 0.5 44100 2
 	python3 tools/make_wav.py build/root/sounds/mono.wav 660 0.3 22050 1
 	$(MKE2FS) -q -t ext2 -b 1024 -O ^dir_index -L myroot -d build/root root.img 32M
+	python3 tools/disk_owners.py build/root > build/owners.debugfs
+	$(DEBUGFS) -w -f build/owners.debugfs root.img > build/owners.log 2>&1
+	@if grep -q -i "error\|not found\|usage" build/owners.log; then cat build/owners.log; rm -f root.img; exit 1; fi
 
 run: myos.iso root.img disk.img
 	qemu-system-x86_64 $(QEMUFLAGS)

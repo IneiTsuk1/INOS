@@ -325,3 +325,35 @@ enum line_result line_read(const char *the_prompt, char *out, line_completer com
     out[result == LINE_OK ? length : 0] = '\0';
     return result;
 }
+
+/* ---- Reading a secret ----------------------------------------------------- */
+
+enum line_result line_read_secret(char *out) {
+    size_t n = 0;
+    enum line_result result;
+    for (;;) {
+        int key = keyboard_getchar();
+        if (key == '\n') {
+            result = LINE_OK;
+            break;
+        } else if (key >= ' ' && key <= '~') {
+            if (n < LINE_MAX - 1) out[n++] = (char)key;
+        } else if (key == '\b') {
+            if (n > 0) n--;
+        } else if (key == CTRL('u')) {
+            n = 0;
+        } else if (key == CTRL('c')) {
+            result = LINE_CANCELLED;
+            break;
+        } else if (key == CTRL('d') && n == 0) {
+            result = LINE_END;
+            break;
+        }
+    }
+    /* Only the end of the line shows, on the screen and the serial log:
+       never what was typed, nor how long it was. */
+    put('\n');
+    serial_string("\n");
+    out[result == LINE_OK ? n : 0] = '\0';
+    return result;
+}

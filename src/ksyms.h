@@ -10,8 +10,11 @@
    ksyms_lookup turns an address back into "function+offset". */
 
 /* Read the symbol table of the kernel file Limine loaded. Needs the heap.
-   Returns how many functions it found (0 if none). */
-int ksyms_init(const void *elf_file, uint64_t size);
+   `virtual_base` is where Limine put the kernel's lowest segment: with
+   KASLR (item 75) that is not the address it was linked at, so every
+   name is moved by the difference. Returns how many functions it found
+   (0 if none). */
+int ksyms_init(const void *elf_file, uint64_t size, uint64_t virtual_base);
 
 /* The function that contains `address`, or NULL. *offset is how far into
    it the address is, and *start where it starts (either may be NULL). */

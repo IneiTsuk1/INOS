@@ -24,6 +24,11 @@ typedef void (*line_completer)(const char *word, size_t length, int word_number,
 /* Show `prompt` and read a line into `out` (LINE_MAX bytes). */
 enum line_result line_read(const char *prompt, char *out, line_completer complete);
 
+/* Read a line without showing it (a password: item 71). Only Enter,
+   Backspace, Ctrl+U, Ctrl+C and Ctrl+D do anything; the line is not
+   kept in the history. */
+enum line_result line_read_secret(char *out);
+
 /* Remember a line in the history (empty lines and repeats are skipped). */
 void line_history_add(const char *line);
 

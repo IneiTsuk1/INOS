@@ -97,6 +97,10 @@ Each is `user/NAME.c`, so `/bin/NAME`, and takes its options with `getopt`:
 | `sort`, `uniq` | `sort -r -n -u`, `uniq -c -d` |
 | `tee`, `seq`, `sleep`, `echo`, `true`, `false`, `basename`, `dirname`, `kill` | `tee -a`, `sleep 0.25`, `kill -l`, `kill -TERM ID` |
 
+Accounts and permissions (item 71) added `login`, `su`, `passwd`,
+`adduser`, `id`, `whoami`, `chmod` and `chown`: see
+[security.md](security.md).
+
 The kernel shell keeps its own built-in commands of the same names; these
 are the ones `/bin/sh` and other programs use.
 

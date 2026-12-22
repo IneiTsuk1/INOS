@@ -22,6 +22,7 @@ part of it is explained step by step there.
 | Programs | User mode, ELF programs loaded from disk, each with its own address space; a table-driven system call layer with POSIX-style calls and error numbers ([docs/syscalls.md](docs/syscalls.md)): `fork` with copy-on-write, `execve` with `argv` and `envp`, `waitpid`, `mmap`/`mprotect`/`brk`, pipes, `poll`, `sigaction` with masks, stop and continue, threads with futexes, floating point (each thread's x87/SSE state is saved); a C library with the standard and POSIX headers, buffered `FILE`s, exact floating-point `printf`, `strtod`, `scanf` and maths; a POSIX-style `/bin/sh` whose pipelines really run at once; the usual tools (`ls`, `grep`, `sort`, `cp` ...) as programs; and Lua 5.4 ([docs/userland.md](docs/userland.md)) |
 | Storage | Block devices for IDE (DMA), virtio-blk, AHCI and NVMe disks, MBR and GPT partitions, retries and read-only after disk errors; a block cache with read-ahead and write-back; read/write ext2 and FAT32 (long names), tmpfs at `/tmp`, `/proc`; a virtual file system with a lock per mount, `mount`/`umount`, clean/dirty marks checked at boot ([docs/storage.md](docs/storage.md)); file descriptors, tar |
 | Shell | Line editing and history, pipes, redirection, variables, `man`, a full-screen text editor |
+| Security | Users and groups with ext2 permissions checked on every path, `login`, `su` and `passwd` with SHA-256-crypt hashes in `/etc/shadow`, set-user-id programs, a system call fuzzer in the self-test, stack canaries in the kernel and in programs, SMEP/SMAP, ASLR for programs and for the kernel itself (KASLR) ([docs/security.md](docs/security.md)) |
 | Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
 | Devices | USB through xHCI (keyboards, mice, sticks as block devices), Intel HD Audio playing WAV files through `/dev/audio`, a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
 | Network | e1000e driver, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP with sliding window and congestion control, a web server, sockets for programs |
@@ -42,7 +43,8 @@ Then, from this folder:
 make run        # builds the kernel, the programs and both disks, then starts QEMU
 ```
 
-If `mke2fs` is not found, run `make MKE2FS=/sbin/mke2fs run`.
+If `mke2fs` is not found, run `make MKE2FS=/sbin/mke2fs run` (`debugfs`,
+which sets the disk's owners, is then taken from the same folder).
 
 The kernel's log also goes to the terminal you started it from (serial port).
 
@@ -76,6 +78,10 @@ At the `root:/home>` prompt:
   has `if`, `for`, `while`, `case`, functions and `$(...)`. `run lua`
   starts Lua. In the kernel shell, `run seq 100 | run grep 5 | run wc -l`
   also runs the three programs at once.
+- `login guest` (password `guest`) starts a shell as the user guest, who
+  may not read `/etc/shadow` or change `/bin`; `su` (password `root`)
+  becomes root, `passwd` changes a password, `exit` returns. The kernel
+  shell itself is the machine's root console.
 - `shutdown` turns the machine (and QEMU) off.
 - `make run-hw` adds a USB keyboard, mouse and stick and a sound card:
   `usb` lists them, the stick is at `/mnt/usb0p1`, and

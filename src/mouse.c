@@ -67,8 +67,13 @@ struct vm_answer { uint32_t a, b, c, d; };
 
 static struct vm_answer vmmouse_call(uint32_t command, uint32_t argument) {
     struct vm_answer r = { VMMOUSE_MAGIC, argument, command, VMMOUSE_PORT };
+    /* The backdoor may write ESI and EDI too, and a 32-bit write clears
+       the top half of the register: say so, or the compiler may keep a
+       pointer there across the call. (It did once the kernel became
+       position independent, item 75: a mouse click then wrote through a
+       pointer cut to 32 bits.) */
     __asm__ volatile ("inl %%dx, %%eax"
-                      : "+a"(r.a), "+b"(r.b), "+c"(r.c), "+d"(r.d) : : "memory");
+                      : "+a"(r.a), "+b"(r.b), "+c"(r.c), "+d"(r.d) : : "rsi", "rdi", "memory");
     return r;
 }
 

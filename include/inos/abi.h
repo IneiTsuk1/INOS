@@ -187,8 +187,35 @@ struct inos_stack {
 };
 
 /* ---- Users ---------------------------------------------------------------- */
-/* There are no accounts yet: every process starts as root (0). The ids are
-   kept per process, inherited by fork, and checked by setuid and friends. */
+/* Each process has a real and an effective user and group id, inherited by
+   fork and spawn, and checked against files' owners and modes (item 71).
+   The kernel shell, and what it starts, runs as root (0); /bin/login
+   changes to a user's ids. A set-user-id file runs as its owner. */
+#define S_ISUID 04000
+#define S_ISGID 02000
+#define S_ISVTX 01000
+
+/* ---- The terminal (ioctl) ------------------------------------------------- */
+/* tcgetattr and tcsetattr, as on Linux. inos's terminal always edits a
+   line at a time; only ECHO can be switched (off for a password). */
+#define TCGETS   0x5401
+#define TCSETS   0x5402
+#define TCSETSW  0x5403
+#define TCSETSF  0x5404
+
+#define NCCS 19
+struct termios {
+    uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
+    uint8_t c_line;
+    uint8_t c_cc[NCCS];
+};
+
+#define ISIG    0000001
+#define ICANON  0000002
+#define ECHO    0000010
+#define ECHOE   0000020
+#define ECHOK   0000040
+#define ECHONL  0000100
 
 /* ---- Time and the system ------------------------------------------------ */
 #define CLOCK_REALTIME           0

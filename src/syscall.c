@@ -28,6 +28,7 @@
 #include "lock.h"
 #include "poll.h"
 #include "keyboard.h"
+#include "perm.h"
 
 /* The system call layer. A program puts a call number in rax and its
    arguments in rdi, rsi, rdx, r10, r8 and r9, and runs syscall (or int
@@ -207,7 +208,31 @@ int64_t path_error(const char *path) {
     struct vfs_node n;
     parent_of(path, parent);
     if (!vfs_find(parent, &n)) return strcmp(parent, "/") == 0 ? -ENOENT : path_error(parent);
-    return n.is_directory ? -ENOENT : -ENOTDIR;
+    if (!n.is_directory) return -ENOTDIR;
+    return perm_may(&n, PERM_EXEC) ? -ENOENT : -EACCES;     /* may not look inside */
+}
+
+/* May the caller add an entry to, or (with `entry`) take `entry` out of,
+   the directory that holds `path`? 0, or why not. Needs write and search
+   permission on the directory, and in a sticky one (/tmp) to own the
+   entry or the directory. */
+static int64_t may_change_entry(const char *path, const struct vfs_node *entry) {
+    char parent[PATH_MAX];
+    struct vfs_node dir;
+    parent_of(path, parent);
+    if (!vfs_find(parent, &dir)) return path_error(path);
+    if (!dir.is_directory) return -ENOTDIR;
+    if (!perm_may(&dir, PERM_WRITE | PERM_EXEC)) return -EACCES;
+    if (entry && !perm_sticky_ok(&dir, entry)) return -EPERM;
+    return 0;
+}
+
+/* A file the caller just made is theirs, with the mode it asked for less
+   its umask. (FAT keeps no owners: there it stays as the driver made it.) */
+static void give_to_caller(struct vfs_node *node, uint64_t mode) {
+    struct thread *p = process_current();
+    if (node->ops->setattr == NULL || p == NULL) return;
+    vfs_setattr(node, (uint16_t)(mode & 07777 & ~p->umask), p->euid, p->egid);
 }
 
 /* ---- File descriptors ------------------------------------------------------- */
@@ -325,7 +350,8 @@ static int64_t read_input(char *buffer, uint64_t length) {
     if (typed_offset == typed_length) {          /* nothing left: read a line */
         char line[LINE_MAX];
         t->reading_keyboard = true;
-        enum line_result result = line_read("", line, NULL);
+        enum line_result result = t->keyboard_no_echo ? line_read_secret(line)
+                                                      : line_read("", line, NULL);
         t->reading_keyboard = false;
         if (result == LINE_CANCELLED) exit_program_signal(SIGINT);   /* Ctrl+C */
         if (result == LINE_END) return 0;                             /* Ctrl+D */
@@ -455,10 +481,12 @@ static int64_t sys_open(struct interrupt_frame *f) {
     bool exists = vfs_find(path, &file->node);
     if (exists && (flags & O_CREAT) && (flags & O_EXCL)) error = -EEXIST;
     else if (!exists && !(flags & O_CREAT)) error = path_error(path);
-    else if (!exists) {
-        /* The mode argument (with the umask) is not kept yet: the file
-           systems give new files their own default permissions. */
-        if (!vfs_create(path, false, &file->node)) {
+    else if (!exists && (error = may_change_entry(path, NULL)) != 0) {
+        /* may not make files in that directory */
+    } else if (!exists) {
+        if (vfs_create(path, false, &file->node)) {
+            give_to_caller(&file->node, ARG3);  /* the mode argument, less the umask */
+        } else {
             error = path_error(path);
             if (error == -ENOENT && vfs_find(path, &file->node)) error = -EEXIST;
             else if (error == -ENOENT) {
@@ -468,6 +496,9 @@ static int64_t sys_open(struct interrupt_frame *f) {
                 if (vfs_find(parent, &dir)) error = -EROFS;   /* the directory is there */
             }
         }
+    } else if (!perm_may(&file->node, (access != O_WRONLY ? PERM_READ : 0) |
+                                      (access != O_RDONLY || (flags & O_TRUNC) ? PERM_WRITE : 0))) {
+        error = -EACCES;                        /* its mode does not allow it (item 71) */
     } else if (file->node.is_directory) {
         if (access != O_RDONLY) error = -EISDIR;
         file->kind = FILE_DIR;
@@ -592,8 +623,10 @@ static void fill_stat(struct stat *st, const struct vfs_node *n) {
     memset(st, 0, sizeof(*st));
     uint32_t type = vfs_is_link(n) ? S_IFLNK : n->is_directory ? S_IFDIR : S_IFREG;
     uint32_t perms = n->mode & 07777;
-    if (perms == 0) perms = n->is_directory ? 0755 : 0644;   /* FAT keeps none */
+    if (perms == 0 && n->ops->setattr == NULL) perms = n->is_directory ? 0755 : 0644;
     st->st_mode = type | perms;
+    st->st_uid = n->uid;
+    st->st_gid = n->gid;
     st->st_dev = ((uint64_t)n->ops >> 4) & 0xFFFF;          /* one number per file system */
     st->st_ino = n->id;
     st->st_nlink = n->links ? n->links : 1;
@@ -648,9 +681,12 @@ static int64_t sys_access(struct interrupt_frame *f) {
     if (ARG2 & ~(uint64_t)(R_OK | W_OK | X_OK)) return -EINVAL;
     int64_t error = user_path(ARG1, path);
     if (error) return error;
-    /* Every program runs as root, who may do anything; only whether it
-       exists is a question. */
-    return vfs_find(path, &n) ? 0 : path_error(path);
+    if (!vfs_find(path, &n)) return path_error(path);
+    /* By the real ids, as POSIX says: a set-user-id program asks whether
+       the user who started it could. (Root may read and write anything.) */
+    int mask = (ARG2 & R_OK ? PERM_READ : 0) | (ARG2 & W_OK ? PERM_WRITE : 0) |
+               (ARG2 & X_OK ? PERM_EXEC : 0);
+    return perm_may_real(&n, mask) ? 0 : -EACCES;
 }
 
 /* getdents: fill a buffer with directory entries, from the next one on. */
@@ -776,7 +812,13 @@ static int64_t make_pipe(uint64_t fds_address, int flags) {
     if (!ok) {
         kfree(fr);
         kfree(fw);
-        kfree(p);
+        if (p) {
+            /* Its buffer too: closing both ends frees the whole pipe. (A
+               plain kfree of p lost 64 KiB on every pipe() given a bad
+               address: the fuzzer found it, item 72.) */
+            pipe_close(p, false);
+            pipe_close(p, true);
+        }
         return p && fr && fw ? -EFAULT : -ENOMEM;
     }
     return 0;
@@ -838,6 +880,12 @@ static int64_t sys_poll(struct interrupt_frame *f) {
                 /* Errors and hang-ups are reported whether asked for or not. */
                 int events = file_poll(file, &recheck);
                 fds[i].revents = (short)(events & (fds[i].events | POLLERR | POLLHUP));
+                /* Give the file back now. A call may only borrow a few at
+                   once, and poll looks at up to 64, again and again while
+                   it waits: with more than four, the fifth was reported as
+                   not open (POLLNVAL). The fuzzer found it (item 72).
+                   poll borrows nothing else, so this returns only `file`. */
+                syscall_put_borrowed(thread_current());
             }
             if (fds[i].revents) ready++;
         }
@@ -911,7 +959,11 @@ static int64_t sys_mkdir(struct interrupt_frame *f) {
     int64_t error = user_path(ARG1, path);
     if (error) return error;
     if (vfs_find_link(path, &n)) return -EEXIST;
-    if (vfs_create(path, true, &n)) return 0;
+    if ((error = may_change_entry(path, NULL)) != 0) return error;
+    if (vfs_create(path, true, &n)) {
+        give_to_caller(&n, ARG2);
+        return 0;
+    }
     error = path_error(path);
     return error == -ENOENT && vfs_find(path, &n) ? -EEXIST : error;
 }
@@ -929,6 +981,7 @@ static int64_t sys_rmdir(struct interrupt_frame *f) {
     if (!vfs_find_link(path, &n)) return path_error(path);
     if (!n.is_directory) return -ENOTDIR;
     if (strcmp(path, "/") == 0) return -EBUSY;
+    if ((error = may_change_entry(path, &n)) != 0) return error;
     int entries = 0;
     vfs_list_node(&n, count_entry, &entries);
     if (entries > 0) return -ENOTEMPTY;
@@ -942,6 +995,7 @@ static int64_t sys_unlink(struct interrupt_frame *f) {
     if (error) return error;
     if (!vfs_find_link(path, &n)) return path_error(path);
     if (n.is_directory) return -EISDIR;         /* rmdir is for directories */
+    if ((error = may_change_entry(path, &n)) != 0) return error;
     return vfs_remove(path) ? 0 : -EROFS;
 }
 
@@ -953,8 +1007,11 @@ static int64_t sys_rename(struct interrupt_frame *f) {
     if (error) return error;
     if (!vfs_find_link(from, &a)) return path_error(from);
     if (strcmp(from, to) == 0) return 0;
+    if ((error = may_change_entry(from, &a)) != 0) return error;
+    bool replacing = vfs_find_link(to, &b);
+    if ((error = may_change_entry(to, replacing ? &b : NULL)) != 0) return error;
     /* POSIX: an existing `to` is replaced, if it is the same kind of thing. */
-    if (vfs_find_link(to, &b)) {
+    if (replacing) {
         if (b.is_directory && !a.is_directory) return -EISDIR;
         if (!b.is_directory && a.is_directory) return -ENOTDIR;
         if (b.is_directory) {
@@ -979,6 +1036,7 @@ static int64_t sys_link(struct interrupt_frame *f) {
     if (!vfs_find(from, &a)) return path_error(from);
     if (a.is_directory) return -EPERM;
     if (vfs_find_link(to, &b)) return -EEXIST;
+    if ((error = may_change_entry(to, NULL)) != 0) return error;
     return vfs_link(from, to) ? 0 : -EXDEV;    /* another file system (or FAT: no links) */
 }
 
@@ -989,7 +1047,11 @@ static int64_t sys_symlink(struct interrupt_frame *f) {
     if (!error) error = user_path(ARG2, path);
     if (error) return error;
     if (vfs_find_link(path, &n)) return -EEXIST;
-    if (vfs_symlink(target, path)) return 0;
+    if ((error = may_change_entry(path, NULL)) != 0) return error;
+    if (vfs_symlink(target, path)) {
+        if (vfs_find_link(path, &n)) give_to_caller(&n, 0777);
+        return 0;
+    }
     error = path_error(path);
     return error == -ENOENT ? -EPERM : error;   /* the file system has no links (FAT) */
 }
@@ -1014,8 +1076,93 @@ static int64_t sys_chdir(struct interrupt_frame *f) {
     if (error) return error;
     if (!vfs_find(path, &n)) return path_error(path);
     if (!n.is_directory) return -ENOTDIR;
+    if (!perm_may(&n, PERM_EXEC)) return -EACCES;
     memcpy(process_current()->cwd, path, strlen(path) + 1);
     return 0;
+}
+
+/* ioctl(fd, request, arg): only the terminal's settings, so that a
+   program can read a password without showing it (tcsetattr). */
+static int64_t sys_ioctl(struct interrupt_frame *f) {
+    struct open_file *file = get_file(ARG1);
+    if (file == NULL) return -EBADF;
+    if (file->kind != FILE_INPUT && file->kind != FILE_OUTPUT && file->kind != FILE_ERRORS) return -ENOTTY;
+    struct thread *p = process_current();
+    struct termios t;
+    switch (ARG2) {
+    case TCGETS:
+        memset(&t, 0, sizeof(t));
+        t.c_lflag = ISIG | ICANON | ECHOE | ECHOK | (p->keyboard_no_echo ? 0 : ECHO);
+        return copy_to_user(ARG3, &t, sizeof(t)) ? 0 : -EFAULT;
+    case TCSETS: case TCSETSW: case TCSETSF:
+        if (!copy_from_user(&t, ARG3, sizeof(t))) return -EFAULT;
+        p->keyboard_no_echo = !(t.c_lflag & ECHO);
+        return 0;
+    default:
+        return -ENOTTY;
+    }
+}
+
+/* ---- chmod, chown (item 71) ----------------------------------------------- */
+
+/* Only the owner (or root) may change a file's mode. A user who is not
+   root may not give a file a group they are not in with the set-group-id
+   bit (POSIX: it is silently dropped). */
+static int64_t change_mode(struct vfs_node *n, uint64_t mode) {
+    if (!perm_owns(n)) return -EPERM;
+    struct thread *p = process_current();
+    if (p && p->euid != 0 && n->gid != p->egid) mode &= ~(uint64_t)PERM_SETGID;
+    return vfs_setattr(n, (uint16_t)(mode & 07777), n->uid, n->gid) ? 0 :
+           n->ops->setattr ? -EROFS : -EPERM;
+}
+
+/* Only root may give a file away; its owner may change its group to their
+   own group. A change of owner or group drops set-user-id and set-group-id,
+   so a file cannot become someone else's program that runs as them. */
+static int64_t change_owner(struct vfs_node *n, uint64_t uid_arg, uint64_t gid_arg) {
+    struct thread *p = process_current();
+    uint32_t uid = uid_arg == (uint64_t)-1 || (uint32_t)uid_arg == UINT32_MAX ? n->uid : (uint32_t)uid_arg;
+    uint32_t gid = gid_arg == (uint64_t)-1 || (uint32_t)gid_arg == UINT32_MAX ? n->gid : (uint32_t)gid_arg;
+    bool root = p == NULL || p->euid == 0;
+    if (!root && (uid != n->uid || p->euid != n->uid || (gid != n->gid && gid != p->egid))) return -EPERM;
+    uint16_t mode = n->mode & 07777;
+    if (uid != n->uid || gid != n->gid) mode &= (uint16_t)~(PERM_SETUID | PERM_SETGID);
+    return vfs_setattr(n, mode, uid, gid) ? 0 : n->ops->setattr ? -EROFS : -EPERM;
+}
+
+static int64_t sys_chmod(struct interrupt_frame *f) {
+    char path[PATH_MAX];
+    struct vfs_node n;
+    int64_t error = user_path(ARG1, path);
+    if (error) return error;
+    if (!vfs_find(path, &n)) return path_error(path);
+    return change_mode(&n, ARG2);
+}
+
+static int64_t sys_chown(struct interrupt_frame *f) {
+    char path[PATH_MAX];
+    struct vfs_node n;
+    int64_t error = user_path(ARG1, path);
+    if (error) return error;
+    if (!vfs_find(path, &n)) return path_error(path);
+    return change_owner(&n, ARG2, ARG3);
+}
+
+/* The node behind descriptor fd, for fchmod and fchown. */
+static struct vfs_node *file_node(uint64_t fd) {
+    struct open_file *file = get_file(fd);
+    if (file == NULL || (file->kind != FILE_DISK && file->kind != FILE_DIR)) return NULL;
+    return &file->node;
+}
+
+static int64_t sys_fchmod(struct interrupt_frame *f) {
+    struct vfs_node *n = file_node(ARG1);
+    return n ? change_mode(n, ARG2) : -EBADF;
+}
+
+static int64_t sys_fchown(struct interrupt_frame *f) {
+    struct vfs_node *n = file_node(ARG1);
+    return n ? change_owner(n, ARG2, ARG3) : -EBADF;
 }
 
 static int64_t sys_getcwd(struct interrupt_frame *f) {
@@ -1327,7 +1474,10 @@ static int64_t sys_event(struct interrupt_frame *f) {
 
 /* Two deliberately buggy system calls, for the exploit demo (step 39).
    Real kernels get bugs like these by accident: a pointer the kernel
-   trusts, that a program has made point into its own memory. */
+   trusts, that a program has made point into its own memory. They are
+   only built with `make DEMO_BUGS=1` (item 74): otherwise the numbers
+   have no call behind them, and return -ENOSYS like any unused number. */
+#ifdef INOS_DEMO_BUGS
 static int64_t sys_buggy_peek(struct interrupt_frame *f) {
     return *(volatile int64_t *)ARG1;           /* bug: no copy_from_user */
 }
@@ -1336,6 +1486,7 @@ static int64_t sys_buggy_call(struct interrupt_frame *f) {
     int64_t (*function)(void) = (int64_t (*)(void))ARG1;
     return function();                          /* bug: runs whatever it is given */
 }
+#endif
 
 /* For mmap of a file: the disk file behind descriptor fd. */
 int64_t syscall_shared_object(int fd, bool write, struct mem_object **out) {
@@ -1404,6 +1555,11 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_CHDIR, sys_chdir, "chdir"),
     CALL(SYS_GETCWD, sys_getcwd, "getcwd"),
     CALL(SYS_UMASK, sys_umask, "umask"),
+    CALL(SYS_IOCTL, sys_ioctl, "ioctl"),
+    CALL(SYS_CHMOD, sys_chmod, "chmod"),
+    CALL(SYS_FCHMOD, sys_fchmod, "fchmod"),
+    CALL(SYS_CHOWN, sys_chown, "chown"),
+    CALL(SYS_FCHOWN, sys_fchown, "fchown"),
     CALL(SYS_SYNC, sys_sync, "sync"),
     CALL(SYS_FCNTL, sys_fcntl, "fcntl"),
     CALL(SYS_FTRUNCATE, sys_ftruncate, "ftruncate"),
@@ -1487,8 +1643,10 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_WINDOW_RESIZE, sys_window_resize, "window_resize"),
     CALL(SYS_VMSTAT, sys_vmstat, "vmstat"),
     CALL(SYS_SYSCALL_STATS, sys_syscall_stats, "syscall_stats"),
+#ifdef INOS_DEMO_BUGS
     CALL(SYS_BUGGY_PEEK, sys_buggy_peek, "buggy_peek"),
     CALL(SYS_BUGGY_CALL, sys_buggy_call, "buggy_call"),
+#endif
 };
 
 /* How often each call ran, failed, and how long it took: per CPU, so
