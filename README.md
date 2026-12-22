@@ -19,7 +19,7 @@ part of it is explained step by step there.
 | Memory | Buddy page allocator with per-CPU page caches, its own 4-level page tables, kernel heap with slab caches, guarded kernel stacks, SMEP/SMAP, PCIDs, TLB shootdowns, demand paging and `mmap` for programs |
 | Interrupts and time | Local APIC timer on each CPU, calibrated against the HPET or the ACPI PM timer, I/O APIC routing, MSI and MSI-X, interrupt balancing, RTC clock |
 | Tasks | Kernel threads, preemptive scheduling with a run queue per CPU, sleep, spinlocks and mutexes |
-| Programs | User mode, ELF programs loaded from disk, each with its own address space; a table-driven system call layer with POSIX-style calls and error numbers ([docs/syscalls.md](docs/syscalls.md)): `fork` with copy-on-write, `execve` with `argv` and `envp`, `waitpid`, `mmap`/`mprotect`/`brk`, pipes, `poll`, `sigaction` with masks, stop and continue, threads with futexes; and a C library with POSIX headers (`unistd.h`, `fcntl.h`, `sys/wait.h`, `signal.h` ...) plus `printf`, `malloc` and strings |
+| Programs | User mode, ELF programs loaded from disk, each with its own address space; a table-driven system call layer with POSIX-style calls and error numbers ([docs/syscalls.md](docs/syscalls.md)): `fork` with copy-on-write, `execve` with `argv` and `envp`, `waitpid`, `mmap`/`mprotect`/`brk`, pipes, `poll`, `sigaction` with masks, stop and continue, threads with futexes, floating point (each thread's x87/SSE state is saved); a C library with the standard and POSIX headers, buffered `FILE`s, exact floating-point `printf`, `strtod`, `scanf` and maths; a POSIX-style `/bin/sh` whose pipelines really run at once; the usual tools (`ls`, `grep`, `sort`, `cp` ...) as programs; and Lua 5.4 ([docs/userland.md](docs/userland.md)) |
 | Storage | Block devices for IDE (DMA), virtio-blk, AHCI and NVMe disks, MBR and GPT partitions, retries and read-only after disk errors; a block cache with read-ahead and write-back; read/write ext2 and FAT32 (long names), tmpfs at `/tmp`, `/proc`; a virtual file system with a lock per mount, `mount`/`umount`, clean/dirty marks checked at boot ([docs/storage.md](docs/storage.md)); file descriptors, tar |
 | Shell | Line editing and history, pipes, redirection, variables, `man`, a full-screen text editor |
 | Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
@@ -38,7 +38,7 @@ sudo apt install build-essential clang lld nasm xorriso qemu-system-x86 git curl
 Then, from this folder:
 
 ```bash
-./get-deps.sh   # once: downloads Limine, limine.h and the 8x16 font
+./get-deps.sh   # once: downloads Limine, limine.h, the 8x16 font and Lua's source
 make run        # builds the kernel, the programs and both disks, then starts QEMU
 ```
 
@@ -71,6 +71,11 @@ At the `root:/home>` prompt:
 - `run spin` and Ctrl+C: Ctrl+C sends SIGINT to the program and everything
   it started. `run sigtest catch` catches it; the fourth Ctrl+C sends
   SIGKILL. `kill -15 ID` sends a signal by number.
+- `run sh` starts the user-space shell: pipelines such as
+  `ls /bin | sort -r | head -n 3` run their programs at once, and it
+  has `if`, `for`, `while`, `case`, functions and `$(...)`. `run lua`
+  starts Lua. In the kernel shell, `run seq 100 | run grep 5 | run wc -l`
+  also runs the three programs at once.
 - `shutdown` turns the machine (and QEMU) off.
 - `make run-hw` adds a USB keyboard, mouse and stick and a sound card:
   `usb` lists them, the stick is at `/mnt/usb0p1`, and
@@ -94,6 +99,8 @@ set.
 | `pthread.h` | `pthread_create`, `pthread_join`, `pthread_exit`, `pthread_self`, mutexes, condition variables, `gettid`, `futex` |
 | `signal.h` | `sigaction`, `signal`, `kill`, `raise`, `sigprocmask`, `sigpending`, `sigsuspend`, `sigaltstack`, `pause`, `alarm` |
 | `time.h`, `sys/time.h`, `sys/utsname.h`, `sys/sysinfo.h`, `sys/random.h` | `clock_gettime`, `nanosleep`, `gettimeofday`, `time`, `uname`, `sysinfo`, `getrandom` |
+| `stdio.h`, `stdlib.h`, `string.h`, `ctype.h` | buffered `FILE`s (`fopen`, `fgets`, `getline`, `fprintf`, `fseek`, `popen`, `tmpfile`), `printf` with `%f %e %g %a`, `scanf`, `strtod`, `qsort`, `bsearch`, `system`, `atexit`, `getenv`, strings |
+| `math.h`, `setjmp.h`, `time.h`, `locale.h`, `assert.h`, `fnmatch.h` | `sqrt`, `pow`, `exp`, `log`, trigonometry; `setjmp`/`longjmp`; `gmtime`, `mktime`, `strftime`, `clock`; the "C" locale; `getopt`; shell wildcards |
 | `inos.h` | inos's own: `spawn` (start a program with chosen standard files), windows, `vmstat`, `syscall_stats`, and the step-51 sockets |
 
 [docs/syscalls.md](docs/syscalls.md) describes the ABI: the registers, the
@@ -101,8 +108,9 @@ numbers, the error convention, the start-up stack, and what each call does
 and does not do yet. The `syscalls` shell command shows how often programs
 made each call and what it cost.
 
-`posixtest`, `threadtest`, `proctest`, `sigtest`, `libctest`, `mmaptest` and `fattest` show them in use
-(the self-test runs them all).
+`posixtest`, `threadtest`, `proctest`, `sigtest`, `libctest`, `stdiotest`, `fputest`, `mmaptest` and `fattest` show them in use
+(the self-test runs them all). [docs/userland.md](docs/userland.md) describes the C library's
+choices (stdout stays unbuffered unless a program asks), the shell and the tools.
 
 ## Self-test
 

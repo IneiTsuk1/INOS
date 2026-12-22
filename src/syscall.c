@@ -1043,6 +1043,17 @@ static int64_t sys_sync(struct interrupt_frame *f) {
    pipe end: that gets an open file of its own, so the pipe counts one
    more end, and a reader sees end of file only when every writer, in
    every program, has closed it. */
+bool syscall_give_pipe(struct thread *t, int fd, struct pipe *p, bool writer) {
+    if (fd < 0 || fd >= MAX_FILES) return false;
+    struct open_file *f = new_file(writer ? FILE_PIPE_WRITE : FILE_PIPE_READ, writer ? O_WRONLY : O_RDONLY);
+    if (f == NULL) return false;
+    pipe_add_end(p, writer);
+    f->pipe = p;
+    if (real_file(t->files[fd])) free_file(t->files[fd]);
+    t->files[fd] = f;
+    return true;
+}
+
 bool syscall_inherit_files(struct thread *parent, struct thread *child, const int fds[3]) {
     parent = thread_process(parent);
     for (int i = 0; i < 3; i++) {

@@ -29,6 +29,8 @@
 #include "smpcall.h"
 #include "irq.h"
 #include "user.h"
+#include "pipe.h"
+#include "syscall.h"
 #include "line.h"
 #include "path.h"
 #include "rtc.h"
@@ -352,22 +354,27 @@ static const char *environment(void) {
 /* Set by the time command while it runs a program. */
 static struct cpu_times *timing;
 
+/* A name with no '/' in it, such as "cat", means a program in /bin. */
+bool shell_program_path(const char *name, char *path) {
+    bool has_slash = false;
+    for (const char *p = name; *p; p++) if (*p == '/') has_slash = true;
+    if (has_slash) return shell_path(name, path);
+    if (strlen(name) + 6 > PATH_MAX) {
+        shell_error("%s: the name is too long\n", name);
+        return false;
+    }
+    memcpy(path, "/bin/", 5);
+    memcpy(path + 5, name, strlen(name) + 1);
+    return true;
+}
+
 static void run_program(int argc, char **argv, bool wait) {
     if (argc < 2) {
         shell_usage(argv[0]);
         return;
     }
-    /* A name with no '/' in it, such as "cat", means a program in /bin. */
     char path[PATH_MAX];
-    bool has_slash = false;
-    for (const char *p = argv[1]; *p; p++) if (*p == '/') has_slash = true;
-    if (has_slash) {
-        if (!shell_path(argv[1], path)) return;
-    } else {
-        if (strlen(argv[1]) + 6 > sizeof(path)) return;
-        memcpy(path, "/bin/", 5);
-        memcpy(path + 5, argv[1], strlen(argv[1]) + 1);
-    }
+    if (!shell_program_path(argv[1], path)) return;
     char args[ARGS_MAX];
     shell_join(argc, argv, 2, args, sizeof(args));
 
@@ -418,6 +425,87 @@ static void run_program(int argc, char **argv, bool wait) {
         thread_sleep(20);
     }
     if (exit_code != 0) shell_exit_status(exit_code);
+}
+
+/* Each program's ends of the pipes, given to it before it first runs. */
+struct pipe_ends {
+    struct pipe *in, *out;          /* NULL: keep the shell's own */
+};
+
+static bool give_pipe_ends(struct thread *t, void *arg) {
+    const struct pipe_ends *e = arg;
+    if (e->in && !syscall_give_pipe(t, STDIN, e->in, false)) return false;
+    if (e->out && !syscall_give_pipe(t, STDOUT, e->out, true)) return false;
+    return true;
+}
+
+#define PIPELINE_MAX 16
+
+void shell_run_programs(const struct shell_program *programs, int count) {
+    if (count > PIPELINE_MAX) {
+        shell_error("A pipeline of programs can have at most %d\n", PIPELINE_MAX);
+        return;
+    }
+    struct vfs_node files[PIPELINE_MAX];
+    for (int i = 0; i < count; i++) {
+        if (!vfs_find(programs[i].path, &files[i]) || files[i].is_directory) {
+            shell_error("No such program: %s\n", programs[i].path);
+            return;
+        }
+    }
+    struct pipe *pipes[PIPELINE_MAX];
+    for (int i = 0; i + 1 < count; i++) {
+        pipes[i] = pipe_create();
+        if (pipes[i] == NULL) {
+            for (int k = 0; k < i; k++) {
+                pipe_close(pipes[k], false);
+                pipe_close(pipes[k], true);
+            }
+            shell_error("Out of memory for pipes\n");
+            return;
+        }
+    }
+    /* Start them all, then let go of the shell's own ends: a program
+       sees the end of its input once the one before it has ended. */
+    int ids[PIPELINE_MAX], codes[PIPELINE_MAX];
+    struct pipe_ends ends[PIPELINE_MAX];
+    const char *env = environment();
+    keyboard_interrupted();                      /* forget an old Ctrl+C */
+    for (int i = 0; i < count; i++) {
+        codes[i] = 139;                          /* stays if it crashes, as in run */
+        ends[i].in = i > 0 ? pipes[i - 1] : NULL;
+        ends[i].out = i + 1 < count ? pipes[i] : NULL;
+        struct program_io io = { thread_current(), NULL, 0, false, env, &codes[i],
+                                 give_pipe_ends, &ends[i], NULL };
+        if (i == 0) io.keyboard = !shell_piped_input(&io.input, &io.input_length);
+        ids[i] = user_run_program(files[i].name, &files[i], programs[i].args, shell_cwd(), &io);
+        if (ids[i] < 0) {
+            shell_error("Could not start %s\n", programs[i].path);
+            codes[i] = 127;
+        }
+    }
+    for (int i = 0; i + 1 < count; i++) {
+        pipe_close(pipes[i], false);
+        pipe_close(pipes[i], true);
+    }
+    /* Wait for every one; Ctrl+C goes to all of them (see run_program). */
+    int interrupts = 0;
+    for (;;) {
+        bool running = false;
+        for (int i = 0; i < count; i++) if (ids[i] >= 0 && thread_exists(ids[i])) running = true;
+        if (!running) break;
+        if (keyboard_interrupted()) {
+            interrupts++;
+            kprintf_error(interrupts == 3 ? "^C (once more to kill them)\n" : "^C\n");
+            for (int i = 0; i < count; i++) {
+                if (ids[i] >= 0) thread_signal_group(ids[i], interrupts < 4 ? SIGINT : SIGKILL);
+            }
+            while (keyboard_poll() >= 0) { }
+        }
+        thread_sleep(20);
+    }
+    /* As in a Unix shell, the pipeline's status is its last program's. */
+    if (codes[count - 1] != 0) shell_exit_status(codes[count - 1]);
 }
 
 /* time run PROGRAM [ARGS]: how long it took, and the CPU time it and the

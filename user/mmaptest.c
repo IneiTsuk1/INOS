@@ -58,8 +58,9 @@ static int test_swap(void) {
     }
     struct vm_stats before, after;
     vmstat(&before);
-    check(madvise(p, PAGES * 4096ull, MADV_PAGEOUT) == 0, "MADV_PAGEOUT on 4 MiB");
-    vmstat(&after);
+    int paged_out = madvise(p, PAGES * 4096ull, MADV_PAGEOUT);
+    vmstat(&after);                             /* before printing: printf may touch a new stack page */
+    check(paged_out == 0, "MADV_PAGEOUT on 4 MiB");
     check(after.swapped_pages - before.swapped_pages == PAGES, "all 1024 pages went to swap");
     check(before.resident_pages - after.resident_pages == PAGES, "and left RAM");
     pid_t pid = fork();

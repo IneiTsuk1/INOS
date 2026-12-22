@@ -28,7 +28,11 @@ long strtol(const char *s, char **end, int base) {
     return negative ? -(long)value : (long)value;
 }
 
+long long strtoll(const char *s, char **end, int base) { return strtol(s, end, base); }
+unsigned long long strtoull(const char *s, char **end, int base) { return strtoul(s, end, base); }
 long atol(const char *s) { return strtol(s, NULL, 10); }
+long long atoll(const char *s) { return strtol(s, NULL, 10); }
+double atof(const char *s) { return strtod(s, NULL); }
 int atoi(const char *s) { return (int)strtol(s, NULL, 10); }
 
 /* xorshift64*: small, fast, and good enough for programs. */
@@ -95,4 +99,60 @@ void abort(void) {
     sigprocmask(SIG_UNBLOCK, &set, NULL);
     raise(SIGABRT);
     _exit(128 + SIGABRT);           /* not reached */
+}
+
+void *bsearch(const void *key, const void *base, size_t count, size_t size,
+              int (*compare)(const void *, const void *)) {
+    const char *low = base;
+    while (count > 0) {
+        const char *middle = low + (count / 2) * size;
+        int c = compare(key, middle);
+        if (c == 0) return (void *)middle;
+        if (c > 0) {
+            low = middle + size;
+            count -= count / 2 + 1;
+        } else {
+            count /= 2;
+        }
+    }
+    return NULL;
+}
+
+/* An absolute path with no ".", ".." or repeated '/' (symbolic links are
+   not followed). It must exist. */
+char *realpath(const char *path, char *resolved) {
+    char joined[4096];
+    if (path[0] == '/') {
+        if (strlen(path) >= sizeof(joined)) return errno = ENAMETOOLONG, NULL;
+        strcpy(joined, path);
+    } else {
+        if (getcwd(joined, sizeof(joined)) == NULL) return NULL;
+        size_t n = strlen(joined);
+        if (n + 1 + strlen(path) >= sizeof(joined)) return errno = ENAMETOOLONG, NULL;
+        joined[n] = '/';
+        strcpy(joined + n + 1, path);
+    }
+    char out[4096];
+    size_t used = 0;
+    char *saved, *part = strtok_r(joined, "/", &saved);
+    for (; part; part = strtok_r(NULL, "/", &saved)) {
+        if (strcmp(part, ".") == 0) continue;
+        if (strcmp(part, "..") == 0) {
+            while (used > 0 && out[used - 1] != '/') used--;
+            if (used > 0) used--;
+            continue;
+        }
+        size_t n = strlen(part);
+        if (used + 1 + n >= sizeof(out)) return errno = ENAMETOOLONG, NULL;
+        out[used++] = '/';
+        memcpy(out + used, part, n);
+        used += n;
+    }
+    if (used == 0) out[used++] = '/';
+    out[used] = '\0';
+    struct stat st;
+    if (stat(out, &st) < 0) return NULL;
+    if (resolved == NULL) return strdup(out);
+    strcpy(resolved, out);
+    return resolved;
 }

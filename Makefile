@@ -88,9 +88,12 @@ QEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -device edu
 # with start.c and the C library in user/lib (libc.h). Each function is in
 # its own section, and --gc-sections drops the ones a program never calls.
 # They go on the ext2 disk as /bin/NAME.
+# Programs may use floating point (item 66): the kernel saves their x87
+# and SSE state when it switches threads (fpu.c). -nostdlibinc keeps the
+# host's /usr/include out: every header comes from user/lib (or is one of
+# the compiler's own, such as stdint.h and float.h).
 USER_CFLAGS := --target=x86_64-unknown-none-elf -std=gnu11 -O2 -Wall -Wextra \
-               -ffreestanding -fno-stack-protector -fPIE \
-               -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
+               -ffreestanding -fno-stack-protector -fPIE -nostdlibinc \
                -ffunction-sections -fdata-sections -Iuser -Iuser/lib -Iinclude
 USER_PROGRAMS := $(filter-out start,$(basename $(notdir $(wildcard user/*.c))))
 USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
@@ -108,6 +111,33 @@ user/build/lib/%.o: user/lib/%.c $(USER_HEADERS)
 user/build/%.o: user/%.c $(USER_HEADERS)
 	@mkdir -p user/build
 	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+# Lua 5.4 (item 70): a real program on this C library, as /bin/lua. Its
+# source comes from Lua's GitHub mirror the first time (get-deps.sh does
+# it too) into third_party/lua, and builds as one file, onelua.c.
+LUA_VERSION := v5.4.7
+LUA_URL := https://raw.githubusercontent.com/lua/lua/$(LUA_VERSION)
+LUA_FILES := onelua.c lua.c lprefix.h lua.h luaconf.h lualib.h lauxlib.h \
+             lapi.c lcode.c lctype.c ldebug.c ldo.c ldump.c lfunc.c lgc.c llex.c lmem.c \
+             lobject.c lopcodes.c lparser.c lstate.c lstring.c ltable.c ltm.c lundump.c \
+             lvm.c lzio.c lauxlib.c lbaselib.c lcorolib.c ldblib.c liolib.c lmathlib.c \
+             loadlib.c loslib.c lstrlib.c ltablib.c lutf8lib.c linit.c \
+             lapi.h lcode.h lctype.h ldebug.h ldo.h lfunc.h lgc.h ljumptab.h llex.h \
+             llimits.h lmem.h lobject.h lopcodes.h lopnames.h lparser.h lstate.h \
+             lstring.h ltable.h ltm.h lundump.h lvm.h lzio.h
+third_party/lua/.fetched:
+	rm -rf third_party/lua.part
+	mkdir -p third_party/lua.part
+	for f in $(LUA_FILES); do curl -fsSL -o third_party/lua.part/$$f $(LUA_URL)/$$f || exit 1; done
+	rm -rf third_party/lua
+	mv third_party/lua.part third_party/lua
+	touch $@
+
+# LUA_USE_POSIX: io.popen, os.tmpname with mkstemp, and so on, all of
+# which the C library has.
+user/build/lua.o: third_party/lua/.fetched $(USER_HEADERS)
+	@mkdir -p user/build
+	$(CC) $(USER_CFLAGS) -Wno-unused-parameter -DLUA_USE_POSIX -c third_party/lua/onelua.c -o $@
 
 user/build/%.elf: user/build/%.o user/build/start.o $(LIBC_OBJECTS) user/linker.ld
 	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
@@ -127,11 +157,11 @@ disk.img: $(DISK_FILES)
 # If mke2fs is not on your PATH, run: make MKE2FS=/path/to/mke2fs
 MKE2FS ?= mke2fs
 
-root.img: $(ROOT_FILES) $(USER_ELFS)
+root.img: $(ROOT_FILES) $(USER_ELFS) user/build/lua.elf
 	rm -rf build/root root.img
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev
 	cp -r root/. build/root/
-	for p in $(USER_PROGRAMS); do cp user/build/$$p.elf build/root/bin/$$p; done
+	for p in $(USER_PROGRAMS) lua; do cp user/build/$$p.elf build/root/bin/$$p; done
 	mkdir -p build/root/sounds
 	python3 tools/make_wav.py build/root/sounds/tone.wav 440 0.5 44100 2
 	python3 tools/make_wav.py build/root/sounds/mono.wav 660 0.3 22050 1

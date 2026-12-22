@@ -1,4 +1,5 @@
 #include "signal.h"
+#include "fpu.h"
 #include "cpu.h"
 #include "idt.h"
 #include "string.h"
@@ -15,6 +16,8 @@ struct signal_frame {
     uint64_t return_address;
     uint64_t saved_mask;
     struct interrupt_frame saved;
+    uint64_t fpu_saved;                         /* item 66: `fpu` holds the interrupted state */
+    uint8_t fpu[FPU_AREA] __attribute__((aligned(16)));
 };
 
 /* Flags a program may set for itself: carry, parity, adjust, zero, sign,
@@ -123,7 +126,8 @@ static bool enter_handler(struct thread *t, struct interrupt_frame *frame, int s
         saved_mask = t->saved_mask;
         t->saved_mask_valid = false;
     }
-    struct signal_frame sf = { a->restorer, saved_mask, *frame };
+    struct signal_frame sf = { a->restorer, saved_mask, *frame, 0, { 0 } };
+    sf.fpu_saved = fpu_signal_save(sf.fpu);
     uint64_t top = frame->rsp - 128;            /* below the red zone */
     bool on_alt = t->altstack_size && frame->rsp >= t->altstack_sp &&
                   frame->rsp < t->altstack_sp + t->altstack_size;
@@ -186,6 +190,7 @@ void signal_return(struct interrupt_frame *frame) {
     frame->rflags = (sf.saved.rflags & USER_FLAGS) | FLAG_IF | 0x2;
     t->signal_mask = (uint32_t)sf.saved_mask & ~UNBLOCKABLE;
     t->signal_depth--;
+    fpu_signal_restore(sf.fpu_saved != 0, sf.fpu);
     /* RCX and R11 are part of what came back, so sysret (which would
        overwrite them) must not be used: syscall_dispatch tells the
        syscall instruction's exit, once it can no longer move CPUs. */

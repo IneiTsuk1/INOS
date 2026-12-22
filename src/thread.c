@@ -1,5 +1,6 @@
 #include <stdbool.h>
 #include "thread.h"
+#include "fpu.h"
 #include "lock.h"
 #include "heap.h"
 #include "string.h"
@@ -512,6 +513,7 @@ static void schedule(void) {
        and the ones in next's stack, which were started with it, check
        against it again when they return (step 40). */
     c->stack_canary = next->stack_canary;
+    fpu_switch(old, next);                      /* programs' floating point (item 66) */
     switch_context(&old->rsp, next->rsp);
     /* Back in `old`, perhaps on another CPU: `c` may be the wrong CPU now. */
     finish_move();

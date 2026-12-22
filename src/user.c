@@ -1,5 +1,6 @@
 #include <stdbool.h>
 #include "user.h"
+#include "fpu.h"
 #include "elf.h"
 #include "thread.h"
 #include "memory.h"
@@ -243,6 +244,7 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
        ignored ones stay ignored; the mask and pending signals stay. */
     t->user_stack_top = stack_top;
     t->fs_base = t->gs_base = 0;
+    fpu_exec();                                 /* no floating-point state yet */
     for (int sig = 1; sig < NSIG; sig++) {
         struct signal_action *a = &t->signal_actions[sig];
         uint64_t keep = a->handler == SIG_IGN ? SIG_IGN : SIG_DFL;
