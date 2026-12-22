@@ -56,11 +56,21 @@ int vmstat(struct vm_stats *out);
    entries (SYS_COUNT at most). Returns how many. */
 int syscall_stats(struct syscall_stat *out, int count);
 
-/* ---- Windows (step 56) ---- */
+/* ---- Windows (step 56; shared pixels and resizing: items 62 and 63) ---- */
 struct window_event;
+#define WINDOW_RESIZABLE 1          /* window_create: give it a resize corner */
 int window_open(int width, int height, const char *title);
+int window_create(int width, int height, const char *title, int flags);
 int window_draw(int window, const uint32_t *pixels);
 int window_event(int window, struct window_event *e, uint64_t ms);
+/* The window's pixels, mapped into our memory: width x height of
+   0x00RRGGBB, row after row. Draw there, then window_update the part that
+   changed. NULL on error. After window_resize, unmap them
+   (window_unmap) and map them again. */
+uint32_t *window_map(int window, int width, int height);
+void window_unmap(uint32_t *pixels, int width, int height);
+int window_update(int window, int x, int y, int width, int height);
+int window_resize(int window, int width, int height);
 
 /* ---- Sockets (step 51), still in their first shapes ---- */
 int socket(int type);                         /* SOCKET_TCP or SOCKET_UDP */

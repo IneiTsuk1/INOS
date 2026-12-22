@@ -23,7 +23,7 @@ static void draw_bar(void) {
         if (i == chosen) fill(&p, 4 + i * 36, 2, 32, 28, RGB(15, 23, 42));
         fill(&p, 7 + i * 36, 5, 26, 22, colours[i]);
     }
-    text(&p, 232, 12, "1-6 colour  c clear", RGB(51, 65, 85));
+    text(&p, 232, 8, "1-6 colour  c clear", RGB(51, 65, 85));
 }
 
 static void clear(void) {

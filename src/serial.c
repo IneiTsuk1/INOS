@@ -62,7 +62,7 @@ static int number;              /* the N in ESC [ N ~ */
 
 static void deliver(int key) {
     seen = true;
-    keyboard_type(key);
+    keyboard_type_shell(key);   /* not to a desktop window */
 }
 
 static void handle_byte(uint8_t c) {

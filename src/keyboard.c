@@ -99,9 +99,10 @@ void keyboard_set_sink(keyboard_sink new_sink) {
     sink = new_sink;
 }
 
-/* Put a key in the buffer, and wake the thread waiting for one. */
-static void key_typed(uint8_t c) {
-    if (sink && sink(c)) return;       /* the desktop took it for a window */
+/* Put a key in the buffer, and wake the thread waiting for one. With
+   `to_desktop`, the desktop may take it for a window instead. */
+static void key_to(uint8_t c, bool to_desktop) {
+    if (to_desktop && sink && sink(c)) return;  /* the desktop took it for a window */
     if (c == CTRL('c')) interrupted = true;     /* one store: no lock needed */
     lock_acquire(&keyboard_lock);
     buffer_put(c);
@@ -112,8 +113,16 @@ static void key_typed(uint8_t c) {
     lock_release(&keyboard_lock);
 }
 
+static void key_typed(uint8_t c) {
+    key_to(c, true);
+}
+
 void keyboard_type(int key) {
     if (key > 0 && key < 256) key_typed((uint8_t)key);
+}
+
+void keyboard_type_shell(int key) {
+    if (key > 0 && key < 256) key_to((uint8_t)key, false);
 }
 
 static void keyboard_irq(void) {

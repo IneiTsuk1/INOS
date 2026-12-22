@@ -31,6 +31,11 @@ int64_t shm_unlink_name(const char *name);
    new reference, or NULL if out of memory. */
 struct mem_object *mem_object_for_file(const struct vfs_node *file);
 
+/* An object over `count` frames someone else made (a window's pixels,
+   item 62): it holds one more reference to each, and keeps its size. Not
+   named, so only whoever made it can hand it out. NULL if out of memory. */
+struct mem_object *mem_object_for_frames(const uint64_t *frames, uint64_t count);
+
 void mem_object_get(struct mem_object *obj);
 void mem_object_put(struct mem_object *obj);
 

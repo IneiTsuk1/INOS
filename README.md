@@ -25,7 +25,7 @@ part of it is explained step by step there.
 | Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
 | Devices | USB through xHCI (keyboards, mice, sticks as block devices), Intel HD Audio playing WAV files through `/dev/audio`, a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
 | Network | e1000e driver, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP with sliding window and congestion control, a web server, sockets for programs |
-| Graphics | A write-combining framebuffer, back-buffered drawing, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a window manager with a desktop, and window system calls |
+| Graphics | A write-combining framebuffer, back-buffered drawing, the Spleen 8x16 font, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a compositing window manager that redraws only what changed, windows that can be moved, resized and minimised to a taskbar, programs' windows whose pixels are shared with the compositor, and a small toolkit (buttons, text boxes, lists, menus) for programs ([docs/desktop.md](docs/desktop.md)) |
 
 ## Build and run
 
@@ -38,7 +38,7 @@ sudo apt install build-essential clang lld nasm xorriso qemu-system-x86 git curl
 Then, from this folder:
 
 ```bash
-./get-deps.sh   # once: downloads Limine, limine.h and the 8x8 font
+./get-deps.sh   # once: downloads Limine, limine.h and the 8x16 font
 make run        # builds the kernel, the programs and both disks, then starts QEMU
 ```
 
@@ -51,8 +51,11 @@ The kernel's log also goes to the terminal you started it from (serial port).
 At the `root:/home>` prompt:
 
 - `help` lists every command, and `man COMMAND` explains one.
-- `desktop` starts the desktop. Drag windows by their title bars; type
-  `desktop` in the terminal window again to leave.
+- `desktop` starts the desktop. Drag windows by their title bars, resize
+  them by their bottom right corner, minimise them with `_` and bring them
+  back from the taskbar along the top. `windows` lists them (and can move,
+  resize, minimise and raise them), `gfx stats` shows the frame rate and
+  draw time; type `desktop` in the terminal window again to leave.
 - In the desktop terminal, run `sketch` or `bounce` to start programs that
   open their own windows.
 - `view /pictures/sunset.bmp` shows a picture, `paint` lets you draw with the
@@ -125,8 +128,11 @@ Afterwards `make test` checks the FAT32 disk the test wrote to with
 `fsck.fat`, checks that the sound QEMU recorded holds both test tones
 (`tests/check_audio.py`), and runs `tests/hwtest.py`, which boots the normal
 shell and drives it from outside: typing over the serial port and on the
-USB keyboard, moving the USB mouse, pressing the ACPI power button, and
-rebooting through the reset register.
+USB keyboard, moving the USB mouse, pressing the ACPI power button,
+rebooting through the reset register, and using the desktop with the mouse
+and keys (typing into and clicking a toolkit window, resizing it by its
+corner, minimising and restoring from the taskbar), checking what reaches
+the screen with QEMU's `screendump`.
 
 To test something new, add a command to `selftest.sh`: a line passes when
 its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
@@ -243,7 +249,8 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 | `tools/make_pictures.py` | Makes the BMP pictures in `root/pictures` |
 | `tools/make_disk.py` | Makes the partitioned test disks for `make test` |
 | `tools/make_wav.py` | Makes the test tones put in `/sounds` on the root disk |
-| `docs/` | The system call ABI, the storage stack, and drivers and hardware |
+| `tools/bdf_to_c.py` | Turns the downloaded BDF font into `src/font8x16.h` (run by `get-deps.sh`) |
+| `docs/` | The system call ABI, the storage stack, drivers and hardware, and the desktop |
 | `tests/` | The self-test's boot menu and the script that runs it, the sound check and the host-driven hardware tests (`make test`) |
 | `limine.conf`, `linker.ld` | Boot menu and kernel link script |
 
@@ -251,5 +258,5 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 
 - [Limine](https://github.com/Limine-Bootloader/Limine) bootloader and
   [boot protocol](https://github.com/Limine-Bootloader/limine-protocol), downloaded by `get-deps.sh`.
-- [font8x8](https://github.com/dhepper/font8x8) by Daniel Hepper (public domain), downloaded by `get-deps.sh`.
+- [Spleen](https://github.com/fcambus/spleen) 8x16 by Frederic Cambus (BSD 2-clause), downloaded and turned into `src/font8x16.h` by `get-deps.sh`.
 - The pictures in `root/pictures` are drawn by `tools/make_pictures.py`.

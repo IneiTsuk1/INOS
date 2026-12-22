@@ -22,6 +22,7 @@ struct mem_object {
     bool named;                     /* a shm object whose name still exists */
     char name[SHM_NAME_MAX];
     bool is_file;
+    bool fixed;                     /* made from given frames: never resized */
     struct vfs_node file;           /* is_file: the file it shows          */
     struct mutex mutex;             /* guards what follows                 */
     uint64_t size;                  /* bytes                                */
@@ -210,6 +211,22 @@ struct mem_object *mem_object_for_file(const struct vfs_node *file) {
     return obj;
 }
 
+struct mem_object *mem_object_for_frames(const uint64_t *frames, uint64_t count) {
+    struct mem_object *obj = new_object();
+    if (obj == NULL) return NULL;
+    if (!grow_table(obj, count)) {
+        kfree(obj);
+        return NULL;
+    }
+    for (uint64_t i = 0; i < count; i++) {
+        pmm_page_share(frames[i]);              /* the object's own reference */
+        obj->frames[i] = frames[i];
+    }
+    obj->size = count * PAGE_SIZE;
+    obj->fixed = true;
+    return obj;
+}
+
 /* ---- Pages ---------------------------------------------------------------------- */
 
 uint64_t mem_object_size(struct mem_object *obj) {
@@ -221,7 +238,7 @@ bool mem_object_is_file(const struct mem_object *obj) {
 }
 
 int64_t mem_object_resize(struct mem_object *obj, uint64_t size) {
-    if (obj->is_file) return -EINVAL;
+    if (obj->is_file || obj->fixed) return -EINVAL;
     if (size > SHM_MAX_SIZE) return -EFBIG;
     mutex_lock(&obj->mutex);
     int64_t result = 0;

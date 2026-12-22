@@ -4,10 +4,7 @@
 #include "string.h"
 #include "vmm.h"
 #include "print.h"
-
-/* The font is defined in font8x8_basic.h, which console.c includes. A
-   second #include would make a second copy, and the linker refuses two. */
-extern char font8x8_basic[128][8];
+#include "font.h"
 
 static struct canvas screen;        /* the framebuffer: what the monitor shows */
 static struct canvas back;          /* the back buffer: in RAM, same size     */
@@ -42,15 +39,14 @@ static const char *const arrow[CURSOR_H] = {
 static int cursor_x, cursor_y;
 static bool cursor_visible;
 
-/* Fill or copy `count` pixels with one instruction each: `rep stosl`
-   stores EAX count times, `rep movsl` copies count 4-byte values. Our
-   memset and memcpy go a byte at a time, which is four times the work. */
+/* Fill `count` pixels with one instruction: `rep stosl` stores EAX count
+   times. Copies use memcpy, which moves 8 bytes at a time (item 61). */
 static inline void fill_pixels(uint32_t *to, uint32_t colour, size_t count) {
     __asm__ volatile ("rep stosl" : "+D"(to), "+c"(count) : "a"(colour) : "memory");
 }
 
 static inline void copy_pixels(uint32_t *to, const uint32_t *from, size_t count) {
-    __asm__ volatile ("rep movsl" : "+D"(to), "+S"(from), "+c"(count) : : "memory");
+    memcpy(to, from, count * sizeof(uint32_t));
 }
 
 /* Cut the rectangle (*x, *y, *w, *h) down to the part inside the canvas.
@@ -120,20 +116,24 @@ void gfx_circle(struct canvas *c, int cx, int cy, int r, uint32_t colour, bool f
 }
 
 void gfx_text(struct canvas *c, int x, int y, const char *text, uint32_t colour, int scale) {
-    for (; *text; text++, x += 8 * scale) {
-        const uint8_t *glyph = (const uint8_t *)font8x8_basic[(uint8_t)*text & 0x7F];
-        for (int gy = 0; gy < 8; gy++) {
-            for (int gx = 0; gx < 8; gx++) {
-                if ((glyph[gy] >> gx) & 1) {         /* bit 0 is the leftmost pixel */
-                    gfx_fill(c, x + gx * scale, y + gy * scale, scale, scale, colour);
-                }
+    if (scale < 1) return;
+    for (; *text; text++, x += FONT_W * scale) {
+        if (x >= c->width || y >= c->height || y + FONT_H * scale <= 0) break;
+        if (x + FONT_W * scale <= 0) continue;
+        const uint8_t *glyph = font_glyph(*text);
+        for (int gy = 0; gy < FONT_H; gy++) {
+            uint8_t bits = glyph[gy];
+            for (int gx = 0; bits; gx++, bits = (uint8_t)(bits << 1)) {
+                if (!(bits & 0x80)) continue;                /* bit 7 is the leftmost pixel */
+                if (scale == 1) gfx_pixel(c, x + gx, y + gy, colour);
+                else gfx_fill(c, x + gx * scale, y + gy * scale, scale, scale, colour);
             }
         }
     }
 }
 
 int gfx_text_width(const char *text, int scale) {
-    return (int)strlen(text) * 8 * scale;
+    return (int)strlen(text) * FONT_W * scale;
 }
 
 struct canvas gfx_part(const struct canvas *c, int x, int y, int w, int h) {

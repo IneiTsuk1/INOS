@@ -2,7 +2,8 @@
 """Hardware tests that need the host's help (make test runs them after
 the self-test): typing on the serial port, typing on the USB keyboard
 and moving the USB mouse, pressing the ACPI power button, resetting
-through the ACPI reset register.
+through the ACPI reset register, and using the desktop with the mouse
+and keys (checking what reaches the screen with QEMU's screendump).
 
     tests/hwtest.py QEMU-ARGUMENTS...
 
@@ -97,6 +98,60 @@ class Machine:
                     {"type": "key", "data": {"down": down, "key": key}}]})
                 time.sleep(0.02)
 
+    def key(self, name):
+        """Press and let go of one key (a QEMU "qcode"), on whichever
+        keyboard the guest used last."""
+        for down in (True, False):
+            self.qmp_command("input-send-event", {"events": [
+                {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": name}}}]})
+            time.sleep(0.03)
+
+    def pointer(self, x, y, screen, buttons=None):
+        """Move QEMU's absolute pointer to (x, y) on a screen of this
+        size, and set the left button if `buttons` is given."""
+        w, h = screen
+        x, y = max(0, min(x, w - 1)), max(0, min(y, h - 1))
+        events = [{"type": "abs", "data": {"axis": "x", "value": x * 32767 // (w - 1)}},
+                  {"type": "abs", "data": {"axis": "y", "value": y * 32767 // (h - 1)}}]
+        if buttons is not None:
+            events.append({"type": "btn", "data": {"down": buttons, "button": "left"}})
+        self.qmp_command("input-send-event", {"events": events})
+        time.sleep(0.1)
+
+    def screen_pixel(self, x, y):
+        """The colour at (x, y) on the screen, from QEMU's screendump."""
+        path = os.path.join(self.dir, "screen.ppm")
+        self.qmp_command("screendump", {"filename": path})
+        with open(path, "rb") as f:
+            data = f.read()
+        fields, at = [], 0
+        while len(fields) < 4:                       # P6, width, height, maximum
+            while data[at:at + 1].isspace():
+                at += 1
+            end = at
+            while not data[end:end + 1].isspace():
+                end += 1
+            fields.append(data[at:end])
+            at = end
+        at += 1
+        width = int(fields[1])
+        i = at + (y * width + x) * 3
+        return tuple(data[i:i + 3])
+
+    def window(self, title, tries=5):
+        """(x, y, width, height) of a window, from the windows command
+        (asked again for a few seconds while it is not there yet)."""
+        for _ in range(tries):
+            start = len(self.out)
+            self.type("windows\r")
+            self.read_until("\nroot:", 10, start)
+            listing = self.out[start:].decode(errors="replace")
+            m = re.search(r"\d+  %s: at (-?\d+),(-?\d+), (\d+) x (\d+) pixels" % re.escape(title), listing)
+            if m:
+                return tuple(int(v) for v in m.groups())
+            time.sleep(1)
+        return None
+
     def wait_exit(self, timeout=STEP_TIMEOUT):
         deadline = time.time() + timeout
         while self.proc.poll() is None and time.time() < deadline:
@@ -172,10 +227,79 @@ def test_acpi_reset(args):
         m.stop()
 
 
+def test_desktop(args):
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (desktop test)", False, m)
+            return
+        start = len(m.out)
+        m.command("gfx info", "Caching")
+        size = re.search(r"Screen: (\d+)x(\d+)", m.out[start:].decode(errors="replace"))
+        screen = (int(size.group(1)), int(size.group(2)))
+        m.command("desktop", "root:")
+        time.sleep(1.5)
+        m.command("start wintest ui 60", "Started wintest")
+        time.sleep(2)
+        win = m.window("wintest ui")
+        check("a toolkit program opened a window", win is not None, m)
+        if win is None:
+            return
+        x, y, w, h = win
+        # The toolkit's face colour, inside the window, on the real screen.
+        colour = m.screen_pixel(x + 3 + w - 6, y + 24 + h - 6)
+        check("the program's shared pixels reach the screen", colour == (241, 245, 249), m)
+
+        # Keys go to the window with the focus, and there to the text box.
+        for ch in "madebyui":
+            m.key(ch)
+        m.key("ret")
+        time.sleep(1)
+        check("typing in a toolkit text box reaches the program", m.command("cat /tmp/typed.txt", "\nmadebyui"), m)
+
+        # Click its Save button (12 px from the right, 40 down, 80 x 28).
+        bx, by = x + 3 + w - 12 - 40, y + 24 + 40 + 14
+        m.pointer(bx, by, screen, True)
+        m.pointer(bx, by, screen, False)
+        time.sleep(1)
+        check("clicking a toolkit button reaches the program", m.command("cat /tmp/typed.txt", "madebyui clicked"), m)
+
+        # Drag its resize corner 60 pixels right and 30 down.
+        gx, gy = x + w + 6 - 4, y + 24 + h + 3 - 4
+        m.pointer(gx, gy, screen, True)
+        m.pointer(gx + 30, gy + 15, screen)
+        m.pointer(gx + 60, gy + 30, screen)
+        m.pointer(gx + 60, gy + 30, screen, False)
+        time.sleep(1.5)
+        after = m.window("wintest ui")
+        check("dragging the corner resized the window",
+              after is not None and after[2] == w + 60 and after[3] == h + 30, m)
+
+        # Minimise the clock with its box, then bring it back from the taskbar.
+        cx, cy, cw, ch = m.window("Clock")
+        m.pointer(cx + cw + 6 - 16 - 5 - 16 - 5 + 8, cy + 12, screen, True)
+        m.pointer(cx + cw + 6 - 16 - 5 - 16 - 5 + 8, cy + 12, screen, False)
+        time.sleep(0.5)
+        check("the minimise box minimises", m.command("windows", "Clock: at %d,%d, %d x %d pixels, minimised" % (cx, cy, cw, ch)), m)
+        # The taskbar: buttons in the order the windows opened (Terminal, Picture, Clock, wintest ui).
+        m.pointer(72 + 2 * (132 + 6) + 30, 14, screen, True)
+        m.pointer(72 + 2 * (132 + 6) + 30, 14, screen, False)
+        time.sleep(0.5)
+        start = len(m.out)
+        m.command("windows", "root:")
+        m.read_until("\nroot:", 5, start + 5)
+        listing = m.out[start:].decode(errors="replace")
+        check("its taskbar button brings it back", "Clock: at" in listing and "minimised" not in listing, m)
+        check("the compositor counts its frames", m.command("gfx stats", "frames in the last second"), m)
+    finally:
+        m.stop()
+
+
 def main():
     args = sys.argv[1:]
     test_serial_and_power_button(args)
     test_acpi_reset(args)
+    test_desktop(args)
     passed = sum(results)
     print("hwtest: %d passed, %d failed" % (passed, len(results) - passed))
     sys.exit(0 if passed == len(results) else 1)

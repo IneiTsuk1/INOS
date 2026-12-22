@@ -4,7 +4,7 @@
    kernel with window_draw. */
 #pragma once
 #include "libc.h"
-#include "../src/font8x8_basic.h"     /* the same 8x8 font as the kernel */
+#include "../src/font8x16.h"        /* the same 8x16 font as the kernel (item 64) */
 
 #define RGB(r, g, b) ((uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
 
@@ -12,6 +12,9 @@
 #define EVENT_KEY   1               /* a key was pressed: `key`              */
 #define EVENT_MOUSE 2               /* moved, or a button changed: x, y, buttons */
 #define EVENT_CLOSE 3               /* the close box: time to end            */
+#define EVENT_RESIZE 4              /* the resize corner was let go: x, y are the new
+                                       width and height; call window_resize to take it */
+#define EVENT_FOCUS 5               /* key 1: our window gets the keys now; 0: no more */
 #define MOUSE_LEFT  1
 #define MOUSE_RIGHT 2
 
@@ -25,7 +28,9 @@ struct window_event {
 /* window_open(width, height, title), window_draw(window, pixels) and
    window_event(window, event, ms) are in the C library (inos.h): open a
    window (or -1 if the desktop is not running), show a whole picture in
-   it, and wait up to ms milliseconds for an event (1: one came, 0: none). */
+   it, and wait up to ms milliseconds for an event (1: one came, 0: none).
+   Faster (item 62): window_map gives the window's own pixels to draw in,
+   and window_update shows the part that changed, with no copy. */
 
 /* ---- Drawing on a picture in our own memory -------------------------------- */
 
@@ -67,12 +72,17 @@ static inline void stroke(struct picture *p, int x0, int y0, int x1, int y1, int
     }
 }
 
+/* Text in the 8x16 font: each character is 8 pixels wide, a line 16 high. */
+#define TEXT_H 16
 static inline void text(struct picture *p, int x, int y, const char *s, uint32_t colour) {
     for (; *s; s++, x += 8) {
-        const uint8_t *glyph = (const uint8_t *)font8x8_basic[(uint8_t)*s & 0x7F];
-        for (int gy = 0; gy < 8; gy++) {
+        const uint8_t *glyph = font8x16[(uint8_t)*s < 128 ? (uint8_t)*s : '?'];
+        for (int gy = 0; gy < TEXT_H; gy++) {
+            int row = y + gy;
+            if (row < 0 || row >= p->height) continue;
             for (int gx = 0; gx < 8; gx++) {
-                if ((glyph[gy] >> gx) & 1) fill(p, x + gx, y + gy, 1, 1, colour);
+                int col = x + gx;
+                if ((glyph[gy] << gx) & 0x80 && col >= 0 && col < p->width) p->pixels[row * p->width + col] = colour;
             }
         }
     }

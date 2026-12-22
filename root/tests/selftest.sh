@@ -221,6 +221,33 @@ sleep 1
 sound | grep "2 WAV files"
 run play /home/welcome.txt > /tmp/e.txt; grep "not a WAV" /tmp/e.txt
 
+# The desktop (items 61-65): programs' windows share their pixels with
+# the compositor (wintest checks it from inside), and windows can be
+# resized, minimised, raised and moved; gfx stats counts frames
+desktop
+sleep 1
+windows | grep "Terminal: at"
+run wintest
+start wintest serve 5
+sleep 1
+windows | grep "wintest: at"
+windows resize wintest 320 200
+sleep 1
+windows | grep "320 x 200 pixels, shared, resizable"
+windows minimise wintest
+windows | grep "minimised"
+windows restore wintest
+windows | grep "wintest: at"
+windows resize Terminal 640 320
+windows | grep "640 x 320"
+windows move Terminal 60 80
+windows | grep "Terminal: at 60,80"
+windows raise Terminal
+gfx stats | grep "frames in the last second"
+windows resize nosuch 10 10 2> /tmp/e.txt; grep "no window" /tmp/e.txt
+desktop
+sleep 1
+
 # tar
 tar -cf /selftest.tar /home
 tar -tf /selftest.tar | grep welcome.txt
