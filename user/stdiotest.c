@@ -126,6 +126,8 @@ static void test_scanf(void) {
           "sscanf %d %d %s %lf %x %n");
     got = sscanf("key=value;", "%15[^=]=%15[^;]", word, rest);
     check(got == 2 && strcmp(word, "key") == 0 && strcmp(rest, "value") == 0, "sscanf %[^=]");
+    got = sscanf("abc-1x", "%[a-c]%[-0-9]", word, rest);
+    check(got == 2 && strcmp(word, "abc") == 0 && strcmp(rest, "-1") == 0, "sscanf %[a-c]");
     got = sscanf("12abc", "%d%3s", &a, word);
     check(got == 2 && a == 12 && strcmp(word, "abc") == 0, "sscanf gives back what %d did not use");
     got = sscanf("1.5e2", "%f", &f);

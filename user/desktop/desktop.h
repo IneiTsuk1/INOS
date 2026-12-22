@@ -18,6 +18,8 @@
 #include "gui.h"
 #include "canvas.h"
 #include "display_protocol.h"
+#include "font.h"
+#include "theme.h"
 
 #define TITLE_H    24               /* the title bar, above the drawing area   */
 #define BORDER     3                /* the frame on the other three sides      */
@@ -31,6 +33,10 @@
 
 struct rect { int x, y, w, h; };
 
+/* Text in the middle of a line `h` high. (compose.c) */
+void draw_text(struct canvas *on, int x, int y, int width, int h, const char *text, uint32_t colour);
+int text_width(const char *text);
+
 struct rect rect_union(struct rect a, struct rect b);
 bool rect_overlaps(struct rect a, struct rect b);
 bool rect_contains(struct rect outer, struct rect inner);
@@ -43,7 +49,7 @@ bool rect_has(struct rect r, int x, int y);
 struct window {
     int id;
     int channel;                    /* to its program */
-    char title[32];
+    char title[64];
     int x, y;                       /* the frame's top left corner, on the screen */
     struct canvas content;          /* the drawing area: memory shared with the program */
     bool resizable, minimised;

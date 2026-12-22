@@ -5,9 +5,10 @@
      wintest serve N  keep a resizable window open for N seconds, taking
                       every size the desktop asks for (EVENT_RESIZE), so
                       the shell can resize it with "windows resize"
-     wintest ui N     a toolkit window (item 65) for N seconds: a text box
-                      and a Save button; Enter in the box, or Save, writes
-                      what was typed to /tmp/typed.txt (Save adds
+     wintest ui N [TEXT]
+                      a toolkit window (item 65) for N seconds: a text box
+                      (with TEXT in it) and a Save button; Enter in the
+                      box, or Save, writes its text to /tmp/typed.txt (Save adds
                       " clicked"), so the host-side tests can follow it */
 #include "libc.h"
 #include "gui.h"
@@ -84,7 +85,7 @@ static void save(const char *text, const char *extra) {
     close(fd);
 }
 
-static int toolkit(int seconds) {
+static int toolkit(int seconds, const char *start) {
     struct ui ui;
     struct ui_widget label = UI_LABEL_INIT("Type, then Enter or Save:");
     struct ui_widget box = UI_TEXTBOX_INIT, button = UI_BUTTON_INIT("Save");
@@ -92,6 +93,8 @@ static int toolkit(int seconds) {
         printf("wintest: no desktop (type desktop first)\n");
         return 1;
     }
+    if (start) snprintf(box.text, sizeof(box.text), "%s", start);
+    box.cursor = (int)strlen(box.text);
     ui_add(&ui, &box);                          /* the text box gets the keys first */
     ui_add(&ui, &button);
     ui_add(&ui, &label);
@@ -199,7 +202,7 @@ static void rogues(void) {
 
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "serve") == 0) return serve(atoi(argv[2]));
-    if (argc == 3 && strcmp(argv[1], "ui") == 0) return toolkit(atoi(argv[2]));
+    if ((argc == 3 || argc == 4) && strcmp(argv[1], "ui") == 0) return toolkit(atoi(argv[2]), argv[3]);
 
     int window = window_create(W, H, "wintest", WINDOW_RESIZABLE);
     if (window < 0) {

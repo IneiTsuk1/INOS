@@ -454,6 +454,14 @@ def test_desktop(args):
         listing = m.out[start:].decode(errors="replace")
         check("its taskbar button brings it back", "Clock: at" in listing and "minimised" not in listing, m)
         check("the compositor counts its frames", m.command("gfx stats", "frames in the last second"), m)
+
+        # A text box with "naïve" in it: to the left, twice, and the ï goes.
+        m.command("start sh /tests/utf8.sh", "Started sh")
+        time.sleep(2)
+        for key in ("left", "left", "backspace", "y", "ret"):
+            m.key(key)
+        time.sleep(1)
+        check("a text box edits whole characters", m.command("cat /tmp/typed.txt", "\nnayve"), m)
     finally:
         m.stop()
 

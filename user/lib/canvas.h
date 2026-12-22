@@ -22,13 +22,18 @@ void canvas_fill(struct canvas *c, int x, int y, int w, int h, uint32_t colour);
 void canvas_fill_alpha(struct canvas *c, int x, int y, int w, int h, uint32_t colour, int alpha);
 void canvas_line(struct canvas *c, int x0, int y0, int x1, int y1, uint32_t colour);
 
-/* Text in the 8x16 font, each font pixel a scale x scale square. Only the
-   letters are drawn: what is behind them shows. */
+/* Text (UTF-8) in the 8x16 font, each font pixel a scale x scale square.
+   Only the letters are drawn: what is behind them shows. font.h has a font
+   that is easier to read. */
 void canvas_text(struct canvas *c, int x, int y, const char *text, uint32_t colour, int scale);
 int canvas_text_width(const char *text, int scale);
 
 /* One character, with its background: for a terminal's cells. */
-void canvas_glyph(struct canvas *c, int x, int y, unsigned char character, uint32_t colour, uint32_t behind);
+void canvas_glyph(struct canvas *c, int x, int y, int character, uint32_t colour, uint32_t behind);
+
+/* Colour w x h pixels, each as much as its byte in `cover` says: 0 not at
+   all, 255 completely. */
+void canvas_cover(struct canvas *c, int x, int y, int w, int h, const uint8_t *cover, uint32_t colour);
 
 /* The part (x, y, w, h) of `c`, cut to fit. It shares c's pixels, and
    nothing drawn on it lands outside it. Width 0 if nothing is left. */

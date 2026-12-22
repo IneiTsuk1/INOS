@@ -3,6 +3,7 @@
    shell, shows one on the whole screen.) */
 #include "gui.h"
 #include "canvas.h"
+#include "theme.h"
 
 #define EDGE 16                     /* around the picture */
 #define MAX_W 1000                  /* a bigger one is shown smaller */
@@ -38,7 +39,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     struct canvas c = { pixels, w + 2 * EDGE, h + 2 * EDGE, w + 2 * EDGE };
-    canvas_fill(&c, 0, 0, c.width, c.height, RGB(241, 245, 249));
+    canvas_fill(&c, 0, 0, c.width, c.height, theme()->face);
     canvas_image(&c, EDGE, EDGE, w, h, &picture);
     free(picture.pixels);
     window_update(window, 0, 0, c.width, c.height);

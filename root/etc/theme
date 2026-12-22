@@ -1,0 +1,7 @@
+# Everyone's colours and text size; .theme in your home directory changes them
+# for you. One setting a line, such as:
+#   base = dark
+#   accent = #16a34a
+#   text_size = 14
+# The names of the colours are in user/lib/theme.h.
+base = light

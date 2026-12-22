@@ -2,6 +2,8 @@
    Left button draws, right button erases, keys 1 to 6 pick a colour,
    c clears, and the close box ends it. */
 #include "gui.h"
+#include "canvas.h"
+#include "font.h"
 
 #define W 480
 #define H 320
@@ -23,7 +25,8 @@ static void draw_bar(void) {
         if (i == chosen) fill(&p, 4 + i * 36, 2, 32, 28, RGB(15, 23, 42));
         fill(&p, 7 + i * 36, 5, 26, 22, colours[i]);
     }
-    text(&p, 232, 8, "1-6 colour  c clear", RGB(51, 65, 85));
+    struct canvas c = { pixels, W, H, W };
+    font_draw(&c, 232, 8, "1-6: colour   c: clear", RGB(51, 65, 85), 13);
 }
 
 static void clear(void) {

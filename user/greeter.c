@@ -22,6 +22,7 @@ int main(void) {
         fprintf(stderr, "greeter: only the session manager runs this\n");
         return 1;
     }
+    unsetenv("HOME");                           /* everyone's theme, not root's own */
     if (ui_open(&ui, "Log in", W, H, 0) < 0) {
         fprintf(stderr, "greeter: cannot open a window: %s\n", strerror(errno));
         return 1;

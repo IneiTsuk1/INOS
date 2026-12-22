@@ -8,6 +8,7 @@
 #include "canvas.h"
 #include "poll.h"
 #include "pty.h"
+#include "utf8.h"
 
 #define CELL_W CANVAS_TEXT_W
 #define CELL_H CANVAS_TEXT_H
@@ -19,7 +20,7 @@
 #define INVERSE 1
 #define BOLD 2
 
-struct cell { uint8_t c, ink, paper, style; };
+struct cell { uint16_t c; uint8_t ink, paper, style; };
 
 static const uint32_t palette[18] = {
     RGB(15, 23, 42), RGB(220, 38, 38), RGB(34, 197, 94), RGB(202, 138, 4),
@@ -129,7 +130,7 @@ static void move_to(int x, int y) {
     dirty[cursor_y] = true;
 }
 
-static void put_character(uint8_t c) {
+static void put_character(int c) {
     if (cursor_x >= columns) {
         cursor_x = 0;
         line_feed();
@@ -202,7 +203,33 @@ static void run_code(char letter) {
     }
 }
 
+/* The bytes of a character beyond ASCII come one at a time. */
+static char partial[5];
+static int partial_length, partial_wanted;
+
+/* True if `c` was one of them. */
+static bool part_of_character(uint8_t c) {
+    if (partial_wanted > 0 && (c & 0xC0) != 0x80) {     /* the rest never came */
+        partial_wanted = 0;
+        put_character(UTF8_BAD);
+    }
+    if (c < 0x80) return false;
+    if (partial_wanted == 0) {
+        partial_length = 0;
+        partial_wanted = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+    }
+    partial[partial_length++] = (char)c;
+    if (partial_length < partial_wanted) return true;
+    partial[partial_length] = '\0';
+    partial_wanted = 0;
+    const char *p = partial;
+    int character = utf8_next(&p);
+    put_character(character > 0xFFFF ? UTF8_BAD : character);
+    return true;
+}
+
 static void print_byte(uint8_t c) {
+    if (state == TEXT && part_of_character(c)) return;
     if (state == ESCAPE) {
         state = TEXT;
         if (c == '[') {
@@ -241,8 +268,7 @@ static void print_byte(uint8_t c) {
     case '\t': move_to((cursor_x / 8 + 1) * 8, cursor_y); break;
     case 27:   state = ESCAPE; break;
     default:
-        if (c >= 0x80 && c < 0xC0) break;       /* the rest of a UTF-8 character: one '?' for it all */
-        if (c >= ' ' && c != 0x7F) put_character(c < 0x80 ? c : '?');
+        if (c >= ' ' && c != 0x7F) put_character(c);
     }
 }
 
@@ -307,7 +333,7 @@ static void send_pending(void) {
 }
 
 static void type(int key) {
-    char one[2] = { (char)key, '\0' };
+    char one[5] = { 0 };
     const char *bytes = one;
     switch (key) {
     case '\n':       bytes = "\r"; break;
@@ -321,7 +347,9 @@ static void type(int key) {
     case KEY_DELETE: bytes = "\x1b[3~"; break;
     case KEY_PAGE_UP:   look_back(rows / 2); return;
     case KEY_PAGE_DOWN: look_back(-(rows / 2)); return;
-    default: if (key <= 0 || key > 126) return;
+    default:
+        if (key <= 0 || (key > 126 && key < 0xA0)) return;
+        utf8_put(one, key);
     }
     look_back(-looking_back);
     size_t n = strlen(bytes);

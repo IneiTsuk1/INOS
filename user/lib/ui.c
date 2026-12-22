@@ -1,16 +1,11 @@
 /* The toolkit (item 65): see ui.h. */
 #include "ui.h"
+#include "canvas.h"
+#include "font.h"
+#include "theme.h"
 #include "time.h"
+#include "utf8.h"
 
-#define FACE      RGB(241, 245, 249)   /* the window's background */
-#define INK       RGB(15, 23, 42)      /* text */
-#define DIM       RGB(100, 116, 139)
-#define EDGE      RGB(148, 163, 184)
-#define ACCENT    RGB(37, 99, 235)     /* the widget with the keys, the chosen line */
-#define BUTTON    RGB(226, 232, 240)
-#define PRESSED   RGB(203, 213, 225)
-#define WHITE     RGB(255, 255, 255)
-#define BAR       RGB(226, 232, 240)
 #define MENU_W    160
 #define DOUBLE_MS 400
 
@@ -20,31 +15,29 @@ static int64_t now_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-static struct picture canvas(struct ui *ui) {
-    return (struct picture){ ui->pixels, ui->width, ui->height };
+static struct canvas canvas(struct ui *ui) {
+    return (struct canvas){ ui->pixels, ui->width, ui->height, ui->width };
 }
 
 static void show(struct ui *ui, int x, int y, int w, int h) {
     window_update(ui->window, x, y, w, h);
 }
 
-/* Text cut to `width` pixels. */
-static void text_in(struct picture *p, int x, int y, int width, const char *s, uint32_t colour) {
-    char line[UI_TEXT_MAX + 1];
-    int fit = width / 8;
-    if (fit <= 0) return;
-    if (fit > UI_TEXT_MAX) fit = UI_TEXT_MAX;
-    int n = 0;
-    while (s[n] && n < fit) { line[n] = s[n]; n++; }
-    line[n] = '\0';
-    text(p, x, y, line, colour);
+static int width_of(const char *s) {
+    return font_width(s, theme()->text_size);
 }
 
-static void frame(struct picture *p, int x, int y, int w, int h, uint32_t colour) {
-    fill(p, x, y, w, 1, colour);
-    fill(p, x, y + h - 1, w, 1, colour);
-    fill(p, x, y, 1, h, colour);
-    fill(p, x + w - 1, y, 1, h, colour);
+/* Text cut to `width` pixels, in the middle of a line `h` high. */
+static void text_in(struct canvas *c, int x, int y, int width, int h, const char *s, uint32_t colour) {
+    int size = theme()->text_size;
+    font_draw_in(c, x, y + (h - font_height(size)) / 2, width, s, colour, size);
+}
+
+static void frame(struct canvas *p, int x, int y, int w, int h, uint32_t colour) {
+    canvas_fill(p, x, y, w, 1, colour);
+    canvas_fill(p, x, y + h - 1, w, 1, colour);
+    canvas_fill(p, x, y, 1, h, colour);
+    canvas_fill(p, x + w - 1, y, 1, h, colour);
 }
 
 static int lines_shown(const struct ui_widget *w) {
@@ -52,56 +45,70 @@ static int lines_shown(const struct ui_widget *w) {
     return n > 0 ? n : 1;
 }
 
+/* What a text box shows, and where its cursor is in that: stars for a
+   password, one for each character. */
+static const char *shown_text(const struct ui_widget *w, char stars[UI_TEXT_MAX], size_t *cursor) {
+    *cursor = (size_t)w->cursor;
+    if (!w->secret) return w->text;
+    size_t n = utf8_count(w->text, strlen(w->text));
+    *cursor = utf8_count(w->text, (size_t)w->cursor);
+    memset(stars, '*', n);
+    stars[n] = '\0';
+    return stars;
+}
+
+/* How far its text is moved to the left, to keep the cursor in view. */
+static int text_slide(const struct ui_widget *w, const char *shown, size_t cursor) {
+    int over = font_width_of(shown, cursor, theme()->text_size) + 2 - (w->w - 10);
+    return over > 0 ? over : 0;
+}
+
 static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
-    struct picture p = canvas(ui);
+    struct canvas p = canvas(ui);
     if (w->hidden || w->w <= 0 || w->h <= 0) return;
-    int ty = w->y + (w->h - TEXT_H) / 2;
+    const struct theme *th = theme();
     switch (w->kind) {
     case UI_LABEL:
-        fill(&p, w->x, w->y, w->w, w->h, FACE);
-        text_in(&p, w->x, ty, w->w, w->label ? w->label : "", INK);
+        canvas_fill(&p, w->x, w->y, w->w, w->h, th->face);
+        text_in(&p, w->x, w->y, w->w, w->h, w->label ? w->label : "", th->ink);
         break;
     case UI_BUTTON: {
-        fill(&p, w->x, w->y, w->w, w->h, w->pressed ? PRESSED : BUTTON);
-        frame(&p, w->x, w->y, w->w, w->h, focused ? ACCENT : EDGE);
+        canvas_fill(&p, w->x, w->y, w->w, w->h, w->pressed ? th->pressed : th->button);
+        frame(&p, w->x, w->y, w->w, w->h, focused ? th->accent : th->edge);
         const char *label = w->label ? w->label : "";
-        int tw = (int)strlen(label) * 8;
-        int tx = w->x + (w->w - tw) / 2;
-        text_in(&p, tx < w->x + 4 ? w->x + 4 : tx, ty, w->w - 8, label, INK);
+        int room = w->w - 8, wide = width_of(label);
+        if (wide > room) wide = room;
+        text_in(&p, w->x + (w->w - wide) / 2, w->y, wide, w->h, label, th->ink);
         break;
     }
     case UI_TEXTBOX: {
-        fill(&p, w->x, w->y, w->w, w->h, WHITE);
-        frame(&p, w->x, w->y, w->w, w->h, focused ? ACCENT : EDGE);
-        int fit = (w->w - 10) / 8;
-        int first = w->cursor > fit - 1 ? w->cursor - (fit - 1) : 0;   /* keep the cursor in view */
-        const char *shown = w->text;
+        canvas_fill(&p, w->x, w->y, w->w, w->h, th->field);
+        frame(&p, w->x, w->y, w->w, w->h, focused ? th->accent : th->edge);
         char stars[UI_TEXT_MAX];
-        if (w->secret) {
-            size_t n = strlen(w->text);
-            memset(stars, '*', n);
-            stars[n] = '\0';
-            shown = stars;
-        }
-        text_in(&p, w->x + 5, ty, w->w - 10, shown + first, INK);
-        if (focused) fill(&p, w->x + 5 + (w->cursor - first) * 8, ty, 1, TEXT_H, INK);
+        size_t at;
+        const char *shown = shown_text(w, stars, &at);
+        int slide = text_slide(w, shown, at), size = th->text_size, high = font_height(size);
+        struct canvas inside = canvas_part(&p, w->x + 5, w->y + 1, w->w - 10, w->h - 2);
+        int ty = (w->h - 2 - high) / 2;
+        font_draw(&inside, -slide, ty, shown, th->ink, size);
+        if (focused) canvas_fill(&inside, font_width_of(shown, at, size) - slide, ty, 1, high, th->ink);
         break;
     }
     case UI_LIST: {
-        fill(&p, w->x, w->y, w->w, w->h, WHITE);
-        frame(&p, w->x, w->y, w->w, w->h, focused ? ACCENT : EDGE);
+        canvas_fill(&p, w->x, w->y, w->w, w->h, th->field);
+        frame(&p, w->x, w->y, w->w, w->h, focused ? th->accent : th->edge);
         int shown = lines_shown(w);
         for (int i = 0; i < shown && w->top + i < w->count; i++) {
             int line = w->top + i, ly = w->y + 2 + i * UI_LINE_H;
             bool chosen = line == w->selected;
-            if (chosen) fill(&p, w->x + 2, ly, w->w - 4, UI_LINE_H, focused ? ACCENT : PRESSED);
-            text_in(&p, w->x + 6, ly + 1, w->w - 12, w->items[line], chosen && focused ? WHITE : INK);
+            if (chosen) canvas_fill(&p, w->x + 2, ly, w->w - 4, UI_LINE_H, focused ? th->accent : th->pressed);
+            text_in(&p, w->x + 6, ly, w->w - 14, UI_LINE_H, w->items[line], chosen && focused ? th->accent_ink : th->ink);
         }
         if (w->count > shown) {                     /* where we are in the list */
             int track = w->h - 4, knob = track * shown / w->count;
             if (knob < 8) knob = 8;
             int at = (track - knob) * w->top / (w->count - shown);
-            fill(&p, w->x + w->w - 6, w->y + 2 + at, 4, knob, EDGE);
+            canvas_fill(&p, w->x + w->w - 6, w->y + 2 + at, 4, knob, th->edge);
         }
         break;
     }
@@ -109,38 +116,38 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
 }
 
 static void draw_menu_bar(struct ui *ui) {
-    struct picture p = canvas(ui);
+    struct canvas p = canvas(ui);
     if (ui->menu_count == 0) return;
-    fill(&p, 0, 0, ui->width, UI_MENU_BAR_H, BAR);
-    fill(&p, 0, UI_MENU_BAR_H - 1, ui->width, 1, EDGE);
+    canvas_fill(&p, 0, 0, ui->width, UI_MENU_BAR_H, theme()->button);
+    canvas_fill(&p, 0, UI_MENU_BAR_H - 1, ui->width, 1, theme()->edge);
     int x = 6;
     for (int i = 0; i < ui->menu_count; i++) {
-        int w = (int)strlen(ui->menus[i].title) * 8 + 16;
-        if (i == ui->open_menu) fill(&p, x, 0, w, UI_MENU_BAR_H - 1, ACCENT);
-        text(&p, x + 8, 3, ui->menus[i].title, i == ui->open_menu ? WHITE : INK);
+        int w = width_of(ui->menus[i].title) + 16;
+        if (i == ui->open_menu) canvas_fill(&p, x, 0, w, UI_MENU_BAR_H - 1, theme()->accent);
+        text_in(&p, x + 8, 0, w, UI_MENU_BAR_H - 1, ui->menus[i].title, i == ui->open_menu ? theme()->accent_ink : theme()->ink);
         x += w;
     }
 }
 
 static int menu_x(struct ui *ui, int menu) {
     int x = 6;
-    for (int i = 0; i < menu; i++) x += (int)strlen(ui->menus[i].title) * 8 + 16;
+    for (int i = 0; i < menu; i++) x += width_of(ui->menus[i].title) + 16;
     return x;
 }
 
 static void draw_open_menu(struct ui *ui) {
     if (ui->open_menu < 0) return;
-    struct picture p = canvas(ui);
+    struct canvas p = canvas(ui);
     struct ui_menu *m = &ui->menus[ui->open_menu];
     int x = menu_x(ui, ui->open_menu), y = UI_MENU_BAR_H, h = m->count * UI_LINE_H + 4;
-    fill(&p, x, y, MENU_W, h, WHITE);
-    frame(&p, x, y, MENU_W, h, EDGE);
-    for (int i = 0; i < m->count; i++) text_in(&p, x + 8, y + 2 + i * UI_LINE_H + 1, MENU_W - 16, m->items[i], INK);
+    canvas_fill(&p, x, y, MENU_W, h, theme()->field);
+    frame(&p, x, y, MENU_W, h, theme()->edge);
+    for (int i = 0; i < m->count; i++) text_in(&p, x + 8, y + 2 + i * UI_LINE_H, MENU_W - 16, UI_LINE_H, m->items[i], theme()->ink);
 }
 
 void ui_draw(struct ui *ui) {
-    struct picture p = canvas(ui);
-    fill(&p, 0, 0, ui->width, ui->height, FACE);
+    struct canvas p = canvas(ui);
+    canvas_fill(&p, 0, 0, ui->width, ui->height, theme()->face);
     draw_menu_bar(ui);
     for (int i = 0; i < ui->count; i++) draw_widget(ui, ui->widgets[i], i == ui->focus);
     draw_open_menu(ui);
@@ -259,21 +266,27 @@ static struct ui_action key_for(struct ui *ui, int key) {
         int n = (int)strlen(w->text);
         if (key == '\n') return act(UI_ENTERED, w, 0);
         if (key == '\b' && w->cursor > 0) {
-            memmove(w->text + w->cursor - 1, w->text + w->cursor, (size_t)(n - w->cursor + 1));
-            w->cursor--;
+            int from = (int)utf8_before(w->text, (size_t)w->cursor);
+            memmove(w->text + from, w->text + w->cursor, (size_t)(n - w->cursor + 1));
+            w->cursor = from;
         } else if (key == KEY_DELETE && w->cursor < n) {
-            memmove(w->text + w->cursor, w->text + w->cursor + 1, (size_t)(n - w->cursor));
+            int to = (int)utf8_after(w->text, (size_t)w->cursor);
+            memmove(w->text + w->cursor, w->text + to, (size_t)(n - to + 1));
         } else if (key == KEY_LEFT && w->cursor > 0) {
-            w->cursor--;
+            w->cursor = (int)utf8_before(w->text, (size_t)w->cursor);
         } else if (key == KEY_RIGHT && w->cursor < n) {
-            w->cursor++;
+            w->cursor = (int)utf8_after(w->text, (size_t)w->cursor);
         } else if (key == KEY_HOME) {
             w->cursor = 0;
         } else if (key == KEY_END) {
             w->cursor = n;
-        } else if (key >= 32 && key < 127 && n < UI_TEXT_MAX - 1) {
-            memmove(w->text + w->cursor + 1, w->text + w->cursor, (size_t)(n - w->cursor + 1));
-            w->text[w->cursor++] = (char)key;
+        } else if ((key >= 32 && key < 127) || key >= 0xA0) {
+            char bytes[4];
+            int count = utf8_put(bytes, key);
+            if (n + count > UI_TEXT_MAX - 1) return act(UI_NOTHING, w, 0);
+            memmove(w->text + w->cursor + count, w->text + w->cursor, (size_t)(n - w->cursor + 1));
+            memcpy(w->text + w->cursor, bytes, (size_t)count);
+            w->cursor += count;
         } else {
             return (struct ui_action){ UI_KEY, w, 0, key };
         }
@@ -320,7 +333,7 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons) {
         }
         if (y < UI_MENU_BAR_H) {
             for (int i = 0; i < ui->menu_count; i++) {
-                int mx = menu_x(ui, i), w = (int)strlen(ui->menus[i].title) * 8 + 16;
+                int mx = menu_x(ui, i), w = width_of(ui->menus[i].title) + 16;
                 if (x >= mx && x < mx + w) {
                     ui->open_menu = i;
                     ui_draw(ui);
@@ -340,8 +353,13 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons) {
                 w->pressed = true;
                 ui_redraw(ui, w);
             } else if (w->kind == UI_TEXTBOX) {
-                int at = (x - w->x - 5 + 4) / 8, n = (int)strlen(w->text);
-                w->cursor = at < 0 ? 0 : at > n ? n : at;
+                char stars[UI_TEXT_MAX];
+                size_t cursor;
+                const char *shown = shown_text(w, stars, &cursor);
+                size_t at = font_position(shown, x - w->x - 5 + text_slide(w, shown, cursor), theme()->text_size);
+                w->cursor = 0;                      /* a star is one character of the text */
+                if (!w->secret) w->cursor = (int)at;
+                else while (at-- > 0) w->cursor = (int)utf8_after(w->text, (size_t)w->cursor);
                 ui_redraw(ui, w);
             } else if (w->kind == UI_LIST) {
                 int line = w->top + (y - w->y - 2) / UI_LINE_H;

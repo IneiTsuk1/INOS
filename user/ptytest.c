@@ -154,6 +154,10 @@ static void test_shell(void) {
     check("the arrow keys edit", shows("\nabc\r\n"));
     type("\x1b[A\r");
     check("Up brings a line back", shows("\nabc\r\n"));
+    type("echo \xC3\xA9\xE2\x82\xAC!\x1b[D\x7f\x1b[Dn\r");      /* é€!, then to the left, and € goes */
+    check("characters of several bytes are edited whole", shows("\nn\xC3\xA9!\r\n"));
+    type("echo abc\r");
+    shows("\nabc\r\n");
     type("\x12" "ac\x7f" "b\r");                 /* Ctrl+R */
     check("Ctrl+R finds one", shows("\nabc\r\n"));
     type("ech\t$((6*7))\r");

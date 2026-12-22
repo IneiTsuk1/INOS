@@ -5,7 +5,7 @@ and assembly. It boots with [Limine](https://github.com/Limine-Bootloader/Limine
 runs on every CPU, has its own file systems, network stack and shell, and ends
 in a graphical desktop where user programs can open windows.
 
-![The inos desktop in QEMU: a terminal window, a clock, a picture and a wallpaper](docs/desktop.png)
+![The inos desktop in QEMU: the start menu, a drawing program, a terminal, a clock and a picture](docs/desktop.png)
 
 This is the finished code of the last step (step 56, "Let programs open
 windows") of the **Build your own OS** guide on the OSDev learning site. Every
@@ -27,7 +27,7 @@ part of it is explained step by step there.
 | Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
 | Devices | USB through xHCI (keyboards, mice, sticks as block devices), Intel HD Audio playing WAV files through `/dev/audio`, a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
 | Network | e1000e driver, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP with sliding window and congestion control, a web server, sockets for programs |
-| Graphics | A write-combining framebuffer, back-buffered drawing, the Spleen 8x16 font, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a desktop that is a program itself: a display server in user space that redraws only what changed, windows that can be moved, resized and minimised to a taskbar, whose pixels programs share with it, a terminal window on a pseudo-terminal, and a small toolkit (buttons, text boxes, lists, menus) for programs ([docs/desktop.md](docs/desktop.md), [docs/gui.md](docs/gui.md)) |
+| Graphics | A write-combining framebuffer, back-buffered drawing, the Spleen 8x16 font, smooth text in DejaVu Sans at any size, UTF-8, light and dark themes, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a desktop that is a program itself: a display server in user space that redraws only what changed, windows that can be moved, resized and minimised to a taskbar, whose pixels programs share with it, a terminal window on a pseudo-terminal, and a small toolkit (buttons, text boxes, lists, menus) for programs ([docs/desktop.md](docs/desktop.md), [docs/gui.md](docs/gui.md)) |
 
 ## Build and run
 
@@ -40,7 +40,7 @@ sudo apt install build-essential clang lld nasm xorriso qemu-system-x86 git curl
 Then, from this folder:
 
 ```bash
-./get-deps.sh   # once: downloads Limine, limine.h, the 8x16 font and Lua's source
+./get-deps.sh   # once: downloads Limine, limine.h, the fonts and Lua's source
 make run        # builds the kernel, the programs and both disks, then starts QEMU
 ```
 
@@ -288,7 +288,7 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 | `tools/make_pictures.py` | Makes the BMP pictures in `root/pictures` |
 | `tools/make_disk.py` | Makes the partitioned test disks for `make test` |
 | `tools/make_wav.py` | Makes the test tones put in `/sounds` on the root disk |
-| `tools/bdf_to_c.py` | Turns the downloaded BDF font into `src/font8x16.h` (run by `get-deps.sh`) |
+| `tools/bdf_to_c.py` | Turns the downloaded BDF font into `src/font8x16.h` and `src/font8x16_more.h` (run by `get-deps.sh`) |
 | `docs/` | The system call ABI, the storage stack, drivers and hardware, and the desktop |
 | `tests/` | The self-test's boot menu and the script that runs it, the sound check and the host-driven hardware tests (`make test`) |
 | `limine.conf`, `linker.ld` | Boot menu and kernel link script |
@@ -298,4 +298,5 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 - [Limine](https://github.com/Limine-Bootloader/Limine) bootloader and
   [boot protocol](https://github.com/Limine-Bootloader/limine-protocol), downloaded by `get-deps.sh`.
 - [Spleen](https://github.com/fcambus/spleen) 8x16 by Frederic Cambus (BSD 2-clause), downloaded and turned into `src/font8x16.h` by `get-deps.sh`.
+- [DejaVu Sans](https://dejavu-fonts.github.io/) 2.37 by the DejaVu authors, based on Bitstream Vera (free licence, in `/fonts/LICENSE` on the root disk), downloaded by `get-deps.sh`.
 - The pictures in `root/pictures` are drawn by `tools/make_pictures.py`.

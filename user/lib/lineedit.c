@@ -2,6 +2,7 @@
 #include "libc.h"
 #include "poll.h"
 #include "sys/ioctl.h"
+#include "utf8.h"
 
 #define CTRL_KEY(c) ((c) & 0x1F)
 #define HISTORY 200
@@ -114,7 +115,7 @@ static size_t shown_width(const char *s) {
             if (*s) s++;
         } else {
             n++;
-            s++;
+            utf8_next(&s);
         }
     }
     return n;
@@ -126,29 +127,50 @@ static void redraw_with(const char *before, const char *line, size_t n, size_t a
     struct winsize size;
     size_t columns = ioctl(2, TIOCGWINSZ, &size) == 0 && size.ws_col > 0 ? size.ws_col : 80;
     size_t used = shown_width(before), room = columns > used + 9 ? columns - used - 1 : 8;
-    size_t first = at >= room ? at - room + 1 : 0;
-    size_t shown = n - first < room ? n - first : room;
+    /* In characters, each a column wide: where the cursor is, which one is
+       the first shown. Then the bytes of those that fit. */
+    size_t column = utf8_count(line, at), skip = column >= room ? column - room + 1 : 0;
+    size_t first = 0, end;
+    for (size_t i = 0; i < skip; i++) first = utf8_after(line, first);
+    end = first;
+    for (size_t i = 0; i < room && end < n; i++) end = utf8_after(line, end);
+    if (end > n) end = n;
     char move[32];
     put("\r", 1);
     put_string(before);
-    put(line + first, shown);
+    put(line + first, end - first);
     put_string("\x1b[K\r");
-    if (used + at - first > 0) {
-        snprintf(move, sizeof(move), "\x1b[%zuC", used + at - first);
+    if (used + column - skip > 0) {
+        snprintf(move, sizeof(move), "\x1b[%zuC", used + column - skip);
         put_string(move);
     }
 }
 
 static void redraw(void) {
+    text[length] = '\0';
     redraw_with(prompt, text, length, cursor);
 }
 
 static void insert(const char *s, size_t n) {
     if (n > capacity - length) n = capacity - length;
+    while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) n--;      /* not half a character */
     memmove(text + cursor + n, text + cursor, length - cursor);
     memcpy(text + cursor, s, n);
     length += n;
     cursor += n;
+}
+
+/* A typed character: for one beyond ASCII, read the rest of its bytes. */
+static void insert_typed(int first) {
+    char bytes[5] = { (char)first };
+    int more = first >= 0xF0 ? 3 : first >= 0xE0 ? 2 : first >= 0xC0 ? 1 : 0;
+    if (first >= 0x80 && more == 0) return;
+    for (int i = 1; i <= more; i++) {
+        int c = read_byte();
+        if ((c & 0xC0) != 0x80 || c < 0) return;
+        bytes[i] = (char)c;
+    }
+    insert(bytes, (size_t)more + 1);
 }
 
 /* Take out what is between `from` and `to`; the cursor goes there. */
@@ -282,10 +304,10 @@ enum line_result line_edit(const char *the_prompt, char *out, size_t size, line_
                 continue;
             }
             /* fall through */
-        case K_DELETE: if (cursor < length) cut(cursor, cursor + 1); break;
-        case '\b': if (cursor > 0) cut(cursor - 1, cursor); break;
-        case K_LEFT: if (cursor > 0) cursor--; break;
-        case K_RIGHT: if (cursor < length) cursor++; break;
+        case K_DELETE: if (cursor < length) cut(cursor, utf8_after(text, cursor)); break;
+        case '\b': if (cursor > 0) cut(utf8_before(text, cursor), cursor); break;
+        case K_LEFT: if (cursor > 0) cursor = utf8_before(text, cursor); break;
+        case K_RIGHT: if (cursor < length) cursor = utf8_after(text, cursor); break;
         case K_HOME: case CTRL_KEY('A'): cursor = 0; break;
         case K_END: case CTRL_KEY('E'): cursor = length; break;
         case CTRL_KEY('U'): length = cursor = 0; break;
@@ -313,9 +335,8 @@ enum line_result line_edit(const char *the_prompt, char *out, size_t size, line_
             break;
         }
         default:
-            if (key < ' ' || key > '~') continue;
-            char c = (char)key;
-            insert(&c, 1);
+            if (key < ' ' || key == 0x7F || key > 0xFF) continue;
+            insert_typed(key);
         }
         redraw();
     }
