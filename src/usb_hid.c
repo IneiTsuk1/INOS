@@ -27,6 +27,7 @@
 #define HID_MOUSE        2
 #define HID_SET_IDLE     0x0A
 #define HID_SET_PROTOCOL 0x0B
+#define HID_WINDOWS      0x88            /* modifier bits: left and right Windows key */
 #define MAX_HID          4
 #define POLL_MS          4
 #define REPEAT_DELAY_MS  500
@@ -39,6 +40,7 @@ struct hid {
     uint16_t report_size;
     bool waiting;                       /* a transfer is out */
     uint8_t keys[6];                    /* keys held in the last report */
+    uint8_t modifiers;                  /* and the modifier keys (HID_WINDOWS, ...) */
     int repeat_key;                     /* the last key pressed, while held */
     uint64_t repeat_at;                 /* TSC of its next repeat */
     uint64_t reports;
@@ -89,6 +91,8 @@ static int key_of(uint8_t usage, uint8_t modifiers) {
 static void keyboard_report(struct hid *h, const uint8_t *r, uint32_t length) {
     if (length < 8) return;
     if (r[2] == 1) return;                       /* "too many keys": keep what we had */
+    if ((r[0] & HID_WINDOWS) && !(h->modifiers & HID_WINDOWS)) keyboard_type(KEY_MENU);
+    h->modifiers = r[0];
     for (int i = 2; i < 8; i++) {
         uint8_t usage = r[i];
         if (usage == 0) continue;

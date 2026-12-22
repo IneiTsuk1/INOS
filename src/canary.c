@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include "canary.h"
 #include "print.h"
+#include "console.h"
 #include "thread.h"
 #include "cpu.h"
 
@@ -67,5 +68,6 @@ __attribute__((noreturn)) void __stack_chk_fail(void) {
         thread_exit();
     }
     kprintf_error("*** KERNEL PANIC: stack smashed in a thread we cannot end ***\nSystem halted.\n");
+    console_take_over();
     for (;;) __asm__ volatile ("cli; hlt");
 }

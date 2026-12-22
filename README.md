@@ -50,14 +50,24 @@ The kernel's log also goes to the terminal you started it from (serial port).
 
 ## Try it
 
-At the `root:/home>` prompt:
+inos boots to its desktop. Click `inos` at the top left, or press the Windows
+key, for the start menu: programs, the terminal, and Restart and Shut down.
+[docs/desktop.md](docs/desktop.md) says how to add a program to it.
+
+To boot to the shell on the whole screen instead, press a key in the first two
+seconds and pick `inos (text console)`. inos goes there by itself when it
+finds no root file system.
+
+In the Terminal window, at the `root:/home>` prompt:
 
 - `help` lists every command, and `man COMMAND` explains one.
-- `desktop` starts the desktop. Drag windows by their title bars, resize
+- `desktop` leaves the desktop for the text console, and starts it again.
+  `paint`, `view` and `gfx balls` need the whole screen, so leave it first.
+- Drag windows by their title bars, resize
   them by their bottom right corner, minimise them with `_` and bring them
   back from the taskbar along the top. `windows` lists them (and can move,
   resize, minimise and raise them), `gfx stats` shows the frame rate and
-  draw time; type `desktop` in the terminal window again to leave.
+  draw time.
 - In the desktop terminal, run `sketch` or `bounce` to start programs that
   open their own windows.
 - `view /pictures/sunset.bmp` shows a picture, `paint` lets you draw with the

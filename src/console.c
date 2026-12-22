@@ -167,21 +167,29 @@ static void new_line(void) {
     }
 }
 
-void console_clear(void) {
+static void start_page(bool forget) {
     if (!ready) return;
     lock_acquire(&console_lock);
-    /* Start a fresh, empty screen below everything, and forget all the
-       lines before it: scrolling back stops at the top of the cleared
-       screen, so cleared text never comes back. */
+    /* Start a fresh, empty screen below everything. */
     looking_back = 0;
     top += rows;
-    oldest = top;
+    if (forget) oldest = top;
     for (uint64_t y = 0; y < rows; y++) memset(text_line(top + y), 0, sizeof(text[0]));
     fill_rect(0, 0, screen->width, screen->height, BACKGROUND);
     cursor_x = cursor_y = 0;
     cursor_drawn = false;
     draw_cursor();
     lock_release(&console_lock);
+}
+
+/* Forgets all the lines before it: scrolling back stops at the top of the
+   cleared screen, so cleared text never comes back. */
+void console_clear(void) {
+    start_page(true);
+}
+
+void console_new_page(void) {
+    start_page(false);
 }
 
 void console_scroll_view(int64_t lines) {
@@ -301,17 +309,25 @@ void console_set_target(const struct canvas *target) {
     lock_release(&console_lock);
 }
 
+void console_take_over(void) {
+    if (!ready) return;
+    gfx_stop();                     /* nobody else draws on it any more */
+    paused = false;
+    console_set_target(NULL);       /* draws all the text */
+}
+
 uint64_t console_changes(void) {
     return changes;
 }
 
-void console_init(struct limine_framebuffer *fb) {
+void console_init(struct limine_framebuffer *fb, bool quiet) {
     /* We only know how to draw 32-bit pixels. */
     if (fb->bpp != 32) return;
     whole_screen = (struct surface){ fb->address, fb->width, fb->height, fb->pitch };
     columns = fb->width / CHAR_W;
     rows = fb->height / CHAR_H;
     if (columns > MAX_COLUMNS) columns = MAX_COLUMNS;   /* text[] is this wide */
+    paused = quiet;
     ready = true;
     console_clear();
 }

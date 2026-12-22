@@ -54,6 +54,14 @@ void gfx_image(struct canvas *to, int x, int y, int w, int h, const struct canva
 /* Remember Limine's framebuffer. Draws nothing yet. */
 void gfx_init(struct limine_framebuffer *fb);
 
+/* Draw the picture shown while the kernel boots, straight on the screen:
+   it needs no memory, so it can come first. The console must be paused. */
+void gfx_boot_splash(void);
+
+/* Never draw on the screen again: the kernel is halting, and its last
+   message needs the screen (console_take_over). */
+void gfx_stop(void);
+
 /* Map the framebuffer write-combining (item 48), once the kernel's own
    page tables are in and the PAT is set up. Writes to it then go out in
    bursts instead of one uncached store at a time. False if the CPU has no

@@ -53,11 +53,13 @@ static const char shift_map[MAP_SIZE] = {
 #define LEFT_SHIFT  0x2A
 #define RIGHT_SHIFT 0x36
 #define CONTROL     0x1D   /* left Ctrl; right Ctrl is 0xE0 then 0x1D */
+#define LEFT_WINDOWS  0x5B          /* these two after an E0 byte */
+#define RIGHT_WINDOWS 0x5C
 #define CAPS_LOCK   0x3A
 #define RELEASED    0x80   /* bit 7 set: the key was let go */
 #define EXTENDED    0xE0   /* prefix for extra keys such as the arrows */
 
-static bool shift_held, ctrl_held, caps_lock, extended;
+static bool shift_held, ctrl_held, windows_held, caps_lock, extended;
 static volatile bool interrupted;   /* Ctrl+C was pressed */
 
 /* The second byte of each extended key we know, and the code we give it. */
@@ -103,6 +105,7 @@ void keyboard_set_sink(keyboard_sink new_sink) {
    `to_desktop`, the desktop may take it for a window instead. */
 static void key_to(uint8_t c, bool to_desktop) {
     if (to_desktop && sink && sink(c)) return;  /* the desktop took it for a window */
+    if (c == KEY_MENU) return;                  /* no desktop: it means nothing */
     if (c == CTRL('c')) interrupted = true;     /* one store: no lock needed */
     lock_acquire(&keyboard_lock);
     buffer_put(c);
@@ -140,6 +143,12 @@ static void keyboard_irq(void) {
     if (extended) {                     /* the second byte of an extended key */
         extended = false;
         if (key == CONTROL) { ctrl_held = !released; return; }   /* right Ctrl */
+        if (key == LEFT_WINDOWS || key == RIGHT_WINDOWS) {
+            /* Once a press: held down, the keyboard repeats it. */
+            if (!released && !windows_held) key_typed(KEY_MENU);
+            windows_held = !released;
+            return;
+        }
         int special = extended_key(key);
         if (special && !released) key_typed(special);
         return;

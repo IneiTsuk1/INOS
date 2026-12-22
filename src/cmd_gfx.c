@@ -344,7 +344,7 @@ static void cmd_desktop(int argc, char **argv) {
         wm_stop();                  /* the shell goes back to the whole screen */
         return;
     }
-    if (!wm_start()) shell_error("desktop: the screen is in use, or there is no memory\n");
+    if (!wm_start(true)) shell_error("desktop: the screen is in use, or there is no memory\n");
 }
 
 /* windows [minimise|restore|raise WINDOW | move WINDOW X Y | resize WINDOW W H]:

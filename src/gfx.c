@@ -10,6 +10,7 @@ static struct canvas screen;        /* the framebuffer: what the monitor shows *
 static struct canvas back;          /* the back buffer: in RAM, same size     */
 static bool have_screen;
 static bool in_use;                 /* someone has taken over the screen     */
+static volatile bool stopped;       /* gfx_stop: the kernel is halting       */
 
 /* The mouse pointer (step 53): an arrow, X for black, . for white, and
    space for "let what is behind show". The tip is at the top left. */
@@ -211,6 +212,21 @@ void gfx_init(struct limine_framebuffer *fb) {
     have_screen = true;
 }
 
+void gfx_boot_splash(void) {
+    if (!have_screen) return;
+    const char *name = "inos", *note = "Starting...";
+    int scale = screen.height >= 600 ? 6 : 3;
+    int y = (screen.height - GFX_TEXT_H * scale) / 2 - GFX_TEXT_H;
+    gfx_fill(&screen, 0, 0, screen.width, screen.height, RGB(15, 23, 42));
+    gfx_text(&screen, (screen.width - gfx_text_width(name, scale)) / 2, y, name, RGB(255, 255, 255), scale);
+    gfx_text(&screen, (screen.width - gfx_text_width(note, 1)) / 2, y + GFX_TEXT_H * (scale + 1), note,
+             RGB(148, 163, 184), 1);
+}
+
+void gfx_stop(void) {
+    __atomic_store_n(&stopped, true, __ATOMIC_RELEASE);
+}
+
 bool gfx_write_combining(void) {
     if (!have_screen) return false;
     uint64_t bytes = (uint64_t)screen.pitch * 4 * (uint64_t)screen.height;
@@ -249,7 +265,7 @@ struct canvas *gfx_begin(void) {
 
 /* Draw the part of the arrow that lies inside the rectangle, on the screen. */
 static void draw_cursor_in(int x, int y, int w, int h) {
-    if (!cursor_visible) return;
+    if (!cursor_visible || stopped) return;
     for (int row = 0; row < CURSOR_H; row++) {
         int sy = cursor_y + row;
         if (sy < y || sy >= y + h || sy >= screen.height) continue;
@@ -263,7 +279,7 @@ static void draw_cursor_in(int x, int y, int w, int h) {
 }
 
 void gfx_present(int x, int y, int w, int h) {
-    if (!clip(&back, &x, &y, &w, &h)) return;
+    if (stopped || !clip(&back, &x, &y, &w, &h)) return;
     for (int row = y; row < y + h; row++) {
         copy_pixels(screen.pixels + (size_t)row * screen.pitch + x,
                     back.pixels + (size_t)row * back.pitch + x, (size_t)w);

@@ -16,6 +16,8 @@
 #define KEY_DELETE 0x86
 #define KEY_PAGE_UP   0x87
 #define KEY_PAGE_DOWN 0x88
+#define KEY_MENU      0x89          /* the Windows key: the desktop's start menu. Only
+                                       the desktop gets it, never keyboard_getchar */
 
 /* Ctrl + a letter gives the letter's control code, as on a real terminal:
    Ctrl+A is 1, Ctrl+C is 3, and so on. */

@@ -3,6 +3,7 @@
 #include "lapic.h"
 #include "thread.h"
 #include "print.h"
+#include "console.h"
 #include "string.h"
 #include "lock.h"
 #include "shell.h"
@@ -99,6 +100,7 @@ __attribute__((noreturn)) void nmi_nested_panic(void) {
                   "The breakpoint's iretq let it in early, and its frame went over\n"
                   "the first NMI's frame on the same IST stack.\nCPU %d halted.\n",
                   cpu_current()->index, cpu_current()->index);
+    console_take_over();
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
@@ -337,6 +339,7 @@ void machine_check_handler(struct nmi_frame *frame, uint64_t gs_before) {
         /* The CPU cannot say where to carry on: nothing to go back to. */
         kprintf_error("\n*** KERNEL PANIC: machine check, bank %lu status 0x%016lx ***\nSystem halted.\n",
                       t->mce_bank, t->mce_status);
+        console_take_over();
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /* Clear MCIP ("machine check in progress"): a second machine check

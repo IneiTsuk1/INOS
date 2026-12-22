@@ -6,6 +6,7 @@
 #include "profile.h"
 #include "gdt.h"
 #include "print.h"
+#include "console.h"
 #include "irq.h"
 #include "thread.h"
 #include "syscall.h"
@@ -284,5 +285,6 @@ static void dispatch(struct interrupt_frame *frame) {
     kprintf("RAX=%016lx RBX=%016lx RCX=%016lx RDX=%016lx\n", frame->rax, frame->rbx, frame->rcx, frame->rdx);
     kprintf("RSI=%016lx RDI=%016lx RBP=%016lx\n", frame->rsi, frame->rdi, frame->rbp);
     kprintf("System halted.\n");
+    console_take_over();            /* the desktop may have the screen */
     halt_forever();
 }

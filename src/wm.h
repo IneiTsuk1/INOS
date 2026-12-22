@@ -8,8 +8,10 @@
 
 struct window;
 
-/* Start the desktop. False if it runs already or the screen is taken. */
-bool wm_start(void);
+/* Start the desktop. False if it runs already or the screen is taken. The
+   terminal opens on top, or with `show_terminal` false (booting to the
+   desktop) minimised: its taskbar button and the start menu show it. */
+bool wm_start(bool show_terminal);
 
 /* Ask the desktop to stop: it closes its windows and gives the screen
    back to the text console. */
