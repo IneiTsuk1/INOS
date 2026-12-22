@@ -29,6 +29,10 @@ void keyboard_init(void);
    desktop, or the buffer keyboard_getchar reads). Safe in interrupts. */
 void keyboard_type(int key);
 
+/* The same, but always for the shell, even while a desktop window has
+   the keys: the serial console is the shell's own (item 51). */
+void keyboard_type_shell(int key);
+
 /* Wait for the next key and return it: a character, a control code,
    or one of the KEY_ codes above. */
 int keyboard_getchar(void);

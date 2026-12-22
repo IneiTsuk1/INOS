@@ -139,6 +139,8 @@ enum syscall_number {
     SYS_EVENT       = 203,  /* wait for its next event                         */
     SYS_VMSTAT      = 204,  /* this program's paging counters                  */
     SYS_SYSCALL_STATS = 205,/* how often each call has been made               */
+    SYS_WINDOW_UPDATE = 206,/* show part of a window's shared pixels (item 62)  */
+    SYS_WINDOW_RESIZE = 207,/* give a window a new size (item 63)              */
     SYS_BUGGY_PEEK  = 240,  /* demo only: a kernel bug that reads a pointer (step 39) */
     SYS_BUGGY_CALL  = 241,  /* demo only: a kernel bug that calls a pointer (step 39) */
 

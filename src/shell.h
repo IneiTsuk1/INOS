@@ -44,6 +44,10 @@ void shell_error(const char *format, ...);
 /* Mark the command as failed without printing anything (grep finding nothing). */
 void shell_failed(void);
 
+/* Parse a whole number, maybe negative (up to about 100000). False if
+   `text` is not one. */
+bool shell_parse_int(const char *text, int *out);
+
 /* A program's exit code: 0 worked, anything else failed. $? shows it. */
 void shell_exit_status(int code);
 

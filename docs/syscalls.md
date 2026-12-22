@@ -290,7 +290,9 @@ then the rest of IPC: the `sem_` calls and `eventfd`.
 | # | Call | What it does |
 | --- | --- | --- |
 | 200 | `spawn` | Start a program with chosen standard files (see Processes) |
-| 201-203 | `window`, `draw`, `event` | Windows on the desktop (`window_open`, `window_draw` and `window_event` in the library) |
+| 201-203 | `window`, `draw`, `event` | Windows on the desktop (`window_create`/`window_open`, `window_draw` and `window_event` in the library). `window`'s fourth argument takes `WINDOW_RESIZABLE`. The window's number can be mapped with `mmap(MAP_SHARED)` to draw in its pixels directly (`window_map`) |
+| 206 | `window_update` | Show the part of a window's mapped pixels that changed (x, y, width, height; cut to the window) |
+| 207 | `window_resize` | Give a window a new size, usually after `EVENT_RESIZE`; its pixels are new pages, so map them again |
 | 204 | `vmstat` | Paging counters |
 | 205 | `syscall_stats` | Calls, errors and TSC time for each call number |
 | 240, 241 | `buggy_peek`, `buggy_call` | Deliberately unsafe calls, for the `exploit` demo (step 39) |

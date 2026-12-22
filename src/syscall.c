@@ -1220,19 +1220,22 @@ static int64_t sys_socktimeout(struct interrupt_frame *f) {
 #define WINDOW_MAX_W 1024
 #define WINDOW_MAX_H 700
 
-/* window(width, height, title): open a window on the desktop, with a
-   drawing area of width x height pixels. Its number works like a file's:
-   close it, or end the program, and the window goes away. */
+/* window(width, height, title, flags): open a window on the desktop, with
+   a drawing area of width x height pixels. Its number works like a
+   file's: close it, or end the program, and the window goes away. Its
+   pixels can be mapped with mmap(MAP_SHARED) on that number (item 62);
+   flags: WINDOW_RESIZABLE gives it a resize corner (item 63). */
 static int64_t sys_window(struct interrupt_frame *f) {
-    uint64_t width = ARG1, height = ARG2;
+    uint64_t width = ARG1, height = ARG2, flags = ARG4;
     char title[32];
     int64_t error = copy_string_from_user(title, ARG3, sizeof(title));
     if (error) return error;
     if (width == 0 || height == 0 || width > WINDOW_MAX_W || height > WINDOW_MAX_H) return -EINVAL;
+    if (flags & ~(uint64_t)WINDOW_RESIZABLE) return -EINVAL;
     if (free_fd(process_current()) < 0) return -EMFILE;    /* no room: open no window */
     struct open_file *file = new_file(FILE_WINDOW, O_RDWR);
     if (file == NULL) return -ENOMEM;
-    struct window *w = wm_open(title, -1, -1, (int)width, (int)height);
+    struct window *w = wm_open_shared(title, (int)width, (int)height, (unsigned)flags);
     if (w == NULL) {                /* no desktop, or no memory */
         kfree(file);
         return -ENOTSUP;
@@ -1257,10 +1260,40 @@ static struct window *get_window(uint64_t fd) {
 static int64_t sys_draw(struct interrupt_frame *f) {
     struct window *w = get_window(ARG1);
     if (w == NULL) return -EBADF;
+    wm_lock_content(w);                             /* no resize while we copy */
     struct canvas *c = wm_canvas(w);
-    if (!copy_from_user(c->pixels, ARG2, (uint64_t)c->width * c->height * 4)) return -EFAULT;
+    bool ok = copy_from_user(c->pixels, ARG2, (uint64_t)c->width * c->height * 4);
+    wm_unlock_content(w);
+    if (!ok) return -EFAULT;
     wm_show(w);
     return 0;
+}
+
+/* window_update(window, x, y, width, height): the program drew in the
+   window's shared pixels (item 62): show that part. It is cut to the
+   drawing area; nothing left is not an error. */
+static int64_t sys_window_update(struct interrupt_frame *f) {
+    struct window *w = get_window(ARG1);
+    if (w == NULL) return -EBADF;
+    int64_t x = (int64_t)ARG2, y = (int64_t)ARG3, width = (int64_t)ARG4, height = (int64_t)ARG5;
+    if (width < 0 || height < 0 || x < -WINDOW_MAX_W || y < -WINDOW_MAX_H ||
+        x > WINDOW_MAX_W || y > WINDOW_MAX_H || width > 2 * WINDOW_MAX_W || height > 2 * WINDOW_MAX_H) {
+        return -EINVAL;
+    }
+    wm_show_part(w, (int)x, (int)y, (int)width, (int)height);
+    return 0;
+}
+
+/* window_resize(window, width, height): give the window a drawing area of
+   that size (item 63), usually after EVENT_RESIZE asked. The pixels are
+   new pages: map the window again (mappings of the old ones stay valid
+   until unmapped). */
+static int64_t sys_window_resize(struct interrupt_frame *f) {
+    struct window *w = get_window(ARG1);
+    uint64_t width = ARG2, height = ARG3;
+    if (w == NULL) return -EBADF;
+    if (width == 0 || height == 0 || width > WINDOW_MAX_W || height > WINDOW_MAX_H) return -EINVAL;
+    return wm_resize_content(w, (int)width, (int)height) ? 0 : -ENOMEM;
 }
 
 /* event(window, event, ms): wait up to `ms` milliseconds for the window's
@@ -1297,6 +1330,10 @@ static int64_t sys_buggy_call(struct interrupt_frame *f) {
 int64_t syscall_shared_object(int fd, bool write, struct mem_object **out) {
     struct open_file *f = fd >= 0 ? get_file((uint64_t)fd) : NULL;
     if (f == NULL) return -EBADF;
+    if (f->kind == FILE_WINDOW) {                   /* its pixels (item 62) */
+        *out = wm_object(f->window);
+        return *out ? 0 : -EACCES;
+    }
     if (f->kind != FILE_DISK && f->kind != FILE_SHM) return -EACCES;
     if (!can_read(f) || (write && !can_write(f))) return -EACCES;
     if (f->kind == FILE_SHM) {
@@ -1435,6 +1472,8 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_WINDOW, sys_window, "window"),
     CALL(SYS_DRAW, sys_draw, "draw"),
     CALL(SYS_EVENT, sys_event, "event"),
+    CALL(SYS_WINDOW_UPDATE, sys_window_update, "window_update"),
+    CALL(SYS_WINDOW_RESIZE, sys_window_resize, "window_resize"),
     CALL(SYS_VMSTAT, sys_vmstat, "vmstat"),
     CALL(SYS_SYSCALL_STATS, sys_syscall_stats, "syscall_stats"),
     CALL(SYS_BUGGY_PEEK, sys_buggy_peek, "buggy_peek"),

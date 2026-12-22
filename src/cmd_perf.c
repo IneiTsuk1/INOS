@@ -671,7 +671,7 @@ static void cmd_slabs(int argc, char **argv) {
 #define TOP_MAX 64
 
 /* Parse a whole number, maybe negative. False if it is not one. */
-static bool parse_int(const char *text, int *out) {
+bool shell_parse_int(const char *text, int *out) {
     bool negative = *text == '-';
     if (negative || *text == '+') text++;
     if (*text == '\0') return false;
@@ -690,7 +690,7 @@ static bool parse_int(const char *text, int *out) {
    so it is exact, not a count of timer ticks. */
 static void cmd_top(int argc, char **argv) {
     int seconds = 1;
-    if (argc > 2 || (argc == 2 && (!parse_int(argv[1], &seconds) || seconds < 1 || seconds > 60))) {
+    if (argc > 2 || (argc == 2 && (!shell_parse_int(argv[1], &seconds) || seconds < 1 || seconds > 60))) {
         shell_usage(argv[0]);
         return;
     }
@@ -743,7 +743,7 @@ static void cmd_top(int argc, char **argv) {
 static int for_threads(const char *who, bool (*fn)(int id, int arg), int arg) {
     static struct thread_info list[TOP_MAX];
     int number;
-    bool by_id = parse_int(who, &number);
+    bool by_id = shell_parse_int(who, &number);
     int n = thread_snapshot(list, TOP_MAX), done = 0;
     for (int i = 0; i < n; i++) {
         if (by_id ? list[i].id == number : strcmp(list[i].name, who) == 0) {
@@ -756,7 +756,7 @@ static int for_threads(const char *who, bool (*fn)(int id, int arg), int arg) {
 /* nice VALUE ID|NAME: from -10 (runs first) to 10 (runs last); 0 is normal. */
 static void cmd_nice(int argc, char **argv) {
     int value;
-    if (argc != 3 || !parse_int(argv[1], &value) || value < -10 || value > 10) {
+    if (argc != 3 || !shell_parse_int(argv[1], &value) || value < -10 || value > 10) {
         shell_usage(argv[0]);
         return;
     }
