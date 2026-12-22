@@ -82,6 +82,9 @@ struct shell_program {
 bool shell_program_path(const char *name, char *path);
 /* Run one program and wait for it, as "run" does: argv[0] is "run". */
 void shell_run_program(int argc, char **argv);
+
+/* A command that is only the program of the same name, /bin/argv[0]. */
+void shell_run_same(int argc, char **argv);
 void shell_run_programs(const struct shell_program *programs, int count);
 
 /* Join argv[from] to argv[argc - 1] with spaces, into `out` (`size` bytes). */

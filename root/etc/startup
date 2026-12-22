@@ -1,0 +1,6 @@
+# The programs that start with everyone's desktop, one a line:
+#   PROGRAM [ARGUMENTS]
+# A program without a '/' in its name is in /bin. If you have a file .startup
+# in your home directory, that is used instead.
+picture -b 1030 170 /pictures/badge.bmp
+clock -b

@@ -75,7 +75,15 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
         frame(&p, w->x, w->y, w->w, w->h, focused ? ACCENT : EDGE);
         int fit = (w->w - 10) / 8;
         int first = w->cursor > fit - 1 ? w->cursor - (fit - 1) : 0;   /* keep the cursor in view */
-        text_in(&p, w->x + 5, ty, w->w - 10, w->text + first, INK);
+        const char *shown = w->text;
+        char stars[UI_TEXT_MAX];
+        if (w->secret) {
+            size_t n = strlen(w->text);
+            memset(stars, '*', n);
+            stars[n] = '\0';
+            shown = stars;
+        }
+        text_in(&p, w->x + 5, ty, w->w - 10, shown + first, INK);
         if (focused) fill(&p, w->x + 5 + (w->cursor - first) * 8, ty, 1, TEXT_H, INK);
         break;
     }
@@ -212,6 +220,10 @@ static void set_focus(struct ui *ui, int index) {
     ui->focus = index;
     if (old >= 0) ui_redraw(ui, ui->widgets[old]);
     if (index >= 0) ui_redraw(ui, ui->widgets[index]);
+}
+
+void ui_focus(struct ui *ui, const struct ui_widget *w) {
+    for (int i = 0; i < ui->count; i++) if (ui->widgets[i] == w) set_focus(ui, i);
 }
 
 /* Keep the chosen line in view. */

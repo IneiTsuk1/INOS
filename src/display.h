@@ -16,6 +16,9 @@ struct mem_object;
    has them, -ENODEV if there is no screen, -ENOMEM. */
 int64_t display_open(struct display_info *info);
 
+/* Its size, and where the pointer is. */
+void display_describe(struct display_info *info);
+
 /* Give them back. Never sleeps. */
 void display_close(void);
 

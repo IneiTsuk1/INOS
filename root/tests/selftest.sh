@@ -255,10 +255,23 @@ run ptytest
 # The desktop, a program (/bin/desktop): programs' windows share their
 # pixels with it (wintest checks it from inside, and tries to break it),
 # and windows can be resized, minimised, raised and moved; gfx stats counts
-# its frames
-desktop
+# its frames. init and the session manager run it (docs/session.md); this
+# shell may start it as root without a password
+service | grep "session    desktop  stopped"
+service start nosuch 2> /tmp/e.txt; grep "no service nosuch" /tmp/e.txt
+service start httpd
+service start httpd 2> /tmp/e.txt; grep "runs already" /tmp/e.txt
+service | grep "httpd      manual   running, process"
+service stop httpd
+service | grep "httpd      manual   stopped"
+run init 2> /tmp/e.txt; grep "it runs already" /tmp/e.txt
+run desktop 2> /tmp/e.txt; grep "the session manager starts this" /tmp/e.txt
+desktop root
+start terminal
 sleep 1
 windows | grep "Terminal: at"
+windows | grep "Clock: at"
+service | grep "session    desktop  running"
 run wintest
 run displaytest serve 1 > /tmp/e.txt; grep "cannot take the display" /tmp/e.txt
 start wintest serve 5
@@ -280,6 +293,7 @@ windows raise Terminal
 gfx stats | grep "frames in the last second"
 windows resize nosuch 10 10 2> /tmp/e.txt; grep "no window" /tmp/e.txt
 desktop
+service | grep "session    desktop  stopped"
 sleep 1
 
 # tar

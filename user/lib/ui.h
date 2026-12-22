@@ -40,6 +40,7 @@ struct ui_widget {
     const char *const *items;      /* lists: the lines, `count` of them */
     int count, selected, top;      /* lists: the chosen line, and the first shown */
     bool pressed;                  /* a button held down */
+    bool secret;                   /* text boxes: show stars, for a password */
     bool hidden;
 };
 
@@ -104,6 +105,9 @@ void ui_redraw(struct ui *ui, struct ui_widget *w);
 
 /* Give a list new lines (it keeps nothing: `items` must stay valid). */
 void ui_list_set(struct ui_widget *list, const char *const *items, int count);
+
+/* Give a widget the keys. */
+void ui_focus(struct ui *ui, const struct ui_widget *w);
 
 /* Set a text box's text. */
 void ui_text_set(struct ui_widget *box, const char *text);

@@ -166,6 +166,14 @@ class Machine:
             time.sleep(1)
         return None
 
+    def log_in(self, name, password=None):
+        """At the login screen: type a name and a password. True once the
+        user's desktop is there."""
+        if self.window("Log in") is None:
+            return False
+        self.keys("%s\t%s\n" % (name, password or name))
+        return self.window("Clock", 10) is not None
+
     def wait_exit(self, timeout=STEP_TIMEOUT):
         deadline = time.time() + timeout
         while self.proc.poll() is None and time.time() < deadline:
@@ -203,8 +211,8 @@ def test_serial_and_power_button(args):
         check("arrow keys over the serial port edit the line",
               m.command("echo abd\x1b[Dc", "abcd"), m)
         check("the serial port's input counts bytes", m.command("serial", "console input in use"), m)
-        # The machine boots to the desktop, which has the keyboard: leave it for the text console.
-        m.command("desktop", "exited with code 0")
+        # The login screen has the keyboard: leave it for the text console.
+        m.command("desktop", "The desktop has ended.")
         time.sleep(0.5)
         start = len(m.out)
         m.usb_type("echo usb keys\n")
@@ -231,7 +239,8 @@ def test_serial_and_power_button(args):
 
 
 def test_boot_to_desktop(args):
-    """What people meet first: a quiet boot to the desktop, and its start menu."""
+    """What people meet first: a quiet boot to the login screen, then a
+    user's desktop, and its start menu."""
     m = Machine(args)
     try:
         if not m.read_until("Hello from my kernel!", BOOT_TIMEOUT):
@@ -244,13 +253,19 @@ def test_boot_to_desktop(args):
                 break
             m.read_until("Type help and press Enter.", 0.1)
         check("the kernel boots behind a splash screen", splash, m)
-        check("the desktop starts by itself", m.read_until("Desktop started.", BOOT_TIMEOUT), m)
+        check("the login screen starts by itself", m.read_until("Login screen started.", BOOT_TIMEOUT), m)
         m.read_until("Type help and press Enter.")
         time.sleep(1)
         start = len(m.out)
         m.command("gfx info", "Caching")
         size = re.search(r"Screen: (\d+)x(\d+)", m.out[start:].decode(errors="replace"))
         screen = (int(size.group(1)), int(size.group(2)))
+        check("with only its window", m.window("Log in") is not None and m.window("Clock", 1) is None, m)
+        m.keys("guest\twrong\n")
+        time.sleep(2.5)
+        check("a wrong password does not log in", m.window("Log in", 1) is not None and m.window("Clock", 1) is None, m)
+        m.keys("guest\n")                            # the name is still there, and the password has the keys
+        check("the right one does", m.window("Clock", 10) is not None and m.window("Log in", 1) is None, m)
         start = len(m.out)
         m.command("windows", "\nroot:")
         listing = m.out[start:].decode(errors="replace")
@@ -292,9 +307,10 @@ def test_boot_to_desktop(args):
         time.sleep(1)
         check("Terminal in the menu opens a terminal", m.command("windows", "(focus)")
               and re.search(r"Terminal: at [^\n]*\(focus\)", m.out.decode(errors="replace")) is not None, m)
-        m.keys("cp /etc/group /tmp/typed\n")
+        m.keys("mkdir /tmp/typed\n")
         time.sleep(1)
         check("and what is typed goes to its shell", m.command("ls /tmp", "typed"), m)
+        check("which is the user's, not root's", m.command("run ls -l /tmp", "guest"), m)
         click(30, 14)
         m.pointer(*line(6), screen, True)            # no letting go: the machine is off by then
         check("Shut down in the menu switches the machine off", m.wait_exit() == 0, m)
@@ -314,7 +330,7 @@ def test_user_display_server(args):
         m.command("gfx info", "Caching")
         size = re.search(r"Screen: (\d+)x(\d+)", m.out[start:].decode(errors="replace"))
         screen = (int(size.group(1)), int(size.group(2)))
-        m.command("desktop", "exited with code 0")  # leave the desktop: it has the screen
+        m.command("desktop", "The desktop has ended.")  # leave the desktop: it has the screen
         time.sleep(1)
         check("a program becomes the display server", m.command("run displaytest serve 60", "displaytest: serving"), m)
         time.sleep(0.5)
@@ -355,7 +371,7 @@ def test_user_display_server(args):
         time.sleep(1)
         check("a killed display server gives it back too",
               m.screen_pixel(screen[0] - 3, screen[1] - 3) == (30, 58, 138), m)
-        check("and the desktop can start again", m.command("desktop", "root:") and m.window("Clock") is not None, m)
+        check("and the desktop can start again", m.command("desktop root", "root:") and m.window("Clock") is not None, m)
     finally:
         m.stop()
 
@@ -384,6 +400,7 @@ def test_desktop(args):
         m.command("gfx info", "Caching")
         size = re.search(r"Screen: (\d+)x(\d+)", m.out[start:].decode(errors="replace"))
         screen = (int(size.group(1)), int(size.group(2)))
+        check("root can log in", m.log_in("root"), m)
         m.command("start wintest ui 60", "Started wintest")
         time.sleep(2)
         win = m.window("wintest ui")
@@ -452,6 +469,7 @@ def test_terminal(args):
         m.command("gfx info", "Caching")
         size = re.search(r"Screen: (\d+)x(\d+)", m.out[start:].decode(errors="replace"))
         screen = (int(size.group(1)), int(size.group(2)))
+        check("root can log in (terminal test)", m.log_in("root"), m)
         m.command("start terminal", "Started terminal")
         time.sleep(1.5)
         win = m.window("Terminal")
@@ -507,18 +525,100 @@ def test_terminal(args):
         m.read_until("\nroot:", 5, start)
         check("its close box closes it, and ends what ran in it",
               m.window("Terminal", 1) is None and re.search(rb"  sleep\r?\n", m.out[start:]) is None, m)
+    finally:
+        m.stop()
 
-        # The desktop is a program: if it dies, the machine goes on.
-        ids = re.findall(rb"\n +(\d+) [^\n]*  desktop", m.out[start:])
-        m.command("kill %s" % ids[0].decode(), "ended by signal 9")
-        time.sleep(1)
-        check("killing the desktop brings the text console back",
-              m.screen_pixel(screen[0] - 3, screen[1] - 3) == (30, 58, 138), m)
+
+def test_session(args):
+    """init and the session manager: crashes, logging out, restarting."""
+    m = Machine(args)
+
+    def process(name):
+        """Its number, or None if there is none."""
         start = len(m.out)
         m.command("ps", "powerbtn")
         m.read_until("\nroot:", 5, start + 8)
-        check("and its programs end too", b"  clock" not in m.out[start:], m)
-        check("and it starts again", m.command("desktop", "root:") and m.window("Terminal") is not None, m)
+        ids = re.findall(rb"\n +(\d+) [^\n]*  %s\r?(?=\n)" % name.encode(), m.out[start:])
+        return ids[-1].decode() if ids else None
+
+    def console_shows():
+        return m.screen_pixel(1277, 797) == (30, 58, 138)
+
+    def menu(line):
+        m.key("meta_l")
+        for _ in range(line + 1):
+            m.key("down")
+        m.key("ret")
+
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (session test)", False, m)
+            return
+        check("init runs the session manager", m.command("service", "session    desktop  running"), m)
+        m.command("kill %s" % process("greeter"), "root:")
+        time.sleep(2)
+        check("a killed login screen comes back", process("greeter") is not None, m)
+        check("guest logs in", m.log_in("guest"), m)
+        m.command("ps -l", "root:")
+
+        # The desktop is a program: if it dies, it starts again.
+        old = process("desktop")
+        m.command("kill %s" % old, "the desktop crashed")
+        check("a killed desktop starts again, with its programs", m.window("Clock", 10) is not None, m)
+        check("as a new process", process("desktop") not in (None, old), m)
+        check("and the same user's", m.window("Log in", 1) is None, m)
+        for _ in range(2):
+            m.command("kill %s" % process("desktop"), "the desktop crashed")
+            time.sleep(2.5)
+        check("one that keeps crashing ends in the login screen", m.window("Log in", 10) is not None, m)
+
+        # A program that somebody left running cannot open a window there.
+        check("a login screen that keeps crashing: not after two", all([
+            m.command("kill %s" % process("greeter"), "the login screen crashed") and time.sleep(2.5) is None
+            for _ in range(2)]) and m.window("Log in", 10) is not None, m)
+        m.command("run su -c sketch guest", "root:")
+        time.sleep(1)
+        check("where another user's program gets no window", m.window("Sketch", 1) is None, m)
+        check("root logs in", m.log_in("root"), m)
+        menu(4)
+        check("Log out goes back to the login screen", m.window("Log in", 10) is not None, m)
+        check("and the programs have ended", process("clock") is None, m)
+
+        old = process("session")
+        m.command("kill %s" % old, "starting it again")
+        time.sleep(4)
+        check("init starts a killed session manager again",
+              process("session") not in (None, old) and m.window("Log in", 10) is not None, m)
+        check("root logs in again", m.log_in("root"), m)
+        menu(7)
+        time.sleep(3)
+        check("Text console, for root, gives the console back", console_shows(), m)
+        check("and init does not start it again", m.command("service", "session    desktop  done"), m)
+        m.command("desktop", "root:")
+        check("until somebody asks", m.window("Log in", 10) is not None, m)
+        m.command("kill %s" % process("init"), "ended by signal 9")
+        time.sleep(4)
+        check("without init the text console comes back", console_shows() and process("session") is None, m)
+        check("and the machine still switches off", m.command("shutdown", "Switching off.") and m.wait_exit() == 0, m)
+    finally:
+        m.stop()
+
+
+def test_restart(args):
+    """Restart in the start menu closes everything first."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT) or not m.log_in("guest"):
+            check("guest logs in (restart test)", False, m)
+            return
+        m.key("meta_l")
+        for _ in range(6):
+            m.key("down")
+        m.qmp_command("input-send-event", {"events": [      # no letting go: the machine may be off by then
+            {"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": "ret"}}}]})
+        check("Restart in the menu ends the services", m.read_until("init: ending every service", 15), m)
+        # With -no-reboot, QEMU ends when the machine resets.
+        check("and restarts the machine", m.wait_exit() == 0, m)
     finally:
         m.stop()
 
@@ -531,6 +631,8 @@ def main():
     test_acpi_reset(args)
     test_desktop(args)
     test_terminal(args)
+    test_session(args)
+    test_restart(args)
     passed = sum(results)
     print("hwtest: %d passed, %d failed" % (passed, len(results) - passed))
     sys.exit(0 if passed == len(results) else 1)

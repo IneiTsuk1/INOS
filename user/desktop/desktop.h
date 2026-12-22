@@ -1,5 +1,6 @@
-/* The display server (/bin/desktop): it has the screen, the keyboard and
-   the mouse, manages every program's windows, and draws them all. It also
+/* The display server (/bin/desktop): the session manager (user/session.c)
+   lends it the screen, the keyboard and the mouse, and runs it as the user
+   who logged in. It manages every program's windows, and draws them all. It also
    draws the taskbar and the start menu, until those are programs of their
    own (docs/gui.md).
 
@@ -80,7 +81,7 @@ bool request_resize(struct window *w, int width, int height);
 
 #define MAX_CLIENTS 24              /* channels: a program may have 32 files open */
 
-bool clients_start(void);           /* listen; false if someone else does */
+bool clients_start(int channel);    /* where they connect: listening already */
 /* Fill in what to wait for: how many entries. Then act on what came. */
 int clients_poll(struct pollfd *fds);
 void clients_handle(const struct pollfd *fds, int count);
@@ -109,7 +110,7 @@ void input_forget(const struct window *w);      /* it is going: let go of it */
 
 /* ---- shell.c ---------------------------------------------------------------------- */
 
-void shell_start(bool terminal);
+void shell_start(bool after_crash);
 void draw_shell(struct canvas *on, int ox, int oy, bool bar);
 void draw_menu(struct canvas *on, int ox, int oy, struct rect r);
 void damage_bar(void);
@@ -126,4 +127,5 @@ int shell_tick(void);
 /* ---- main.c ------------------------------------------------------------------------ */
 
 int64_t now_us(void);
-void desktop_quit(void);            /* close every window, then end */
+void desktop_quit(int code);        /* close every window, then end with this exit code */
+extern bool login_screen;           /* only the login window: no taskbar, no menu, no boxes */

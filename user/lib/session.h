@@ -1,0 +1,10 @@
+/* How the desktop (user/desktop) and the login screen (user/greeter.c) end:
+   their exit codes tell the session manager (user/session.c) what the user
+   chose. Anything else is a failure or a crash. */
+#pragma once
+
+#define SESSION_DONE         0      /* the desktop: log out. The login screen: someone may
+                                       log in, and their name is on its standard output  */
+#define SESSION_RESTART      10     /* the machine */
+#define SESSION_SHUT_DOWN    11
+#define SESSION_TEXT_CONSOLE 12     /* from root's desktop only */

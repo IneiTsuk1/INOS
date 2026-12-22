@@ -25,7 +25,7 @@
 #include "timer.h"
 #include "keyboard.h"
 #include "shell.h"
-#include "desktop.h"
+#include "init.h"
 #include "ksyms.h"
 #include "syscall.h"
 #include "pci.h"
@@ -285,15 +285,19 @@ __attribute__((no_stack_protector)) void kmain(void) {
     /* Tell user programs where the DNS server is (step 51). */
     if (have_files && dns_save_config()) kprintf("dns: wrote /etc/resolv.conf\n");
 
+    /* From here on programs run the machine, starting with init. This
+       shell stays on the text console and the serial port. */
+    bool have_init = have_files && init_start(to_desktop);
     if (selftest) shell_selftest(have_disk, have_files);
-    /* The desktop is what people meet first; this shell stays on the text
-       console and the serial port. Without files there are no programs to offer, and the
-       messages say what went wrong with the disk: show those instead. */
-    if (to_desktop && have_files && desktop_start(false)) {
-        kprintf("Desktop started.\n");
+    if (have_files && !have_init) kprintf("init: could not start /bin/init\n");
+    /* The login screen is what people meet first. Without files there are no
+       programs, and the messages say what went wrong with the disk: show
+       those instead. */
+    if (to_desktop && have_init && init_wait_desktop(15000)) {
+        kprintf("Login screen started.\n");
         console_new_page();                 /* the messages stay a scroll away */
     } else if (to_desktop) {
-        kprintf("No desktop: %s.\n", have_files ? "the screen cannot be used, or there is no memory"
+        kprintf("No desktop: %s.\n", have_files ? "the session manager did not start"
                                                 : "there is no root file system");
         console_pause(false);
     }

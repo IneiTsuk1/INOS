@@ -308,6 +308,7 @@ They give `ENOSYS`, and will not be used again.
 | --- | --- | --- |
 | 200 | `spawn` | Start a program with chosen standard files (see Processes) |
 | 208 | `display_open` | Take the screen, keyboard and mouse, for a display server ([gui.md](gui.md)). Root only; `EBUSY` while another program, such as the desktop, has them. `mmap(MAP_SHARED)` the descriptor to draw, `read` or `poll` it for `struct input_event`, close it (or end) to bring the console back |
+| 211 | `display_info` | A display's size and where the pointer is, for a program that was given the descriptor |
 | 209 | `display_present` | Show part of the display's picture (x, y, width, height; cut to the screen) |
 | 210 | `display_cursor` | Move the pointer, or hide it |
 | 204 | `vmstat` | Paging counters |

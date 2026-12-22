@@ -3,7 +3,7 @@
 #include "keyboard.h"
 #include "mouse.h"
 #include "bmp.h"
-#include "desktop.h"
+#include "init.h"
 #include "heap.h"
 #include "vfs.h"
 #include "path.h"
@@ -339,32 +339,36 @@ static void cmd_view(int argc, char **argv) {
 
 /* ---- desktop: windows ------------------------------------------ */
 
+/* desktop [USER]: end the session manager (and the desktop with it), or
+   start it: with the login screen, or straight as USER. This is the
+   machine's root console, so that needs no password. */
 static void cmd_desktop(int argc, char **argv) {
-    (void)argc; (void)argv;
-    if (desktop_running()) {
-        desktop_stop();             /* the shell goes back to the screen */
+    if (argc > 2) {
+        shell_usage(argv[0]);
         return;
     }
-    if (!desktop_start(true)) shell_error("desktop: /bin/desktop did not start, or the screen is in use\n");
+    if (init_desktop_running()) {
+        char *stop[] = { "run", "service", "stop", "session" };
+        shell_run_program(4, stop);     /* the shell goes back to the screen */
+        if (!init_desktop_running()) kprintf("The desktop has ended.\n");
+        return;
+    }
+    char *start[] = { "run", "service", "start", "session", argv[1] };
+    shell_run_program(3 + argc, start);
+    if (!init_wait_desktop(5000)) shell_error("desktop: it did not start, or the screen is in use\n");
 }
 
 /* windows ...: /bin/windows, which asks the display server. A command here
    too, since the shell's other window commands always were. */
 static void cmd_windows(int argc, char **argv) {
-    char *args[8] = { "run", "windows" };
-    if (argc > 7) {
-        shell_usage(argv[0]);
-        return;
-    }
-    for (int i = 1; i < argc; i++) args[i + 1] = argv[i];
-    shell_run_program(argc + 1, args);
+    shell_run_same(argc, argv);
 }
 
 const struct command gfx_commands[] = {
     { "gfx", "gfx [info | stats | balls [N] [dirty]]", "draw shapes, bounce N balls and count frames, show the screen's size and caching, or the desktop's frame rate and draw time", NEEDS_NOTHING, cmd_gfx },
     { "paint", "paint",             "draw with the mouse",                      NEEDS_NOTHING, cmd_paint },
     { "view",  "view FILE...",      "show .bmp pictures, one on top of another", NEEDS_FILES,  cmd_view },
-    { "desktop", "desktop",         "start the desktop, or leave it",           NEEDS_FILES, cmd_desktop },
+    { "desktop", "desktop [USER]",  "start the desktop, with the login screen or as USER, or leave it", NEEDS_FILES, cmd_desktop },
     { "windows", "windows [minimise|restore|raise W | move W X Y | resize W WIDTH HEIGHT]", "list the desktop's windows, or manage one by number or title", NEEDS_FILES, cmd_windows },
     { NULL, NULL, NULL, NEEDS_NOTHING, NULL },
 };
