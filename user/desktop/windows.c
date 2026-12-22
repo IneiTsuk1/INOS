@@ -103,7 +103,10 @@ struct window *window_add(int channel, const struct display_message *open, uint3
     w->content = (struct canvas){ pixels, open->width, open->height, open->width };
     w->resizable = open->flags & WINDOW_RESIZABLE;
     int x = open->x, y = open->y;
-    if (x < 0) {
+    if (login_screen) {                         /* in the middle */
+        x = (screen.width - open->width) / 2;
+        y = (screen.height - open->height) / 2;
+    } else if (x < 0) {
         /* Our choice: three places in a row, then the same three again a
            little lower and to the right, so no window hides another
            completely. */

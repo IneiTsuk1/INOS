@@ -33,13 +33,11 @@ The rules:
    damage. The library's window calls kept their shapes, so programs did not
    change. The terminal is a program, on a pseudo-terminal. The taskbar and
    the start menu are still drawn by the server, until stage 6.
-3. **Init and session manager:** the kernel starts one program, init, instead
-   of ending in its own shell. Init starts the background services and the
-   session manager, which shows the login screen and starts the display server,
-   the desktop and your startup programs, as you and not as root. It says when a
-   program crashed, starts a crashed desktop again, and on shutdown lets
-   programs close first. The kernel's shell stays on the serial port and behind
-   the text entry of the boot menu.
+3. **Init and session manager** (done): the kernel starts `/bin/init`, which
+   runs the background services and the session manager. That shows the login
+   screen, and runs the desktop as the user who logged in. Crashed desktops and
+   services start again, and programs close before the machine goes off
+   ([session.md](session.md)).
 4. **Foundation:** the stable application API, UTF-8 text and a font
    renderer, themes and standard decorations, more widgets, dialogs, the
    clipboard, drag and drop, and better focus and input management.
@@ -60,7 +58,8 @@ and drop, focus and decorations all live in it.
 ### The display (`src/display.c`)
 
 `display_open` lends the screen, the keyboard and the mouse, all at once, to
-one program running as root.
+one program running as root. That program can pass the descriptor on, as the
+session manager does to the desktop, which is not root.
 
 - **Drawing:** `display_map` gives a picture in RAM, not the framebuffer
   itself: reading it back is fast, and a GPU driver can replace what is
@@ -99,10 +98,10 @@ the server is reading, and crash it.
 and a keyboard. Between the two sits what a Unix terminal does: collecting a
 line, showing what is typed, and turning Ctrl+C into a signal.
 
-### Starting the desktop (`src/desktop.c`)
+### Starting init (`src/init.c`)
 
-The kernel starts `/bin/desktop`, asks it to stop, and knows whether it runs.
-That is all it knows about the desktop, and stage 3 takes that over too.
+The kernel starts `/bin/init`, and asks it to end everything before the machine
+goes off. It knows nothing else about the desktop.
 
 ## How programs talk to the server
 

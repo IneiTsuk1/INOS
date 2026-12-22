@@ -52,6 +52,9 @@ and each wrong one waits a second. Inside, `su` switches to another user
 (root by default) after asking for that user's password, and `exit`
 returns.
 
+The desktop asks for a name and password too, and runs as the user who logged
+in ([session.md](session.md)).
+
 ### Accounts
 
 | File | Who may read it | What it holds |

@@ -108,12 +108,14 @@ static void draw_window(struct canvas *on, const struct window *w, int ox, int o
     /* The title, cut before the boxes. */
     struct canvas title = canvas_part(on, x, y, m.x - BOX_GAP - f.x, TITLE_H);
     if (title.width > 0) canvas_text(&title, 10 - (x < 0 ? -x : 0), 4 - (y < 0 ? -y : 0), w->title, white, 1);
-    int bx = c.x - ox, by = c.y - oy;
-    canvas_fill(on, bx, by, BOX_SIZE, BOX_SIZE, RGB(239, 68, 68));
-    canvas_line(on, bx + 4, by + 4, bx + 11, by + 11, white);
-    canvas_line(on, bx + 11, by + 4, bx + 4, by + 11, white);
-    canvas_fill(on, m.x - ox, m.y - oy, BOX_SIZE, BOX_SIZE, RGB(100, 116, 139));
-    canvas_fill(on, m.x - ox + 4, m.y - oy + 11, 8, 2, white);
+    if (!login_screen) {
+        int bx = c.x - ox, by = c.y - oy;
+        canvas_fill(on, bx, by, BOX_SIZE, BOX_SIZE, RGB(239, 68, 68));
+        canvas_line(on, bx + 4, by + 4, bx + 11, by + 11, white);
+        canvas_line(on, bx + 11, by + 4, bx + 4, by + 11, white);
+        canvas_fill(on, m.x - ox, m.y - oy, BOX_SIZE, BOX_SIZE, RGB(100, 116, 139));
+        canvas_fill(on, m.x - ox + 4, m.y - oy + 11, 8, 2, white);
+    }
     canvas_blit(on, x + BORDER, y + TITLE_H, &w->content);
     if (w->resizable) {                         /* the corner: three short diagonal lines */
         struct rect g = grip_rect(w);
@@ -245,7 +247,7 @@ bool compose_start(int display, const struct display_info *info) {
         canvas_image(&background, 0, 0, background.width, background.height, &picture);
         free(picture.pixels);
     }
-    canvas_fill_alpha(&background, 0, 0, background.width, TOP_BAR, RGB(0, 0, 0), 150);
+    if (!login_screen) canvas_fill_alpha(&background, 0, 0, background.width, TOP_BAR, RGB(0, 0, 0), 150);
     second_start = now_us();
     add_damage(0, 0, screen.width, screen.height);
     return true;

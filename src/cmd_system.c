@@ -1,5 +1,6 @@
 /* Commands about the machine, threads and programs. */
 #include <stdint.h>
+#include "init.h"
 #include "shell.h"
 #include "acpi.h"
 #include "keyboard.h"
@@ -1025,13 +1026,31 @@ static void cmd_sound(int argc, char **argv) {
     sound_list();
 }
 
+/* A command that is the program of the same name, /bin/COMMAND. */
+void shell_run_same(int argc, char **argv) {
+    char *args[8] = { "run" };
+    if (argc > 7) {
+        shell_usage(argv[0]);
+        return;
+    }
+    for (int i = 0; i < argc; i++) args[i + 1] = argv[i];
+    shell_run_program(argc + 1, args);
+}
+
+/* service ...: /bin/service, which asks init. */
+static void cmd_service(int argc, char **argv) {
+    shell_run_same(argc, argv);
+}
+
 static void cmd_reboot(int argc, char **argv) {
     (void)argc; (void)argv;
+    init_power(true);                           /* the programs end first */
     power_reboot();                             /* syncs the disks first */
 }
 
 static void cmd_shutdown(int argc, char **argv) {
     (void)argc; (void)argv;
+    init_power(false);                          /* the programs end first */
     power_off();                                /* the write-back cache, and clean marks, then off */
     shell_error("shutdown: ACPI did not switch the machine off\n");
 }
@@ -1083,6 +1102,7 @@ const struct command system_commands[] = {
     { "traps",  "traps [step]",      "count NMIs, debug exceptions, machine checks", NEEDS_NOTHING, cmd_traps },
     { "fsgsbase", "fsgsbase [on|off]", "show or switch the FSGSBASE instructions", NEEDS_NOTHING, cmd_fsgsbase },
     { "protect", "protect [on|off]", "show or switch SMEP and SMAP",             NEEDS_NOTHING, cmd_protect },
+    { "service", "service [start NAME [ARGUMENT] | stop NAME | restart NAME]", "list the services init runs, or start and stop one", NEEDS_FILES, cmd_service },
     { "reboot", "reboot",            "restart the computer",                     NEEDS_NOTHING, cmd_reboot },
     { "shutdown", "shutdown",        "switch the computer off (ACPI)",           NEEDS_NOTHING, cmd_shutdown },
     { NULL, NULL, NULL, NEEDS_NOTHING, NULL },

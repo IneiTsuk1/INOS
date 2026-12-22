@@ -1,5 +1,5 @@
 #include "desktop.h"
-#include "sys/reboot.h"
+#include "session.h"
 
 /* The taskbar, the start menu, and starting programs. */
 
@@ -10,6 +10,7 @@
 #define MENU_W     200              /* the start menu, and one of its lines */
 #define MENU_ROW   26
 #define MENU_PAD   4
+#define STARTUP_FILE "/etc/startup"
 #define NOTICE_US  6000000          /* how long a notice shows */
 
 /* ---- Starting programs ----------------------------------------------------------------- */
@@ -17,21 +18,48 @@
 static char notice[80];             /* what went wrong, on the top bar */
 static int64_t notice_until;
 
-static void show_notice(const char *what, const char *name) {
-    snprintf(notice, sizeof(notice), "%s %s: %s", what, name, strerror(errno));
+static void show_notice(const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(notice, sizeof(notice), format, arguments);
+    va_end(arguments);
     fprintf(stderr, "desktop: %s\n", notice);
     notice_until = now_us() + NOTICE_US;
     damage_bar();
 }
 
+/* What we started, to say which one crashed. */
+static struct { pid_t pid; char name[24]; } started[MAX_CLIENTS];
+
 static void start_program(const char *path, const char *arguments) {
     struct spawn_request r = { path, arguments, { -1, -1, -1 }, 0 };
-    if (spawn(&r) < 0) show_notice("Could not start", path);
+    const char *name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+    pid_t pid = spawn(&r);
+    if (pid < 0) {
+        show_notice("Could not start %s: %s", name, strerror(errno));
+        return;
+    }
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (started[i].pid != 0) continue;
+        started[i].pid = pid;
+        snprintf(started[i].name, sizeof(started[i].name), "%s", name);
+        return;
+    }
+}
+
+static void program_ended(pid_t pid, int status) {
+    int sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+    bool crash = sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE || sig == SIGABRT;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (started[i].pid != pid) continue;
+        started[i].pid = 0;
+        if (crash) show_notice("%s crashed: %s", started[i].name, strsignal(sig));
+    }
 }
 
 int shell_tick(void) {
     int status;
-    while (waitpid(-1, &status, WNOHANG) > 0) { }       /* programs we started, and that ended */
+    for (pid_t pid; (pid = waitpid(-1, &status, WNOHANG)) > 0; ) program_ended(pid, status);
     if (notice[0] == '\0') return -1;
     int64_t left = notice_until - now_us();
     if (left > 0) return (int)(left / 1000) + 1;
@@ -86,7 +114,7 @@ void click_taskbar(int x, int y) {
 #define MENU_FILE "/etc/desktop.menu"
 #define MAX_ITEMS 16
 
-enum action { START, CLOCK, TEXT_CONSOLE, RESTART, SHUT_DOWN };
+enum action { START, CLOCK, TEXT_CONSOLE, LOG_OUT, RESTART, SHUT_DOWN };
 
 struct item {
     enum action action;
@@ -99,9 +127,10 @@ struct item {
 static const struct item own_items[] = {
     { .action = START, .label = "Terminal", .path = "/bin/terminal", .new_group = true },
     { .action = CLOCK, .label = "Clock" },
-    { .action = TEXT_CONSOLE, .label = "Text console", .new_group = true },
+    { .action = LOG_OUT, .label = "Log out", .new_group = true },
     { .action = RESTART, .label = "Restart" },
     { .action = SHUT_DOWN, .label = "Shut down" },
+    { .action = TEXT_CONSOLE, .label = "Text console" },        /* root only */
 };
 #define OWN_ITEMS ((int)(sizeof(own_items) / sizeof(own_items[0])))
 
@@ -151,6 +180,7 @@ static void load_menu(void) {
     memcpy(&items[item_count], own_items, sizeof(own_items));
     if (item_count == 0) items[0].new_group = false;    /* nothing above it to part from */
     item_count += OWN_ITEMS;
+    if (geteuid() != 0) item_count--;           /* it is a root shell */
 }
 
 static struct rect menu_rect(void) {
@@ -197,14 +227,11 @@ static void choose(int i) {
             start_program("/bin/clock", "");
         }
         break;
-    case TEXT_CONSOLE:
-        desktop_quit();
-        break;
-    case RESTART:
-    case SHUT_DOWN:
-        reboot(item->action == RESTART ? RB_AUTOBOOT : RB_POWER_OFF);
-        show_notice("Failed:", item->label);    /* we are still here */
-        break;
+    /* The session manager does these once every window is closed. */
+    case LOG_OUT:      desktop_quit(SESSION_DONE); break;
+    case RESTART:      desktop_quit(SESSION_RESTART); break;
+    case SHUT_DOWN:    desktop_quit(SESSION_SHUT_DOWN); break;
+    case TEXT_CONSOLE: desktop_quit(SESSION_TEXT_CONSOLE); break;
     }
 }
 
@@ -259,7 +286,7 @@ void draw_menu(struct canvas *on, int ox, int oy, struct rect r) {
 }
 
 void draw_shell(struct canvas *on, int ox, int oy, bool bar) {
-    if (!bar) return;
+    if (!bar || login_screen) return;
     struct window *list[MAX_TASKS];
     int n = tasks(list);
     /* Behind the buttons, at the right: what went wrong, or some help. */
@@ -283,10 +310,23 @@ void draw_shell(struct canvas *on, int ox, int oy, bool bar) {
     }
 }
 
-/* The windows people find on a new desktop. */
-void shell_start(bool terminal) {
+/* ---- Startup programs ------------------------------------------------------------------------- */
+
+/* "program arguments", one a line: the user's own list, or everyone's. */
+void shell_start(bool after_crash) {
+    char own[128], line[256];
     load_menu();
-    start_program("/bin/picture", "-b 1030 170 /pictures/badge.bmp");
-    start_program("/bin/clock", "-b");
-    if (terminal) start_program("/bin/terminal", "");
+    snprintf(own, sizeof(own), "%s/.startup", getenv("HOME") ? getenv("HOME") : "");
+    FILE *f = fopen(own, "re");
+    if (f == NULL) f = fopen(STARTUP_FILE, "re");
+    while (f && fgets(line, sizeof(line), f)) {
+        char *command = trim(line), path[128];
+        if (*command == '\0' || *command == '#') continue;
+        char *arguments = command + strcspn(command, " \t");
+        if (*arguments) *arguments++ = '\0';
+        snprintf(path, sizeof(path), "%s%s", strchr(command, '/') ? "" : "/bin/", command);
+        start_program(path, trim(arguments));
+    }
+    if (f) fclose(f);
+    if (after_crash) show_notice("The desktop crashed and was started again");
 }

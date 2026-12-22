@@ -23,6 +23,7 @@ part of it is explained step by step there.
 | Storage | Block devices for IDE (DMA), virtio-blk, AHCI and NVMe disks, MBR and GPT partitions, retries and read-only after disk errors; a block cache with read-ahead and write-back; read/write ext2 and FAT32 (long names), tmpfs at `/tmp`, `/proc`; a virtual file system with a lock per mount, `mount`/`umount`, clean/dirty marks checked at boot ([docs/storage.md](docs/storage.md)); file descriptors, tar |
 | Shell | Line editing and history, pipes, redirection, variables, `man`, a full-screen text editor |
 | Security | Users and groups with ext2 permissions checked on every path, `login`, `su` and `passwd` with SHA-256-crypt hashes in `/etc/shadow`, set-user-id programs, a system call fuzzer in the self-test, stack canaries in the kernel and in programs, SMEP/SMAP, ASLR for programs and for the kernel itself (KASLR) ([docs/security.md](docs/security.md)) |
+| Sessions | `/bin/init` runs the background services and starts crashed ones again; a login screen, a desktop that runs as the user, startup programs, and programs that close before the machine goes off ([docs/session.md](docs/session.md)) |
 | Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
 | Devices | USB through xHCI (keyboards, mice, sticks as block devices), Intel HD Audio playing WAV files through `/dev/audio`, a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
 | Network | e1000e driver, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP with sliding window and congestion control, a web server, sockets for programs |
@@ -50,8 +51,10 @@ The kernel's log also goes to the terminal you started it from (serial port).
 
 ## Try it
 
-inos boots to its desktop. Click `inos` at the top left, or press the Windows
-key, for the start menu: programs, the terminal, and Restart and Shut down.
+inos boots to a login screen. Log in as `guest` (password `guest`) or `root`
+(password `root`); [docs/session.md](docs/session.md) says how to skip that, and
+how to choose the programs that start with the desktop. Click `inos` at the top left, or press the Windows
+key, for the start menu: programs, the terminal, and Log out, Restart and Shut down.
 [docs/desktop.md](docs/desktop.md) says how to add a program to it.
 
 To boot to the shell on the whole screen instead, press a key in the first two
@@ -72,11 +75,12 @@ On the desktop:
   own windows.
 
 The kernel has a shell too, with many more commands. It is on the text console
-(Text console in the start menu) and on the serial port, which is the terminal
+(Text console in root's start menu) and on the serial port, which is the terminal
 that you started QEMU from. At its `root:/home>` prompt:
 
 - `help` lists every command, and `man COMMAND` explains one.
-- `desktop` starts the desktop, or ends it. `paint`, `view` and `gfx balls`
+- `desktop` starts the login screen, or ends it and the desktop. `desktop root`
+  starts the desktop as root. `service` lists what runs in the background. `paint`, `view` and `gfx balls`
   need the whole screen, so end it first.
 - `view /pictures/sunset.bmp` shows a picture, `paint` lets you draw with the
   mouse, `gfx balls` measures the frame rate.

@@ -10,10 +10,10 @@ static int listener = -1;
 
 #define MESSAGES_A_TURN 64          /* from one program, before the others get theirs */
 
-bool clients_start(void) {
+bool clients_start(int channel) {
     for (int i = 0; i < MAX_CLIENTS; i++) clients[i].channel = -1;
-    listener = channel_listen(DISPLAY_CHANNEL);
-    return listener >= 0 && fcntl(listener, F_SETFL, O_NONBLOCK) == 0;
+    listener = channel;
+    return fcntl(listener, F_SETFL, O_NONBLOCK) == 0 && fcntl(listener, F_SETFD, FD_CLOEXEC) == 0;
 }
 
 /* ---- Events, to a program ---------------------------------------------------------- */
@@ -103,12 +103,12 @@ static void update_part(struct window *w, const struct display_message *m) {
     add_damage(w->x + BORDER + (int)x0, w->y + TITLE_H + (int)y0, (int)(x1 - x0), (int)(y1 - y0));
 }
 
-/* The windows command. */
+/* The windows command: for root, and for the user whose desktop this is. */
 static bool manage(struct client *c, const struct display_message *m) {
     struct channel_peer who;
     struct display_message done = { .type = DISPLAY_DONE };
     struct window *w = window_with_id(m->id);
-    if (channel_peer(c->channel, &who) < 0 || who.uid != 0) {
+    if (channel_peer(c->channel, &who) < 0 || (who.uid != 0 && who.uid != geteuid())) {
         done.error = EPERM;
     } else if (m->type == DISPLAY_LIST) {
         for (w = bottom; w; w = w->next) {
@@ -184,14 +184,21 @@ static void read_client(struct client *c) {
     }
 }
 
+/* A program that somebody left running must not put a window on the login
+   screen: it could ask for a password there. */
+static bool welcome(int channel) {
+    struct channel_peer who;
+    return !login_screen || (channel_peer(channel, &who) == 0 && who.uid == 0);
+}
+
 static void accept_clients(void) {
     for (;;) {
         int channel = channel_accept(listener);
         if (channel < 0) return;
         struct client *c = NULL;
         for (int i = 0; i < MAX_CLIENTS && c == NULL; i++) if (clients[i].channel < 0) c = &clients[i];
-        if (c && fcntl(channel, F_SETFL, O_NONBLOCK) == 0) *c = (struct client){ channel, NULL };
-        else close(channel);                    /* too many: the program sees it closed */
+        if (c && welcome(channel) && fcntl(channel, F_SETFL, O_NONBLOCK) == 0) *c = (struct client){ channel, NULL };
+        else close(channel);                    /* the program sees it closed */
     }
 }
 

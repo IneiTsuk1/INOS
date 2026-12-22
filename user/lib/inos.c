@@ -56,6 +56,10 @@ int display_open(struct display_info *info) {
     return (int)__syscall_ret(__syscall1(SYS_DISPLAY_OPEN, info));
 }
 
+int display_info(int display, struct display_info *info) {
+    return (int)__syscall_ret(__syscall2(SYS_DISPLAY_INFO, display, info));
+}
+
 uint32_t *display_map(int display, const struct display_info *info) {
     void *p = mmap(NULL, (size_t)info->pitch * info->height, PROT_READ | PROT_WRITE, MAP_SHARED, display, 0);
     return p == MAP_FAILED ? NULL : p;

@@ -2,7 +2,8 @@
 
 The desktop is a program, `/bin/desktop`. It is the display server: it has
 the screen, the keyboard and the mouse, and manages every program's windows.
-[gui.md](gui.md) says why, and what comes next.
+The session manager starts it for each user who logs in, and as that user
+([session.md](session.md)). [gui.md](gui.md) says why, and what comes next.
 
 ```
  programs         terminal, clock, sketch ...  +  user/lib/ui.c (toolkit)
@@ -27,12 +28,13 @@ the screen, the keyboard and the mouse, and manages every program's windows.
 
 ## Booting to the desktop
 
-The desktop is the first thing people see. The kernel's command line
+The login screen is the first thing people see, and then their desktop
+([session.md](session.md)). The kernel's command line
 (`limine.conf`) decides:
 
 | Command line | Boots to |
 | --- | --- |
-| nothing | the desktop, with a clock and a picture |
+| nothing | the login screen |
 | `text` | the shell on the whole screen, with the kernel's messages |
 | `selftest` | the self-test |
 
@@ -44,13 +46,11 @@ The desktop is the first thing people see. The kernel's command line
   cannot start, the console takes the screen and shows the messages.
 - **Kernel panics:** `console_take_over` stops all other drawing and puts the
   text on the whole screen.
-- **If the desktop crashes** or is killed, the text console is back, with the
-  kernel's shell. The programs' windows are gone, and so are the programs that
-  end when their window does. Type `desktop` to start it again.
+- **If the desktop crashes** or is killed, the session manager starts it again.
 
-The kernel's part is `src/desktop.c`: it starts `/bin/desktop`, and waits until
-programs can open windows. `desktop` in the kernel's shell does the same, and
-asks a running one to close its windows and end.
+`desktop` in the kernel's shell ends the session manager and the desktop, and
+gives back the text console. It also starts them: `desktop` with the login
+screen, `desktop USER` straight as that user (that shell is root's anyway).
 
 ## The start menu
 
@@ -63,12 +63,13 @@ Label = program arguments
 ```
 
 Programs that are not on the disk are left out. The desktop's own entries
-(Terminal, Clock, Text console, Restart, Shut down) follow them. "Terminal"
+(Terminal, Clock, Log out, Restart, Shut down, and for root Text console)
+follow them. "Terminal"
 opens a new one each time; "Clock" brings back the one there is. If a program
 cannot start, the bar at the top says so.
 
-There is no login on the desktop yet: it is root's, and so are the terminal and
-the programs its menu starts. `su guest` in a terminal gives up those rights.
+Programs from the menu run as the user who logged in. If one crashes, the bar
+at the top says so.
 
 ## The terminal
 
@@ -135,7 +136,7 @@ The memory is reference-counted: the last mapping to go frees it.
   checked first.
 - **One that crashes** loses its windows, because its channels close.
 - **Other programs' windows:** listing and managing them (`windows`) is for
-  root only. A program only ever hears of its own.
+  root and the user whose desktop it is. A program only ever hears of its own.
 
 `wintest` tries each of these.
 
@@ -196,7 +197,7 @@ only that widget.
   - resizes, minimises, restores, moves and raises windows with the
     `windows` command, including a program that accepts `EVENT_RESIZE`;
   - checks `gfx stats`.
-- **`tests/hwtest.py`, boot:** the splash, the desktop starting by itself, the
+- **`tests/hwtest.py`, boot:** the splash, the login screen, logging in, the
   start menu with the mouse and with keys, and Shut down.
 - **`tests/hwtest.py`, windows:** drives the desktop with QEMU's absolute pointer
   and keys, and checks the screen with `screendump`:
@@ -205,5 +206,4 @@ only that widget.
   - dragging its corner resizes it;
   - the minimise box and the taskbar work.
 - **`tests/hwtest.py`, terminal:** typing, history, Ctrl+C and Ctrl+D in the
-  terminal, resizing it, closing it, and killing the desktop to see the text
-  console come back.
+  terminal, resizing it and closing it.

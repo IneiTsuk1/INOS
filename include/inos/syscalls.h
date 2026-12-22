@@ -148,6 +148,7 @@ enum syscall_number {
     SYS_DISPLAY_OPEN = 208, /* take the screen, keyboard and mouse (a display server) */
     SYS_DISPLAY_PRESENT = 209, /* show part of its picture                     */
     SYS_DISPLAY_CURSOR = 210,  /* move or hide the pointer                     */
+    SYS_DISPLAY_INFO = 211,    /* its size, for who got the descriptor from another program */
     SYS_BUGGY_PEEK  = 240,  /* demo builds only (make DEMO_BUGS=1): reads a pointer (step 39) */
     SYS_BUGGY_CALL  = 241,  /* demo builds only (make DEMO_BUGS=1): calls a pointer (step 39) */
 

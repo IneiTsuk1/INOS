@@ -92,6 +92,7 @@ int window_close(int window);
    and draw in it, display_present what changed, and read (or poll) the
    descriptor for struct input_event. Closing it brings the console back. */
 int display_open(struct display_info *info);
+int display_info(int display, struct display_info *info);   /* the same, for a display we were given */
 uint32_t *display_map(int display, const struct display_info *info);
 int display_present(int display, int x, int y, int width, int height);
 int display_cursor(int display, int x, int y, bool visible);

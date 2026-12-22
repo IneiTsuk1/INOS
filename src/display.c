@@ -70,6 +70,14 @@ static struct mem_object *new_picture(uint64_t bytes, uint32_t **pixels) {
     return made;
 }
 
+void display_describe(struct display_info *info) {
+    int width = 0, height = 0;
+    gfx_screen_size(&width, &height);
+    *info = (struct display_info){ .width = (uint32_t)width, .height = (uint32_t)height,
+                                   .pitch = (uint32_t)width * 4 };
+    mouse_where(&info->mouse_x, &info->mouse_y);
+}
+
 int64_t display_open(struct display_info *info) {
     int width, height;
     if (!gfx_screen_size(&width, &height)) return -ENODEV;
@@ -88,9 +96,7 @@ int64_t display_open(struct display_info *info) {
     while (mouse_poll(&old)) { }                    /* from before it was ours */
     keyboard_set_event_sink(key_event);
     mouse_set_sink(mouse_moved);
-    *info = (struct display_info){ .width = (uint32_t)width, .height = (uint32_t)height,
-                                   .pitch = (uint32_t)width * 4 };
-    mouse_where(&info->mouse_x, &info->mouse_y);
+    display_describe(info);
     return 0;
 }
 

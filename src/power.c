@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include "power.h"
 #include "acpi.h"
+#include "init.h"
 #include "storage.h"
 #include "thread.h"
 #include "print.h"
@@ -20,7 +21,8 @@ static void button_waiter(void *arg) {
     /* thread_unblock before thread_block leaves a note, so a press just
        after the check is not lost. */
     while (!__atomic_load_n(&button_pressed, __ATOMIC_ACQUIRE)) thread_block();
-    kprintf("\nPower button pressed: syncing the disks and switching off.\n");
+    kprintf("\nPower button pressed: closing everything and switching off.\n");
+    init_power(false);
     power_off();
     kprintf("power: ACPI did not switch the machine off\n");
 }

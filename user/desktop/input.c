@@ -19,6 +19,10 @@ void input_forget(const struct window *w) {
 
 static void press(int x, int y) {
     struct window *w = window_at(x, y);
+    if (login_screen) {
+        if (w && rect_has(content_rect(w), x, y)) mouse_owner = w;
+        return;
+    }
     if (w == NULL) {
         if (y < TOP_BAR) click_taskbar(x, y);
         return;
@@ -58,7 +62,7 @@ static void stretch_outline(int x, int y) {
 static void handle_mouse(int x, int y, int buttons) {
     bool pressed = (buttons & MOUSE_LEFT) && !(last_buttons & MOUSE_LEFT);
     last_buttons = buttons;
-    if (menu_mouse(x, y, buttons, pressed, dragging || sizing || mouse_owner)) return;
+    if (!login_screen && menu_mouse(x, y, buttons, pressed, dragging || sizing || mouse_owner)) return;
     if (pressed) {
         press(x, y);
     } else if (!(buttons & MOUSE_LEFT)) {
@@ -92,7 +96,7 @@ void handle_input(const struct input_event *e) {
     if (e->type == INPUT_MOUSE) {
         handle_mouse(e->x, e->y, e->buttons);
     } else if (e->type == INPUT_KEY && e->state != INPUT_RELEASED && e->key != 0) {
-        if (e->key == KEY_MENU || menu_is_open()) {
+        if (!login_screen && (e->key == KEY_MENU || menu_is_open())) {
             if (e->key != KEY_MENU || e->state == INPUT_PRESSED) menu_key(e->key);
         } else if (focus) {
             send_event(focus, (struct window_event){ .type = EVENT_KEY, .key = e->key });

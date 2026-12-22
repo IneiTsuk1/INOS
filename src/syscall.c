@@ -1503,6 +1503,15 @@ static int small(uint64_t value) {
     return v < -100000 ? -100000 : v > 100000 ? 100000 : (int)v;
 }
 
+/* display_info(display, info): its size. The desktop gets its display from
+   the session manager, which took it with display_open. */
+static int64_t sys_display_info(struct interrupt_frame *f) {
+    struct display_info info;
+    if (!is_display(ARG1)) return -EBADF;
+    display_describe(&info);
+    return copy_to_user(ARG2, &info, sizeof(info)) ? 0 : -EFAULT;
+}
+
 static int64_t sys_display_present(struct interrupt_frame *f) {
     if (!is_display(ARG1)) return -EBADF;
     display_present(small(ARG2), small(ARG3), small(ARG4), small(ARG5));
@@ -1824,6 +1833,7 @@ static const struct syscall_entry table[SYS_COUNT] = {
     /* inos's own */
     CALL(SYS_SPAWN, sys_spawn, "spawn"),
     CALL(SYS_DISPLAY_OPEN, sys_display_open, "display_open"),
+    CALL(SYS_DISPLAY_INFO, sys_display_info, "display_info"),
     CALL(SYS_DISPLAY_PRESENT, sys_display_present, "display_present"),
     CALL(SYS_DISPLAY_CURSOR, sys_display_cursor, "display_cursor"),
     CALL(SYS_CHANNEL_LISTEN, sys_channel_listen, "channel_listen"),
