@@ -15,10 +15,6 @@ make -C limine-binary
 
 [ -f src/limine.h ] || curl -L -o src/limine.h \
     https://raw.githubusercontent.com/Limine-Bootloader/limine-protocol/trunk/include/limine.h
-if [ ! -f src/font8x16.h ]; then
-    curl -L -o spleen-8x16.bdf https://raw.githubusercontent.com/fcambus/spleen/2.1.0/spleen-8x16.bdf
-    python3 tools/bdf_to_c.py spleen-8x16.bdf src/font8x16.h font8x16
-    rm spleen-8x16.bdf
-fi
+[ -f src/font8x16.h ] || make src/font8x16.h      # the Makefile knows where it comes from
 
 echo "Done. Now run: make run"

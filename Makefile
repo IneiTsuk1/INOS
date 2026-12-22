@@ -26,6 +26,17 @@ build/%.c.o: src/%.c $(wildcard src/*.h) $(wildcard include/inos/*.h)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# The 8x16 font (item 64) is downloaded, not kept in git: made here when
+# it is missing, so an older checkout builds without running get-deps.sh.
+FONT_URL := https://raw.githubusercontent.com/fcambus/spleen/2.1.0/spleen-8x16.bdf
+src/font8x16.h:
+	@mkdir -p build
+	curl -fL -o build/spleen-8x16.bdf $(FONT_URL)
+	python3 tools/bdf_to_c.py build/spleen-8x16.bdf $@ font8x16
+	rm -f build/spleen-8x16.bdf
+
+build/font.c.o build/console.c.o build/gfx.c.o: src/font8x16.h
+
 build/%.asm.o: src/%.asm
 	@mkdir -p build
 	$(AS) $(ASFLAGS) $< -o $@
@@ -83,7 +94,7 @@ USER_CFLAGS := --target=x86_64-unknown-none-elf -std=gnu11 -O2 -Wall -Wextra \
                -ffunction-sections -fdata-sections -Iuser -Iuser/lib -Iinclude
 USER_PROGRAMS := $(filter-out start,$(basename $(notdir $(wildcard user/*.c))))
 USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
-USER_HEADERS := $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
+USER_HEADERS := src/font8x16.h $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
 LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*.c))
 
 user/build/start.o: user/start.c $(USER_HEADERS)
