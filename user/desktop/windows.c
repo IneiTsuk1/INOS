@@ -1,4 +1,5 @@
 #include "desktop.h"
+#include "utf8.h"
 
 struct window *bottom, *focus;
 static int next_id = 1;
@@ -99,7 +100,9 @@ struct window *window_add(int channel, const struct display_message *open, uint3
     if (w == NULL) return NULL;
     w->id = next_id++;
     w->channel = channel;
-    snprintf(w->title, sizeof(w->title), "%s", open->text);
+    size_t length = 0;                          /* as many whole characters as fit */
+    for (size_t next; open->text[length] && (next = utf8_after(open->text, length)) < sizeof(w->title); ) length = next;
+    memcpy(w->title, open->text, length);
     w->content = (struct canvas){ pixels, open->width, open->height, open->width };
     w->resizable = open->flags & WINDOW_RESIZABLE;
     int x = open->x, y = open->y;

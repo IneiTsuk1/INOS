@@ -92,28 +92,37 @@ bool have_damage(void) {
 
 /* ---- Drawing: wallpaper, taskbar, then windows from the bottom up -------------------- */
 
+void draw_text(struct canvas *on, int x, int y, int width, int h, const char *text, uint32_t colour) {
+    int size = theme()->text_size;
+    font_draw_in(on, x, y + (h - font_height(size)) / 2, width, text, colour, size);
+}
+
+int text_width(const char *text) {
+    return font_width(text, theme()->text_size);
+}
+
 /* Everything is drawn on a canvas that is a part of the screen, whose top
    left corner is at (ox, oy). */
 static void draw_window(struct canvas *on, const struct window *w, int ox, int oy) {
     struct rect f = frame_rect(w), c = close_box(w), m = minimise_box(w);
-    const uint32_t white = RGB(255, 255, 255);
+    const struct theme *th = theme();
+    const uint32_t white = th->frame_ink;
     int x = f.x - ox, y = f.y - oy;
     canvas_fill_alpha(on, x + SHADOW, y + f.h, f.w, SHADOW, RGB(0, 0, 0), 90);
     canvas_fill_alpha(on, x + f.w, y + SHADOW, SHADOW, f.h - SHADOW, RGB(0, 0, 0), 90);
-    uint32_t frame = w == focus ? RGB(37, 99, 235) : RGB(71, 85, 105);
+    uint32_t frame = w == focus ? th->accent : th->frame;
     canvas_fill(on, x, y, f.w, TITLE_H, frame);
     canvas_fill(on, x, y + TITLE_H, BORDER, f.h - TITLE_H, frame);
     canvas_fill(on, x + f.w - BORDER, y + TITLE_H, BORDER, f.h - TITLE_H, frame);
     canvas_fill(on, x, y + f.h - BORDER, f.w, BORDER, frame);
-    /* The title, cut before the boxes. */
-    struct canvas title = canvas_part(on, x, y, m.x - BOX_GAP - f.x, TITLE_H);
-    if (title.width > 0) canvas_text(&title, 10 - (x < 0 ? -x : 0), 4 - (y < 0 ? -y : 0), w->title, white, 1);
+    draw_text(on, x + 10, y, (login_screen ? f.w : m.x - f.x) - BOX_GAP - 10, TITLE_H, w->title,
+              w == focus ? th->accent_ink : white);
     if (!login_screen) {
         int bx = c.x - ox, by = c.y - oy;
-        canvas_fill(on, bx, by, BOX_SIZE, BOX_SIZE, RGB(239, 68, 68));
+        canvas_fill(on, bx, by, BOX_SIZE, BOX_SIZE, th->close);
         canvas_line(on, bx + 4, by + 4, bx + 11, by + 11, white);
         canvas_line(on, bx + 11, by + 4, bx + 4, by + 11, white);
-        canvas_fill(on, m.x - ox, m.y - oy, BOX_SIZE, BOX_SIZE, RGB(100, 116, 139));
+        canvas_fill(on, m.x - ox, m.y - oy, BOX_SIZE, BOX_SIZE, th->box);
         canvas_fill(on, m.x - ox + 4, m.y - oy + 11, 8, 2, white);
     }
     canvas_blit(on, x + BORDER, y + TITLE_H, &w->content);

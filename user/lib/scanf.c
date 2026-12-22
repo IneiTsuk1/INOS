@@ -58,7 +58,7 @@ static bool in_set(const char *set, const char *end, int c) {
     if (invert) set++;
     bool found = false;
     for (const char *p = set; p < end; p++) {
-        if (p[1] == '-' && p + 2 < end && p != set) {
+        if (p[1] == '-' && p + 2 < end) {
             if (c >= (unsigned char)p[0] && c <= (unsigned char)p[2]) found = true;
             p += 2;
         } else if ((unsigned char)*p == c) {

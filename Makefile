@@ -45,6 +45,24 @@ src/font8x16.h:
 	python3 tools/bdf_to_c.py build/spleen-8x16.bdf $@ font8x16
 	rm -f build/spleen-8x16.bdf
 
+# The same font's other characters (é, ─, Ж ...), for programs.
+src/font8x16_more.h:
+	@mkdir -p build
+	curl -fL -o build/spleen-more.bdf $(FONT_URL)
+	python3 tools/bdf_to_c.py build/spleen-more.bdf $@ font8x16_more more
+	rm -f build/spleen-more.bdf
+
+# DejaVu Sans, the desktop's smooth font (user/lib/font.c), from its
+# authors' release.
+DEJAVU_URL := https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-sans-ttf-2.37.zip
+DEJAVU_SHA := 5c6e497a2f36552cb5ffb112c413a6af39c0f3c47653662b90b4fa6499822fd7
+third_party/dejavu/DejaVuSans.ttf:
+	@mkdir -p build third_party/dejavu
+	curl -fL -o build/dejavu.zip $(DEJAVU_URL)
+	echo "$(DEJAVU_SHA)  build/dejavu.zip" | sha256sum -c -
+	python3 -c "import zipfile; z = zipfile.ZipFile('build/dejavu.zip'); [open('third_party/dejavu/' + n.split('/')[-1], 'wb').write(z.read(n)) for n in z.namelist() if n.endswith(('LICENSE', 'DejaVuSans.ttf'))]"
+	rm -f build/dejavu.zip
+
 build/font.c.o build/console.c.o build/gfx.c.o: src/font8x16.h
 
 build/demo_bugs.flag: FORCE
@@ -119,7 +137,7 @@ USER_CFLAGS := --target=x86_64-unknown-none-elf -std=gnu11 -O2 -Wall -Wextra \
                -ffunction-sections -fdata-sections -Iuser -Iuser/lib -Iinclude
 USER_PROGRAMS := $(filter-out start,$(basename $(notdir $(wildcard user/*.c))))
 USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
-USER_HEADERS := src/font8x16.h $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
+USER_HEADERS := src/font8x16.h src/font8x16_more.h $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
 # A program too big for one file has a directory: user/desktop/*.c make /bin/desktop.
 DESKTOP_OBJECTS := $(patsubst user/desktop/%.c,user/build/desktop/%.o,$(wildcard user/desktop/*.c))
 USER_ELFS += user/build/desktop.elf
@@ -193,13 +211,14 @@ MKE2FS ?= mke2fs
 # item 71): it comes with mke2fs (e2fsprogs), from the same folder.
 DEBUGFS ?= $(patsubst %mke2fs,%debugfs,$(MKE2FS))
 
-root.img: $(ROOT_FILES) $(USER_ELFS) user/build/lua.elf
+root.img: $(ROOT_FILES) $(USER_ELFS) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf
 	rm -rf build/root root.img
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
 	         build/root/root build/root/home/guest
 	cp -r root/. build/root/
 	for p in $(USER_PROGRAMS) desktop lua; do cp user/build/$$p.elf build/root/bin/$$p; done
-	mkdir -p build/root/sounds
+	mkdir -p build/root/sounds build/root/fonts
+	cp third_party/dejavu/DejaVuSans.ttf third_party/dejavu/LICENSE build/root/fonts/
 	python3 tools/make_wav.py build/root/sounds/tone.wav 440 0.5 44100 2
 	python3 tools/make_wav.py build/root/sounds/mono.wav 660 0.3 22050 1
 	$(MKE2FS) -q -t ext2 -b 1024 -O ^dir_index -L myroot -d build/root root.img 32M

@@ -1,6 +1,8 @@
 #include "canvas.h"
 #include "libc.h"
+#include "utf8.h"
 #include "../../src/font8x16.h"
+#include "../../src/font8x16_more.h"
 
 static bool clip(const struct canvas *c, int *x, int *y, int *w, int *h) {
     if (*x < 0) { *w += *x; *x = 0; }
@@ -56,10 +58,23 @@ void canvas_line(struct canvas *c, int x0, int y0, int x1, int y1, uint32_t colo
     }
 }
 
+/* The 8x16 font's picture of a character, or of '?'. */
+static const uint8_t *glyph_of(int character) {
+    if (character >= 0 && character < 128) return font8x16[character];
+    int low = 0, high = (int)(sizeof(font8x16_more) / sizeof(font8x16_more[0]));
+    while (low < high) {
+        int mid = (low + high) / 2;
+        if (font8x16_more[mid].character == character) return font8x16_more[mid].rows;
+        if (font8x16_more[mid].character < character) low = mid + 1;
+        else high = mid;
+    }
+    return font8x16['?'];
+}
+
 void canvas_text(struct canvas *c, int x, int y, const char *text, uint32_t colour, int scale) {
-    for (; *text; text++, x += CANVAS_TEXT_W * scale) {
+    for (int character; (character = utf8_next(&text)) != 0; x += CANVAS_TEXT_W * scale) {
         if (x >= c->width || x + CANVAS_TEXT_W * scale <= 0) continue;
-        const uint8_t *glyph = font8x16[(uint8_t)*text < 128 ? (uint8_t)*text : '?'];
+        const uint8_t *glyph = glyph_of(character);
         for (int gy = 0; gy < CANVAS_TEXT_H; gy++) {
             for (int gx = 0; gx < CANVAS_TEXT_W; gx++) {
                 if ((glyph[gy] << gx) & 0x80) canvas_fill(c, x + gx * scale, y + gy * scale, scale, scale, colour);
@@ -69,15 +84,25 @@ void canvas_text(struct canvas *c, int x, int y, const char *text, uint32_t colo
 }
 
 int canvas_text_width(const char *text, int scale) {
-    return (int)strlen(text) * CANVAS_TEXT_W * scale;
+    return (int)utf8_count(text, strlen(text)) * CANVAS_TEXT_W * scale;
 }
 
-void canvas_glyph(struct canvas *c, int x, int y, unsigned char character, uint32_t colour, uint32_t behind) {
+void canvas_glyph(struct canvas *c, int x, int y, int character, uint32_t colour, uint32_t behind) {
     if (x < 0 || y < 0 || x + CANVAS_TEXT_W > c->width || y + CANVAS_TEXT_H > c->height) return;
-    const uint8_t *glyph = font8x16[character < 128 ? character : '?'];
+    const uint8_t *glyph = glyph_of(character);
     for (int gy = 0; gy < CANVAS_TEXT_H; gy++) {
         uint32_t *p = at(c, x, y + gy);
         for (int gx = 0; gx < CANVAS_TEXT_W; gx++) p[gx] = (glyph[gy] << gx) & 0x80 ? colour : behind;
+    }
+}
+
+void canvas_cover(struct canvas *c, int x, int y, int w, int h, const uint8_t *cover, uint32_t colour) {
+    int left = x, top = y, stride = w;
+    if (!clip(c, &x, &y, &w, &h)) return;
+    for (int row = y; row < y + h; row++) {
+        const uint8_t *from = cover + (size_t)(row - top) * (size_t)stride + (x - left);
+        uint32_t *p = at(c, x, row);
+        for (int i = 0; i < w; i++) p[i] = blend(colour, p[i], from[i]);
     }
 }
 

@@ -274,39 +274,38 @@ bool menu_mouse(int x, int y, int buttons, bool pressed, bool busy) {
 void draw_menu(struct canvas *on, int ox, int oy, struct rect r) {
     struct rect m = menu_rect();
     if (!menu_open || !rect_overlaps(m, r)) return;
-    canvas_fill(on, m.x - ox, m.y - oy, m.w, m.h, RGB(71, 85, 105));
-    canvas_fill(on, m.x - ox + 1, m.y - oy + 1, m.w - 2, m.h - 2, RGB(15, 23, 42));
+    const struct theme *th = theme();
+    canvas_fill(on, m.x - ox, m.y - oy, m.w, m.h, th->panel_edge);
+    canvas_fill(on, m.x - ox + 1, m.y - oy + 1, m.w - 2, m.h - 2, th->panel);
     for (int i = 0; i < item_count; i++) {
         struct rect l = menu_line(i);
-        if (i == menu_at) canvas_fill(on, l.x - ox, l.y - oy, l.w, l.h, RGB(37, 99, 235));
-        if (items[i].new_group) canvas_fill(on, l.x - ox, l.y - oy, l.w, 1, RGB(71, 85, 105));
-        canvas_text(on, l.x - ox + 10, l.y - oy + (MENU_ROW - CANVAS_TEXT_H) / 2, items[i].label,
-                    RGB(255, 255, 255), 1);
+        if (i == menu_at) canvas_fill(on, l.x - ox, l.y - oy, l.w, l.h, th->accent);
+        if (items[i].new_group) canvas_fill(on, l.x - ox, l.y - oy, l.w, 1, th->panel_edge);
+        draw_text(on, l.x - ox + 10, l.y - oy, l.w - 20, MENU_ROW, items[i].label,
+                  i == menu_at ? th->accent_ink : th->panel_ink);
     }
 }
 
 void draw_shell(struct canvas *on, int ox, int oy, bool bar) {
     if (!bar || login_screen) return;
+    const struct theme *th = theme();
     struct window *list[MAX_TASKS];
     int n = tasks(list);
     /* Behind the buttons, at the right: what went wrong, or some help. */
     const char *text = notice[0] ? notice
                      : "Menu: inos or Windows key   Drag: title bar   Resize: corner   _: minimise";
-    canvas_text(on, screen.width - canvas_text_width(text, 1) - 12 - ox, 6 - oy, text,
-                notice[0] ? RGB(252, 165, 165) : RGB(200, 200, 200), 1);
+    int wide = text_width(text);
+    draw_text(on, screen.width - wide - 12 - ox, -oy, wide, TOP_BAR, text, notice[0] ? th->alert : th->panel_dim);
     struct rect m = menu_button;
-    canvas_fill(on, m.x - ox, m.y - oy, m.w, m.h, menu_open ? RGB(37, 99, 235) : RGB(51, 65, 85));
-    canvas_text(on, m.x - ox + (m.w - canvas_text_width("inos", 1)) / 2, m.y - oy + 2, "inos",
-                RGB(255, 255, 255), 1);
+    canvas_fill(on, m.x - ox, m.y - oy, m.w, m.h, menu_open ? th->accent : th->panel_low);
+    wide = text_width("inos");
+    draw_text(on, m.x - ox + (m.w - wide) / 2, m.y - oy, wide, m.h, "inos", menu_open ? th->accent_ink : th->panel_ink);
     for (int i = 0; i < n; i++) {
         struct rect b = task_button(i, n);
-        canvas_fill(on, b.x - ox, b.y - oy, b.w, b.h, list[i] == focus ? RGB(37, 99, 235)
-                    : list[i]->minimised ? RGB(30, 41, 59) : RGB(71, 85, 105));
-        char label[sizeof(list[i]->title)];
-        int fit = (b.w - 12) / CANVAS_TEXT_W;
-        snprintf(label, sizeof(label), "%.*s", fit < 0 ? 0 : fit, list[i]->title);
-        canvas_text(on, b.x - ox + 6, b.y - oy + 2, label,
-                    list[i]->minimised ? RGB(148, 163, 184) : RGB(255, 255, 255), 1);
+        canvas_fill(on, b.x - ox, b.y - oy, b.w, b.h, list[i] == focus ? th->accent
+                    : list[i]->minimised ? th->panel_low : th->panel_edge);
+        draw_text(on, b.x - ox + 6, b.y - oy, b.w - 12, b.h, list[i]->title,
+                  list[i] == focus ? th->accent_ink : list[i]->minimised ? th->panel_dim : th->panel_ink);
     }
 }
 

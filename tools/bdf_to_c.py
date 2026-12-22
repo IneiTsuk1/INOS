@@ -4,7 +4,10 @@
 leftmost pixel in bit 7 (as in the BDF file). Characters the font lacks
 are left blank.
 
-    tools/bdf_to_c.py FONT.bdf OUT.h NAME
+    tools/bdf_to_c.py FONT.bdf OUT.h NAME [more]
+
+With "more", the characters from 128 on instead: an array of { character,
+rows } in the order of the characters.
 
 get-deps.sh uses it for the Spleen 8x16 font. Python's standard library
 only."""
@@ -13,6 +16,7 @@ import sys
 
 def main():
     source, out, name = sys.argv[1:4]
+    more = sys.argv[4:] == ["more"]
     width = height = descent = None
     glyphs = {}
     code = None
@@ -31,7 +35,7 @@ def main():
         elif words[0] == "BITMAP":
             rows = []
         elif words[0] == "ENDCHAR":
-            if code is not None and 0 <= code < 128 and rows is not None:
+            if code is not None and (128 <= code <= 0xFFFF if more else 0 <= code < 128) and rows is not None:
                 # Place the glyph's own box inside the font's cell.
                 bw, bh, bx, by = box
                 cell = [0] * height
@@ -51,6 +55,12 @@ def main():
     with open(out, "w") as f:
         f.write("/* Made by tools/bdf_to_c.py from %s: do not edit. */\n" % source.split("/")[-1])
         f.write("#pragma once\n#include <stdint.h>\n\n")
+        if more:
+            f.write("static const struct { uint16_t character; uint8_t rows[%d]; } %s[] = {\n" % (height, name))
+            for c in sorted(glyphs):
+                f.write("    { 0x%04x, { %s } },\n" % (c, ", ".join("0x%02x" % b for b in glyphs[c])))
+            f.write("};\n")
+            return
         f.write("#define %s_HEIGHT %d\n\n" % (name.upper(), height))
         f.write("static const uint8_t %s[128][%d] = {\n" % (name, height))
         for c in range(128):

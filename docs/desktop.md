@@ -160,16 +160,52 @@ The memory is reference-counted: the last mapping to go frees it.
   - `windows minimise|restore|raise W`, `windows move W X Y` and
     `windows resize W WIDTH HEIGHT` manage a window by its number or title.
 
-## Better text (item 64)
+## Text and fonts
 
-The console, window titles, the shell's drawing commands and programs all
-use the Spleen 8x16 font (BSD 2-clause). `get-deps.sh` downloads it and
-`tools/bdf_to_c.py` turns it into `src/font8x16.h`. The console is now 8x16
-pixels per character, so a 1280x800 screen shows 160x50 characters. The
-desktop's terminal opens at 80x24. Glyphs are drawn a row at a time, not one
-small rectangle per font pixel.
+All text is UTF-8. `user/lib/utf8.h` reads and writes it for the toolkit, the
+terminal and the shell's line editor: a cursor moves over whole characters,
+Backspace takes one away, and a byte that is not UTF-8 shows as one unknown
+character.
 
-If you already have a checkout, run `./get-deps.sh` again to get the font.
+| Font | Used for | From |
+| --- | --- | --- |
+| DejaVu Sans, `/fonts/DejaVuSans.ttf` | Window titles, the taskbar, the start menu, the toolkit, the login screen | `user/lib/font.c` |
+| Spleen 8x16 | The kernel's console, the terminal, `text` in `gui.h` | `src/font8x16.h`, and `src/font8x16_more.h` for what is beyond ASCII |
+
+`user/lib/font.h` draws a TrueType font at any size, with soft edges:
+
+- **Drawing:** `font_draw`, or `font_draw_in`, which ends text that does not
+  fit with "…". **Measuring:** `font_width`, `font_height`, and `font_position`
+  for the character under the mouse.
+- **How:** each edge of a letter's outline adds the exact part of every pixel
+  that it covers. Letters start at quarters of a pixel, so that their distances
+  are even, and small letters are fitted to a whole number of pixels in
+  height, so that their tops are sharp. Drawn letters are kept.
+- **Damaged files:** every read of the font file is checked, so a broken font
+  gives strange letters at worst.
+- **No font file:** text shows in the 8x16 font instead.
+- **Not done:** right-to-left scripts, joining letters (Arabic, Hindi), and
+  characters from a second font when this one lacks them.
+
+`get-deps.sh` downloads both fonts. If you already have a checkout, run it
+again. There is no keyboard layout for accents yet, so for now they come from
+files and programs, not from keys.
+
+## Themes
+
+The toolkit, window frames, taskbar, start menu, clock and login screen take
+their colours and text size from one place, `user/lib/theme.h`. `/etc/theme` is for
+everyone, and `.theme` in a home directory changes it for one user:
+
+```
+base = dark
+accent = #16a34a
+text_size = 14
+```
+
+`base` is `light` or `dark`, and `text_size` is 10 to 15 pixels. The names of all
+the colours are in `theme.h`. Programs read it when they start, so
+log out and in again to see a change. The login screen only uses `/etc/theme`.
 
 ## The toolkit (item 65, first half)
 
@@ -193,6 +229,8 @@ only that widget.
   misbehaves in every way it can, and checks that the desktop goes on.
 - **`run ptytest` (self-test):** pseudo-terminals, and `/bin/sh` editing lines
   on one.
+- **`run texttest` (self-test):** UTF-8, the smooth font, 60 damaged font files,
+  and themes.
 - **The self-test also:**
   - resizes, minimises, restores, moves and raises windows with the
     `windows` command, including a program that accepts `EVENT_RESIZE`;
@@ -204,6 +242,7 @@ only that widget.
   - a toolkit window's pixels reach the screen;
   - typing into its text box and clicking its button reach the program;
   - dragging its corner resizes it;
+  - Backspace in a text box takes away a whole "ï";
   - the minimise box and the taskbar work.
 - **`tests/hwtest.py`, terminal:** typing, history, Ctrl+C and Ctrl+D in the
   terminal, resizing it and closing it.

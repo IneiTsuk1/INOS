@@ -3,6 +3,8 @@
    starts. */
 #include "gui.h"
 #include "canvas.h"
+#include "font.h"
+#include "theme.h"
 
 #define W 220
 #define H 84
@@ -24,11 +26,11 @@ int main(int argc, char **argv) {
             struct tm t;
             shown = now;
             localtime_r(&now, &t);
-            canvas_fill(&c, 0, 0, W, H, RGB(15, 23, 42));
+            canvas_fill(&c, 0, 0, W, H, theme()->panel);
             strftime(text, sizeof(text), "%H:%M:%S", &t);
-            canvas_text(&c, (W - canvas_text_width(text, 3)) / 2, 6, text, RGB(255, 255, 255), 3);
+            font_draw(&c, (W - font_width("00:00:00", 42)) / 2, 5, text, theme()->panel_ink, 42);
             strftime(text, sizeof(text), "%Y-%m-%d", &t);
-            canvas_text(&c, (W - canvas_text_width(text, 1)) / 2, 60, text, RGB(148, 163, 184), 1);
+            font_draw(&c, (W - font_width(text, 13)) / 2, 58, text, theme()->panel_dim, 13);
             window_update(window, 0, 0, W, H);
         }
         /* Until the next second starts, or something happens. */

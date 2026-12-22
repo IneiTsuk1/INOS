@@ -252,6 +252,9 @@ run displaytest
 # window is built on
 run ptytest
 
+# UTF-8, the smooth font (also with damaged font files) and themes
+run texttest
+
 # The desktop, a program (/bin/desktop): programs' windows share their
 # pixels with it (wintest checks it from inside, and tries to break it),
 # and windows can be resized, minimised, raised and moved; gfx stats counts

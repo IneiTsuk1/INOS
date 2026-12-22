@@ -1,0 +1,42 @@
+/* The desktop's colours and text size: the toolkit, the window frames, the
+   taskbar, the start menu and the login screen all draw with these.
+
+   They come from /etc/theme, and then from .theme in the user's home
+   directory, when a program first asks. One setting a line:
+
+       base = dark            start from the light or the dark colours
+       accent = #16a34a       any name below
+       text_size = 14         pixels, 10 to 15
+*/
+#pragma once
+#include <stdint.h>
+
+#define THEME_COLOURS(X) \
+    X(face)             /* a window's background                          */ \
+    X(ink)              /* text on it                                     */ \
+    X(dim)              /* less important text                            */ \
+    X(edge)             /* the outlines of buttons and boxes              */ \
+    X(accent)           /* what has the keys, and what is chosen          */ \
+    X(accent_ink)       /* text on that                                   */ \
+    X(button)                                                                \
+    X(pressed)          /* a button held down, a line chosen but idle     */ \
+    X(field)            /* where one types, and lists                     */ \
+    X(frame)            /* the frame of a window without the keys         */ \
+    X(frame_ink)        /* titles                                         */ \
+    X(close)            /* the close box                                  */ \
+    X(box)              /* the other boxes on a title bar                 */ \
+    X(panel)            /* the start menu, and small dark windows         */ \
+    X(panel_ink)                                                             \
+    X(panel_dim)                                                             \
+    X(panel_edge)                                                            \
+    X(panel_low)        /* a minimised window's button on the taskbar     */ \
+    X(alert)            /* what went wrong, on the taskbar                */
+
+struct theme {
+#define X(name) uint32_t name;
+    THEME_COLOURS(X)
+#undef X
+    int text_size;                  /* for font.h */
+};
+
+const struct theme *theme(void);
