@@ -73,7 +73,7 @@ int main(void) {
         line[at++] = (char)('0' + rate % 10);
         line[at] = '\0';
         fill(&p, 0, H - 24, W, 24, RGB(30, 41, 59));
-        text(&p, 8, H - 16, line, RGB(203, 213, 225));
+        text(&p, 8, H - 20, line, RGB(203, 213, 225));
         window_draw(window, pixels);
         usleep(20 * 1000);                                             /* about 50 frames a second */
     }

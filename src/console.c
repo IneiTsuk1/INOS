@@ -2,15 +2,13 @@
 #include <stdbool.h>
 #include "console.h"
 #include "string.h"
-#include "font8x8_basic.h"
+#include "font.h"
 #include "lock.h"
 #include "gfx.h"
 
-/* Each character in the font is 8 x 8 pixels. We draw every font pixel
-   as a SCALE x SCALE square, so characters are big enough to read. */
-#define SCALE   2
-#define CHAR_W  (8 * SCALE)
-#define CHAR_H  (8 * SCALE)
+/* Each character cell is one glyph of the 8x16 font (item 64). */
+#define CHAR_W  FONT_W
+#define CHAR_H  FONT_H
 
 #define FOREGROUND 0x00E5E7EB   /* light grey */
 #define BACKGROUND 0x001E3A8A   /* dark blue  */
@@ -36,7 +34,7 @@ static bool paused;                 /* graphics own the screen (step 52):
    again. Lines are numbered from the start; line n is kept in
    text[n % SCROLLBACK]. The screen shows lines top .. top + rows - 1. */
 #define SCROLLBACK  1000
-#define MAX_COLUMNS 160
+#define MAX_COLUMNS 240             /* 1920 pixels of 8-pixel characters */
 #define INVERTED    0x100           /* a cell drawn with swapped colours */
 static uint16_t text[SCROLLBACK][MAX_COLUMNS];
 static uint64_t top;                /* the line number of screen row 0     */
@@ -68,14 +66,14 @@ static void fill_rect(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint32_t c
 
 /* Draw character c in the text cell at (cx, cy), in the given colours. */
 static void draw_char_in(char c, uint64_t cx, uint64_t cy, uint32_t fg, uint32_t bg) {
-    const uint8_t *glyph = (const uint8_t *)font8x8_basic[(uint8_t)c & 0x7F];
-    for (int gy = 0; gy < 8; gy++) {
-        for (int gx = 0; gx < 8; gx++) {
-            /* Bit 0 of each byte is the leftmost pixel of that row. */
-            bool on = (glyph[gy] >> gx) & 1;
-            fill_rect(cx * CHAR_W + gx * SCALE, cy * CHAR_H + gy * SCALE,
-                      SCALE, SCALE, on ? fg : bg);
-        }
+    if (paused) return;
+    changes++;
+    const uint8_t *glyph = font_glyph(c);
+    for (int gy = 0; gy < CHAR_H; gy++) {
+        uint32_t *p = pixel_row(cy * CHAR_H + gy) + cx * CHAR_W;
+        uint8_t bits = glyph[gy];
+        /* Bit 7 of each byte is the leftmost pixel of that row. */
+        for (int gx = 0; gx < CHAR_W; gx++) p[gx] = (bits << gx) & 0x80 ? fg : bg;
     }
 }
 

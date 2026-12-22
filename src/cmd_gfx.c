@@ -23,8 +23,8 @@ static void wait_for_key(void) {
 /* gfx: draw a still picture of what gfx.c can do, until a key is pressed. */
 static void picture(struct canvas *c) {
     gfx_fill(c, 0, 0, c->width, c->height, BACKGROUND);
-    gfx_text(c, 40, 30, "Drawing with a back buffer", RGB(255, 255, 255), 3);
-    gfx_text(c, 40, 70, "Press any key to go back to the shell", RGB(150, 160, 190), 2);
+    gfx_text(c, 40, 24, "Drawing with a back buffer", RGB(255, 255, 255), 2);
+    gfx_text(c, 40, 66, "Press any key to go back to the shell", RGB(150, 160, 190), 1);
 
     /* A fan of lines, from one corner of a square. */
     for (int i = 0; i <= 16; i++) {
@@ -107,6 +107,10 @@ static void cmd_gfx(int argc, char **argv) {
         gfx_info();
         return;
     }
+    if (argc == 2 && strcmp(argv[1], "stats") == 0) {
+        wm_stats();
+        return;
+    }
     if (argc >= 2) {
         if (strcmp(argv[1], "balls") != 0) {
             shell_usage(argv[0]);
@@ -162,7 +166,7 @@ static void draw_bar(struct canvas *c, int chosen) {
         if (i == chosen) gfx_fill(c, 6 + i * 44, 4, 44, 40, RGB(255, 255, 255));
         gfx_fill(c, 10 + i * 44, 8, 36, 32, palette[i]);
     }
-    gfx_text(c, 380, 20, "Left button: draw   Right: erase   C: clear   Esc: quit",
+    gfx_text(c, 380, 16, "Left button: draw   Right: erase   C: clear   Esc: quit",
              RGB(220, 220, 220), 1);
     gfx_present(0, 0, c->width, BAR);
 }
@@ -322,7 +326,7 @@ static void cmd_view(int argc, char **argv) {
         }
         append(caption, sizeof(caption), at, "Esc: back");
         gfx_fill_alpha(c, 0, c->height - 40, c->width, 40, RGB(0, 0, 0), 160);
-        gfx_text(c, 16, c->height - 28, caption, RGB(255, 255, 255), 2);
+        gfx_text(c, 16, c->height - 28, caption, RGB(255, 255, 255), 1);
         gfx_present_all();
         while (keyboard_poll() != 27) thread_sleep(20);
         gfx_end();
@@ -343,16 +347,38 @@ static void cmd_desktop(int argc, char **argv) {
     if (!wm_start()) shell_error("desktop: the screen is in use, or there is no memory\n");
 }
 
+/* windows [minimise|restore|raise WINDOW | move WINDOW X Y | resize WINDOW W H]:
+   list the windows, or manage one (item 63) by its number or its title. */
 static void cmd_windows(int argc, char **argv) {
-    (void)argc; (void)argv;
-    wm_list();
+    if (argc == 1) {
+        wm_list();
+        return;
+    }
+    int id = 0, a = 0, b = 0;
+    bool two = strcmp(argv[1], "move") == 0 || strcmp(argv[1], "resize") == 0;
+    if (argc != (two ? 5 : 3) || (two && (!shell_parse_int(argv[3], &a) || !shell_parse_int(argv[4], &b)))) {
+        shell_usage(argv[0]);
+        return;
+    }
+    if (!shell_parse_int(argv[2], &id)) id = wm_find(argv[2]);
+    bool ok;
+    if (strcmp(argv[1], "minimise") == 0) ok = wm_minimise(id, true);
+    else if (strcmp(argv[1], "restore") == 0) ok = wm_minimise(id, false);
+    else if (strcmp(argv[1], "raise") == 0) ok = wm_raise(id);
+    else if (strcmp(argv[1], "move") == 0) ok = wm_move(id, a, b);
+    else if (strcmp(argv[1], "resize") == 0) ok = wm_resize(id, a, b);
+    else {
+        shell_usage(argv[0]);
+        return;
+    }
+    if (!ok) shell_error("windows: no window %s, or it cannot do that\n", argv[2]);
 }
 
 const struct command gfx_commands[] = {
-    { "gfx", "gfx [info | balls [N] [dirty]]", "draw shapes, bounce N balls and count frames, or show the screen's size and caching", NEEDS_NOTHING, cmd_gfx },
+    { "gfx", "gfx [info | stats | balls [N] [dirty]]", "draw shapes, bounce N balls and count frames, show the screen's size and caching, or the desktop's frame rate and draw time", NEEDS_NOTHING, cmd_gfx },
     { "paint", "paint",             "draw with the mouse",                      NEEDS_NOTHING, cmd_paint },
     { "view",  "view FILE...",      "show .bmp pictures, one on top of another", NEEDS_FILES,  cmd_view },
     { "desktop", "desktop",         "start the desktop, or leave it",           NEEDS_NOTHING, cmd_desktop },
-    { "windows", "windows",         "list the desktop's windows",               NEEDS_NOTHING, cmd_windows },
+    { "windows", "windows [minimise|restore|raise W | move W X Y | resize W WIDTH HEIGHT]", "list the desktop's windows, or manage one by number or title", NEEDS_NOTHING, cmd_windows },
     { NULL, NULL, NULL, NEEDS_NOTHING, NULL },
 };

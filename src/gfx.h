@@ -22,8 +22,10 @@ void gfx_pixel(struct canvas *c, int x, int y, uint32_t colour);
 void gfx_line(struct canvas *c, int x0, int y0, int x1, int y1, uint32_t colour);
 void gfx_circle(struct canvas *c, int cx, int cy, int r, uint32_t colour, bool filled);
 
-/* Text in the 8x8 font, each font pixel drawn as a scale x scale square.
-   Only the letters are drawn: what is behind them shows through. */
+/* Text in the 8x16 font (font.h), each font pixel drawn as a scale x
+   scale square, so a line is 16 * scale pixels high. Only the letters are
+   drawn: what is behind them shows through. */
+#define GFX_TEXT_H 16
 void gfx_text(struct canvas *c, int x, int y, const char *text, uint32_t colour, int scale);
 int gfx_text_width(const char *text, int scale);
 
