@@ -147,3 +147,90 @@ char *strtok_r(char *s, const char *separators, char **saved) {
     *saved = end;
     return s;
 }
+
+char *strpbrk(const char *s, const char *accept) {
+    s += strcspn(s, accept);
+    return *s ? (char *)s : NULL;
+}
+
+char *strndup(const char *s, size_t max) {
+    size_t n = strnlen(s, max);
+    char *copy = malloc(n + 1);
+    if (copy) {
+        memcpy(copy, s, n);
+        copy[n] = '\0';
+    }
+    return copy;
+}
+
+char *strtok(char *s, const char *separators) {
+    static char *saved;
+    return strtok_r(s, separators, &saved);
+}
+
+int strcasecmp(const char *a, const char *b) {
+    while (*a && tolower((unsigned char)*a) == tolower((unsigned char)*b)) a++, b++;
+    return tolower((unsigned char)*a) - tolower((unsigned char)*b);
+}
+
+int strncasecmp(const char *a, const char *b, size_t n) {
+    for (; n > 0; n--, a++, b++) {
+        int d = tolower((unsigned char)*a) - tolower((unsigned char)*b);
+        if (d || *a == '\0') return d;
+    }
+    return 0;
+}
+
+int strcoll(const char *a, const char *b) {
+    return strcmp(a, b);
+}
+
+size_t strxfrm(char *to, const char *from, size_t n) {
+    size_t length = strlen(from);
+    if (length < n) memcpy(to, from, length + 1);
+    return length;
+}
+
+char *stpcpy(char *to, const char *from) {
+    size_t n = strlen(from);
+    memcpy(to, from, n + 1);
+    return to + n;
+}
+
+char *strncat(char *to, const char *from, size_t n) {
+    char *end = to + strlen(to);
+    size_t length = strnlen(from, n);
+    memcpy(end, from, length);
+    end[length] = '\0';
+    return to;
+}
+
+size_t strlcpy(char *to, const char *from, size_t size) {
+    size_t length = strlen(from);
+    if (size) {
+        size_t n = length < size - 1 ? length : size - 1;
+        memcpy(to, from, n);
+        to[n] = '\0';
+    }
+    return length;
+}
+
+void *memrchr(const void *s, int c, size_t n) {
+    const unsigned char *p = (const unsigned char *)s + n;
+    while (n-- > 0) if (*--p == (unsigned char)c) return (void *)p;
+    return NULL;
+}
+
+char *strsignal(int sig) {
+    static const char *names[] = {
+        [SIGHUP] = "Hangup", [SIGINT] = "Interrupt", [SIGQUIT] = "Quit",
+        [SIGILL] = "Illegal instruction", [SIGTRAP] = "Trace trap", [SIGABRT] = "Aborted",
+        [SIGBUS] = "Bus error", [SIGFPE] = "Floating point exception", [SIGKILL] = "Killed",
+        [SIGUSR1] = "User signal 1", [SIGSEGV] = "Segmentation fault", [SIGUSR2] = "User signal 2",
+        [SIGPIPE] = "Broken pipe", [SIGALRM] = "Alarm clock", [SIGTERM] = "Terminated",
+        [SIGCHLD] = "Child exited", [SIGCONT] = "Continued", [SIGSTOP] = "Stopped (signal)",
+        [SIGTSTP] = "Stopped",
+    };
+    if (sig > 0 && sig < (int)(sizeof(names) / sizeof(names[0])) && names[sig]) return (char *)names[sig];
+    return (char *)"Unknown signal";
+}

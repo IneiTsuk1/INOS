@@ -64,3 +64,11 @@ unsigned alarm(unsigned seconds);
 int brk(void *end);
 void *sbrk(intptr_t increment);
 int getpagesize(void);
+
+/* Options: "ab:c" means -a, -b VALUE and -c. getopt returns each option's
+   letter, '?' for one not in the list (or ':' for a missing value if the
+   list starts with ':'), and -1 after the last; optind is then the first
+   argument that is not an option. "--" ends the options. */
+extern char *optarg;
+extern int optind, opterr, optopt;
+int getopt(int argc, char *const argv[], const char *options);

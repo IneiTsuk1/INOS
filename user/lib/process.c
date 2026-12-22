@@ -8,6 +8,7 @@ char **environ;
 extern pid_t __libc_pid;                 /* getpid's copy (unistd.c) */
 
 pid_t fork(void) {
+    fflush(NULL);                           /* else the child would print it again */
     pid_t pid = (pid_t)__syscall_ret(__syscall0(SYS_FORK));
     if (pid == 0) __libc_pid = 0;           /* the child: a new id, asked for when needed */
     return pid;
@@ -73,8 +74,52 @@ void _exit(int code) {
     for (;;) { }                    /* never reached */
 }
 
+/* atexit's functions, run last first by exit. */
+#define ATEXIT_MAX 32
+static void (*at_exit[ATEXIT_MAX])(void);
+static int at_exit_count;
+
+int atexit(void (*function)(void)) {
+    if (at_exit_count == ATEXIT_MAX) return -1;
+    at_exit[at_exit_count++] = function;
+    return 0;
+}
+
 void exit(int code) {
-    _exit(code);                    /* printf writes at once: nothing to flush */
+    while (at_exit_count > 0) at_exit[--at_exit_count]();
+    fflush(NULL);
+    _exit(code);
+}
+
+void _Exit(int code) {
+    _exit(code);
+}
+
+int system(const char *command) {
+    if (command == NULL) return access("/bin/sh", X_OK) == 0;
+    /* While it runs, Ctrl+C is for it, not us; SIGCHLD stays ours to wait. */
+    struct sigaction ignore = { SIG_IGN, 0, 0 }, old_int, old_quit;
+    sigaction(SIGINT, &ignore, &old_int);
+    sigaction(SIGQUIT, &ignore, &old_quit);
+    pid_t pid = fork();
+    if (pid == 0) {
+        sigaction(SIGINT, &old_int, NULL);
+        sigaction(SIGQUIT, &old_quit, NULL);
+        execl("/bin/sh", "sh", "-c", command, (char *)NULL);
+        _exit(127);
+    }
+    int status = -1;
+    if (pid > 0) {
+        while (waitpid(pid, &status, 0) < 0) {
+            if (errno != EINTR) {
+                status = -1;
+                break;
+            }
+        }
+    }
+    sigaction(SIGINT, &old_int, NULL);
+    sigaction(SIGQUIT, &old_quit, NULL);
+    return status;
 }
 
 pid_t waitpid(pid_t pid, int *status, int options) {
