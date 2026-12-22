@@ -2,7 +2,8 @@
 """Hardware tests that need the host's help (make test runs them after
 the self-test): typing on the serial port, typing on the USB keyboard
 and moving the USB mouse, pressing the ACPI power button, resetting
-through the ACPI reset register, and using the desktop with the mouse
+through the ACPI reset register, booting to the desktop and using its
+start menu, and using the desktop with the mouse
 and keys (checking what reaches the screen with QEMU's screendump).
 
     tests/hwtest.py QEMU-ARGUMENTS...
@@ -189,6 +190,9 @@ def test_serial_and_power_button(args):
         check("arrow keys over the serial port edit the line",
               m.command("echo abd\x1b[Dc", "abcd"), m)
         check("the serial port's input counts bytes", m.command("serial", "console input in use"), m)
+        # The machine boots to the desktop, with the terminal minimised: give it the keys.
+        m.command("windows raise Terminal", "root:")
+        time.sleep(0.5)
         start = len(m.out)
         m.usb_type("echo usb keys\n")
         check("a command typed on the USB keyboard runs", m.read_until("\nusb keys", STEP_TIMEOUT, start), m)
@@ -209,6 +213,81 @@ def test_serial_and_power_button(args):
         check("QEMU pressed the power button", "return" in reply, m)
         check("the power button starts a clean shutdown", m.read_until("Power button pressed", STEP_TIMEOUT), m)
         check("the machine switches itself off", m.wait_exit() == 0, m)
+    finally:
+        m.stop()
+
+
+def test_boot_to_desktop(args):
+    """What people meet first: a quiet boot to the desktop, and its start menu."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Hello from my kernel!", BOOT_TIMEOUT):
+            check("the kernel starts (boot to desktop test)", False, m)
+            return
+        splash = False
+        for _ in range(40):                          # the splash's background, at the left edge
+            splash = splash or m.screen_pixel(5, 300) == (15, 23, 42)
+            if splash or b"Type help" in m.out:
+                break
+            m.read_until("Type help and press Enter.", 0.1)
+        check("the kernel boots behind a splash screen", splash, m)
+        check("the desktop starts by itself", m.read_until("Desktop started.", BOOT_TIMEOUT), m)
+        m.read_until("Type help and press Enter.")
+        time.sleep(1)
+        start = len(m.out)
+        m.command("gfx info", "Caching")
+        size = re.search(r"Screen: (\d+)x(\d+)", m.out[start:].decode(errors="replace"))
+        screen = (int(size.group(1)), int(size.group(2)))
+        start = len(m.out)
+        m.command("windows", "\nroot:")
+        listing = m.out[start:].decode(errors="replace")
+        check("the terminal waits minimised", re.search(r"Terminal: .*minimised", listing) is not None, m)
+
+        # The start menu: 200 pixels wide under the inos button, lines 26 high.
+        def line(i):
+            return 60, 28 + 4 + 26 * i + 13
+
+        def click(x, y):
+            m.pointer(x, y, screen, True)
+            m.pointer(x, y, screen, False)
+            time.sleep(0.3)
+
+        def menu_shows():
+            time.sleep(0.3)
+            return m.screen_pixel(4, 100) == (71, 85, 105)      # its edge
+
+        click(30, 14)
+        check("clicking inos opens the start menu", menu_shows(), m)
+        click(700, 600)
+        check("clicking elsewhere closes it", not menu_shows(), m)
+        click(30, 14)
+        click(*line(0))
+        check("choosing a program starts it", m.window("Sketch") is not None, m)
+        check("choosing it closes the menu", not menu_shows(), m)
+        m.key("meta_l")
+        check("the Windows key opens the menu", menu_shows(), m)
+        m.key("esc")
+        check("Esc closes it", not menu_shows(), m)
+        m.key("meta_l")
+        m.key("down")
+        m.key("down")
+        m.key("ret")
+        check("the arrow keys and Enter start a program", m.window("Bounce") is not None, m)
+        click(30, 14)
+        click(*line(2))
+        check("Terminal in the menu brings the terminal back", m.command("windows", "(focus)")
+              and re.search(r"Terminal: at [^\n]*\(focus\)", m.out.decode(errors="replace")) is not None, m)
+        start = len(m.out)
+        for ch in "echo":
+            m.key(ch)
+        m.key("spc")
+        for ch in "typed":
+            m.key(ch)
+        m.key("ret")
+        check("and what is typed goes to it", m.read_until("\ntyped", STEP_TIMEOUT, start), m)
+        click(30, 14)
+        m.pointer(*line(6), screen, True)            # no letting go: the machine is off by then
+        check("Shut down in the menu switches the machine off", m.wait_exit() == 0, m)
     finally:
         m.stop()
 
@@ -237,8 +316,7 @@ def test_desktop(args):
         m.command("gfx info", "Caching")
         size = re.search(r"Screen: (\d+)x(\d+)", m.out[start:].decode(errors="replace"))
         screen = (int(size.group(1)), int(size.group(2)))
-        m.command("desktop", "root:")
-        time.sleep(1.5)
+        m.command("windows raise Terminal", "root:")
         m.command("start wintest ui 60", "Started wintest")
         time.sleep(2)
         win = m.window("wintest ui")
@@ -298,6 +376,7 @@ def test_desktop(args):
 def main():
     args = sys.argv[1:]
     test_serial_and_power_button(args)
+    test_boot_to_desktop(args)
     test_acpi_reset(args)
     test_desktop(args)
     passed = sum(results)

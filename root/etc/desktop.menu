@@ -1,0 +1,5 @@
+# The programs in the desktop's start menu, one a line:
+#   Label = program arguments
+# A program without a '/' in its name is in /bin. Read when the desktop starts.
+Sketch = sketch
+Bouncing balls = bounce

@@ -25,6 +25,7 @@
 #include "timer.h"
 #include "keyboard.h"
 #include "shell.h"
+#include "wm.h"
 #include "ksyms.h"
 #include "syscall.h"
 #include "pci.h"
@@ -74,8 +75,10 @@ static volatile struct limine_hhdm_request hhdm_request = {
     .revision = 0,
 };
 
-/* Ask for the command line from limine.conf: "selftest" runs the tests
-   in /tests/selftest.sh instead of the shell (make test). */
+/* Ask for the command line from limine.conf. With nothing on it, the
+   kernel boots to the desktop. "text" boots to the shell on the whole
+   screen, showing the kernel's messages. "selftest" runs the tests in
+   /tests/selftest.sh instead of the shell (make test). */
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_executable_cmdline_request cmdline_request = {
     .id = LIMINE_EXECUTABLE_CMDLINE_REQUEST_ID,
@@ -123,8 +126,10 @@ uint64_t hhdm_offset;
 /* ---- Helpers ------------------------------------------------------------ */
 
 /* Stop the CPU forever. "hlt" sleeps until an interrupt; the loop sends it
-   back to sleep if one ever arrives. */
+   back to sleep if one ever arrives. The messages say why: show them, if
+   the boot was a quiet one. */
 static void halt(void) {
+    console_take_over();
     for (;;) {
         __asm__ volatile ("hlt");
     }
@@ -179,8 +184,12 @@ __attribute__((no_stack_protector)) void kmain(void) {
     }
 
     struct limine_framebuffer *fb = framebuffer_request.response->framebuffers[0];
-    console_init(fb);
+    bool selftest = cmdline_has("selftest");
+    bool to_desktop = !selftest && !cmdline_has("text");
+    console_init(fb, to_desktop);           /* to the desktop: keep the messages, show a picture */
     gfx_init(fb);                           /* graphics can take the screen over (step 52) */
+
+    if (to_desktop) gfx_boot_splash();
 
     kprintf("Welcome to My OS!\n\n");
     kprintf("Screen: %lu x %lu pixels\n", fb->width, fb->height);
@@ -276,7 +285,18 @@ __attribute__((no_stack_protector)) void kmain(void) {
     /* Tell user programs where the DNS server is (step 51). */
     if (have_files && dns_save_config()) kprintf("dns: wrote /etc/resolv.conf\n");
 
-    if (cmdline_has("selftest")) shell_selftest(have_disk, have_files);
+    if (selftest) shell_selftest(have_disk, have_files);
+    /* The desktop is what people meet first; the shell waits in its
+       Terminal window. Without files there are no programs to offer, and the
+       messages say what went wrong with the disk: show those instead. */
+    if (to_desktop && have_files && wm_start(false)) {
+        kprintf("Desktop started.\n");
+        console_new_page();                 /* the messages stay a scroll away */
+    } else if (to_desktop) {
+        kprintf("No desktop: %s.\n", have_files ? "the screen cannot be used, or there is no memory"
+                                                : "there is no root file system");
+        console_pause(false);
+    }
     shell_run(have_disk, have_files);
 
     halt();

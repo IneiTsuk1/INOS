@@ -4,9 +4,15 @@
 #include "limine.h"
 #include "gfx.h"
 
-void console_init(struct limine_framebuffer *fb);
+/* `quiet`: start paused (console_pause), so what is printed while booting is
+   kept but not shown. */
+void console_init(struct limine_framebuffer *fb, bool quiet);
 void console_putc(char c);
 void console_clear(void);
+
+/* Start an empty page, as console_clear does, but keep what was printed
+   before: scrolling back still shows it. */
+void console_new_page(void);
 
 /* How many characters fit on one line, and how many lines on the screen. */
 uint64_t console_columns(void);
@@ -35,6 +41,10 @@ void console_pause(bool pause);
 /* Draw into `target`, such as a window's canvas, instead of the screen
    (step 55); NULL goes back to the whole screen. */
 void console_set_target(const struct canvas *target);
+
+/* For a kernel that is about to halt: put the text on the whole screen,
+   whoever has it now, so its last message can be read. */
+void console_take_over(void);
 
 /* A number that grows whenever the console changes pixels, so the desktop
    can tell when to show its window again. */

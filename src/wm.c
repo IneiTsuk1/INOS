@@ -13,6 +13,8 @@
 #include "timer.h"
 #include "tsc.h"
 #include "memory.h"
+#include "menu.h"
+#include "power.h"
 #include "pmm.h"
 #include "shm.h"
 
@@ -27,6 +29,9 @@
 #define MAX_W      1024             /* the biggest, for programs' windows      */
 #define MAX_H      700
 #define TOP_BAR    28               /* the bar along the top of the desktop    */
+#define MENU_W     200              /* the start menu, and one of its lines    */
+#define MENU_ROW   26
+#define MENU_PAD   4
 #define TASK_X     72               /* where the taskbar's buttons start       */
 #define TASK_W     132              /* one button, and the gap after it         */
 #define TASK_GAP   6
@@ -74,6 +79,7 @@ static struct window *focus;        /* the top window that is not minimised: it 
 static struct canvas *back;         /* gfx's back buffer                          */
 static struct canvas background;    /* wallpaper and top bar, made once           */
 static volatile bool running, stopping;
+static bool terminal_shown;         /* wm_start: open the terminal, or minimise it */
 static int next_id = 1;
 
 static int frame_width(const struct window *w)  { return w->content.width + 2 * BORDER; }
@@ -168,10 +174,12 @@ static uint32_t keys_head, keys_tail;
 static struct lock keys_lock;       /* a spinlock: the interrupt handler takes it */
 static volatile bool terminal_focused = true;
 
+static volatile bool menu_open;     /* the start menu shows, and has the keys */
+
 /* Runs in the keyboard interrupt, so it must not sleep or take wm_lock.
-   It only looks at one flag, and queues the key for the compositor. */
+   It only looks at two flags, and queues the key for the compositor. */
 static bool key_sink(int key) {
-    if (terminal_focused) return false;     /* the shell reads it, as before */
+    if (terminal_focused && !menu_open && key != KEY_MENU) return false;   /* the shell reads it, as before */
     lock_acquire(&keys_lock);
     uint32_t next = (keys_head + 1) % KEY_QUEUE;
     if (next != keys_tail) {
@@ -304,7 +312,57 @@ static struct rect task_button(int i) {
     return (struct rect){ TASK_X + i * (TASK_W + TASK_GAP), 4, TASK_W, TOP_BAR - 8 };
 }
 
+/* ---- The start menu ------------------------------------------------------------
+   The inos button on the top bar, or the Windows key, opens it. menu.c
+   says what is in it. Guarded by wm_lock, but for menu_open's readers. */
+static struct menu_item menu_items[MENU_MAX_ITEMS];
+static int menu_count;
+static int menu_at = -1;            /* the line under the pointer or the arrow keys; -1: none */
+
+static const struct rect menu_button = { 4, 4, TASK_X - TASK_GAP - 4, TOP_BAR - 8 };
+
+static struct rect menu_rect(void) {
+    return (struct rect){ menu_button.x, TOP_BAR, MENU_W, menu_count * MENU_ROW + 2 * MENU_PAD };
+}
+
+static struct rect menu_line(int i) {
+    struct rect m = menu_rect();
+    return (struct rect){ m.x + MENU_PAD, m.y + MENU_PAD + i * MENU_ROW, m.w - 2 * MENU_PAD, MENU_ROW };
+}
+
+static void draw_menu(struct canvas *on, int ox, int oy) {
+    struct rect m = menu_rect();
+    gfx_fill(on, m.x - ox, m.y - oy, m.w, m.h, RGB(71, 85, 105));
+    gfx_fill(on, m.x - ox + 1, m.y - oy + 1, m.w - 2, m.h - 2, RGB(15, 23, 42));
+    for (int i = 0; i < menu_count; i++) {
+        struct rect l = menu_line(i);
+        if (i == menu_at) gfx_fill(on, l.x - ox, l.y - oy, l.w, l.h, RGB(37, 99, 235));
+        if (menu_items[i].new_group) gfx_fill(on, l.x - ox, l.y - oy, l.w, 1, RGB(71, 85, 105));
+        gfx_text(on, l.x - ox + 10, l.y - oy + (MENU_ROW - GFX_TEXT_H) / 2, menu_items[i].label,
+                 RGB(255, 255, 255), 1);
+    }
+}
+
+static void show_menu(bool open) {
+    if (menu_open == open) return;
+    menu_open = open;
+    menu_at = -1;
+    struct rect m = menu_rect();
+    add_damage(m.x, m.y, m.w, m.h);
+    damage_bar();                                     /* its button changes colour */
+}
+
+static void menu_select(int i) {
+    if (i == menu_at) return;
+    struct rect m = menu_rect();
+    menu_at = i;
+    add_damage(m.x, m.y, m.w, m.h);
+}
+
 static void draw_taskbar(struct canvas *on, int ox, int oy) {
+    struct rect m = menu_button;
+    gfx_fill(on, m.x - ox, m.y - oy, m.w, m.h, menu_open ? RGB(37, 99, 235) : RGB(51, 65, 85));
+    gfx_text(on, m.x - ox + (m.w - gfx_text_width("inos", 1)) / 2, m.y - oy + 2, "inos", RGB(255, 255, 255), 1);
     struct window *list[MAX_TASKS];
     int n = tasks(list);
     for (int i = 0; i < n; i++) {
@@ -368,6 +426,7 @@ static void compose(struct rect r) {
             gfx_fill(&view, ix + iw - 1, iy, 1, ih, colour);
         }
     }
+    if (menu_open && overlaps(menu_rect(), r)) draw_menu(&view, x, y);
     gfx_present(x, y, view.width, view.height);
     stats.rects++;
     stats.second_rects++;
@@ -737,9 +796,102 @@ static void click_taskbar(int x, int y) {
     }
 }
 
+/* The menu's entries that may wait for the disk, or for wm_lock: in a
+   thread of their own, so the desktop goes on meanwhile. */
+static void show_window(const char *title) {
+    int id = wm_find(title);
+    wm_minimise(id, false);
+    wm_raise(id);
+}
+
+static bool open_clock(void);
+
+static void menu_worker(void *arg) {
+    struct menu_item *item = arg;
+    bool ok = true;
+    switch (item->action) {
+    case MENU_PROGRAM:
+        ok = menu_start_program(item);
+        break;
+    case MENU_CLOCK:
+        if (wm_find("Clock")) show_window("Clock");
+        else ok = open_clock();
+        break;
+    case MENU_RESTART:
+        power_reboot();
+    case MENU_SHUT_DOWN:
+        power_off();
+        kprintf_error("desktop: ACPI did not switch the machine off\n");
+        ok = false;
+        break;
+    default:
+        break;                                              /* menu_choose did it */
+    }
+    if (!ok) show_window("Terminal");                       /* it says what went wrong */
+    kfree(item);
+}
+
+static void menu_choose(int i) {
+    show_menu(false);
+    if (i < 0 || i >= menu_count) return;
+    if (menu_items[i].action == MENU_TERMINAL) {
+        set_minimised(terminal, false);
+        raise_window(terminal);
+    } else if (menu_items[i].action == MENU_TEXT_CONSOLE) {
+        wm_stop();
+    } else {
+        struct menu_item *item = kmalloc(sizeof(*item));    /* the worker frees it */
+        if (item == NULL) return;
+        *item = menu_items[i];
+        if (thread_create("menu", menu_worker, item) < 0) kfree(item);
+    }
+}
+
+/* A key while the menu shows, or the one that opens it. */
+static void menu_key(int key) {
+    if (key == KEY_MENU) show_menu(!menu_open);
+    else if (key == 27) show_menu(false);                   /* Esc */
+    else if (key == KEY_DOWN) menu_select((menu_at + 1) % menu_count);
+    else if (key == KEY_UP) menu_select(menu_at <= 0 ? menu_count - 1 : menu_at - 1);
+    else if (key == '\n' && menu_at >= 0) menu_choose(menu_at);
+}
+
+/* The menu's share of the mouse. True if the event was for the menu, and
+   no window may see it. */
+static bool menu_mouse(const struct mouse_event *e, bool pressed) {
+    static bool held;               /* a press the menu took: it keeps the mouse until let go */
+    if (held) {
+        if (e->buttons == 0) held = false;
+        return true;
+    }
+    if (dragging || sizing || mouse_owner) return false;    /* a window has the mouse */
+    if (pressed && inside(menu_button, e->x, e->y) && window_at(e->x, e->y) == NULL) {
+        show_menu(!menu_open);
+        held = true;
+        return true;
+    }
+    if (!menu_open) return false;
+    int line = -1;
+    for (int i = 0; i < menu_count; i++) if (inside(menu_line(i), e->x, e->y)) line = i;
+    if (inside(menu_rect(), e->x, e->y)) {
+        menu_select(line);
+        if (pressed && line >= 0) {
+            menu_choose(line);
+            held = true;
+        }
+        return true;
+    }
+    if (pressed) show_menu(false);                          /* a click elsewhere closes it, */
+    return false;                                           /* and does what it always does */
+}
+
 static void handle_mouse(const struct mouse_event *e) {
     bool pressed = (e->buttons & MOUSE_LEFT) && !(last_buttons & MOUSE_LEFT);
     last_buttons = e->buttons;
+    if (menu_mouse(e, pressed)) {
+        gfx_cursor(e->x, e->y, true);
+        return;
+    }
     if (pressed) {
         struct window *w = window_at(e->x, e->y);
         if (w) {
@@ -872,7 +1024,8 @@ static void frame(void) {
 
     int key;
     while (take_key(&key)) {
-        if (focus) send_event(focus, (struct window_event){ .type = EVENT_KEY, .key = key });
+        if (key == KEY_MENU || menu_open) menu_key(key);
+        else if (focus) send_event(focus, (struct window_event){ .type = EVENT_KEY, .key = key });
     }
 
     /* The terminal's drawing area changes whenever the console draws. */
@@ -956,8 +1109,7 @@ static void make_background(void) {
         }
     }
     gfx_fill_alpha(&background, 0, 0, background.width, TOP_BAR, RGB(0, 0, 0), 150);
-    gfx_text(&background, 12, 6, "inos", RGB(255, 255, 255), 1);
-    const char *help = "Drag: title bar   Resize: corner   _: minimise";
+    const char *help = "Menu: inos or Windows key   Drag: title bar   Resize: corner   _: minimise";
     gfx_text(&background, background.width - gfx_text_width(help, 1) - 12, 6, help, RGB(200, 200, 200), 1);
 }
 
@@ -989,6 +1141,14 @@ static void clock_main(void *arg) {
     wm_close(w);
 }
 
+static bool open_clock(void) {
+    struct window *w = wm_open("Clock", 1030, 50, 220, 84);
+    if (w == NULL) return false;
+    if (thread_create("clock", clock_main, w) >= 0) return true;
+    wm_close(w);
+    return false;
+}
+
 /* A window the desktop draws once and owns: a picture. */
 static void open_picture(void) {
     struct canvas badge;
@@ -1013,17 +1173,18 @@ static void wm_main(void *arg) {
         running = false;
         return;
     }
+    menu_count = menu_load(menu_items);
     terminal->closable = false;
     terminal->resizable = true;
     console_set_target(&terminal->content);
     keyboard_set_sink(key_sink);
     open_picture();
-    struct window *clock = wm_open("Clock", 1030, 50, 220, 84);
-    if (clock) thread_create("clock", clock_main, clock);
+    open_clock();
     /* New windows open on top. Put the terminal back there, so that
        what you type still goes to the shell. */
     mutex_lock(&wm_lock);
     raise_window(terminal);
+    if (!terminal_shown) set_minimised(terminal, true);
     mutex_unlock(&wm_lock);
     int x, y;
     mouse_where(&x, &y);
@@ -1058,13 +1219,14 @@ static void wm_main(void *arg) {
     bottom = terminal = focus = NULL;
     dragging = sizing = mouse_owner = NULL;
     outline.w = 0;
+    menu_open = false;
     damage_count = 0;
     terminal_focused = true;
     gfx_end();
     running = false;
 }
 
-bool wm_start(void) {
+bool wm_start(bool show_terminal) {
     if (running) return false;
     back = gfx_begin();
     if (back == NULL) return false;
@@ -1079,6 +1241,7 @@ bool wm_start(void) {
         background.pitch = back->width;
     }
     stopping = false;
+    terminal_shown = show_terminal;
     running = true;
     thread_create("wm", wm_main, NULL);
     return true;

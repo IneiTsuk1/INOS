@@ -13,6 +13,45 @@ changed (61–64, and the toolkit half of 65), and how the pieces fit.
  drawing         gfx.c (+ font.c)  ->  back buffer  ->  framebuffer (write-combining)
 ```
 
+## Booting to the desktop
+
+The desktop is the first thing people see. The kernel's command line
+(`limine.conf`) decides:
+
+| Command line | Boots to |
+| --- | --- |
+| nothing | the desktop, with the terminal minimised |
+| `text` | the shell on the whole screen, with the kernel's messages |
+| `selftest` | the self-test |
+
+- **Quiet boot:** the boot menu is hidden (`quiet: yes`); a key in the first
+  2 seconds shows it. The console starts paused and `gfx_boot_splash` draws a
+  picture. The messages still go to the serial port, and are kept: scroll back
+  in the terminal (Page Up) to read them.
+- **When there is no desktop:** without a root file system, or if the desktop
+  cannot start, the console takes the screen and shows the messages.
+- **Kernel panics:** `console_take_over` stops all other drawing and puts the
+  text on the whole screen. Before, a panic under the desktop only reached the
+  serial port, and the screen just froze.
+
+## The start menu
+
+The `inos` button or the Windows key (PS/2 or USB) opens it. The mouse works,
+and so do the up and down arrows, Enter and Esc. The programs come from
+[`/etc/desktop.menu`](../root/etc/desktop.menu), read when the desktop starts:
+
+```
+Label = program arguments
+```
+
+Programs that are not on the disk are left out. The desktop's own entries
+(Terminal, Clock, Text console, Restart, Shut down) follow them. `menu.c`
+knows the entries and starts programs; `wm.c` draws the menu. Entries that
+wait for the disk run in a thread of their own, so the desktop never stops.
+
+There is no login on the desktop yet: like the kernel shell, it is root's, and
+so are the programs its menu starts.
+
 ## Faster compositing (item 61)
 
 The compositor (`wm.c`, one thread, up to 100 frames a second) only
@@ -106,7 +145,9 @@ The file manager app is left for later.
   - resizes, minimises, restores, moves and raises windows with the
     `windows` command, including a program that accepts `EVENT_RESIZE`;
   - checks `gfx stats`.
-- **`tests/hwtest.py`:** drives the desktop with QEMU's absolute pointer
+- **`tests/hwtest.py`, boot:** the splash, the desktop starting by itself, the
+  start menu with the mouse and with keys, and Shut down.
+- **`tests/hwtest.py`, windows:** drives the desktop with QEMU's absolute pointer
   and keys, and checks the screen with `screendump`:
   - a toolkit window's pixels reach the screen;
   - typing into its text box and clicking its button reach the program;
