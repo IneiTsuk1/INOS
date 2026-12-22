@@ -1,13 +1,12 @@
 /* The toolkit (item 65): see ui.h. */
-#include "ui.h"
-#include "canvas.h"
-#include "font.h"
-#include "theme.h"
+#include "ui_internal.h"
 #include "time.h"
-#include "utf8.h"
 
 #define MENU_W    160
 #define DOUBLE_MS 400
+#define WHEEL_LINES 3              /* for each step */
+#define MARK 16                    /* the box of a check box, the circle of a radio button */
+#define KNOB 12                    /* a slider's */
 
 static int64_t now_ms(void) {
     struct timespec t;
@@ -45,32 +44,100 @@ static int lines_shown(const struct ui_widget *w) {
     return n > 0 ? n : 1;
 }
 
-/* What a text box shows, and where its cursor is in that: stars for a
-   password, one for each character. */
-static const char *shown_text(const struct ui_widget *w, char stars[UI_TEXT_MAX], size_t *cursor) {
-    *cursor = (size_t)w->cursor;
-    if (!w->secret) return w->text;
-    size_t n = utf8_count(w->text, strlen(w->text));
-    *cursor = utf8_count(w->text, (size_t)w->cursor);
-    memset(stars, '*', n);
-    stars[n] = '\0';
-    return stars;
+/* ---- Scroll bars: in lists and text areas ------------------------------------------- */
+
+struct scroll { int total, shown, track, knob, at; };
+
+/* False if everything is in view: there is no bar. */
+static bool scroll_of(const struct ui_widget *w, struct scroll *s) {
+    if (w->kind == UI_LIST) *s = (struct scroll){ .total = w->count, .shown = lines_shown(w) };
+    else if (w->kind == UI_TEXTAREA) *s = (struct scroll){ .total = ui_text_lines(w), .shown = ui_text_rows(w) };
+    else return false;
+    if (s->total <= s->shown) return false;
+    s->track = w->h - 4;
+    s->knob = (int)((int64_t)s->track * s->shown / s->total);
+    if (s->knob < 16) s->knob = 16;
+    int top = w->top > s->total - s->shown ? s->total - s->shown : w->top;
+    s->at = (int)((int64_t)(s->track - s->knob) * top / (s->total - s->shown));
+    return true;
 }
 
-/* How far its text is moved to the left, to keep the cursor in view. */
-static int text_slide(const struct ui_widget *w, const char *shown, size_t cursor) {
-    int over = font_width_of(shown, cursor, theme()->text_size) + 2 - (w->w - 10);
-    return over > 0 ? over : 0;
+static void scroll_to_line(struct ui_widget *w, int line) {
+    struct scroll s;
+    int last = scroll_of(w, &s) ? s.total - s.shown : 0;
+    w->top = line < 0 ? 0 : line > last ? last : line;
+}
+
+static void draw_scroll_bar(struct canvas *c, const struct ui_widget *w) {
+    struct scroll s;
+    if (scroll_of(w, &s)) canvas_fill(c, w->x + w->w - UI_BAR_W + 3, w->y + 2 + s.at, UI_BAR_W - 6, s.knob, theme()->edge);
+}
+
+/* ---- Drawing ------------------------------------------------------------------------------ */
+
+/* A disc `d` pixels across, with a soft edge. */
+static void draw_disc(struct canvas *c, int x, int y, int d, uint32_t colour) {
+    uint8_t cover[MARK * MARK];
+    float middle = (float)d / 2;
+    for (int i = 0; i < d * d; i++) {
+        float dx = (float)(i % d) + 0.5f - middle, dy = (float)(i / d) + 0.5f - middle;
+        float in = middle - sqrtf(dx * dx + dy * dy) + 0.5f;
+        cover[i] = in <= 0 ? 0 : in >= 1 ? 255 : (uint8_t)(in * 255);
+    }
+    canvas_cover(c, x, y, d, d, cover, colour);
+}
+
+/* The first line of `s` when it is `width` wide: how many bytes, and in
+   `next` where the line after it starts. */
+static size_t first_line(const char *s, int width, const char **next) {
+    size_t to_break = strcspn(s, "\n"), n = font_fit(s, to_break, width, theme()->text_size);
+    if (n == to_break) {
+        *next = s + n + (s[n] == '\n');
+        return n;
+    }
+    size_t word = n;                            /* between words, if there are any */
+    while (word > 0 && s[word] != ' ') word--;
+    if (word > 0) n = word;
+    if (n == 0) n = utf8_after(s, 0);           /* too narrow for anything: go on all the same */
+    *next = s + n;
+    while (**next == ' ') ++*next;
+    return n;
+}
+
+int ui_label_lines(const char *text, int width) {
+    int lines = 0;
+    for (const char *s = text; *s; lines++) first_line(s, width, &s);
+    return lines;
+}
+
+static void draw_label(struct canvas *c, const struct ui_widget *w, uint32_t ink) {
+    const char *s = w->label ? w->label : "", *next;
+    canvas_fill(c, w->x, w->y, w->w, w->h, theme()->face);
+    if (w->h < 2 * UI_LINE_H) {
+        text_in(c, w->x, w->y, w->w, w->h, s, ink);
+        return;
+    }
+    int size = theme()->text_size, down = (UI_LINE_H - font_height(size)) / 2;
+    for (int y = w->y; *s && y + UI_LINE_H <= w->y + w->h; y += UI_LINE_H, s = next) {
+        size_t n = first_line(s, w->w, &next);
+        font_draw_part(c, w->x, y + down, s, n, ink, size);
+    }
+}
+
+/* A slider's knob, from the left of the widget. */
+static int knob_x(const struct ui_widget *w) {
+    int range = w->max - w->min;
+    return range > 0 ? (int)((int64_t)(w->w - KNOB) * (w->value - w->min) / range) : 0;
 }
 
 static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
     struct canvas p = canvas(ui);
     if (w->hidden || w->w <= 0 || w->h <= 0) return;
     const struct theme *th = theme();
+    uint32_t ink = w->disabled ? th->dim : th->ink;
     switch (w->kind) {
     case UI_LABEL:
-        canvas_fill(&p, w->x, w->y, w->w, w->h, th->face);
-        text_in(&p, w->x, w->y, w->w, w->h, w->label ? w->label : "", th->ink);
+        draw_label(&p, w, ink);
         break;
     case UI_BUTTON: {
         canvas_fill(&p, w->x, w->y, w->w, w->h, w->pressed ? th->pressed : th->button);
@@ -78,20 +145,57 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
         const char *label = w->label ? w->label : "";
         int room = w->w - 8, wide = width_of(label);
         if (wide > room) wide = room;
-        text_in(&p, w->x + (w->w - wide) / 2, w->y, wide, w->h, label, th->ink);
+        text_in(&p, w->x + (w->w - wide) / 2, w->y, wide, w->h, label, ink);
         break;
     }
-    case UI_TEXTBOX: {
-        canvas_fill(&p, w->x, w->y, w->w, w->h, th->field);
+    case UI_TEXTBOX: case UI_TEXTAREA:
+        canvas_fill(&p, w->x, w->y, w->w, w->h, w->disabled ? th->face : th->field);
         frame(&p, w->x, w->y, w->w, w->h, focused ? th->accent : th->edge);
-        char stars[UI_TEXT_MAX];
-        size_t at;
-        const char *shown = shown_text(w, stars, &at);
-        int slide = text_slide(w, shown, at), size = th->text_size, high = font_height(size);
-        struct canvas inside = canvas_part(&p, w->x + 5, w->y + 1, w->w - 10, w->h - 2);
-        int ty = (w->h - 2 - high) / 2;
-        font_draw(&inside, -slide, ty, shown, th->ink, size);
-        if (focused) canvas_fill(&inside, font_width_of(shown, at, size) - slide, ty, 1, high, th->ink);
+        ui_text_draw(&p, w, focused);
+        draw_scroll_bar(&p, w);
+        break;
+    case UI_CHECKBOX: case UI_RADIO: {
+        canvas_fill(&p, w->x, w->y, w->w, w->h, th->face);
+        int x = w->x + 1, y = w->y + (w->h - MARK) / 2;
+        uint32_t inside = w->value && !w->disabled ? th->accent : th->field, edge = focused ? th->accent : th->edge;
+        uint32_t mark = w->disabled ? th->dim : th->accent_ink;
+        if (w->kind == UI_RADIO) {
+            draw_disc(&p, x, y, MARK, edge);
+            draw_disc(&p, x + 1, y + 1, MARK - 2, inside);
+            if (w->value) draw_disc(&p, x + 5, y + 5, MARK - 10, mark);
+        } else {
+            canvas_fill(&p, x, y, MARK, MARK, inside);
+            frame(&p, x, y, MARK, MARK, edge);
+            for (int i = 0; i < 2 && w->value; i++) {
+                canvas_line(&p, x + 3, y + 7 + i, x + 6, y + 10 + i, mark);
+                canvas_line(&p, x + 6, y + 10 + i, x + 12, y + 4 + i, mark);
+            }
+        }
+        const char *label = w->label ? w->label : "";
+        text_in(&p, x + MARK + 7, w->y, w->w - MARK - 8, w->h, label, ink);
+        if (focused) {                              /* also when it is on, and so blue anyway */
+            int wide = width_of(label);
+            if (wide > w->w - MARK - 8) wide = w->w - MARK - 8;
+            canvas_fill(&p, x + MARK + 7, w->y + (w->h + UI_LINE_H) / 2 - 1, wide, 1, th->accent);
+        }
+        break;
+    }
+    case UI_SLIDER: {
+        canvas_fill(&p, w->x, w->y, w->w, w->h, th->face);
+        int at = knob_x(w), middle = w->y + w->h / 2;
+        uint32_t colour = w->disabled ? th->edge : th->accent;
+        canvas_fill(&p, w->x, middle - 2, w->w, 4, th->pressed);
+        canvas_fill(&p, w->x, middle - 2, at, 4, colour);
+        draw_disc(&p, w->x + at - 1, middle - KNOB / 2 - 1, KNOB + 2, focused ? th->ink : th->face);
+        draw_disc(&p, w->x + at, middle - KNOB / 2, KNOB, colour);
+        break;
+    }
+    case UI_PROGRESS: {
+        int done = w->value < w->min ? 0 : w->value > w->max ? w->max - w->min : w->value - w->min;
+        int range = w->max - w->min;
+        canvas_fill(&p, w->x, w->y, w->w, w->h, th->field);
+        frame(&p, w->x, w->y, w->w, w->h, th->edge);
+        if (range > 0) canvas_fill(&p, w->x + 2, w->y + 2, (int)((int64_t)(w->w - 4) * done / range), w->h - 4, th->accent);
         break;
     }
     case UI_LIST: {
@@ -101,15 +205,11 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
         for (int i = 0; i < shown && w->top + i < w->count; i++) {
             int line = w->top + i, ly = w->y + 2 + i * UI_LINE_H;
             bool chosen = line == w->selected;
-            if (chosen) canvas_fill(&p, w->x + 2, ly, w->w - 4, UI_LINE_H, focused ? th->accent : th->pressed);
-            text_in(&p, w->x + 6, ly, w->w - 14, UI_LINE_H, w->items[line], chosen && focused ? th->accent_ink : th->ink);
+            if (chosen) canvas_fill(&p, w->x + 2, ly, w->w - 2 - (w->count > shown ? UI_BAR_W : 2), UI_LINE_H, focused ? th->accent : th->pressed);
+            text_in(&p, w->x + 6, ly, w->w - 8 - UI_BAR_W, UI_LINE_H, w->items[line],
+                    chosen && focused ? th->accent_ink : ink);
         }
-        if (w->count > shown) {                     /* where we are in the list */
-            int track = w->h - 4, knob = track * shown / w->count;
-            if (knob < 8) knob = 8;
-            int at = (track - knob) * w->top / (w->count - shown);
-            canvas_fill(&p, w->x + w->w - 6, w->y + 2 + at, 4, knob, th->edge);
-        }
+        draw_scroll_bar(&p, w);
         break;
     }
     }
@@ -166,10 +266,11 @@ void ui_redraw(struct ui *ui, struct ui_widget *w) {
     }
 }
 
-int ui_open(struct ui *ui, const char *title, int width, int height, int flags) {
+static int open_ui(struct ui *ui, struct ui *owner, const char *title, int width, int height, int flags) {
     memset(ui, 0, sizeof(*ui));
     ui->focus = ui->open_menu = ui->held = ui->last_click_line = -1;
-    ui->window = window_create(width, height, title, flags);
+    ui->window = owner ? window_dialog(owner->window, width, height, title, flags)
+                       : window_create(width, height, title, flags);
     if (ui->window < 0) return -1;
     ui->pixels = window_map(ui->window, width, height);
     if (ui->pixels == NULL) {
@@ -181,15 +282,27 @@ int ui_open(struct ui *ui, const char *title, int width, int height, int flags) 
     return 0;
 }
 
+int ui_open(struct ui *ui, const char *title, int width, int height, int flags) {
+    return open_ui(ui, NULL, title, width, height, flags);
+}
+
+int ui_open_dialog(struct ui *ui, struct ui *owner, const char *title, int width, int height, int flags) {
+    return open_ui(ui, owner, title, width, height, flags);
+}
+
 void ui_close(struct ui *ui) {
     window_unmap(ui->pixels, ui->width, ui->height);
     window_close(ui->window);
 }
 
+static bool takes_keys(const struct ui_widget *w) {
+    return w->kind != UI_LABEL && w->kind != UI_PROGRESS && !w->hidden && !w->disabled;
+}
+
 void ui_add(struct ui *ui, struct ui_widget *w) {
     if (ui->count == UI_MAX_WIDGETS) return;
     ui->widgets[ui->count++] = w;
-    if (ui->focus < 0 && w->kind != UI_LABEL) ui->focus = ui->count - 1;
+    if (ui->focus < 0 && takes_keys(w)) ui->focus = ui->count - 1;
 }
 
 void ui_place(struct ui_widget *w, int x, int y, int width, int height) {
@@ -211,10 +324,10 @@ void ui_list_set(struct ui_widget *list, const char *const *items, int count) {
     list->selected = count > 0 ? 0 : -1;
 }
 
-void ui_text_set(struct ui_widget *box, const char *text) {
-    strncpy(box->text, text, UI_TEXT_MAX - 1);
-    box->text[UI_TEXT_MAX - 1] = '\0';
-    box->cursor = (int)strlen(box->text);
+void ui_text_free(struct ui_widget *area) {
+    free(area->area);
+    area->area = NULL;
+    area->area_length = area->area_room = area->cursor = area->anchor = 0;
 }
 
 static bool inside(const struct ui_widget *w, int x, int y) {
@@ -242,56 +355,85 @@ static void scroll_to(struct ui_widget *w) {
 }
 
 static struct ui_action act(enum ui_action_kind kind, struct ui_widget *w, int id) {
-    return (struct ui_action){ kind, w, id, 0 };
+    return (struct ui_action){ kind, w, id, 0, 0 };
 }
 
-static struct ui_action key_for(struct ui *ui, int key) {
+/* A check box, radio button or slider gets a new value. */
+static struct ui_action set_value(struct ui *ui, struct ui_widget *w, int value) {
+    if (value < w->min) value = w->min;
+    if (w->kind == UI_SLIDER && value > w->max) value = w->max;
+    if (value == w->value) return act(UI_NOTHING, w, value);
+    for (int i = 0; i < ui->count && w->kind == UI_RADIO; i++) {
+        struct ui_widget *other = ui->widgets[i];
+        if (other->kind != UI_RADIO || other->group != w->group || !other->value) continue;
+        other->value = 0;                       /* only one is on */
+        ui_redraw(ui, other);
+    }
+    w->value = value;
+    ui_redraw(ui, w);
+    return act(UI_CHANGED, w, value);
+}
+
+/* The arrows: the next radio button of the group, `way` 1 or -1. */
+static struct ui_action next_radio(struct ui *ui, int way) {
+    int group = ui->widgets[ui->focus]->group;
+    for (int step = 1; step < ui->count; step++) {
+        int i = (ui->focus + way * step + ui->count * 2) % ui->count;
+        struct ui_widget *w = ui->widgets[i];
+        if (w->kind != UI_RADIO || w->group != group || !takes_keys(w)) continue;
+        set_focus(ui, i);
+        return set_value(ui, w, 1);
+    }
+    return act(UI_NOTHING, NULL, 0);
+}
+
+/* After something happened to a text: show it, and say if it changed. */
+static struct ui_action show_text(struct ui *ui, struct ui_widget *w) {
+    bool edited = w->edited;
+    w->edited = false;
+    ui_redraw(ui, w);
+    return act(edited ? UI_CHANGED : UI_NOTHING, w, 0);
+}
+
+static struct ui_action key_for(struct ui *ui, int key, int modifiers) {
     if (key == '\t') {                              /* the next widget that takes keys */
+        int way = modifiers & INPUT_SHIFT ? -1 : 1, from = ui->focus < 0 ? 0 : ui->focus;
         for (int step = 1; step <= ui->count; step++) {
-            int i = (ui->focus + step) % ui->count;
-            if (ui->widgets[i]->kind != UI_LABEL && !ui->widgets[i]->hidden) {
+            int i = (from + way * step + ui->count) % ui->count;
+            if (takes_keys(ui->widgets[i])) {
                 set_focus(ui, i);
                 break;
             }
         }
         return act(UI_NOTHING, NULL, 0);
     }
+    struct ui_action unused = { UI_KEY, NULL, 0, key, modifiers };
     struct ui_widget *w = ui->focus >= 0 ? ui->widgets[ui->focus] : NULL;
-    if (w == NULL) return (struct ui_action){ UI_KEY, NULL, 0, key };
+    if (w == NULL || !takes_keys(w)) return unused;
+    unused.widget = w;
     switch (w->kind) {
     case UI_BUTTON:
         if (key == '\n' || key == ' ') return act(UI_CLICKED, w, 0);
         break;
-    case UI_TEXTBOX: {
-        int n = (int)strlen(w->text);
-        if (key == '\n') return act(UI_ENTERED, w, 0);
-        if (key == '\b' && w->cursor > 0) {
-            int from = (int)utf8_before(w->text, (size_t)w->cursor);
-            memmove(w->text + from, w->text + w->cursor, (size_t)(n - w->cursor + 1));
-            w->cursor = from;
-        } else if (key == KEY_DELETE && w->cursor < n) {
-            int to = (int)utf8_after(w->text, (size_t)w->cursor);
-            memmove(w->text + w->cursor, w->text + to, (size_t)(n - to + 1));
-        } else if (key == KEY_LEFT && w->cursor > 0) {
-            w->cursor = (int)utf8_before(w->text, (size_t)w->cursor);
-        } else if (key == KEY_RIGHT && w->cursor < n) {
-            w->cursor = (int)utf8_after(w->text, (size_t)w->cursor);
-        } else if (key == KEY_HOME) {
-            w->cursor = 0;
-        } else if (key == KEY_END) {
-            w->cursor = n;
-        } else if ((key >= 32 && key < 127) || key >= 0xA0) {
-            char bytes[4];
-            int count = utf8_put(bytes, key);
-            if (n + count > UI_TEXT_MAX - 1) return act(UI_NOTHING, w, 0);
-            memmove(w->text + w->cursor + count, w->text + w->cursor, (size_t)(n - w->cursor + 1));
-            memcpy(w->text + w->cursor, bytes, (size_t)count);
-            w->cursor += count;
-        } else {
-            return (struct ui_action){ UI_KEY, w, 0, key };
-        }
-        ui_redraw(ui, w);
-        return act(UI_NOTHING, w, 0);
+    case UI_TEXTBOX: case UI_TEXTAREA:
+        if (key == '\n' && w->kind == UI_TEXTBOX) return act(UI_ENTERED, w, 0);
+        if (!ui_text_key(ui, w, key, modifiers)) return unused;
+        return show_text(ui, w);
+    case UI_CHECKBOX:
+        if (key == ' ' || key == '\n') return set_value(ui, w, !w->value);
+        break;
+    case UI_RADIO:
+        if (key == ' ' || key == '\n') return set_value(ui, w, 1);
+        if (key == KEY_DOWN || key == KEY_RIGHT) return next_radio(ui, 1);
+        if (key == KEY_UP || key == KEY_LEFT) return next_radio(ui, -1);
+        break;
+    case UI_SLIDER: {
+        int step = (w->max - w->min) / 20 > 0 ? (w->max - w->min) / 20 : 1;
+        if (key == KEY_LEFT || key == KEY_DOWN) return set_value(ui, w, w->value - step);
+        if (key == KEY_RIGHT || key == KEY_UP) return set_value(ui, w, w->value + step);
+        if (key == KEY_HOME) return set_value(ui, w, w->min);
+        if (key == KEY_END) return set_value(ui, w, w->max);
+        break;
     }
     case UI_LIST: {
         if (w->count == 0) break;
@@ -310,13 +452,52 @@ static struct ui_action key_for(struct ui *ui, int key) {
         ui_redraw(ui, w);
         return act(w->selected != was ? UI_SELECTED : UI_NOTHING, w, w->selected);
     }
-    case UI_LABEL:
+    case UI_LABEL: case UI_PROGRESS:
         break;
     }
-    return (struct ui_action){ UI_KEY, w, 0, key };
+    return unused;
 }
 
-static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons) {
+/* The mouse moved with the button down since it was on widget `held`. */
+static struct ui_action dragged(struct ui *ui, int x, int y) {
+    struct ui_widget *w = ui->widgets[ui->held];
+    struct scroll s;
+    if (ui->on_bar && scroll_of(w, &s)) {
+        int room = s.track - s.knob, at = y - w->y - 2 - ui->bar_grab;
+        if (room > 0) scroll_to_line(w, (int)(((int64_t)at * (s.total - s.shown) + room / 2) / room));
+        ui_redraw(ui, w);
+    } else if (w->kind == UI_SLIDER) {
+        int room = w->w - KNOB, at = x - w->x - KNOB / 2;
+        if (at < 0) at = 0;
+        if (room > 0) return set_value(ui, w, w->min + (int)(((int64_t)at * (w->max - w->min) + room / 2) / room));
+    } else if (w->kind == UI_TEXTBOX || w->kind == UI_TEXTAREA) {
+        ui_text_press(w, x, y, true);
+        ui_redraw(ui, w);
+    }
+    return act(UI_NOTHING, w, 0);
+}
+
+/* The same place twice, quickly? */
+static bool double_click(struct ui *ui, int x, int y) {
+    int64_t t = now_ms();
+    bool twice = t - ui->last_click_ms < DOUBLE_MS && abs(x - ui->last_click_x) < 5 && abs(y - ui->last_click_y) < 5;
+    ui->last_click_ms = twice ? 0 : t;          /* a third click starts again */
+    ui->last_click_x = x;
+    ui->last_click_y = y;
+    return twice;
+}
+
+static struct ui_action wheel_for(struct ui *ui, int x, int y, int steps) {
+    for (int i = 0; i < ui->count && ui->open_menu < 0; i++) {
+        struct ui_widget *w = ui->widgets[i];
+        if (!inside(w, x, y) || (w->kind != UI_LIST && w->kind != UI_TEXTAREA)) continue;
+        scroll_to_line(w, w->top + steps * WHEEL_LINES);
+        ui_redraw(ui, w);
+    }
+    return act(UI_NOTHING, NULL, 0);
+}
+
+static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int modifiers) {
     bool down = (buttons & MOUSE_LEFT) && !(ui->last_buttons & MOUSE_LEFT);
     bool up = !(buttons & MOUSE_LEFT) && (ui->last_buttons & MOUSE_LEFT);
     ui->last_buttons = buttons;
@@ -346,27 +527,32 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons) {
     if (down) {
         for (int i = 0; i < ui->count; i++) {
             struct ui_widget *w = ui->widgets[i];
-            if (!inside(w, x, y) || w->kind == UI_LABEL) continue;
+            if (!inside(w, x, y) || !takes_keys(w)) continue;
             ui->held = i;
             set_focus(ui, i);
+            struct scroll s;
+            ui->on_bar = x >= w->x + w->w - UI_BAR_W && scroll_of(w, &s);
+            if (ui->on_bar) {                       /* its knob, or the place it should go to */
+                int at = y - w->y - 2 - s.at;
+                ui->bar_grab = at >= 0 && at < s.knob ? at : s.knob / 2;
+                return dragged(ui, x, y);
+            }
             if (w->kind == UI_BUTTON) {
                 w->pressed = true;
                 ui_redraw(ui, w);
-            } else if (w->kind == UI_TEXTBOX) {
-                char stars[UI_TEXT_MAX];
-                size_t cursor;
-                const char *shown = shown_text(w, stars, &cursor);
-                size_t at = font_position(shown, x - w->x - 5 + text_slide(w, shown, cursor), theme()->text_size);
-                w->cursor = 0;                      /* a star is one character of the text */
-                if (!w->secret) w->cursor = (int)at;
-                else while (at-- > 0) w->cursor = (int)utf8_after(w->text, (size_t)w->cursor);
+            } else if (w->kind == UI_TEXTBOX || w->kind == UI_TEXTAREA) {
+                ui_text_press(w, x, y, modifiers & INPUT_SHIFT);
+                if (double_click(ui, x, y)) {
+                    ui_text_select_word(w);
+                    ui->held = -1;                  /* moving a little must not undo that */
+                }
                 ui_redraw(ui, w);
+            } else if (w->kind == UI_SLIDER) {
+                return dragged(ui, x, y);
             } else if (w->kind == UI_LIST) {
                 int line = w->top + (y - w->y - 2) / UI_LINE_H;
                 if (line < 0 || line >= w->count) return act(UI_NOTHING, w, 0);
-                int64_t t = now_ms();
-                bool twice = line == ui->last_click_line && t - ui->last_click_ms < DOUBLE_MS;
-                ui->last_click_ms = t;
+                bool twice = double_click(ui, x, y) && line == ui->last_click_line;
                 ui->last_click_line = line;
                 int was = w->selected;
                 w->selected = line;
@@ -380,6 +566,7 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons) {
             return act(UI_NOTHING, w, 0);
         }
     }
+    if (!down && !up && ui->held >= 0 && (buttons & MOUSE_LEFT)) return dragged(ui, x, y);
     if (up && ui->held >= 0) {
         struct ui_widget *w = ui->widgets[ui->held];
         ui->held = -1;
@@ -387,6 +574,8 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons) {
             w->pressed = false;
             ui_redraw(ui, w);
             if (inside(w, x, y)) return act(UI_CLICKED, w, 0);   /* let go on it: pressed */
+        } else if ((w->kind == UI_CHECKBOX || w->kind == UI_RADIO) && inside(w, x, y)) {
+            return set_value(ui, w, w->kind == UI_RADIO ? 1 : !w->value);
         }
     }
     return act(UI_NOTHING, NULL, 0);
@@ -406,9 +595,20 @@ struct ui_action ui_wait(struct ui *ui, uint64_t ms) {
                 ui_draw(ui);
                 continue;
             }
-            a = key_for(ui, e.key);
+            a = key_for(ui, e.key, e.modifiers);
         } else if (e.type == EVENT_MOUSE) {
-            a = mouse_for(ui, e.x, e.y, e.buttons);
+            a = mouse_for(ui, e.x, e.y, e.buttons, e.modifiers);
+        } else if (e.type == EVENT_WHEEL) {
+            a = wheel_for(ui, e.x, e.y, e.wheel);
+        } else if (e.type == EVENT_PASTE) {
+            size_t length;
+            char *pasted = clipboard_take(ui->window, &length);
+            struct ui_widget *w = ui->focus >= 0 ? ui->widgets[ui->focus] : NULL;
+            if (w && pasted && takes_keys(w) && (w->kind == UI_TEXTBOX || w->kind == UI_TEXTAREA)) {
+                ui_text_paste(w, pasted, length);
+                a = show_text(ui, w);
+            }
+            free(pasted);
         } else if (e.type == EVENT_RESIZE) {
             if (window_resize(ui->window, e.x, e.y) < 0) continue;
             uint32_t *pixels = window_map(ui->window, e.x, e.y);

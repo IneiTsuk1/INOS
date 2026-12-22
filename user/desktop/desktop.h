@@ -57,6 +57,7 @@ struct window {
     bool close_sent;
     struct window_event events[EVENT_QUEUE];    /* not sent yet: the program is behind */
     int event_count;
+    struct window *owner;           /* a dialog: the window it belongs to, just below it */
     struct window *next;            /* the window just above this one */
 };
 
@@ -76,6 +77,9 @@ void window_remove(struct window *w);           /* takes it off the screen and f
 struct window *window_with_id(int id);
 struct window *window_with_title(const char *title);
 struct window *window_at(int x, int y);         /* the top one there, or NULL */
+struct window *dialog_of(const struct window *w);      /* or NULL. While there is one, it has the keys */
+struct window *window_root(struct window *w);          /* itself, or whose dialog it is */
+/* Both of these take its dialogs, or its owner, along. */
 void raise_window(struct window *w);
 void set_minimised(struct window *w, bool minimised);
 void move_window(struct window *w, int x, int y);
@@ -93,6 +97,11 @@ int clients_poll(struct pollfd *fds);
 void clients_handle(const struct pollfd *fds, int count);
 void send_event(struct window *w, struct window_event e);
 void send_close(struct window *w);
+
+/* ---- clipboard.c ----------------------------------------------------------------- */
+
+bool clipboard_put(int fd, int bytes);  /* what a program sent; false: it may not be used */
+int clipboard_get(int *bytes);          /* the memory to send (ours), or -1: it is empty */
 
 /* ---- compose.c ------------------------------------------------------------------- */
 

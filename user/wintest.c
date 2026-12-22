@@ -93,8 +93,7 @@ static int toolkit(int seconds, const char *start) {
         printf("wintest: no desktop (type desktop first)\n");
         return 1;
     }
-    if (start) snprintf(box.text, sizeof(box.text), "%s", start);
-    box.cursor = (int)strlen(box.text);
+    if (start) ui_text_set(&box, start);
     ui_add(&ui, &box);                          /* the text box gets the keys first */
     ui_add(&ui, &button);
     ui_add(&ui, &label);
@@ -200,6 +199,123 @@ static void rogues(void) {
     check("and there is room again", still_works());
 }
 
+/* ---- The clipboard, and dialogs ---- */
+
+/* Ask for what was copied, and wait for it. */
+static char *paste(int window, size_t *length) {
+    struct window_event e;
+    if (clipboard_ask(window) < 0 || !wait_for(window, EVENT_PASTE, &e, 2000)) return NULL;
+    return clipboard_take(window, length);
+}
+
+static bool pastes(int window, const char *want, size_t length) {
+    size_t n;
+    char *text = paste(window, &n);
+    bool ok = text && n == length && memcmp(text, want, n) == 0;
+    free(text);
+    return ok;
+}
+
+static void clipboard(void) {
+    struct window_event e;
+    int first = window_create(W, H, "copies", 0);
+    wait_for(first, EVENT_FOCUS, &e, 2000);
+    check("text is copied and pasted", clipboard_copy(first, "gr\xC3\xBC\xC3\x9F" "e", 7) == 0 &&
+          pastes(first, "gr\xC3\xBC\xC3\x9F" "e", 7));
+    static char big[CLIPBOARD_MAX];
+    for (size_t i = 0; i < sizeof(big); i++) big[i] = (char)('a' + i % 26);
+    check("a megabyte too", clipboard_copy(first, big, sizeof(big)) == 0 && pastes(first, big, sizeof(big)));
+    check("but not more, and not nothing", clipboard_copy(first, big, sizeof(big) + 1) == -1 &&
+          clipboard_copy(first, big, 0) == -1);
+
+    int second = window_create(W, H, "pastes", 0);      /* it has the keys now */
+    wait_for(second, EVENT_FOCUS, &e, 2000);
+    clipboard_copy(first, "stolen", 6);
+    check("a window without the keys cannot copy", pastes(first, "", 0) && pastes(second, big, sizeof(big)));
+    check("nor see what is there", pastes(first, "", 0));
+    clipboard_copy(second, "kept", 4);
+    window_close(second);
+    wait_for(first, EVENT_FOCUS, &e, 2000);
+    check("what a closed window copied is still there", pastes(first, "kept", 4));
+
+    /* What the server hands out must be for reading only. */
+    struct display_message m = { .type = DISPLAY_PASTE };
+    int fd = -1;
+    channel_send(first, &m, sizeof(m), -1);
+    while (channel_receive(first, &m, sizeof(m), &fd) == sizeof(m) && m.event != EVENT_PASTE) { }
+    void *map = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    check("a program cannot change what others paste",
+          fd >= 0 && mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED &&
+          map != MAP_FAILED && mprotect(map, 4096, PROT_READ | PROT_WRITE) == -1 && ftruncate(fd, 8192) == -1);
+    munmap(map, 4096);
+    close(fd);
+    m = (struct display_message){ .type = DISPLAY_COPY, .width = 5000 };
+    channel_send(first, &m, sizeof(m), fd = memory_of(4096, true));
+    close(fd);
+    channel_send(first, &m, sizeof(m), fd = memory_of(8192, false));
+    close(fd);
+    channel_send(first, &m, sizeof(m), -1);
+    check("bad copies are not taken", pastes(first, "kept", 4));
+    window_close(first);
+}
+
+/* The window's line in the list; type 0 if it is not there. */
+static struct display_message find_window(const char *title) {
+    struct display_message m = { .type = DISPLAY_LIST }, found = { 0 };
+    int manager = channel_connect(DISPLAY_CHANNEL);
+    channel_send(manager, &m, sizeof(m), -1);
+    while (channel_receive(manager, &m, sizeof(m), NULL) == sizeof(m) && m.type == DISPLAY_WINDOW) {
+        if (strcmp(m.text, title) == 0) found = m;
+    }
+    close(manager);
+    return found;
+}
+
+static void manage(int type, int id) {
+    struct display_message m = { .type = type, .id = id };
+    int manager = channel_connect(DISPLAY_CHANNEL);
+    channel_send(manager, &m, sizeof(m), -1);
+    channel_receive(manager, &m, sizeof(m), NULL);
+    close(manager);
+}
+
+static void dialogs(void) {
+    struct window_event e;
+    int owner = window_create_at(300, 200, 300, 200, "has a dialog", 0);
+    wait_for(owner, EVENT_FOCUS, &e, 2000);
+    int dialog = window_dialog(owner, 100, 60, "the dialog", 0);
+    check("a dialog gets the keys", dialog >= 0 && wait_for(dialog, EVENT_FOCUS, &e, 2000) && e.key == 1);
+    struct display_message o = find_window("has a dialog"), d = find_window("the dialog");
+    check("it opens in the middle of its window", d.x == o.x + 100 && d.y == o.y + 70);
+    manage(DISPLAY_RAISE, o.id);
+    check("raising that window keeps the dialog on top", find_window("the dialog").flags & DISPLAY_FOCUSED);
+    manage(DISPLAY_MINIMISE, o.id);
+    check("they are minimised together", (find_window("the dialog").flags & DISPLAY_MINIMISED) &&
+          (find_window("has a dialog").flags & DISPLAY_MINIMISED));
+    manage(DISPLAY_RESTORE, d.id);
+    check("and come back together", !(find_window("has a dialog").flags & DISPLAY_MINIMISED) &&
+          (find_window("the dialog").flags & DISPLAY_FOCUSED));
+    fflush(NULL);
+    int status = 1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        /* Another program's window cannot be made to wait for us. */
+        struct display_message open = { .type = DISPLAY_OPEN, .x = -1, .width = W, .height = H, .flags = WINDOW_DIALOG,
+                                        .id = d.id, .text = "intruder" };
+        int c = say(&open, sizeof(open), memory_of(W * H * 4, true));
+        struct display_message m;
+        channel_receive(c, &m, sizeof(m), NULL);
+        manage(DISPLAY_RAISE, o.id);
+        _exit(m.error == 0 && (find_window("the dialog").flags & DISPLAY_FOCUSED) ? 0 : 1);
+    }
+    waitpid(pid, &status, 0);
+    check("no dialogs for other programs' windows", status == 0);
+    window_close(owner);
+    usleep(200000);
+    check("a dialog outlives its window", find_window("the dialog").type != 0 && find_window("has a dialog").type == 0);
+    window_close(dialog);
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "serve") == 0) return serve(atoi(argv[2]));
     if ((argc == 3 || argc == 4) && strcmp(argv[1], "ui") == 0) return toolkit(atoi(argv[2]), argv[3]);
@@ -248,6 +364,8 @@ int main(int argc, char **argv) {
     check("a closed desktop window number is not a window", window_update(999, 0, 0, 1, 1) < 0);
     free(picture);
     window_close(window);
+    clipboard();
+    dialogs();
     rogues();
     printf("wintest: %s\n", failures ? "FAILED" : "ok");
     return failures ? 1 : 0;

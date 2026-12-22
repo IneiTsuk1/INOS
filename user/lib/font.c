@@ -13,6 +13,7 @@
 #define PHASES     4                /* a glyph starts at a quarter of a pixel */
 #define BUCKETS    256
 #define MAX_CACHED 3000             /* then forget them all, and start again */
+#define TAB        4                /* spaces */
 
 /* ---- The file ------------------------------------------------------------------------ */
 
@@ -479,6 +480,7 @@ static float walk(struct canvas *c, int x, int y, const char *text, const char *
     while (text < end) {
         int character = utf8_next(&text);
         if (character == 0) break;
+        int times = character == '\t' ? TAB : 1;
         if (character < ' ') character = ' ';
         int index = glyph_of(character);
         if (before >= 0 && font.kern_pairs) pen += (float)kerning(before, index) * scale;
@@ -489,65 +491,99 @@ static float walk(struct canvas *c, int x, int y, const char *text, const char *
             const struct glyph *g = get_glyph(index, size, quarters - whole * PHASES);
             if (g) canvas_cover(c, x + whole + g->left, baseline + g->top, g->width, g->height, g->cover, colour);
         }
-        pen += (float)advance_of(index) * scale;
+        pen += (float)(times * advance_of(index)) * scale;
         if (c && (float)x + pen > (float)c->width + (float)size) break;     /* the rest is off the edge */
     }
     return pen;
 }
 
+/* The width of a character in the 8x16 font. */
+static int old_width(int character, int size) {
+    return CANVAS_TEXT_W * old_scale(size) * (character == '\t' ? TAB : 1);
+}
+
 int font_width_of(const char *text, size_t n, int size) {
     size = sane(size);
-    if (!have_font()) return (int)utf8_count(text, n) * CANVAS_TEXT_W * old_scale(size);
-    return (int)ceilf(walk(NULL, 0, 0, text, text + n, 0, size));
+    if (have_font()) return (int)ceilf(walk(NULL, 0, 0, text, text + n, 0, size));
+    int width = 0;
+    for (const char *end = text + n; text < end && *text; ) width += old_width(utf8_next(&text), size);
+    return width;
 }
 
 int font_width(const char *text, int size) {
     return font_width_of(text, strlen(text), size);
 }
 
-void font_draw(struct canvas *c, int x, int y, const char *text, uint32_t colour, int size) {
+void font_draw_part(struct canvas *c, int x, int y, const char *text, size_t n, uint32_t colour, int size) {
     size = sane(size);
-    if (!have_font()) canvas_text(c, x, y, text, colour, old_scale(size));
-    else walk(c, x, y, text, text + strlen(text), colour, size);
+    if (have_font()) {
+        walk(c, x, y, text, text + n, colour, size);
+        return;
+    }
+    for (const char *end = text + n; text < end && *text && x < c->width; ) {
+        char one[5] = { 0 };
+        int character = utf8_next(&text);
+        if (character > ' ') utf8_put(one, character);
+        canvas_text(c, x, y, one, colour, old_scale(size));
+        x += old_width(character, size);
+    }
 }
 
-/* The longest start of `text` that is at most `width` wide, in whole
-   characters. */
-static size_t fitting(const char *text, int width, int size) {
-    size_t n = 0;
-    while (text[n]) {
-        size_t next = utf8_after(text, n);
-        if (font_width_of(text, next, size) > width) break;
-        n = next;
+void font_draw(struct canvas *c, int x, int y, const char *text, uint32_t colour, int size) {
+    font_draw_part(c, x, y, text, strlen(text), colour, size);
+}
+
+/* Go through the text until `x` pixels: the byte position there. Between
+   two characters, the nearer end of the one at `x`, or (`whole`) its
+   start. */
+static size_t find(const char *text, size_t n, float x, bool whole, int size) {
+    float scale = file ? scale_of(size) : 0, pen = 0;
+    const char *at = text;
+    int before = -1;
+    while (at < text + n && *at) {
+        const char *next = at;
+        int character = utf8_next(&next);
+        float width;
+        if (file) {
+            int index = glyph_of(character < ' ' ? ' ' : character);
+            if (before >= 0 && font.kern_pairs) pen += (float)kerning(before, index) * scale;
+            before = index;
+            width = (float)(advance_of(index) * (character == '\t' ? TAB : 1)) * scale;
+        } else {
+            width = (float)old_width(character, size);
+        }
+        if (whole ? pen + width > x : pen + width / 2 > x) break;
+        pen += width;
+        at = next;
     }
-    return n;
+    return (size_t)(at - text);
+}
+
+size_t font_fit(const char *text, size_t n, int width, int size) {
+    have_font();
+    return find(text, n, (float)width, true, sane(size));
+}
+
+size_t font_position_in(const char *text, size_t n, int x, int size) {
+    have_font();
+    return find(text, n, (float)x, false, sane(size));
+}
+
+size_t font_position(const char *text, int x, int size) {
+    return font_position_in(text, strlen(text), x, size);
 }
 
 void font_draw_in(struct canvas *c, int x, int y, int width, const char *text, uint32_t colour, int size) {
     static const char dots[] = "\xE2\x80\xA6";
-    char part[256];
+    size_t length = strlen(text);
     if (width <= 0) return;
-    if (font_width(text, size) <= width) {
-        font_draw(c, x, y, text, colour, size);
+    if (font_width_of(text, length, size) <= width) {
+        font_draw_part(c, x, y, text, length, colour, size);
         return;
     }
     int room = width - font_width(dots, size);
-    size_t n = room > 0 ? fitting(text, room, size) : 0;
-    while (n + sizeof(dots) > sizeof(part)) n = utf8_before(text, n);
-    memcpy(part, text, n);
-    memcpy(part + n, dots, sizeof(dots));
-    if (room >= 0) font_draw(c, x, y, part, colour, size);
-}
-
-size_t font_position(const char *text, int x, int size) {
-    size_t n = 0;
-    int left = 0;
-    while (text[n]) {
-        size_t next = utf8_after(text, n);
-        int right = font_width_of(text, next, size);
-        if (x < (left + right) / 2) break;
-        left = right;
-        n = next;
-    }
-    return n;
+    if (room < 0) return;
+    size_t n = font_fit(text, length, room, size);
+    font_draw_part(c, x, y, text, n, colour, size);
+    font_draw(c, x + font_width_of(text, n, size), y, dots, colour, size);
 }

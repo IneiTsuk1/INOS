@@ -113,12 +113,24 @@ class Machine:
         for ch in text:
             self.key(names.get(ch, ch))
 
-    def control(self, name):
-        """Ctrl and a key."""
-        for key, down in (("ctrl", True), (name, True), (name, False), ("ctrl", False)):
+    def combo(self, *names):
+        """Press these keys in turn, then let them all go."""
+        for key, down in [(n, True) for n in names] + [(n, False) for n in reversed(names)]:
             self.qmp_command("input-send-event", {"events": [
                 {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": key}}}]})
             time.sleep(0.03)
+
+    def control(self, name):
+        """Ctrl and a key."""
+        self.combo("ctrl", name)
+
+    def wheel(self, steps):
+        """Turn the mouse wheel: positive is down."""
+        for _ in range(abs(steps)):
+            for down in (True, False):
+                self.qmp_command("input-send-event", {"events": [{"type": "btn", "data": {
+                    "down": down, "button": "wheel-down" if steps > 0 else "wheel-up"}}]})
+                time.sleep(0.03)
 
     def pointer(self, x, y, screen, buttons=None):
         """Move QEMU's absolute pointer to (x, y) on a screen of this
@@ -303,7 +315,7 @@ def test_boot_to_desktop(args):
         m.key("ret")
         check("the arrow keys and Enter start a program", m.window("Bounce") is not None, m)
         click(30, 14)
-        click(*line(2))
+        click(*line(3))
         time.sleep(1)
         check("Terminal in the menu opens a terminal", m.command("windows", "(focus)")
               and re.search(r"Terminal: at [^\n]*\(focus\)", m.out.decode(errors="replace")) is not None, m)
@@ -312,7 +324,7 @@ def test_boot_to_desktop(args):
         check("and what is typed goes to its shell", m.command("ls /tmp", "typed"), m)
         check("which is the user's, not root's", m.command("run ls -l /tmp", "guest"), m)
         click(30, 14)
-        m.pointer(*line(6), screen, True)            # no letting go: the machine is off by then
+        m.pointer(*line(7), screen, True)            # no letting go: the machine is off by then
         check("Shut down in the menu switches the machine off", m.wait_exit() == 0, m)
     finally:
         m.stop()
@@ -514,6 +526,35 @@ def test_terminal(args):
         time.sleep(1)
         check("Ctrl+D ends its input", m.command("ls /tmp", "four"), m)
 
+        # Copy "copyme" by a double click, and paste it as a directory's name.
+        m.control("l")                               # a clear screen: it prints on the second row
+        m.keys("echo copyme\n")
+        time.sleep(1)
+        screen, cx, cy = (1280, 800), x + 3 + 8 * 3, y + 24 + 16 * 1 + 8     # what echo printed
+        for _ in range(2):
+            m.pointer(cx, cy, screen, True)
+            m.pointer(cx, cy, screen, False)
+        m.combo("ctrl", "shift", "c")
+        m.keys("mkdir /tmp/x")
+        m.combo("ctrl", "shift", "v")
+        time.sleep(0.5)
+        m.key("ret")
+        time.sleep(1)
+        check("text is copied and pasted in the terminal", m.command("ls /tmp", "xcopyme"), m)
+
+        # The wheel looks back: the note about that is at the bottom right.
+        m.keys("ls /bin\n")
+        time.sleep(1)
+        note = (x + 3 + w - 4, y + 24 + h - 15)
+        before = m.screen_pixel(*note)
+        m.pointer(x + 100, y + 100, screen)
+        m.wheel(-2)
+        time.sleep(0.5)
+        looking = m.screen_pixel(*note)
+        m.wheel(2)
+        time.sleep(0.5)
+        check("the wheel looks back, and returns", before != looking and m.screen_pixel(*note) == before, m)
+
         m.command("windows resize Terminal 480 200", "root:")
         time.sleep(1)
         check("it takes a new size", (m.window("Terminal") or (0, 0, 0, 0))[2:] == (480, 200), m)
@@ -533,6 +574,86 @@ def test_terminal(args):
         m.read_until("\nroot:", 5, start)
         check("its close box closes it, and ends what ran in it",
               m.window("Terminal", 1) is None and re.search(rb"  sleep\r?\n", m.out[start:]) is None, m)
+    finally:
+        m.stop()
+
+
+def test_widgets(args):
+    """The toolkit's widgets, dialogs and clipboard, in /bin/widgets."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (widgets test)", False, m)
+            return
+        check("root can log in (widgets test)", m.log_in("root"), m)
+        m.command("start widgets", "Started widgets")
+        time.sleep(1.5)
+        m.command("windows move Widgets 300 100", "root:")
+        time.sleep(0.5)
+        screen, x, y = (1280, 800), 300 + 3, 100 + 24
+        accent = (37, 99, 235)
+        check("the window with all widgets opens", m.window("Widgets") is not None, m)
+
+        def click(at_x, at_y):
+            m.pointer(x + at_x, y + at_y, screen, True)
+            m.pointer(x + at_x, y + at_y, screen, False)
+            time.sleep(0.3)
+
+        def pixel(at_x, at_y):
+            return m.screen_pixel(x + at_x, y + at_y)
+
+        # Copy the first line, and paste it at the end, after "typed ".
+        m.combo("shift", "end")
+        check("Shift and End select a line", pixel(20, 38) == accent, m)
+        m.control("c")
+        m.combo("ctrl", "end")
+        m.keys("typed ")
+        m.control("v")
+        time.sleep(0.5)
+        # File, Save as, a name.
+        click(20, 10)
+        click(30, 22 + 30)
+        time.sleep(0.7)
+        check("Save as opens a dialog", m.window("Save as") is not None, m)
+        click(396, 45)
+        check("the window behind it does not take a click", pixel(396, 45) != accent, m)
+        m.keys("/tmp/saved.txt\n")
+        time.sleep(0.7)
+        check("text is selected, copied, pasted and saved",
+              m.command("cat /tmp/saved.txt", "typed Text over many lines."), m)
+        click(20, 10)
+        click(30, 22 + 30)
+        time.sleep(0.7)
+        m.key("ret")                                  # the same name again
+        time.sleep(0.5)
+        check("it asks before a file is replaced", m.window("Replace the file?") is not None, m)
+        m.key("esc")
+        m.key("esc")
+        time.sleep(0.5)
+        check("Esc closes both dialogs", m.window("Save as", 1) is None, m)
+
+        click(396, 45)
+        check("a click turns a check box on", pixel(391, 39) == accent, m)
+        click(396, 90 + 48 + 11)
+        check("and one radio button on", pixel(392, 149) == accent, m)
+        check("and the other off", pixel(392, 125) != accent, m)
+        m.pointer(x + 388 + 65, y + 181, screen, True)
+        m.pointer(x + 388 + 130, y + 181, screen)
+        m.pointer(x + 388 + 130, y + 181, screen, False)
+        time.sleep(0.3)
+        check("a slider follows the mouse, and the bar the slider", pixel(388 + 110, 207) == accent, m)
+
+        # The list: the wheel, then a line of what came into view.
+        m.pointer(x + 450, y + 300, screen)
+        m.wheel(3)
+        time.sleep(0.3)
+        click(430, 262)
+        click(388 - 60, 400 - 32 - 18)                # Rename
+        time.sleep(0.5)
+        check("Rename opens its dialog", m.window("Rename") is not None, m)
+        m.keys("moon\n")
+        time.sleep(0.5)
+        check("Enter closes it", m.window("Rename", 1) is None, m)
     finally:
         m.stop()
 
@@ -588,7 +709,7 @@ def test_session(args):
         time.sleep(1)
         check("where another user's program gets no window", m.window("Sketch", 1) is None, m)
         check("root logs in", m.log_in("root"), m)
-        menu(4)
+        menu(5)
         check("Log out goes back to the login screen", m.window("Log in", 10) is not None, m)
         check("and the programs have ended", process("clock") is None, m)
 
@@ -598,7 +719,7 @@ def test_session(args):
         check("init starts a killed session manager again",
               process("session") not in (None, old) and m.window("Log in", 10) is not None, m)
         check("root logs in again", m.log_in("root"), m)
-        menu(7)
+        menu(8)
         time.sleep(3)
         check("Text console, for root, gives the console back", console_shows(), m)
         check("and init does not start it again", m.command("service", "session    desktop  done"), m)
@@ -620,7 +741,7 @@ def test_restart(args):
             check("guest logs in (restart test)", False, m)
             return
         m.key("meta_l")
-        for _ in range(6):
+        for _ in range(7):
             m.key("down")
         m.qmp_command("input-send-event", {"events": [      # no letting go: the machine may be off by then
             {"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": "ret"}}}]})
@@ -639,6 +760,7 @@ def main():
     test_acpi_reset(args)
     test_desktop(args)
     test_terminal(args)
+    test_widgets(args)
     test_session(args)
     test_restart(args)
     passed = sum(results)

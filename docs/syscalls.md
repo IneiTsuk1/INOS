@@ -189,7 +189,7 @@ child, and no alarm is set.
 | --- | --- | --- | --- |
 | 70 | `mmap(addr, len, prot, flags, fd, off)` | yes | `MAP_PRIVATE` or `MAP_SHARED`, plus `MAP_ANONYMOUS`, `MAP_FIXED`, `MAP_POPULATE` and `MAP_HUGETLB` (2 MiB pages where they fit). `addr` without `MAP_FIXED` is a hint; without one, mappings of 2 MiB or more are 2 MiB aligned. `MAP_SHARED` of a file or a `shm_open` object maps the object's own pages, so every mapping sees the same bytes; what is written goes back to the file at `msync`, `munmap`, `exec` and exit. Past `RLIMIT_AS`: `ENOMEM` |
 | 71 | `munmap(addr, len)` | yes | Can split a region. Unmapping nothing is not an error |
-| 72 | `mprotect(addr, len, prot)` | yes | For `mmap` regions and the program's own segments. `PROT_NONE` pages stay mapped but out of reach. Gives `ENOMEM` if part of the range is not mapped |
+| 72 | `mprotect(addr, len, prot)` | yes | For `mmap` regions and the program's own segments. `PROT_NONE` pages stay mapped but out of reach. Gives `ENOMEM` if part of the range is not mapped, and `EACCES` for `PROT_WRITE` on a `MAP_SHARED` region whose descriptor was not open for writing |
 | 73 | `brk(end)` | yes | Returns the new end, or the old one if it cannot move (as Linux does). `brk` and `sbrk` in the library. The heap starts at a random place (ASLR) and grows to 256 MiB |
 | 74, 75 | `mlock`, `munlock` | yes | `mlock` maps the range now and keeps it out of swap. Locking part of the heap or stack keeps the whole process in RAM |
 | 76 | `msync` | yes | Writes back what shared file mappings in the range wrote |

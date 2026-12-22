@@ -15,17 +15,24 @@
 #define DISPLAY_CHANNEL "/display"
 #define DISPLAY_TEXT_MAX 120
 #define DISPLAY_MAX_SIDE 4096           /* a window's largest width or height */
+#define CLIPBOARD_MAX    (1 << 20)      /* bytes */
 
 enum display_message_type {
     /* From a program */
     DISPLAY_OPEN = 1,       /* width, height, flags, x, y (x -1: the server chooses),
-                               text: the title. Carries the pixels.          */
+                               text: the title. Carries the pixels. With
+                               WINDOW_DIALOG, id: the window it belongs to   */
     DISPLAY_UPDATE,         /* x, y, width, height: this part changed         */
     DISPLAY_RESIZE,         /* width, height: here are pixels of a new size   */
+    DISPLAY_COPY,           /* width: that many bytes of text for the clipboard, in
+                               the shared memory it carries (sealed too)     */
+    DISPLAY_PASTE,          /* asks for EVENT_PASTE                          */
 
     /* To a program */
     DISPLAY_OPENED,         /* the answer to DISPLAY_OPEN: error, or the window's id */
-    DISPLAY_EVENT,          /* event, key, x, y, buttons: see user/gui.h      */
+    DISPLAY_EVENT,          /* event, key, x, y, buttons, modifiers, wheel: see
+                               user/gui.h. EVENT_PASTE: width bytes of text, in the
+                               memory it carries, or 0                       */
 
     /* To manage any window (the windows command): root only. Each is
        answered with zero or more lines or windows, then DISPLAY_DONE. */
@@ -42,7 +49,8 @@ enum display_message_type {
     DISPLAY_DONE,           /* error                                          */
 };
 
-/* flags, besides WINDOW_RESIZABLE (1) and WINDOW_BEHIND (2) from inos.h */
+/* flags, besides those of inos.h: WINDOW_RESIZABLE (1), WINDOW_BEHIND (2),
+   WINDOW_DIALOG (4) */
 #define DISPLAY_MINIMISED 0x100
 #define DISPLAY_FOCUSED   0x200
 
@@ -52,6 +60,6 @@ struct display_message {
     int32_t id;
     int32_t flags;
     int32_t x, y, width, height;
-    int32_t event, key, buttons;
+    int32_t event, key, buttons, modifiers, wheel;
     char text[DISPLAY_TEXT_MAX];    /* always ends with a '\0' */
 };

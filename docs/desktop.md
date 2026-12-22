@@ -24,6 +24,7 @@ The session manager starts it for each user who logs in, and as that user
 | `windows.c` | The pile of windows, and which one has the keys |
 | `compose.c` | What changed on the screen, and drawing it again |
 | `input.c` | The mouse and the keyboard |
+| `clipboard.c` | What was copied |
 | `shell.c` | The taskbar, the start menu, and starting programs |
 
 ## Booting to the desktop
@@ -82,8 +83,10 @@ window ends what runs in it (`SIGHUP`).
   console and the serial port, as before.
 - **Editing:** `/bin/sh` edits lines there as the kernel's shell does: arrows,
   history, Ctrl+R, Tab for commands and files (`user/lib/lineedit.c`).
-- **Output:** colours and cursor movement by ANSI escape sequences, and Page Up
-  and Page Down for what scrolled away. Resizing the window tells the program
+- **Copy and paste:** drag over text, or double-click a word, then
+  Ctrl+Shift+C. Ctrl+Shift+V pastes. Without Shift, those keys go to the program.
+- **Output:** colours and cursor movement by ANSI escape sequences, and the
+  mouse wheel, Page Up and Page Down for what scrolled away. Resizing the window tells the program
   the new size (`SIGWINCH`).
 - **Underneath** is a pseudo-terminal (`openpty`, `src/pty.c`): the shell sees
   a terminal, and Ctrl+C, Ctrl+D, Backspace and hidden passwords work as on any
@@ -207,19 +210,61 @@ text_size = 14
 the colours are in `theme.h`. Programs read it when they start, so
 log out and in again to see a change. The login screen only uses `/etc/theme`.
 
-## The toolkit (item 65, first half)
+## The toolkit (item 65)
 
-`user/lib/ui.h` provides labels, buttons, one-line text boxes, lists
-(with scrolling and double-click) and a menu bar with drop-down menus.
-They are drawn into the window's shared pixels, and each change shows
-only that widget.
+`user/lib/ui.h` draws widgets into the window's shared pixels, and each change
+shows only that widget. `/bin/widgets` ("Widgets" in the start menu) has every
+one of them, and its source is the example to copy from.
 
-- **Keys:** Tab moves between widgets. Enter presses a button or opens a
-  list's line. A text box edits with the arrows, Home, End, Backspace and
-  Delete.
-- **Your loop:** `ui_wait` says what happened (clicked, entered, selected,
-  opened, menu item, resized, closed).
-- **Example:** `wintest ui N` is a small program built with it.
+| Widget | What it does |
+| --- | --- |
+| Label | Text; over several lines if it is at least two lines high |
+| Button | Pressed with the mouse, Enter or Space |
+| Text box | One line; `secret` shows stars |
+| Text area | Many lines, up to 4 MiB; `read_only` for text that is only shown |
+| List | Lines to choose from; a double click or Enter opens one |
+| Check box, radio buttons | On or off; one of a `group` |
+| Slider, progress bar | A `value` from `min` to `max` |
+| Menu bar | Drop-down menus |
+
+- **Keys:** Tab and Shift+Tab move between widgets, the arrows and Space change
+  the one that has the keys.
+- **Text:** Shift with the arrows, Home or End selects, and so does dragging;
+  a double click selects a word. Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+A copy, cut,
+  paste and select all. Ctrl with the left and right arrows moves by words.
+- **The wheel** scrolls the list or text under the pointer. Scroll bars can be
+  dragged.
+- **Your loop:** `ui_wait` says what happened (clicked, entered, changed,
+  selected, opened, menu item, resized, closed).
+- **Not there yet:** drop-down choices, tabs, icons and undo.
+
+### Dialogs
+
+`user/lib/dialog.h` has ready-made ones. Each call returns when its dialog is
+closed:
+
+- `dialog_message`, `dialog_confirm` and `dialog_ask`: something to know, "are
+  you sure", and a question with up to four buttons.
+- `dialog_input`: a line of text.
+- `dialog_open_file` and `dialog_save_file`: walk through directories and
+  choose a file. Saving asks before it replaces one.
+
+A dialog's window belongs to the one that opened it (`window_dialog`). The
+server puts it in the middle of that window, keeps it on top, minimises both
+together, and gives the window behind no keys and no mouse until the dialog
+closes. Only a program itself can put a dialog on its window.
+
+## The clipboard
+
+`clipboard_copy`, and `clipboard_ask` followed by `EVENT_PASTE` and
+`clipboard_take`, for text up to 1 MiB. The toolkit and the terminal do this for you.
+
+- **The display server keeps the text**, so it is still there when the
+  program that copied it has ended. It is gone after logging out.
+- **Only the window with the keys** may copy or paste, so a program in the
+  background cannot read what you copy.
+- **Nobody can change it afterwards:** the server makes its own copy, and
+  programs that paste get it for reading only.
 
 ## Tests
 
@@ -227,6 +272,7 @@ only that widget.
   them, checks focus events, that `window_draw` lands in the same pages,
   and that resizing keeps what fits and leaves old mappings valid. Then it
   misbehaves in every way it can, and checks that the desktop goes on.
+  It also checks the clipboard, and what dialogs do to their windows.
 - **`run ptytest` (self-test):** pseudo-terminals, and `/bin/sh` editing lines
   on one.
 - **`run texttest` (self-test):** UTF-8, the smooth font, 60 damaged font files,
@@ -245,4 +291,6 @@ only that widget.
   - Backspace in a text box takes away a whole "ï";
   - the minimise box and the taskbar work.
 - **`tests/hwtest.py`, terminal:** typing, history, Ctrl+C and Ctrl+D in the
-  terminal, resizing it and closing it.
+  terminal, copy and paste, the wheel, resizing it and closing it.
+- **`tests/hwtest.py`, widgets:** `/bin/widgets` with the mouse, the keys and the
+  wheel: selecting, copying, saving through the dialogs.

@@ -73,6 +73,7 @@ int shell_tick(void) {
 static int tasks(struct window **out) {
     int n = 0;
     for (struct window *w = bottom; w && n < MAX_TASKS; w = w->next) {
+        if (w->owner) continue;                 /* a dialog: its owner's button stands for it */
         int i = n++;
         for (; i > 0 && out[i - 1]->id > w->id; i--) out[i] = out[i - 1];
         out[i] = w;
@@ -99,7 +100,7 @@ void click_taskbar(int x, int y) {
     for (int i = 0; i < n; i++) {
         struct window *w = list[i];
         if (!rect_has(task_button(i, n), x, y)) continue;
-        if (w == focus) {
+        if (w == window_root(focus)) {
             set_minimised(w, true);
         } else {
             set_minimised(w, false);
@@ -290,6 +291,7 @@ void draw_shell(struct canvas *on, int ox, int oy, bool bar) {
     if (!bar || login_screen) return;
     const struct theme *th = theme();
     struct window *list[MAX_TASKS];
+    struct window *active = window_root(focus);
     int n = tasks(list);
     /* Behind the buttons, at the right: what went wrong, or some help. */
     const char *text = notice[0] ? notice
@@ -302,10 +304,10 @@ void draw_shell(struct canvas *on, int ox, int oy, bool bar) {
     draw_text(on, m.x - ox + (m.w - wide) / 2, m.y - oy, wide, m.h, "inos", menu_open ? th->accent_ink : th->panel_ink);
     for (int i = 0; i < n; i++) {
         struct rect b = task_button(i, n);
-        canvas_fill(on, b.x - ox, b.y - oy, b.w, b.h, list[i] == focus ? th->accent
+        canvas_fill(on, b.x - ox, b.y - oy, b.w, b.h, list[i] == active ? th->accent
                     : list[i]->minimised ? th->panel_low : th->panel_edge);
         draw_text(on, b.x - ox + 6, b.y - oy, b.w - 12, b.h, list[i]->title,
-                  list[i] == focus ? th->accent_ink : list[i]->minimised ? th->panel_dim : th->panel_ink);
+                  list[i] == active ? th->accent_ink : list[i]->minimised ? th->panel_dim : th->panel_ink);
     }
 }
 
