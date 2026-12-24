@@ -429,9 +429,10 @@ static bool copy_file(const struct vfs_node *source, const char *to) {
     }
     uint8_t *buffer = kmalloc(4096);
     if (buffer == NULL) return false;
-    bool ok = true;
-    for (uint64_t offset = 0; offset < source->size; ) {
+    bool ok = true, live = source->ops->live;
+    for (uint64_t offset = 0; live || offset < source->size; ) {
         int64_t n = vfs_read(source, offset, buffer, 4096);
+        if (n == 0 && live) break;
         if (n <= 0 || vfs_write(&target, offset, buffer, n) != n) {
             ok = false;
             break;

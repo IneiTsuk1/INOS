@@ -101,6 +101,10 @@ struct vfs_ops {
        long as nothing changes it. Without this, every call takes the
        mount's lock alone. */
     bool shared_reads;
+
+    /* A file's content is made when it is read, as in /proc: its size is what
+       it was when it was looked up, and it may be longer or shorter by now. */
+    bool live;
 };
 
 /* Is this node a symbolic link? Reading one gives the path it holds. */
@@ -160,8 +164,9 @@ bool vfs_list_node(const struct vfs_node *dir, vfs_visit visit, void *context);
 int64_t vfs_read(const struct vfs_node *file, uint64_t offset, void *buffer, uint64_t length);
 
 /* Read a whole file into memory from kmalloc, with a '\0' after the last
-   byte. The caller kfrees it. NULL on error. */
-uint8_t *vfs_read_file(const struct vfs_node *file);
+   byte. The caller kfrees it. NULL on error. file->size becomes the number
+   of bytes read, if that is another one now (vfs_ops.live). */
+uint8_t *vfs_read_file(struct vfs_node *file);
 
 /* Make a new empty file (or directory) at `path`. Fails if it exists already,
    if its directory does not exist, or if the file system is read-only. */

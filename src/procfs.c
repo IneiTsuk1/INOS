@@ -329,4 +329,5 @@ const struct vfs_ops procfs_ops = {
     .list   = procfs_list,
     .read   = procfs_read,
     .shared_reads = true,
+    .live   = true,
 };
