@@ -374,6 +374,7 @@ one of them, and its source is the example to copy from.
 | Text area | Many lines, up to 4 MiB; `read_only` for text that is only shown |
 | List | Lines to choose from; a double click or Enter opens one |
 | Icons | Files or places, as a grid, as rows with notes, or as a sidebar; several can be chosen |
+| Drawing | What the program draws itself; it gets the wheel and the mouse there |
 | Check box, radio buttons | On or off; one of a `group` |
 | Slider, progress bar | A `value` from `min` to `max` |
 | Menu bar | Drop-down menus |

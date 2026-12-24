@@ -171,6 +171,11 @@ APP_ICONS = {
     "filemanager": folder(line(5.4, 10.6, 10.6, 10.6, 1.4, WHITE)),
     "texteditor": [tile(PAPER), *lines(STEEL, 3.6, 4.4, 7.4, 4, 2.4), line(8.4, 10.6, 12.6, 5.2, 2.5, BLUE),
                    polygon([(7.1, 12.4), (7.4, 9.9), (9.4, 11.4)], INK)],
+    "imageviewer": ICONS["picture"],
+    "calculator": [tile(DARK), box(3, 2.8, 10, 3, ICE, 0.9)] +
+                  [box(3 + 2.7 * i, 7.2 + 2.2 * j, 1.9, 1.5, BLUE if i == 3 else PAPER, 0.5) for i in range(4) for j in range(3)],
+    "systemmonitor": [tile(SEA), box(2, 3, 12, 10, DARK, 1.6), line(3.4, 9, 5.6, 9, 1.1, MINT), line(5.6, 9, 7, 5.4, 1.1, MINT),
+                      line(7, 5.4, 9, 11, 1.1, MINT), line(9, 11, 10.4, 8, 1.1, MINT), line(10.4, 8, 12.6, 8, 1.1, MINT)],
 }
 
 

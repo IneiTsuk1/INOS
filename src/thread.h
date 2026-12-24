@@ -357,6 +357,9 @@ struct thread_info {
     int parent;                 /* the parent's id; 0 if the kernel started it */
     int group;                  /* a program's process group; 0 for kernel threads */
     bool program;               /* a user program (not a kernel thread) */
+    int process;                /* the id of the program's first thread; its own id for those */
+    uint32_t uid;               /* who it runs as */
+    uint64_t pages;             /* 4 KiB pages in its address space now */
 };
 
 /* Fill `out` with up to `max` live threads (idle threads not included).

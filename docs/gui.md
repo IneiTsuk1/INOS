@@ -56,8 +56,8 @@ The rules:
    the wallpaper, which come with the file manager, and Wi-Fi, Bluetooth and
    brightness, which need drivers.
 7. **Applications** (started, [apps.md](apps.md)): apps are packages with a manifest and
-   permissions. Files and the Text Editor are done. Next: an image viewer, a calculator, a
-   system monitor and an application manager, and last a browser.
+   permissions. Files, the Text Editor, the Image Viewer, the Calculator and the
+   System Monitor are done. Next: an application manager, and last a browser.
 
 The foundation comes after the display server because the clipboard, drag
 and drop, focus and decorations all live in it.

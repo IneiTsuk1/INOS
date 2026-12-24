@@ -1,0 +1,8 @@
+# See docs/apps.md
+id = org.inos.systemmonitor
+name = System Monitor
+version = 1.0
+about = What runs, and how busy the machine is
+program = app.elf
+icon = icon.bmp
+permissions = processes

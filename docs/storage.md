@@ -122,7 +122,7 @@ deleted fails cleanly instead of reading freed memory.
 
 ### /proc (item 47)
 
-`meminfo`, `uptime`, `cpuinfo`, `mounts`, `disks`, `interrupts`, `locks`,
+`meminfo`, `stat`, `tasks`, `uptime`, `cpuinfo`, `mounts`, `disks`, `interrupts`, `locks`,
 `threads`, `cache`, and a directory per thread with `status`; `self` is the
 caller. A file's text is made when it is read, by running the same
 printing functions the shell commands use, with the output caught in

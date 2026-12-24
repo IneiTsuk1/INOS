@@ -326,7 +326,8 @@ def test_boot_to_desktop(args):
         check("with its clock and picture", re.search(r"Clock: at", listing) is not None
               and re.search(r"Picture: at", listing) is not None, m)
 
-        # The launcher: 4 programs in a row (Files, Settings, Terminal, Text Editor, Sketch,
+        # The launcher: 4 programs in a row (Calculator, Files, Image Viewer,
+        # Settings, System Monitor, Terminal, Text Editor, Sketch,
         # Bouncing balls, Widgets, Clock), and at the left how to end.
         def program(i):
             x, y, w, h = m.panel("launcher")
@@ -350,7 +351,7 @@ def test_boot_to_desktop(args):
         click(700, 600)
         check("clicking elsewhere closes it", not menu_shows(), m)
         click(30, 14)
-        click(*program(4))
+        click(*program(7))
         check("choosing a program starts it", m.window("Sketch") is not None, m)
         check("choosing it closes the menu", not menu_shows(), m)
         m.key("meta_l")
@@ -360,7 +361,7 @@ def test_boot_to_desktop(args):
         m.key("meta_l")
         m.key("down")
         m.key("down")
-        m.key("right")
+        m.key("down")
         m.key("ret")
         check("the arrow keys and Enter start a program", m.window("Bounce") is not None, m)
         m.key("meta_l")
@@ -369,7 +370,7 @@ def test_boot_to_desktop(args):
         m.key("ret")
         check("typing searches, and Enter starts what is found", m.window("Widgets") is not None, m)
         click(30, 14)
-        click(*program(2))
+        click(*program(5))
         m.window("Terminal")                         # wait until it is there
         check("Terminal in the launcher opens a terminal", m.command("windows", "(focus)")
               and re.search(r"Terminal: at [^\n]*\(focus\)", m.out.decode(errors="replace")) is not None, m)
@@ -986,6 +987,111 @@ def test_drag(args):
         m.stop()
 
 
+def test_small_apps(args):
+    """The calculator, the image viewer and the system monitor."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (small apps test)", False, m)
+            return
+        check("guest can log in (small apps test)", m.log_in("guest"), m)
+        screen = (1280, 800)
+
+        def click(x, y, button="left"):
+            m.pointer(x, y, screen)
+            for down in (True, False):
+                m.qmp_command("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": button}}]})
+                time.sleep(0.05)
+            time.sleep(0.4)
+
+        def text_at(x, y, w, h):                     # has something been written there?
+            rows = m.screen_part(x, y, w, h)
+            return len(set(rows[r][i:i + 3] for r in range(h) for i in range(0, 3 * w, 3))) > 1
+
+        # The calculator: with the keys, then its buttons.
+        m.launch("calc")
+        at = m.window("Calculator", 8)
+        check("the calculator opens", at is not None, m)
+        if at is None:
+            return
+        time.sleep(0.5)
+        x, y = at[0] + 3, at[1] + TITLE
+        check("there is no history yet", not text_at(x + 20, y + 16, 150, 14), m)
+        m.keys("12.5-0.5\n")
+        time.sleep(0.5)
+        check("Enter works it out, and the list has it", text_at(x + 20, y + 16, 150, 14), m)
+        # What it says goes over the clipboard to a file: 12, then "+ 30 =" with the buttons.
+        for column, row in ((4, 3), (2, 3), (0, 4), (4, 4)):        # + 3 0 =
+            click(x + 12 + 62 * column + 28, y + 452 - 12 - 194 + 40 * row + 17)
+        m.control("a")
+        m.control("c")
+        m.launch("text ed")
+        check("the editor opens beside it", m.window("New text", 8) is not None, m)
+        m.control("v")
+        time.sleep(0.4)
+        m.control("s")
+        time.sleep(0.8)
+        m.control("a")
+        m.keys("/tmp/answer.txt\n")
+        time.sleep(0.8)
+        check("12 + 30 with the buttons is 42", m.command("cat /tmp/answer.txt", "\n42"), m)
+
+        # The image viewer, with the file that it opens.
+        m.command("start app open /pictures/sunset.bmp", "Started app")
+        at = m.window("sunset.bmp", 8)
+        check("a picture opens in the Image Viewer", at is not None, m)
+        if at is None:
+            return
+        time.sleep(0.7)
+        x, y, w, h = at[0] + 3, at[1] + TITLE, at[2], at[3]
+        middle = (x + w // 2, y + 44 + (h - 44 - 26) // 2)          # of the view
+        m.pointer(5, 700, screen)
+        edge = (middle[0] - 300, middle[1])          # beside it: it is 480 wide
+        check("it is as large as it is", m.screen_pixel(*edge) == (255, 255, 255) and
+              m.screen_pixel(middle[0] - 236, middle[1]) != (255, 255, 255), m)
+        m.key("equal")
+        m.key("equal")
+        time.sleep(0.5)
+        check("+ makes it larger", m.screen_pixel(*edge) != (255, 255, 255), m)
+        m.key("0")
+        m.key("r")
+        time.sleep(0.5)
+        check("R turns it", m.screen_pixel(middle[0] - 200, middle[1]) == (255, 255, 255) and
+              m.screen_pixel(middle[0], middle[1] - 200) != (255, 255, 255), m)
+        m.key("right")
+        check("the arrows show the others in the folder", m.window("badge.bmp") is not None, m)
+
+        # The system monitor ends a program.
+        m.launch("system")
+        at = m.window("System Monitor", 8)
+        check("the system monitor opens", at is not None, m)
+        if at is None:
+            return
+        time.sleep(2.5)
+        x, y = at[0] + 3, at[1] + TITLE
+        picture = m.process("picture")
+        click(x + 90, y + 11)                        # Sort
+        click(x + 90, y + 22 + 2 + 18 * 2 + 9)       # by name
+        time.sleep(1.5)
+        # Guest may end picture, which is after these by name.
+        start = len(m.out)
+        m.command("cat /proc/tasks", "root:")
+        m.read_until("\nroot:", 5, start + 20)
+        names = sorted({(f[-1].lower(), int(f[1])) for f in (line.split() for line in
+                        m.out[start:].decode(errors="replace").split("\n")) if len(f) == 10 and f[1] != "0"})
+        line = [name for name, _ in names].index("picture")
+        click(x + 100, y + 28 + 116 + 8 + 22 + 4 + 26 * line + 13)
+        m.key("delete")
+        time.sleep(0.7)
+        check("Delete asks before it ends a program", m.window("End a program") is not None and picture is not None, m)
+        m.key("tab")
+        m.key("ret")
+        time.sleep(1)
+        check("and then ends the chosen one", m.process("picture") is None and m.process("clock") is not None, m)
+    finally:
+        m.stop()
+
+
 def test_settings(args):
     """Quick settings, notifications, the Settings program, and what they
     change: every program shows it at once, and it is saved."""
@@ -1331,6 +1437,7 @@ def main():
     test_windows(args)
     test_drag(args)
     test_apps(args)
+    test_small_apps(args)
     test_settings(args)
     test_session(args)
     test_restart(args)

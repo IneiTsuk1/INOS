@@ -230,6 +230,34 @@ void canvas_photo(struct canvas *to, int x, int y, int w, int h, const struct ca
     }
 }
 
+struct canvas canvas_shrink(const struct canvas *from, int width, int height) {
+    struct canvas c = { malloc((size_t)width * (size_t)height * 4), width, height, width };
+    if (c.pixels == NULL) return (struct canvas){ 0 };
+    for (int row = 0; row < height; row++) {
+        int y0 = (int)((int64_t)row * from->height / height), y1 = (int)((int64_t)(row + 1) * from->height / height);
+        if (y1 == y0) y1++;                     /* it is smaller than that */
+        for (int col = 0; col < width; col++) {
+            int x0 = (int)((int64_t)col * from->width / width), x1 = (int)((int64_t)(col + 1) * from->width / width);
+            uint64_t red = 0, green = 0, blue = 0, alpha = 0, count = 0;
+            if (x1 == x0) x1++;
+            for (int y = y0; y < y1; y++) {
+                const uint32_t *source = from->pixels + (size_t)y * (size_t)from->pitch;
+                for (int x = x0; x < x1; x++, count++) {
+                    uint32_t p = source[x], a = p >> 24;
+                    red += (p >> 16 & 255) * a;
+                    green += (p >> 8 & 255) * a;
+                    blue += (p & 255) * a;
+                    alpha += a;
+                }
+            }
+            c.pixels[(size_t)row * (size_t)width + (size_t)col] =
+                alpha == 0 ? 0 : (uint32_t)(alpha / count) << 24 | (uint32_t)(red / alpha) << 16 |
+                                 (uint32_t)(green / alpha) << 8 | (uint32_t)(blue / alpha);
+        }
+    }
+    return c;
+}
+
 /* ---- .bmp files (as the kernel's bmp.c) ------------------------------------------ */
 
 struct file_header {

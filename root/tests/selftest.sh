@@ -182,6 +182,11 @@ run permtest
 # Apps: what a program gives up with deny, manifests and packages (docs/apps.md)
 run apptest
 run app list | grep "Text Editor"
+run app run calculator 2*(3+4)^2-sqrt(16)/8 | grep 97.5
+run app run calculator 0.1+0.2 | run wc -c | grep 4
+run app run calculator 1/0 2> /tmp/e.txt; grep "divided by 0" /tmp/e.txt
+cat /proc/tasks | grep init
+cat /proc/stat | grep "cpu0 idle"
 run app pack /apps/texteditor /tmp/t.app
 tar -tf /tmp/t.app | grep "texteditor/manifest"
 rm /tmp/t.app

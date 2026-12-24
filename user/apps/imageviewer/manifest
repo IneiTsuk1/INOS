@@ -1,0 +1,9 @@
+# See docs/apps.md
+id = org.inos.imageviewer
+name = Image Viewer
+version = 1.0
+about = Look at pictures
+program = app.elf
+icon = icon.bmp
+permissions = files-read
+opens = .bmp

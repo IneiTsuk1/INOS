@@ -121,6 +121,30 @@ static void show_status(int pid) {
             t.program ? "program" : "kernel thread", t.cpu, t.nice, tsc_to_us(t.run_tsc));
 }
 
+/* For programs that draw how busy the machine is: how long each CPU had
+   nothing to do since the start, and the time now, in microseconds. */
+static void show_stat(int pid) {
+    (void)pid;
+    kprintf("now %lu\n", tsc_to_us(tsc_now()));
+    for (int i = 0; i < cpu_count; i++) kprintf("cpu%d idle %lu\n", i, tsc_to_us(cpu_idle_tsc(i)));
+}
+
+/* Every thread, for programs: id, process, parent, user, state, CPU, nice, CPU
+   time in microseconds, memory in kB, and the name, which is last. The
+   threads of one process share its memory. Kernel threads have process 0. */
+static void show_tasks(int pid) {
+    (void)pid;
+    struct thread_info *all = kmalloc(SNAPSHOT_MAX * sizeof(*all));
+    if (all == NULL) return;
+    int n = thread_snapshot(all, SNAPSHOT_MAX);
+    for (int i = 0; i < n; i++) {
+        const struct thread_info *t = &all[i];
+        kprintf("%d %d %d %u %s %d %d %lu %lu %s\n", t->id, t->program ? t->process : 0, t->parent, t->uid,
+                state_name(t->state), t->cpu, t->nice, tsc_to_us(t->run_tsc), t->pages * 4, t->name);
+    }
+    kfree(all);
+}
+
 /* How this machine is set up on the network; nothing if it is not. */
 static void show_net(int pid) {
     (void)pid;
@@ -148,6 +172,8 @@ static const struct proc_file files[] = {
     { "threads",    show_threads },
     { "cache",      show_cache },
     { "net",        show_net },
+    { "stat",       show_stat },
+    { "tasks",      show_tasks },
 };
 #define FILE_COUNT (sizeof(files) / sizeof(files[0]))
 

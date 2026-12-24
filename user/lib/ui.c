@@ -205,6 +205,11 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
         if (range > 0) canvas_round(&p, w->x + 2, w->y + 2, (int)((int64_t)(w->w - 4) * done / range), w->h - 4, ROUND - 2, th->accent, 255);
         break;
     }
+    case UI_DRAWING: {
+        struct canvas part = canvas_part(&p, w->x, w->y, w->w, w->h);
+        if (part.width == w->w && part.height == w->h) w->draw(&part, w);
+        break;
+    }
     case UI_ICONS:
         ui_icons_draw(&p, w, focused);
         draw_scroll_bar(&p, w);
@@ -400,7 +405,7 @@ static void scroll_to(struct ui_widget *w) {
 }
 
 static struct ui_action act(enum ui_action_kind kind, struct ui_widget *w, int id) {
-    return (struct ui_action){ kind, w, id, 0, 0 };
+    return (struct ui_action){ .kind = kind, .widget = w, .id = id };
 }
 
 /* A check box, radio button or slider gets a new value. */
@@ -452,7 +457,7 @@ static struct ui_action key_for(struct ui *ui, int key, int modifiers) {
         }
         return act(UI_NOTHING, NULL, 0);
     }
-    struct ui_action unused = { UI_KEY, NULL, 0, key, modifiers };
+    struct ui_action unused = { .kind = UI_KEY, .key = key, .modifiers = modifiers };
     struct ui_widget *w = ui->focus >= 0 ? ui->widgets[ui->focus] : NULL;
     if (w == NULL || !takes_keys(w)) return unused;
     unused.widget = w;
@@ -504,7 +509,7 @@ static struct ui_action key_for(struct ui *ui, int key, int modifiers) {
         ui_redraw(ui, w);
         return act(UI_SELECTED, w, w->selected);
     }
-    case UI_LABEL: case UI_PROGRESS:
+    case UI_LABEL: case UI_PROGRESS: case UI_DRAWING:
         break;
     }
     return unused;
@@ -523,6 +528,13 @@ static struct ui_action dragged(struct ui *ui, int x, int y) {
         int room = w->w - KNOB, at = x - w->x - KNOB / 2;
         if (at < 0) at = 0;
         if (room > 0) return set_value(ui, w, w->min + (int)(((int64_t)at * (w->max - w->min) + room / 2) / room));
+    } else if (w->kind == UI_DRAWING) {
+        struct ui_action a = act(UI_PULLED, w, 0);
+        a.x = x - ui->press_x;
+        a.y = y - ui->press_y;
+        ui->press_x = x;
+        ui->press_y = y;
+        return a.x || a.y ? a : act(UI_NOTHING, w, 0);
     } else if (ui->may_drag) {
         /* The desktop has the mouse from here, until EVENT_DRAG_END. */
         if (far && ui_text_drag(ui, w)) ui->dragged = w;
@@ -550,6 +562,12 @@ static bool double_click(struct ui *ui, int x, int y) {
 static struct ui_action wheel_for(struct ui *ui, int x, int y, int steps) {
     for (int i = 0; i < ui->count && ui->open_menu < 0; i++) {
         struct ui_widget *w = ui->widgets[i];
+        if (inside(w, x, y) && w->kind == UI_DRAWING) {
+            struct ui_action a = act(UI_WHEEL, w, steps);
+            a.x = x - w->x;
+            a.y = y - w->y;
+            return a;
+        }
         if (!inside(w, x, y) || (w->kind != UI_LIST && w->kind != UI_ICONS && w->kind != UI_TEXTAREA)) continue;
         scroll_to_line(w, w->top + steps * WHEEL_LINES);
         ui_redraw(ui, w);

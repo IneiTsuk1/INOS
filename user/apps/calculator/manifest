@@ -1,0 +1,7 @@
+# See docs/apps.md
+id = org.inos.calculator
+name = Calculator
+version = 1.0
+about = Sums, with functions and a history
+program = app.elf
+icon = icon.bmp

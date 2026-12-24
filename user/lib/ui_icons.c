@@ -57,6 +57,19 @@ static void write_text(struct canvas *c, int x, int y, int most, int h, const ch
     font_draw_in(c, x, y + (h - font_height(size)) / 2, most, text, colour, size);
 }
 
+/* The columns of a note, with a '\t' between them. */
+static void write_notes(struct canvas *c, int x, int y, int h, const char *note, uint32_t colour) {
+    int count = 1;
+    for (const char *p = note; (p = strchr(p, '\t')) != NULL; p++) count++;
+    for (int i = 0; i < count; i++) {
+        char text[64];
+        size_t n = strcspn(note, "\t");
+        snprintf(text, sizeof(text), "%.*s", (int)n, note);
+        write_text(c, x + i * NOTE_W / count, y, NOTE_W / count - 8, h, text, colour);
+        note += n + (note[n] == '\t');
+    }
+}
+
 static void draw_item(struct canvas *c, const struct ui_widget *w, int i, int x, int y, int wide, bool focused) {
     const struct theme *th = theme();
     bool chosen = is_chosen(w, i), target = w->drop_at == i + 1;
@@ -78,7 +91,7 @@ static void draw_item(struct canvas *c, const struct ui_widget *w, int i, int x,
     int left = w->view == UI_VIEW_SIDE ? 12 : 8, note = w->notes && wide > 2 * NOTE_W ? NOTE_W : 0;
     icon_draw(c, x + left, y + (high - SMALL) / 2, SMALL, w->icons[i]);
     write_text(c, x + left + SMALL + 9, y, wide - left - SMALL - 17 - note, high, w->items[i], ink);
-    if (note) write_text(c, x + wide - note, y, note - 8, high, w->notes[i], strong ? th->accent_ink : th->dim);
+    if (note) write_notes(c, x + wide - note, y, high, w->notes[i], strong ? th->accent_ink : th->dim);
 }
 
 void ui_icons_draw(struct canvas *c, const struct ui_widget *w, bool focused) {
