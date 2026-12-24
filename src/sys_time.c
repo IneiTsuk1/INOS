@@ -3,6 +3,7 @@
 #include "syscall_internal.h"
 #include "power.h"
 #include "cpu.h"
+#include "gfx.h"
 #include "io.h"
 #include "pmm.h"
 #include "random.h"
@@ -159,6 +160,10 @@ int64_t sys_getrandom(struct interrupt_frame *f) {
 
 int64_t sys_reboot(struct interrupt_frame *f) {
     if (process_current()->euid != 0 || perm_denied(DENY_ALL)) return -EPERM;
+    if (ARG1 == RB_SOON_OFF || ARG1 == RB_SOON_RESTART) {
+        gfx_going_down(ARG1 == RB_SOON_OFF ? "Shutting down..." : "Restarting...");
+        return 0;
+    }
     if (ARG1 == RB_POWER_OFF) {
         power_off();                            /* syncs the disks first */
         return -EIO;                            /* still here: ACPI did not do it */

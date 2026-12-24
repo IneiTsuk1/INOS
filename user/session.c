@@ -252,7 +252,10 @@ int main(int argc, char **argv) {
     while (!must_end()) {
         if (name[0] == '\0') {
             next = log_in(name, sizeof(name));
-            if (next < 0) break;                /* the text console is all we have left */
+            if (next < 0) {                     /* the text console is all we have left */
+                if (!must_end()) fprintf(stderr, "session: giving up. Type recovery to see how to repair it.\n");
+                break;
+            }
         }
         if (next == SESSION_DONE) {
             next = run_desktop(name);

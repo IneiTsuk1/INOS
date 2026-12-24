@@ -270,7 +270,7 @@ accounts.
 | 134 | `clock_nanosleep` | partial | As `nanosleep`. Also takes `TIMER_ABSTIME` |
 | 135 | `sysinfo(info)` | yes | Uptime, RAM, threads and CPUs |
 | 136 | `getrandom(buf, n, flags)` | yes | RDRAND when the CPU has it. At most 256 bytes per call |
-| 137 | `reboot(cmd)` | yes | `RB_AUTOBOOT` or `RB_POWER_OFF`, for root only |
+| 137 | `reboot(cmd)` | yes | `RB_AUTOBOOT` or `RB_POWER_OFF`, for root only. inos adds `RB_SOON_OFF` and `RB_SOON_RESTART`: only announce it, so that the screen shows a picture when the desktop goes |
 
 ### Shared memory
 

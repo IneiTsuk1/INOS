@@ -90,6 +90,9 @@ void shell_run_programs(const struct shell_program *programs, int count);
 /* Join argv[from] to argv[argc - 1] with spaces, into `out` (`size` bytes). */
 void shell_join(int argc, char **argv, int from, char *out, size_t size);
 
+/* Say how to repair a machine whose desktop does not start (`recovery`). */
+void shell_recovery_help(void);
+
 /* Read commands from the keyboard and run them. Never returns.
    `have_disk` and `have_files` say whether the disk and file commands can be used. */
 void shell_run(bool have_disk, bool have_files);

@@ -270,6 +270,10 @@ struct sysinfo {
 
 #define RB_AUTOBOOT    0x01234567   /* reboot: restart                       */
 #define RB_POWER_OFF   0x4321FEDC   /* switch off (ACPI)                     */
+/* inos: one of those comes when the programs have ended. The screen then keeps
+   a picture that says so when the desktop goes, instead of the text console. */
+#define RB_SOON_OFF     0x1A05000F
+#define RB_SOON_RESTART 0x1A050001
 
 /* ---- inos's own calls ------------------------------------------------------ */
 

@@ -1426,9 +1426,14 @@ def test_session(args):
               m.process("session") not in (None, old) and m.window("Log in", 10) is not None, m)
         check("root logs in again", m.log_in("root"), m)
         m.launch("text con")
-        time.sleep(3)
-        check("Text console, for root, gives the console back", console_shows(), m)
-        check("and init does not start it again", m.command("service", "session    desktop  done"), m)
+        time.sleep(2)
+        check("the launcher has no text console outside recovery mode",
+              not console_shows() and m.command("service", "session    desktop  running"), m)
+        m.key("esc")
+        m.command("service stop session", "root:")
+        time.sleep(1)
+        check("stopping the session gives the console back", console_shows(), m)
+        check("and init does not start it again", m.command("service", "session    desktop  stopped"), m)
         m.command("desktop", "root:")
         check("until somebody asks", m.window("Log in", 10) is not None, m)
         m.command("kill %s" % m.process("init"), "ended by signal 9")
@@ -1441,7 +1446,7 @@ def test_session(args):
 
 def test_restart(args):
     """Restart in the launcher closes everything first."""
-    m = Machine(args)
+    m = Machine(args + ["-no-shutdown"])
     try:
         if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT) or not m.log_in("guest"):
             check("guest logs in (restart test)", False, m)
@@ -1453,8 +1458,48 @@ def test_restart(args):
         m.qmp_command("input-send-event", {"events": [      # no letting go: the machine may be off by then
             {"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": "ret"}}}]})
         check("Restart in the launcher ends the services", m.read_until("init: ending every service", 15), m)
-        # With -no-reboot, QEMU ends when the machine resets.
-        check("and restarts the machine", m.wait_exit() == 0, m)
+        # With -no-reboot and -no-shutdown, QEMU stops when the machine resets,
+        # and the last picture stays.
+        def status():
+            return m.qmp_command("query-status").get("return", {}).get("status")
+        deadline = time.time() + 20
+        while status() != "shutdown" and time.time() < deadline:
+            time.sleep(0.2)
+        check("and restarts the machine", status() == "shutdown", m)
+        check("with a picture on the screen, not the kernel's messages",
+              m.screen_pixel(1277, 797) == MIDNIGHT and m.screen_pixel(16, 22) == MIDNIGHT, m)
+    finally:
+        m.stop()
+
+
+def test_recovery(args):
+    """The boot menu's second entry: a shell on the screen, without the desktop."""
+    m = Machine(args)
+
+    def console_shows():
+        return m.screen_pixel(1277, 797) == (30, 58, 138)
+
+    try:
+        time.sleep(1.5)
+        m.key("spc")                                 # the menu shows only when a key is pressed
+        time.sleep(0.5)
+        m.key("down")
+        m.key("ret")
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to recovery mode", False, m)
+            return
+        check("the boot menu has a recovery mode", b"Recovery mode: root's shell" in m.out, m)
+        check("which shows the messages, not the desktop", console_shows() and m.process("session") is None, m)
+        check("the kernel says how it was booted", m.command("cat /proc/cmdline", "recovery"), m)
+        m.command("desktop", "root:")
+        check("the desktop can be started from there", m.window("Log in", 10) is not None, m)
+        check("root logs in (recovery test)", m.log_in("root"), m)
+        m.launch("text con")
+        time.sleep(3)
+        check("and Text console in root's launcher goes back", console_shows(), m)
+        check("without starting the desktop again", m.command("service", "session    desktop  done"), m)
+        check("a machine in recovery mode switches off",
+              m.command("shutdown", "Switching off.") and m.wait_exit() == 0, m)
     finally:
         m.stop()
 
@@ -1730,6 +1775,7 @@ def main():
     test_settings(args)
     test_session(args)
     test_restart(args)
+    test_recovery(args)
     passed = sum(results)
     print("hwtest: %d passed, %d failed" % (passed, len(results) - passed))
     sys.exit(0 if passed == len(results) else 1)
