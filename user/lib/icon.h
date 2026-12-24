@@ -10,3 +10,7 @@ void icon_draw(struct canvas *on, int x, int y, int size, const char *name);
 
 /* Is there one with this name? */
 bool icon_known(const char *name);
+
+/* The name of the icon for a file or folder with this name. */
+struct stat;
+const char *icon_for_file(const char *name, const struct stat *st);

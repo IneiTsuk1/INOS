@@ -38,6 +38,7 @@ static struct ui_widget motion = UI_CHECKBOX_INIT("Windows and panels fade in an
 /* Wallpaper */
 static struct ui_widget pictures = UI_LIST_INIT;
 static struct ui_widget about_pictures = UI_LABEL_INIT("");
+static struct ui_widget icons = UI_CHECKBOX_INIT("Show what is in the Desktop folder on it", 0);
 /* Sound */
 static struct ui_widget volume_label = UI_LABEL_INIT("Volume"), volume = UI_SLIDER_INIT(0, 100, 100);
 static struct ui_widget volume_text = UI_LABEL_INIT(""), try_it = UI_BUTTON_INIT("Play a sound");
@@ -57,7 +58,7 @@ static const struct { enum page page; struct ui_widget *widget; } on_pages[] = {
     { APPEARANCE, &accent_radios[0] }, { APPEARANCE, &accent_radios[1] }, { APPEARANCE, &accent_radios[2] },
     { APPEARANCE, &accent_radios[3] }, { APPEARANCE, &accent_radios[4] }, { APPEARANCE, &text_label },
     { APPEARANCE, &text_size }, { APPEARANCE, &text_sample }, { APPEARANCE, &motion },
-    { WALLPAPER, &about_pictures }, { WALLPAPER, &pictures },
+    { WALLPAPER, &about_pictures }, { WALLPAPER, &pictures }, { WALLPAPER, &icons },
     { SOUND, &volume_label }, { SOUND, &volume }, { SOUND, &volume_text }, { SOUND, &try_it },
     { NOTIFICATIONS, &quiet }, { NOTIFICATIONS, &try_notice },
     { ABOUT, &about },
@@ -106,6 +107,7 @@ static void look(void) {
     snprintf(size_words, sizeof(size_words), "%d pixels", text_size.value);
     text_sample.label = size_words;
     motion.value = setting_is_on(DESKTOP_FILE, "animations", true);
+    icons.value = setting_is_on(DESKTOP_FILE, "icons", true);
     quiet.value = setting_is_on(DESKTOP_FILE, "quiet", false);
     setting_get(DESKTOP_FILE, "wallpaper", value, sizeof(value));
     pictures.selected = value[0] ? -1 : 0;      /* -1: a picture from somewhere else */
@@ -183,6 +185,7 @@ static void place(void) {
     ui_place(&motion, X, 216, PAGE_W, 22);
     ui_place(&about_pictures, X, 44, PAGE_W, 40);
     ui_place(&pictures, X, 92, 260, 200);
+    ui_place(&icons, X, 306, PAGE_W, 22);
     ui_place(&volume_label, X, 48, 60, 22);
     ui_place(&volume, X + 70, 48, 220, 22);
     ui_place(&volume_text, X + 304, 48, 110, 22);
@@ -216,6 +219,7 @@ static void changed(const struct ui_widget *w) {
         save(THEME_FILE, "text_size", text);
     }
     if (w == &motion) save(DESKTOP_FILE, "animations", motion.value ? "on" : "off");
+    if (w == &icons) save(DESKTOP_FILE, "icons", icons.value ? "on" : "off");
     if (w == &quiet) save(DESKTOP_FILE, "quiet", quiet.value ? "on" : "off");
     if (w == &volume) {                         /* heard at once, and saved when the slider rests */
         volume_set(volume.value);
@@ -230,7 +234,10 @@ static void play_sound(void) {
     if (spawn(&r) < 0) notify("Settings", "There is no program to play a sound.", "settings");
 }
 
-int main(void) {
+/* settings [PAGE] */
+int main(int argc, char **argv) {
+    enum page first = APPEARANCE;
+    for (int i = 0; argc > 1 && i < PAGES; i++) if (strcasecmp(argv[1], page_names[i]) == 0) first = (enum page)i;
     if (ui_open(&ui, "Settings", W, H, 0) < 0) {
         fprintf(stderr, "settings: no desktop\n");
         return 1;
@@ -244,7 +251,7 @@ int main(void) {
     for (size_t i = 0; i < ON_PAGES; i++) ui_add(&ui, on_pages[i].widget);
     place();
     look();
-    show_page(APPEARANCE);
+    show_page(first);
     ui_focus(&ui, &pages);
     for (;;) {
         struct ui_action a = ui_wait(&ui, volume_unsaved ? 400 : 60000);

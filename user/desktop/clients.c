@@ -164,9 +164,12 @@ static int panel_request(struct client *c, struct display_message *m, struct dis
     case DISPLAY_SCREEN:
         done->width = screen.width;
         done->height = screen.height;
+        done->x = TOP_BAR;
+        done->y = work_bottom();
         return 0;
     case DISPLAY_SHOW:
         if (m->id < PANEL_LAUNCHER || m->id >= PANELS) return EINVAL;
+        if (m->id == PANEL_MENU && m->key == 1) place_menu(m->x, m->y);
         show_panel(m->id, m->key == 2 ? !panel_shows(m->id) : m->key == 1);
         return 0;
     case DISPLAY_START:
@@ -258,6 +261,14 @@ static bool manage(struct client *c, struct display_message *m) {
 static bool panel_message(struct client *c, const struct display_message *m, int fd) {
     if (m->type == DISPLAY_UPDATE) {
         panel_update(c->window, (struct rect){ m->x, m->y, m->width, m->height });
+        return true;
+    }
+    if (m->type == DISPLAY_DRAG) {
+        drag_begin(c->window, m, fd);
+        return true;
+    }
+    if (m->type == DISPLAY_ACCEPT) {
+        drag_answer(c->window, m->id, m->key != 0);
         return true;
     }
     if (m->type != DISPLAY_RESIZE) return false;

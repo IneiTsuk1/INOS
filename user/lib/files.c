@@ -11,6 +11,19 @@ bool files_join(char *out, const char *dir, const char *name) {
     return false;
 }
 
+bool files_free_name(char *out, const char *dir, const char *name) {
+    struct stat st;
+    char other[300];
+    if (!files_join(out, dir, name)) return false;
+    const char *dot = strrchr(name, '.');
+    size_t base = dot && dot > name ? (size_t)(dot - name) : strlen(name);
+    for (int n = 2; lstat(out, &st) == 0; n++) {
+        snprintf(other, sizeof(other), "%.*s (%d)%s", (int)base, name, n, name + base);
+        if (n > 9999 || !files_join(out, dir, other)) return false;
+    }
+    return true;
+}
+
 /* The error is about this path: the first one stays. */
 static int failed(struct files_job *job, const char *path, int error) {
     if (job && job->problem[0] == '\0') snprintf(job->problem, sizeof(job->problem), "%s", path);
@@ -198,4 +211,17 @@ void files_measure(const char *path, uint64_t *bytes, int *files, const volatile
     }
     free(inner);
     closedir(d);
+}
+
+uint32_t files_look(const char *path) {
+    uint32_t sum = 1;
+    DIR *d = opendir(path);
+    if (d == NULL) return 0;
+    for (struct dirent *e; (e = readdir(d)) != NULL; ) {
+        uint32_t one = 2166136261u ^ (uint32_t)e->d_ino;
+        for (const char *p = e->d_name; *p; p++) one = (one ^ (unsigned char)*p) * 16777619u;
+        sum += one;                             /* in any order */
+    }
+    closedir(d);
+    return sum ? sum : 1;
 }

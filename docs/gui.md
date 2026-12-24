@@ -52,9 +52,9 @@ The rules:
    wallpaper and icons. So are the top bar, the dock and the launcher with search,
    as programs ([desktop.md](desktop.md#the-bar-the-dock-and-the-launcher)). So are quick
    settings, notifications, the Settings program, animations and wallpapers that
-   change ([desktop.md](desktop.md#quick-settings-notifications-and-settings)). Left: icons on
-   the wallpaper, which come with the file manager, and Wi-Fi, Bluetooth and
-   brightness, which need drivers.
+   change ([desktop.md](desktop.md#quick-settings-notifications-and-settings)), and icons on
+   the wallpaper ([desktop.md](desktop.md#the-icons-on-the-wallpaper)). Left: Wi-Fi,
+   Bluetooth and brightness, which need drivers.
 7. **Applications** (started, [apps.md](apps.md)): apps are packages with a manifest and
    permissions. Files, the Text Editor, the Image Viewer, the Calculator, the
    System Monitor, Disks, Network and Applications, which installs and removes them, are done. Last comes a browser.
