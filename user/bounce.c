@@ -47,8 +47,10 @@ int main(void) {
     char line[40];
     for (;;) {
         struct window_event e;
-        while (window_event(window, &e, 0) == 1) {             /* don't wait: animate */
+        bool drawn = frames > 0;
+        while (drawn && window_event(window, &e, 2000) == 1) {  /* until it is time for the next picture */
             if (e.type == EVENT_CLOSE) return 0;
+            if (e.type == EVENT_FRAME) break;
             if (e.type == EVENT_KEY && e.key == ' ') add_ball();
         }
         fill(&p, 0, 0, W, H, RGB(15, 23, 42));
@@ -75,6 +77,6 @@ int main(void) {
         fill(&p, 0, H - 24, W, 24, RGB(30, 41, 59));
         text(&p, 8, H - 20, line, RGB(203, 213, 225));
         window_draw(window, pixels);
-        usleep(20 * 1000);                                             /* about 50 frames a second */
+        window_frame(window);
     }
 }

@@ -211,13 +211,14 @@ MKE2FS ?= mke2fs
 # item 71): it comes with mke2fs (e2fsprogs), from the same folder.
 DEBUGFS ?= $(patsubst %mke2fs,%debugfs,$(MKE2FS))
 
-root.img: $(ROOT_FILES) $(USER_ELFS) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf
+root.img: $(ROOT_FILES) $(USER_ELFS) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf tools/make_icons.py
 	rm -rf build/root root.img
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
 	         build/root/root build/root/home/guest
 	cp -r root/. build/root/
 	for p in $(USER_PROGRAMS) desktop lua; do cp user/build/$$p.elf build/root/bin/$$p; done
-	mkdir -p build/root/sounds build/root/fonts
+	mkdir -p build/root/sounds build/root/fonts build/root/icons
+	python3 tools/make_icons.py build/root/icons
 	cp third_party/dejavu/DejaVuSans.ttf third_party/dejavu/LICENSE build/root/fonts/
 	python3 tools/make_wav.py build/root/sounds/tone.wav 440 0.5 44100 2
 	python3 tools/make_wav.py build/root/sounds/mono.wav 660 0.3 22050 1

@@ -1,7 +1,7 @@
 #include "desktop.h"
 #include "session.h"
 
-#define FRAME_US 10000              /* at most 100 frames a second */
+#define FRAME_US 16667              /* at most 60 frames a second, evenly spaced */
 #define QUIT_US  1500000            /* how long programs get to close their windows */
 
 static int display = -1;
@@ -80,14 +80,18 @@ int main(int argc, char **argv) {
            second whatever happens. */
         int most = quit_at ? 50 : 1000;
         if (wait < 0 || wait > most) wait = most;
-        if (have_damage()) {
+        if (have_damage() || frames_wanted()) {
             if (now >= next_frame) {
-                compose_all();
-                next_frame = now + FRAME_US;
+                if (have_damage()) compose_all();
+                send_frames(now);
+                /* The next turn after this one: a late frame does not
+                   move those that follow. */
+                next_frame += FRAME_US * ((now - next_frame) / FRAME_US + 1);
             } else {
                 wait = (int)((next_frame - now) / 1000) + 1;
             }
         }
+        else send_frames(now);                  /* to the hidden ones */
         struct pollfd fds[2 + MAX_CLIENTS];
         fds[0] = (struct pollfd){ .fd = display, .events = POLLIN };
         int count = clients_poll(fds + 1);

@@ -42,8 +42,9 @@ The rules:
    dialogs, the clipboard, the mouse wheel, drag and drop, and the same frame
    around every window ([desktop.md](desktop.md)). The application API is
    stable from here ([gui-api.md](gui-api.md)).
-5. **Window management:** maximise and restore, snapping, keyboard shortcuts,
-   workspaces, application icons, smoother resizing, and frame pacing.
+5. **Window management** (done): maximise and restore, snapping, keyboard
+   shortcuts, a window switcher, workspaces, icons, windows that follow while
+   they are resized, and frame pacing ([desktop.md](desktop.md#window-management-item-63)).
    Changing the resolution and several monitors need a display driver first:
    the screen today is the one framebuffer the bootloader set up.
 6. **Desktop environment:** wallpaper, taskbar, launcher, desktop icons and

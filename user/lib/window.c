@@ -8,6 +8,9 @@
 #include "poll.h"
 #include "sys/mman.h"
 
+extern int __argc;                  /* inos.c */
+extern char **__argv;
+
 #define MAX_WINDOWS 64              /* descriptors: more than a program can have */
 
 struct client_window {
@@ -113,6 +116,8 @@ static int create(int x, int y, int width, int height, const char *title, int fl
     }
     let_go(&windows[channel]);                  /* an older one, closed with close() */
     windows[channel] = (struct client_window){ .pixels = pixels, .width = width, .height = height, .id = m.id };
+    const char *name = __argc > 0 ? __argv[0] : "", *slash = strrchr(name, '/');
+    window_icon(channel, slash ? slash + 1 : name);
     return channel;
 }
 
@@ -207,6 +212,17 @@ int window_draw(int window, const uint32_t *pixels) {
 int window_title(int window, const char *title) {
     struct display_message m = { .type = DISPLAY_TITLE };
     snprintf(m.text, sizeof(m.text), "%s", title);
+    return get(window) ? send_message(window, &m, -1) : -1;
+}
+
+int window_icon(int window, const char *name) {
+    struct display_message m = { .type = DISPLAY_ICON };
+    snprintf(m.text, sizeof(m.text), "%s", name);
+    return get(window) ? send_message(window, &m, -1) : -1;
+}
+
+int window_frame(int window) {
+    struct display_message m = { .type = DISPLAY_FRAME };
     return get(window) ? send_message(window, &m, -1) : -1;
 }
 

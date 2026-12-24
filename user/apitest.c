@@ -1,5 +1,5 @@
 /* apitest: checks that programs built long ago still work on this desktop.
-   It speaks version 1 of the display protocol as those programs do: with
+   It speaks each version of the display protocol as those programs do: with
    the numbers written out here, not taken from display_protocol.h, because
    a change there must not change what is checked. If a line fails, do not
    change this file: change the protocol back (docs/gui-api.md). */
@@ -11,7 +11,7 @@
 #include "poll.h"
 #include "sys/mman.h"
 
-/* Version 1: a message is 48 numbers of 4 bytes. The text is the last 30. */
+/* A message is 48 numbers of 4 bytes. The text is the last 30. */
 enum { TYPE, ERROR, ID, FLAGS, X, Y, WIDTH, HEIGHT, EVENT, KEY, BUTTONS, MODIFIERS, WHEEL, VERSION, KIND,
        TEXT = 18, NUMBERS = 48 };
 #define PLACE(field, number) \
@@ -24,6 +24,7 @@ _Static_assert(sizeof(struct display_message) == 4 * NUMBERS, "the protocol's me
 #define SAME(name, number) _Static_assert((name) == (number), #name " changed")
 SAME(DISPLAY_OPEN, 1); SAME(DISPLAY_UPDATE, 2); SAME(DISPLAY_RESIZE, 3); SAME(DISPLAY_COPY, 4);
 SAME(DISPLAY_PASTE, 5); SAME(DISPLAY_TITLE, 6); SAME(DISPLAY_DRAG, 7); SAME(DISPLAY_ACCEPT, 8);
+SAME(DISPLAY_ICON, 9); SAME(DISPLAY_FRAME, 10); SAME(EVENT_FRAME, 12);       /* version 2 */
 SAME(DISPLAY_OPENED, 50); SAME(DISPLAY_EVENT, 51);
 SAME(EVENT_KEY, 1); SAME(EVENT_MOUSE, 2); SAME(EVENT_CLOSE, 3); SAME(EVENT_RESIZE, 4); SAME(EVENT_FOCUS, 5);
 SAME(EVENT_WHEEL, 6); SAME(EVENT_PASTE, 7); SAME(EVENT_DRAG, 8); SAME(EVENT_DRAG_LEAVE, 9); SAME(EVENT_DROP, 10);
@@ -108,6 +109,15 @@ int main(void) {
     }
     check("and is listed with its new size and title", there);
     close(manager);
+    close(channel);
+
+    channel = open_as(2, m);
+    check("a version 2 program opens a window", m[ERROR] == 0 && m[VERSION] >= 2);
+    int32_t icon[NUMBERS] = { [TYPE] = 9 };
+    strcpy((char *)&icon[TEXT], "clock");
+    say(channel, icon, -1);
+    say(channel, (int32_t[NUMBERS]){ [TYPE] = 10 }, -1);
+    check("chooses its icon, and is told when to draw", hear(channel, m, 51, 12));
     close(channel);
 
     close(open_as(DISPLAY_VERSION + 1, m));

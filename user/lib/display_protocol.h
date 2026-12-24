@@ -10,7 +10,7 @@
    against shrinking, and sends along: width * height of 0x00RRGGBB, row
    after row. They never pass through the server's channel.
 
-   This is version 1, and programs that are already built speak it, so what
+   This is version 2 (1 had no DISPLAY_ICON and DISPLAY_FRAME), and programs that are already built speak it, so what
    is here never changes: not a number, not the place of a field, not the
    size of the message (user/apitest.c checks that). What is new gets a new
    number or one of the spare fields, and a new DISPLAY_VERSION. A program
@@ -21,7 +21,7 @@
 #include <stdint.h>
 
 #define DISPLAY_CHANNEL "/display"
-#define DISPLAY_VERSION  1
+#define DISPLAY_VERSION  2
 #define DISPLAY_TEXT_MAX 120
 #define DISPLAY_MAX_SIDE 4096           /* a window's largest width or height */
 #define CLIPBOARD_MAX    (1 << 20)      /* bytes; and in a drag */
@@ -42,6 +42,9 @@ enum display_message_type {
                                text: what the pointer shows                  */
     DISPLAY_ACCEPT = 8,     /* the answer to EVENT_DRAG: id, the one that had, and
                                key: 1 if it may be dropped there, or 0       */
+    /* Since version 2 */
+    DISPLAY_ICON   = 9,     /* text: its name in /icons                      */
+    DISPLAY_FRAME  = 10,    /* asks for EVENT_FRAME                          */
 
     /* To a program */
     DISPLAY_OPENED = 50,    /* the answer to DISPLAY_OPEN: error, or the window's
@@ -61,7 +64,11 @@ enum display_message_type {
     DISPLAY_MOVE       = 105,   /* id, x, y */
     DISPLAY_ASK_RESIZE = 106,   /* id, width, height: asks the window's program   */
 
-    DISPLAY_WINDOW     = 150,   /* id, x, y, width, height, flags, text           */
+    DISPLAY_PLACE      = 107,   /* id, key: 0 its own size, 1 maximised, 2 the left half,
+                                   3 the right half, 4 to 7 the quarters          */
+    DISPLAY_WORKSPACE  = 108,   /* key: 0 to 3; id: this window goes there, or 0: show it */
+
+    DISPLAY_WINDOW     = 150,   /* id, x, y, width, height, flags, text, key: workspace */
     DISPLAY_LINE       = 151,   /* text                                           */
     DISPLAY_DONE       = 152,   /* error                                          */
 };
@@ -70,6 +77,7 @@ enum display_message_type {
    WINDOW_DIALOG (4) */
 #define DISPLAY_MINIMISED 0x100
 #define DISPLAY_FOCUSED   0x200
+#define DISPLAY_MAXIMISED 0x400
 
 struct display_message {
     int32_t type;

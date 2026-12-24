@@ -6,6 +6,7 @@
 #define TASK_X     72               /* where the taskbar's buttons start */
 #define TASK_W     132              /* one button, and the gap after it */
 #define TASK_GAP   6
+#define WORKSPACE_W 22
 #define MAX_TASKS  MAX_CLIENTS
 #define MENU_W     200              /* the start menu, and one of its lines */
 #define MENU_ROW   26
@@ -73,6 +74,7 @@ int shell_tick(void) {
 static int tasks(struct window **out) {
     int n = 0;
     for (struct window *w = bottom; w && n < MAX_TASKS; w = w->next) {
+        if (w->workspace != workspace) continue;
         if (w->owner) continue;                 /* a dialog: its owner's button stands for it */
         int i = n++;
         for (; i > 0 && out[i - 1]->id > w->id; i--) out[i] = out[i - 1];
@@ -81,9 +83,14 @@ static int tasks(struct window **out) {
     return n;
 }
 
+/* At the right: a small one for each workspace. */
+static struct rect workspace_button(int i) {
+    return (struct rect){ screen.width - 4 - (WORKSPACES - i) * WORKSPACE_W, 4, WORKSPACE_W - 3, TOP_BAR - 8 };
+}
+
 /* The buttons get narrower when there are too many for the bar. */
 static struct rect task_button(int i, int count) {
-    int step = TASK_W + TASK_GAP, room = screen.width - TASK_X;
+    int step = TASK_W + TASK_GAP, room = workspace_button(0).x - TASK_X;
     if (count * step > room) step = room / count;
     return (struct rect){ TASK_X + i * step, 4, step - TASK_GAP, TOP_BAR - 8 };
 }
@@ -97,17 +104,21 @@ void damage_bar(void) {
 void click_taskbar(int x, int y) {
     struct window *list[MAX_TASKS];
     int n = tasks(list);
+    for (int i = 0; i < WORKSPACES; i++) if (rect_has(workspace_button(i), x, y)) set_workspace(i);
     for (int i = 0; i < n; i++) {
         struct window *w = list[i];
         if (!rect_has(task_button(i, n), x, y)) continue;
         if (w == window_root(focus)) {
             set_minimised(w, true);
         } else {
-            set_minimised(w, false);
-            raise_window(w);
+            show_window(w);
         }
         return;
     }
+}
+
+void start_terminal(void) {
+    start_program("/bin/terminal", "");
 }
 
 /* ---- The start menu ------------------------------------------------------------------------ */
@@ -122,16 +133,17 @@ struct item {
     bool new_group;                 /* a line is drawn above it */
     char label[24];
     char path[64], arguments[64];   /* START only */
+    const char *icon;               /* NULL: the program's own */
 };
 
 /* Always there, and always last. */
 static const struct item own_items[] = {
-    { .action = START, .label = "Terminal", .path = "/bin/terminal", .new_group = true },
-    { .action = CLOCK, .label = "Clock" },
-    { .action = LOG_OUT, .label = "Log out", .new_group = true },
-    { .action = RESTART, .label = "Restart" },
-    { .action = SHUT_DOWN, .label = "Shut down" },
-    { .action = TEXT_CONSOLE, .label = "Text console" },        /* root only */
+    { .action = START, .label = "Terminal", .path = "/bin/terminal", .icon = "terminal", .new_group = true },
+    { .action = CLOCK, .label = "Clock", .icon = "clock" },
+    { .action = LOG_OUT, .label = "Log out", .icon = "logout", .new_group = true },
+    { .action = RESTART, .label = "Restart", .icon = "restart" },
+    { .action = SHUT_DOWN, .label = "Shut down", .icon = "power" },
+    { .action = TEXT_CONSOLE, .label = "Text console", .icon = "terminal" },        /* root only */
 };
 #define OWN_ITEMS ((int)(sizeof(own_items) / sizeof(own_items[0])))
 
@@ -222,8 +234,7 @@ static void choose(int i) {
     case CLOCK:
         clock = window_with_title("Clock");
         if (clock) {
-            set_minimised(clock, false);
-            raise_window(clock);
+            show_window(clock);
         } else {
             start_program("/bin/clock", "");
         }
@@ -282,7 +293,10 @@ void draw_menu(struct canvas *on, int ox, int oy, struct rect r) {
         struct rect l = menu_line(i);
         if (i == menu_at) canvas_fill(on, l.x - ox, l.y - oy, l.w, l.h, th->accent);
         if (items[i].new_group) canvas_fill(on, l.x - ox, l.y - oy, l.w, 1, th->panel_edge);
-        draw_text(on, l.x - ox + 10, l.y - oy, l.w - 20, MENU_ROW, items[i].label,
+        const char *slash = strrchr(items[i].path, '/');
+        draw_icon(on, l.x - ox + 7, l.y - oy + (MENU_ROW - 16) / 2, 16, items[i].icon ? items[i].icon
+                  : slash ? slash + 1 : items[i].path);
+        draw_text(on, l.x - ox + 32, l.y - oy, l.w - 40, MENU_ROW, items[i].label,
                   i == menu_at ? th->accent_ink : th->panel_ink);
     }
 }
@@ -293,11 +307,13 @@ void draw_shell(struct canvas *on, int ox, int oy, bool bar) {
     struct window *list[MAX_TASKS];
     struct window *active = window_root(focus);
     int n = tasks(list);
-    /* Behind the buttons, at the right: what went wrong, or some help. */
+    /* At the right: what went wrong, or some help if there is room. */
     const char *text = notice[0] ? notice
-                     : "Menu: inos or Windows key   Drag: title bar   Resize: edges   _: minimise";
+                     : "Alt+Tab: next window   Windows key: menu, with an arrow: arrange";
     int wide = text_width(text);
-    draw_text(on, screen.width - wide - 12 - ox, -oy, wide, TOP_BAR, text, notice[0] ? th->alert : th->panel_dim);
+    struct rect first = workspace_button(0);
+    int end = n ? task_button(n - 1, n).x + TASK_W : TASK_X;
+    if (notice[0] || first.x - wide - 12 >= end) draw_text(on, first.x - wide - 12 - ox, -oy, wide, TOP_BAR, text, notice[0] ? th->alert : th->panel_dim);
     struct rect m = menu_button;
     canvas_fill(on, m.x - ox, m.y - oy, m.w, m.h, menu_open ? th->accent : th->panel_low);
     wide = text_width("inos");
@@ -306,8 +322,18 @@ void draw_shell(struct canvas *on, int ox, int oy, bool bar) {
         struct rect b = task_button(i, n);
         canvas_fill(on, b.x - ox, b.y - oy, b.w, b.h, list[i] == active ? th->accent
                     : list[i]->minimised ? th->panel_low : th->panel_edge);
-        draw_text(on, b.x - ox + 6, b.y - oy, b.w - 12, b.h, list[i]->title,
+        draw_icon(on, b.x - ox + 4, b.y - oy + (b.h - 16) / 2, 16, list[i]->icon);
+        draw_text(on, b.x - ox + 24, b.y - oy, b.w - 28, b.h, list[i]->title,
                   list[i] == active ? th->accent_ink : list[i]->minimised ? th->panel_dim : th->panel_ink);
+    }
+    for (int i = 0; i < WORKSPACES; i++) {      /* brighter if there are windows on it */
+        struct rect b = workspace_button(i);
+        char number[2] = { (char)('1' + i), '\0' };
+        bool used = false;
+        for (struct window *w = bottom; w; w = w->next) used |= w->workspace == i;
+        canvas_fill(on, b.x - ox, b.y - oy, b.w, b.h, i == workspace ? th->accent : used ? th->panel_edge : th->panel_low);
+        draw_text(on, b.x - ox + (b.w - text_width(number)) / 2, b.y - oy, b.w, b.h, number,
+                  i == workspace ? th->accent_ink : used ? th->panel_ink : th->panel_dim);
     }
 }
 

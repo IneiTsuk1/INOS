@@ -371,6 +371,28 @@ static void dialogs(void) {
     window_close(dialog);
 }
 
+/* Wait for `n` frames, one after the other: how many ms that took, or -1. */
+static int64_t frames(int window, int n) {
+    struct window_event e;
+    uint64_t start = uptime();
+    for (int i = 0; i < n; i++) if (window_frame(window) < 0 || !wait_for(window, EVENT_FRAME, &e, 3000)) return -1;
+    return (int64_t)(uptime() - start);
+}
+
+static void pacing(void) {
+    int window = window_create(W, H, "paced", 0);
+    int64_t shown = frames(window, 30);         /* 60 a second: 500 ms, and more on a busy machine */
+    manage(DISPLAY_MINIMISE, find_window("paced").id);
+    int64_t hides = frames(window, 3);
+    printf("wintest: 30 frames took %d ms, 3 of a hidden window %d ms\n", (int)shown, (int)hides);
+    check("a program is told when to draw, 60 times a second at most", shown >= 450);
+    check("and once a second while its window is hidden", hides >= 1500);
+    window_icon(window, "../etc/passwd");       /* not a name: the icon for any program */
+    window_icon(window, "");
+    check("an odd icon does no harm", still_works());
+    window_close(window);
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "serve") == 0) return serve(atoi(argv[2]));
     if (argc == 3 && strcmp(argv[1], "drag") == 0) return drag(atoi(argv[2]));
@@ -426,6 +448,7 @@ int main(int argc, char **argv) {
     window_close(window);
     clipboard();
     dialogs();
+    pacing();
     rogues();
     printf("wintest: %s\n", failures ? "FAILED" : "ok");
     return failures ? 1 : 0;

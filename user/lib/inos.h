@@ -88,6 +88,13 @@ void window_unmap(uint32_t *pixels, int width, int height);
 int window_update(int window, int x, int y, int width, int height);
 int window_resize(int window, int width, int height);
 int window_title(int window, const char *title);        /* a new one */
+/* The icon in the title bar and on the taskbar, by its name in /icons. A
+   window starts with the one that has its program's name. */
+int window_icon(int window, const char *name);
+/* For moving pictures: ask for one EVENT_FRAME, which comes when the desktop
+   has drawn and it is time for the next picture. That is up to 60 times a
+   second, and once a second while the window is hidden. */
+int window_frame(int window);
 /* close() closes a window too, but keeps its pixels mapped until another
    window opens. */
 int window_close(int window);

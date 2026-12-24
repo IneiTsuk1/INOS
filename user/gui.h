@@ -29,6 +29,7 @@
 #define EVENT_DROP       10
 #define EVENT_DRAG_END   11         /* what we dragged (drag_start) has ended; key 1: a
                                        window got it, 0: none did */
+#define EVENT_FRAME      12         /* what window_frame asked for: time to draw */
 #define MOUSE_LEFT   1
 #define MOUSE_RIGHT  2
 #define MOUSE_MIDDLE 4

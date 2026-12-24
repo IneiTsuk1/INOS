@@ -25,6 +25,8 @@ The session manager starts it for each user who logs in, and as that user
 | `frames.c` | What is around a window: title bar, boxes, borders |
 | `compose.c` | What changed on the screen, and drawing it again |
 | `input.c` | The mouse and the keyboard |
+| `shortcuts.c` | The desktop's own keys, and the window switcher |
+| `icons.c` | The pictures in `/icons` |
 | `drag.c` | What is dragged from one window to another |
 | `clipboard.c` | What was copied |
 | `shell.c` | The taskbar, the start menu, and starting programs |
@@ -98,7 +100,7 @@ window ends what runs in it (`SIGHUP`).
 
 ## Faster compositing (item 61)
 
-The display server (one thread, up to 100 frames a second) only
+The display server (one thread, up to 60 evenly spaced frames a second) only
 draws when something changed, and only the rectangles that changed:
 
 - Damage is a list of up to 32 rectangles. A new one that overlaps
@@ -156,10 +158,23 @@ The memory is reference-counted: the last mapping to go frees it.
   wrong press can be taken back by moving away. `window_title` changes the title.
 - **Resizing:** windows that ask for it (`WINDOW_RESIZABLE`) can be dragged by
   every edge and corner, from 4 pixels outside the frame too; the opposite edge
-  stays. The bottom right corner shows a grip. Dragging shows an outline. When you let go, the program
-  is sent `EVENT_RESIZE` with the new size. It calls `window_resize`, which
+  stays. The bottom right corner shows a grip. The outline is under the pointer
+  at once, and the window follows as fast as its program draws: it is sent one
+  `EVENT_RESIZE` at a time, with the newest size. It calls `window_resize`, which
   makes new pixels (what fitted of the old picture is copied), and maps them
   again.
+- **Maximising:** the middle box, or a double click on the title. Again brings
+  back the old size and place, and so does dragging the title away.
+- **Snapping:** drag a title bar to the left or right edge of the screen for that
+  half, to a corner for a quarter, or to the top for the whole screen. An
+  outline shows where it will go.
+- **In one step:** a window that gets a new place and size keeps the old ones
+  until its program has drawn the new size.
+- **Workspaces:** there are four, with a button each at the right of the taskbar.
+  The taskbar shows the windows of the one you see. A window goes to another
+  with its dialogs.
+- **Icons:** a window has the icon in `/icons` with its program's name, or the
+  one that `window_icon` chooses. `tools/make_icons.py` draws them.
 - **Minimising:** the `_` box hides a window. Its button on the taskbar
   (the top bar, one button per window, in the order they opened) brings
   it back. Clicking the button of the window with the keys minimises it.
@@ -169,8 +184,35 @@ The memory is reference-counted: the last mapping to go frees it.
   Typing on the serial console always goes to the kernel's shell.
 - **From a shell** (the terminal's or the kernel's):
   - `windows` lists the windows (size, resizable, minimised, focus).
-  - `windows minimise|restore|raise W`, `windows move W X Y` and
-    `windows resize W WIDTH HEIGHT` manage a window by its number or title.
+  - `windows minimise|maximise|left|right|restore|raise W`, `windows move W X Y`
+    and `windows resize W WIDTH HEIGHT` manage a window by its number or title.
+  - `windows workspace N` shows a workspace, `windows workspace N W` moves a window there.
+
+### Keys
+
+| Keys | What they do |
+| --- | --- |
+| Windows key | The start menu |
+| Alt+Tab, Alt+Shift+Tab | Choose a window: hold Alt, and let go on the one you want. Esc: none |
+| Alt+F4 | Close the window |
+| Windows+Up | Maximise; from a half, a quarter |
+| Windows+Down | Back to its own size, then minimise |
+| Windows+Left, Right | That half of the screen |
+| Windows+D | Minimise every window; again brings them back |
+| Windows+1 to 4 | Show a workspace |
+| Windows+Shift+1 to 4 | Send the window to a workspace |
+| Ctrl+Alt+Left, Right | The workspace before or after |
+| Ctrl+Alt+T | A new terminal |
+
+Programs never get these, nor any other key pressed with the Windows key.
+
+### Moving pictures
+
+A program that animates calls `window_frame` after drawing each picture, and
+draws the next when `EVENT_FRAME` comes. It then draws exactly as often as the
+desktop does (60 times a second at most), and once a second while its window is
+hidden. `user/bounce.c` does this. The screen has no signal for when it is
+refreshed, so pictures can still tear.
 
 ## Text and fonts
 
@@ -329,6 +371,8 @@ Files can be dropped now, but no program offers them yet: the file manager
   terminal, copy and paste, the wheel, resizing it and closing it.
 - **`tests/hwtest.py`, widgets:** `/bin/widgets` with the mouse, the keys and the
   wheel: selecting, copying, saving through the dialogs.
+- **`tests/hwtest.py`, windows arranged:** maximising, snapping, live resizing, the
+  switcher and the other keys, and workspaces.
 - **`tests/hwtest.py`, drag:** text within a text area, a line of a list, the
   terminal's text, a window that refuses, Esc, and a file dropped on a program and
   on the terminal.
