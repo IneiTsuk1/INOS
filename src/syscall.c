@@ -1952,9 +1952,8 @@ void syscall_dispatch(struct interrupt_frame *frame) {
     frame->rax = (uint64_t)result;  /* the stub's pops put this in the user's rax */
     /* Killed while it slept in here (a pipe, a wait)? End it now, on the
        way out, holding nothing. */
-    if (me->kill_pending && me->mutexes_held == 0) {
-        exit_program_signal(me->kill_signal ? me->kill_signal : SIGKILL);
-    }
+    int killed_by = thread_killed_by(me);
+    if (killed_by && me->mutexes_held == 0) exit_program_signal(killed_by);
     signal_deliver(frame);          /* a handler to run first? */
     if (me->saved_mask_valid) {     /* sigsuspend, but no handler ran: the mask goes back */
         me->signal_mask = me->saved_mask;

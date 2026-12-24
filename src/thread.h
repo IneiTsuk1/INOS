@@ -249,6 +249,11 @@ static inline bool thread_signal_pending(const struct thread *t) {
     return (t->signals_pending & ~(t->signal_mask & ~UNBLOCKABLE)) != 0;
 }
 
+/* The signal that killed this thread, which has not ended yet; or 0. */
+static inline int thread_killed_by(const struct thread *t) {
+    return __atomic_load_n(&t->kill_pending, __ATOMIC_ACQUIRE) ? t->kill_signal : 0;
+}
+
 /* Send signal `sig` to program `id`: run its handler, or take the
    default action (end it, stop it, continue it, or nothing). False if
    there is no such program. */
