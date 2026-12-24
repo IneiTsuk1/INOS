@@ -294,6 +294,7 @@ void shell_start(bool after_crash);
 void start_command(char *line);     /* "program arguments"; it is changed */
 void start_terminal(void);
 void shell_tick(void);              /* programs that ended */
+bool part_runs(int which);          /* does the program of this panel run? */
 
 /* ---- main.c ------------------------------------------------------------------------ */
 

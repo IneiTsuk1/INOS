@@ -21,6 +21,7 @@ static struct panel panels[PANELS];
 static struct panel *held;          /* a button went down on it: it gets the mouse until it is let go */
 static struct panel *over;          /* the pointer was on it */
 static bool changed;                /* tell them */
+static int asked = -1;              /* this one shows once it is there: its program is still starting */
 
 static struct panel *panel_of(const struct window *w) {
     for (int i = 0; i < PANELS; i++) if (panels[i].there && w == &panels[i].w) return &panels[i];
@@ -125,6 +126,10 @@ void panel_update(struct window *w, struct rect part) {
         }
         damage_panel(p);
         if (work_bottom() != bottom_was) work_area_changed();
+        if (asked == p - panels) {
+            asked = -1;
+            show_panel((int)(p - panels), true);
+        }
         return;
     }
     struct rect r = rect_of(p), all = { 0, 0, r.w, r.h };
@@ -152,7 +157,9 @@ void show_panel(int which, bool show) {
     struct panel *p = &panels[which];
     if (p->visible == show) return;
     if (p->w.content.pixels == NULL) {
-        if (which != PANEL_TOAST) show_notice("/bin/%s is not running", names[which]);
+        if (which == PANEL_TOAST) return;
+        if (part_runs(which)) asked = which;
+        else show_notice("/bin/%s is not running", names[which]);
         return;
     }
     if (show && which != PANEL_TOAST) {         /* one of them at a time has the keys */
@@ -171,6 +178,7 @@ void show_panel(int which, bool show) {
 }
 
 void hide_popups(void) {
+    asked = -1;
     show_panel(PANEL_LAUNCHER, false);
     show_panel(PANEL_QUICK, false);
 }
