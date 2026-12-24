@@ -98,11 +98,14 @@ not there. It is refused if a file would go outside the folder, or if another ap
 name or the id. Packages are not signed: install what you trust. Close an app before you
 update or remove it: its program is read from the disk as it runs.
 
+The catalogue, `/packages`, has packages that came with the system but are not installed. *Applications* shows them.
+
 ## Making an app
 
 1. Make `user/apps/NAME/` with a `manifest`, a `main.c` and any other `.c` and `.h` files.
    `make` builds them into `/apps/NAME/app.elf` on the root disk.
 2. Add its icon to `APP_ICONS` in `tools/make_icons.py`. Without one it gets the icon for programs.
+   In `user/packages/NAME/` instead, it becomes the package `/packages/NAME.app` in the catalogue. The short name must be new.
 3. For a line in the dock, add its short name to `root/etc/dock`.
 
 [gui-api.md](gui-api.md) is about windows and widgets. `user/lib/apps.h` finds apps and
@@ -121,6 +124,13 @@ reads manifests, and `user/lib/files.h` copies, moves and deletes whole folders.
 - Copying runs in a thread of its own, with a window that can stop it.
 
 It has the permission `all`, because what it starts would otherwise have its limits too.
+
+## Applications
+
+`user/apps/appmanager`: what is installed and what the catalogue has, what each app may do, and buttons to open,
+install, update and remove. "Install a file" takes a package from anywhere, and so does dropping one on the list. It uses
+`/bin/app` for the work, so the same rules hold: guest installs for itself, and cannot remove what is everyone's.
+Terminal and Settings are parts of the system and stay. It has the permission `all` for the same reason as Files.
 
 ## Text Editor
 
@@ -149,9 +159,15 @@ It reads `/proc/stat` and `/proc/tasks`, which are made for programs:
 - `tasks`: a line for each thread: id, process (0: the kernel's), parent, user, state, CPU, nice, CPU time in microseconds, memory in
   kB, and the name.
 
+## Mines
+
+`user/packages/mines`, in the catalogue: a click opens a field, the right button puts a flag on it. Or the arrows, Space and F;
+N starts again.
+
 ## Tests
 
 - `run apptest` (self-test): each right that `deny` takes, manifests, and installing,
   updating and removing as guest, with broken and hostile packages. `run apptest desktop`: what the desktop refuses an app.
 - `tests/hwtest.py`, apps: Files and the Text Editor with the mouse and the keys, and an app installed while the
-  desktop runs. Small apps: the calculator, the image viewer and the system monitor.
+  desktop runs. Small apps: the calculator, the image viewer and the system monitor. App manager: installing a
+  game from the catalogue, playing it, and removing it.

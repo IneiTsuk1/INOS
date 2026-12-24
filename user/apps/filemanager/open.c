@@ -9,28 +9,6 @@ static bool start(char *const argv[], const char *dir) {
     _exit(127);
 }
 
-/* Run a program and wait. What it printed goes in `out`; its exit code, or -1. */
-static int run(char *const argv[], char *out, size_t size) {
-    int ends[2], status;
-    size_t used = 0;
-    if (pipe(ends) < 0) return -1;
-    pid_t pid = fork();
-    if (pid == 0) {
-        dup2(ends[1], STDOUT_FILENO);
-        dup2(ends[1], STDERR_FILENO);
-        close(ends[0]);
-        close(ends[1]);
-        execv(argv[0], argv);
-        _exit(127);
-    }
-    close(ends[1]);
-    for (ssize_t n; pid > 0 && used + 1 < size && (n = read(ends[0], out + used, size - 1 - used)) > 0; ) used += (size_t)n;
-    out[used] = '\0';
-    close(ends[0]);
-    if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return -1;
-    return WEXITSTATUS(status);
-}
-
 void open_with(const char *app, const char *path) {
     start((char *[]){ "/bin/app", "run", (char *)app, (char *)path, NULL }, NULL);
 }
@@ -51,13 +29,13 @@ static bool ends_with(const char *path, const char *end) {
 /* A package: say what it is and what it may do, and install it. */
 static void offer_to_install(struct ui *ui, const char *path) {
     char text[1200], question[1400];
-    if (run((char *[]){ "/bin/app", "info", (char *)path, NULL }, text, sizeof(text)) != 0) {
+    if (apps_ask("info", path, text, sizeof(text)) != 0) {
         dialog_message(ui, "Not a package", text);
         return;
     }
     snprintf(question, sizeof(question), "%s\nInstall it %s?", text, geteuid() == 0 ? "for everyone" : "for yourself");
     if (!dialog_confirm(ui, "Install an app", question, "Install")) return;
-    run((char *[]){ "/bin/app", "install", (char *)path, NULL }, text, sizeof(text));
+    apps_ask("install", path, text, sizeof(text));
     dialog_message(ui, "Install an app", text);
 }
 

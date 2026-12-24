@@ -178,6 +178,11 @@ APP_ICONS = {
     "filemanager": folder(line(5.4, 10.6, 10.6, 10.6, 1.4, WHITE)),
     "texteditor": [tile(PAPER), *lines(STEEL, 3.6, 4.4, 7.4, 4, 2.4), line(8.4, 10.6, 12.6, 5.2, 2.5, BLUE),
                    polygon([(7.1, 12.4), (7.4, 9.9), (9.4, 11.4)], INK)],
+    "appmanager": [tile(DUSK)] + [box(3 + 5.4 * i, 3 + 5.4 * j, 4.6, 4.6, WHITE, 1.2) for i, j in ((0, 0), (1, 0), (0, 1))] +
+                  [line(10.7, 8.9, 10.7, 12.9, 1.4, MINT), line(8.7, 10.9, 12.7, 10.9, 1.4, MINT)],
+    "mines": [tile(PAPER), disc(8, 8.6, 3.7, INK), disc(6.7, 7.3, 0.9, WHITE)] +
+             [line(8 + 3.4 * x, 8.6 + 3.4 * y, 8 + 5.2 * x, 8.6 + 5.2 * y, 1.2, INK)
+              for x, y in ((1, 0), (-1, 0), (0, 1), (0, -1), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7), (-0.7, -0.7))],
     "imageviewer": ICONS["picture"],
     "calculator": [tile(DARK), box(3, 2.8, 10, 3, ICE, 0.9)] +
                   [box(3 + 2.7 * i, 7.2 + 2.2 * j, 1.9, 1.5, BLUE if i == 3 else PAPER, 0.5) for i in range(4) for j in range(3)],

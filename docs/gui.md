@@ -56,8 +56,8 @@ The rules:
    the wallpaper ([desktop.md](desktop.md#the-icons-on-the-wallpaper)). Left: Wi-Fi,
    Bluetooth and brightness, which need drivers.
 7. **Applications** (started, [apps.md](apps.md)): apps are packages with a manifest and
-   permissions. Files, the Text Editor, the Image Viewer, the Calculator and the
-   System Monitor are done. Next: an application manager, and last a browser.
+   permissions. Files, the Text Editor, the Image Viewer, the Calculator, the
+   System Monitor and Applications, which installs and removes them, are done. Last comes a browser.
 
 The foundation comes after the display server because the clipboard, drag
 and drop, focus and decorations all live in it.

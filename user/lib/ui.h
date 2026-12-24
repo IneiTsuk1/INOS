@@ -100,7 +100,8 @@ struct ui_widget {
 #define UI_ICONS_INIT(how)              { .kind = UI_ICONS, .view = (how), .selected = -1 }
 #define UI_TEXTAREA_INIT                { .kind = UI_TEXTAREA, .want_x = -1 }
 
-/* The program draws this one itself (canvas.h), and gets UI_PULLED, UI_WHEEL and UI_KEY for it. */
+/* The program draws this one itself (canvas.h), and gets UI_CLICKED
+   (at `x`, `y`; and so does UI_CONTEXT), UI_PULLED, UI_WHEEL and UI_KEY for it. */
 #define UI_DRAWING_INIT(how)            { .kind = UI_DRAWING, .draw = (how) }
 
 /* A menu on the menu bar: a title, and items; each item has a number
