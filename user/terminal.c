@@ -4,8 +4,9 @@
    codes (cursor movement, erasing, colours). Page Up, Page Down and the
    mouse wheel look back through earlier output. Dragging selects text (a
    double click a word), Ctrl+Shift+C copies it and Ctrl+Shift+V pastes:
-   without Shift, these keys are for the program. The window closes when the
-   program ends. */
+   without Shift, these keys are for the program. Selected text can be
+   dragged to another window, and what is dropped here is typed. The window
+   closes when the program ends. */
 #include "libc.h"
 #include "gui.h"
 #include "canvas.h"
@@ -54,6 +55,7 @@ static bool dirty[MAX_ROWS];        /* rows to draw again */
 struct place { long line; int column; };
 static struct place selected_from, selected_to;     /* the same: nothing is selected */
 static bool selecting;              /* the button is still down */
+static bool may_drag;               /* the button went down on what is selected */
 
 static struct cell *line_at(long number) {
     return lines[number % HISTORY];
@@ -105,17 +107,36 @@ static size_t line_text(long line, int from, int to, char *out) {
     return n;
 }
 
-static void copy_selection(void) {
+/* On the heap, or NULL if there is none. */
+static char *selected_text(size_t *length) {
     struct place from, to;
-    if (!selection(&from, &to)) return;
+    if (!selection(&from, &to)) return NULL;
     char *text = malloc((size_t)(to.line - from.line + 1) * ((size_t)columns * 3 + 2));
-    if (text == NULL) return;
+    if (text == NULL) return NULL;
     size_t n = 0;
     for (long line = from.line; line <= to.line; line++) {
         n += line_text(line, line == from.line ? from.column : 0, line == to.line ? to.column : columns, text + n);
         if (line < to.line) text[n++] = '\n';
     }
-    if (n > 0) clipboard_copy(window, text, n);
+    *length = n;
+    return text;
+}
+
+static void copy_selection(void) {
+    size_t n;
+    char *text = selected_text(&n);
+    if (text && n > 0) clipboard_copy(window, text, n);
+    free(text);
+}
+
+static void drag_selection(void) {
+    size_t n;
+    char *text = selected_text(&n);
+    char label[4 * 32 + 1];
+    size_t shown = 0;                           /* its first words */
+    for (size_t next; text && shown < n && text[shown] != '\n' && (next = utf8_after(text, shown)) <= 32; ) shown = next;
+    snprintf(label, sizeof(label), "%.*s", (int)shown, text ? text : "");
+    if (text && n > 0) drag_start(window, DRAG_TEXT, text, n, label);
     free(text);
 }
 
@@ -410,9 +431,7 @@ static void send_pending(void) {
 
 /* What was pasted goes to the program as if it was typed: Enter for a new
    line, and no other control characters, which could do anything. */
-static void paste(void) {
-    size_t length;
-    char *text = clipboard_take(window, &length);
+static void type_text(char *text, size_t length) {
     if (text == NULL) return;
     look_back(-looking_back);
     size_t n = 0;
@@ -428,17 +447,59 @@ static void paste(void) {
     send_pending();
 }
 
+/* The names of files, quoted for the shell, and without an Enter. A name
+   with a control character in it is left out: it cannot be typed. */
+static void type_files(char *names) {
+    for (char *name = names, *next; *name; name = next) {
+        next = name + strcspn(name, "\n");
+        if (*next) *next++ = '\0';
+        bool typable = *name != '\0';
+        for (const char *p = name; *p; p++) if ((unsigned char)*p < ' ' || *p == 0x7F) typable = false;
+        if (!typable) continue;
+        add_pending("'", 1);
+        for (const char *p = name; *p; p++) {
+            if (*p == '\'') add_pending("'\\''", 4);
+            else add_pending(p, 1);
+        }
+        add_pending("' ", 2);
+    }
+    look_back(-looking_back);
+    send_pending();
+}
+
+static void dropped(int kind) {
+    size_t length;
+    char *text = drag_take(window, &length);
+    if (text == NULL) return;
+    if (kind == DRAG_TEXT) {
+        type_text(text, length);
+    } else {
+        type_files(text);
+        free(text);
+    }
+}
+
 static bool in_word(uint16_t c) {
     return c > 0x7F || isalnum(c) || strchr("_-./~", c) != NULL;
 }
 
+static int last_buttons;
+
 /* The mouse selects text, with the left button. */
 static void mouse(const struct window_event *e) {
-    static int last_buttons;
     static uint64_t last_press;
     static struct place last;
     bool down = e->buttons & MOUSE_LEFT, pressed = down && !(last_buttons & MOUSE_LEFT);
+    static int press_x, press_y;
     last_buttons = e->buttons;
+    if (may_drag && !pressed) {
+        bool far = abs(e->x - press_x) > 4 || abs(e->y - press_y) > 4;
+        if (down && !far) return;
+        may_drag = false;
+        if (down) drag_selection();             /* EVENT_DRAG_END is next */
+        else select_none();                     /* it was only a click */
+        return;
+    }
     if (!down) selecting = false;
     if (!down || (!pressed && !selecting)) return;
     if (!pressed && e->y < 0) look_back(1);         /* dragging past the edges scrolls */
@@ -452,6 +513,13 @@ static void mouse(const struct window_event *e) {
         bool twice = uptime() - last_press < 400 && at.line == last.line && abs(at.column - last.column) <= 1;
         last_press = twice ? 0 : uptime();
         last = at;
+        struct place from, to, on = { at.line, e->x / CELL_W };
+        if (!twice && selection(&from, &to) && !is_before(on, from) && is_before(on, to)) {
+            may_drag = true;
+            press_x = e->x;
+            press_y = e->y;
+            return;
+        }
         selected_from = selected_to = at;
         selecting = !twice;
         const struct cell *line = line_at(at.line);
@@ -550,7 +618,14 @@ int main(int argc, char **argv) {
             if (e.type == EVENT_KEY) type(e.key, e.modifiers);
             if (e.type == EVENT_MOUSE) mouse(&e);
             if (e.type == EVENT_WHEEL) look_back(-3 * e.wheel);
-            if (e.type == EVENT_PASTE) paste();
+            if (e.type == EVENT_PASTE) {
+                size_t length;
+                char *text = clipboard_take(window, &length);
+                type_text(text, length);
+            }
+            if (e.type == EVENT_DRAG) drag_accept(window, true);
+            if (e.type == EVENT_DROP) dropped(e.kind);
+            if (e.type == EVENT_DRAG_END) last_buttons = 0;     /* the desktop saw it go up */
             if (e.type == EVENT_RESIZE) take_size(e.x, e.y);
         }
         send_pending();

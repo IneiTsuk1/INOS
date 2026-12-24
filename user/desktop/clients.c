@@ -27,9 +27,18 @@ static void send_waiting(struct window *w) {
         int fd = -1;
         struct display_message m = { .type = DISPLAY_EVENT, .event = e->type, .key = e->key,
                                      .x = e->x, .y = e->y, .buttons = e->buttons,
-                                     .wheel = e->wheel, .modifiers = e->modifiers };
+                                     .wheel = e->wheel, .modifiers = e->modifiers, .kind = e->kind };
         if (e->type == EVENT_PASTE && w == focus) fd = clipboard_get(&m.width);
+        if (e->type == EVENT_DRAG) m.id = drag_step();
+        if (e->type == EVENT_DROP) {
+            fd = w->drop_fd;
+            m.width = w->drop_length;
+        }
         if (channel_send(w->channel, &m, sizeof(m), fd) < 0 && errno == EAGAIN) break;
+        if (e->type == EVENT_DROP) {            /* the message has it now */
+            close(w->drop_fd);
+            w->drop_fd = -1;
+        }
         sent++;                                 /* sent, or nobody is there: clients_handle sees that */
     }
     w->event_count -= sent;
@@ -40,9 +49,11 @@ void send_event(struct window *w, struct window_event e) {
     struct window_event *last = w->event_count > 0 ? &w->events[w->event_count - 1] : NULL;
     /* A program that is behind needs only the newest position and size. */
     bool newer = last && last->type == e.type &&
-                 ((e.type == EVENT_MOUSE && last->buttons == e.buttons) || e.type == EVENT_RESIZE);
+                 ((e.type == EVENT_MOUSE && last->buttons == e.buttons) || e.type == EVENT_RESIZE ||
+                  e.type == EVENT_DRAG);
     /* The last places are for what a program must not miss. */
-    bool small = e.type == EVENT_KEY || e.type == EVENT_MOUSE || e.type == EVENT_WHEEL || e.type == EVENT_PASTE;
+    bool small = e.type == EVENT_KEY || e.type == EVENT_MOUSE || e.type == EVENT_WHEEL || e.type == EVENT_PASTE ||
+                 e.type == EVENT_DRAG;
     if (last && last->type == EVENT_WHEEL && e.type == EVENT_WHEEL) {
         e.wheel += last->wheel;                 /* but every step of the wheel */
         newer = true;
@@ -79,8 +90,12 @@ static uint32_t *map_pixels(int fd, int width, int height) {
 }
 
 static bool open_window(struct client *c, struct display_message *m, int fd) {
-    uint32_t *pixels = c->window ? NULL : map_pixels(fd, m->width, m->height);
-    struct display_message answer = { .type = DISPLAY_OPENED, .error = EINVAL };
+    struct display_message answer = { .type = DISPLAY_OPENED, .error = EINVAL, .version = DISPLAY_VERSION };
+    if (m->version > DISPLAY_VERSION) {         /* it may rely on what we do not have */
+        answer.error = EOPNOTSUPP;
+        return reply(c, &answer);
+    }
+    uint32_t *pixels = c->window || m->version < 1 ? NULL : map_pixels(fd, m->width, m->height);
     if (pixels) {
         c->window = window_add(c->channel, m, pixels);
         if (c->window) {
@@ -168,6 +183,18 @@ static bool handle_message(struct client *c, struct display_message *m, int fd) 
     }
     if (m->type == DISPLAY_PASTE) {
         send_event(c->window, (struct window_event){ .type = EVENT_PASTE });
+        return true;
+    }
+    if (m->type == DISPLAY_TITLE) {
+        set_title(c->window, m->text);
+        return true;
+    }
+    if (m->type == DISPLAY_DRAG) {
+        drag_begin(c->window, m, fd);
+        return true;
+    }
+    if (m->type == DISPLAY_ACCEPT) {
+        drag_answer(c->window, m->id, m->key != 0);
         return true;
     }
     return false;

@@ -27,7 +27,7 @@ part of it is explained step by step there.
 | Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
 | Devices | USB through xHCI (keyboards, mice, sticks as block devices), Intel HD Audio playing WAV files through `/dev/audio`, a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
 | Network | e1000e driver, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP with sliding window and congestion control, a web server, sockets for programs |
-| Graphics | A write-combining framebuffer, back-buffered drawing, the Spleen 8x16 font, smooth text in DejaVu Sans at any size, UTF-8, light and dark themes, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a desktop that is a program itself: a display server in user space that redraws only what changed, windows that can be moved, resized and minimised to a taskbar, whose pixels programs share with it, a terminal window on a pseudo-terminal, and a small toolkit (buttons, text, lists, menus, sliders, dialogs for files and questions) and a clipboard for programs ([docs/desktop.md](docs/desktop.md), [docs/gui.md](docs/gui.md)) |
+| Graphics | A write-combining framebuffer, back-buffered drawing, the Spleen 8x16 font, smooth text in DejaVu Sans at any size, UTF-8, light and dark themes, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a desktop that is a program itself: a display server in user space that redraws only what changed, windows that can be moved, resized by any edge and minimised to a taskbar, whose pixels programs share with it, a terminal window on a pseudo-terminal, and a small toolkit (buttons, text, lists, menus, sliders, dialogs for files and questions) a clipboard, and drag and drop between programs ([docs/desktop.md](docs/desktop.md), [docs/gui.md](docs/gui.md)) |
 
 ## Build and run
 
@@ -55,7 +55,8 @@ inos boots to a login screen. Log in as `guest` (password `guest`) or `root`
 (password `root`); [docs/session.md](docs/session.md) says how to skip that, and
 how to choose the programs that start with the desktop. Click `inos` at the top left, or press the Windows
 key, for the start menu: programs, the terminal, and Log out, Restart and Shut down.
-[docs/desktop.md](docs/desktop.md) says how to add a program to it.
+[docs/desktop.md](docs/desktop.md) says how to add a program to it, and
+[docs/gui-api.md](docs/gui-api.md) how to write one with a window.
 
 To boot to the shell on the whole screen instead, press a key in the first two
 seconds and pick `inos (text console)`. inos goes there by itself when it

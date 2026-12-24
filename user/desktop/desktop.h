@@ -7,8 +7,11 @@
      main.c      starting, waiting for something to happen, stopping
      clients.c   the programs' channels: display_protocol.h
      windows.c   the pile of windows, and which one has the keys
+     frames.c    what the desktop draws around a window, and its parts
      compose.c   what changed on the screen, and drawing it again
      input.c     the mouse and the keyboard
+     drag.c      what is dragged from one window to another
+     clipboard.c what was copied
      shell.c     the taskbar, the start menu, and starting programs
 
    One thread, which never waits for a program: a program that hangs only
@@ -26,7 +29,9 @@
 #define SHADOW     6                /* how far the shadow reaches right and down */
 #define BOX_SIZE   16               /* the title bar's boxes */
 #define BOX_GAP    5                /* between them, and from the edge */
-#define GRIP       14               /* the resize corner, bottom right */
+#define GRIP       14               /* the resize corner drawn at the bottom right;
+                                       and how far from a corner an edge is that corner */
+#define GRAB       4                /* this far outside the frame still holds its edge */
 #define MIN_W      120              /* the smallest drawing area a resize gives */
 #define MIN_H      48
 #define TOP_BAR    28               /* the bar along the top of the desktop    */
@@ -57,18 +62,15 @@ struct window {
     bool close_sent;
     struct window_event events[EVENT_QUEUE];    /* not sent yet: the program is behind */
     int event_count;
+    int keep_right, keep_bottom;    /* where that edge of the frame stays when the
+                                       program has its new size; -1: the other one does */
+    int drop_fd, drop_length;       /* what EVENT_DROP, still waiting, brings; -1: none */
     struct window *owner;           /* a dialog: the window it belongs to, just below it */
     struct window *next;            /* the window just above this one */
 };
 
 extern struct window *bottom;       /* the pile, bottom window first */
 extern struct window *focus;        /* the top one that is not minimised: it has the keys */
-
-struct rect frame_rect(const struct window *w);
-struct rect content_rect(const struct window *w);
-struct rect close_box(const struct window *w);
-struct rect minimise_box(const struct window *w);
-struct rect grip_rect(const struct window *w);
 
 /* A new window with these pixels, which are now the window's. NULL if out
    of memory. */
@@ -82,10 +84,31 @@ struct window *window_root(struct window *w);          /* itself, or whose dialo
 /* Both of these take its dialogs, or its owner, along. */
 void raise_window(struct window *w);
 void set_minimised(struct window *w, bool minimised);
+void set_title(struct window *w, const char *title);
 void move_window(struct window *w, int x, int y);
 void replace_pixels(struct window *w, uint32_t *pixels, int width, int height);
 /* Ask its program for a new size. False if it cannot be resized. */
 bool request_resize(struct window *w, int width, int height);
+
+/* ---- frames.c -------------------------------------------------------------------- */
+
+/* A window's parts. Every window has the same: a title bar with its boxes,
+   and a border whose edges resize it if the program lets them. A dialog has
+   no minimise box, and the login window no box at all. */
+enum part { PART_NONE, PART_CONTENT, PART_TITLE, PART_CLOSE, PART_MINIMISE, PART_EDGE };
+enum { EDGE_LEFT = 1, EDGE_RIGHT = 2, EDGE_TOP = 4, EDGE_BOTTOM = 8 };
+
+struct rect frame_rect(const struct window *w);
+struct rect content_rect(const struct window *w);
+struct rect grip_rect(const struct window *w);
+/* What is at (x, y), and whose. PART_EDGE: which ones, in `edges`. */
+enum part part_at(int x, int y, struct window **w, int *edges);
+/* The box under the pointer looks different, and so does one held down.
+   NULL: none is. */
+void light_box(const struct window *w, enum part box, bool held);
+void damage_frame(const struct window *w);      /* its title bar and borders only */
+void draw_frame(struct canvas *on, const struct window *w, int ox, int oy);
+void draw_grip(struct canvas *on, const struct window *w, int ox, int oy);
 
 /* ---- clients.c ------------------------------------------------------------------- */
 
@@ -100,19 +123,21 @@ void send_close(struct window *w);
 
 /* ---- clipboard.c ----------------------------------------------------------------- */
 
+/* Our own copy of text that a program sent, for reading only; -1 if it may
+   not be used. */
+int copy_text(int fd, int bytes);
 bool clipboard_put(int fd, int bytes);  /* what a program sent; false: it may not be used */
 int clipboard_get(int *bytes);          /* the memory to send (ours), or -1: it is empty */
 
 /* ---- compose.c ------------------------------------------------------------------- */
 
 extern struct canvas screen;        /* the picture that display_present shows */
-extern struct rect outline;         /* while a corner is dragged (w 0: none) */
+extern struct rect outline;         /* while an edge is dragged (w 0: none) */
 
 bool compose_start(int display, const struct display_info *info);
 void add_damage(int x, int y, int w, int h);
 void damage_rect(struct rect r);
 void damage_window(const struct window *w);     /* with its shadow */
-void damage_frame(const struct window *w);      /* its title bar and borders only */
 void damage_outline(void);
 bool have_damage(void);
 void compose_all(void);             /* draw every damaged part, and show it */
@@ -122,6 +147,21 @@ int stats_line(int line, char *out, size_t size);   /* 0: there is no such line 
 
 void handle_input(const struct input_event *e);
 void input_forget(const struct window *w);      /* it is going: let go of it */
+
+/* Is the mouse button that went down in its drawing area still held? Then
+   that press is no longer the window's. */
+bool take_press(const struct window *w, int *x, int *y);
+
+/* ---- drag.c ------------------------------------------------------------------------ */
+
+void drag_begin(struct window *w, const struct display_message *m, int fd);
+bool drag_is_on(void);
+void drag_mouse(int x, int y, bool held, int modifiers);
+void drag_end(bool dropped);
+int drag_step(void);                            /* the number of the newest EVENT_DRAG */
+void drag_answer(const struct window *w, int step, bool yes);
+void drag_forget(const struct window *w);       /* it is going */
+void draw_drag(struct canvas *on, int ox, int oy, struct rect r);
 
 /* ---- shell.c ---------------------------------------------------------------------- */
 

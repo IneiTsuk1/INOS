@@ -22,8 +22,10 @@ The session manager starts it for each user who logs in, and as that user
 | `main.c` | Starts, waits for something to happen (`poll`), stops |
 | `clients.c` | The programs' channels, and what may be asked on them |
 | `windows.c` | The pile of windows, and which one has the keys |
+| `frames.c` | What is around a window: title bar, boxes, borders |
 | `compose.c` | What changed on the screen, and drawing it again |
 | `input.c` | The mouse and the keyboard |
+| `drag.c` | What is dragged from one window to another |
 | `clipboard.c` | What was copied |
 | `shell.c` | The taskbar, the start menu, and starting programs |
 
@@ -85,6 +87,8 @@ window ends what runs in it (`SIGHUP`).
   history, Ctrl+R, Tab for commands and files (`user/lib/lineedit.c`).
 - **Copy and paste:** drag over text, or double-click a word, then
   Ctrl+Shift+C. Ctrl+Shift+V pastes. Without Shift, those keys go to the program.
+- **Drag and drop:** selected text can be dragged to another window. Text dropped
+  on the terminal is typed there, and files as their quoted names.
 - **Output:** colours and cursor movement by ANSI escape sequences, and the
   mouse wheel, Page Up and Page Down for what scrolled away. Resizing the window tells the program
   the new size (`SIGWINCH`).
@@ -146,8 +150,13 @@ The memory is reference-counted: the last mapping to go frees it.
 ## Window management (item 63)
 
 - **Moving:** drag the title bar, as before.
-- **Resizing:** windows that ask for it (`WINDOW_RESIZABLE`) have a corner at
-  the bottom right. Dragging it shows an outline. When you let go, the program
+- **The frame** is the same around every window, and drawn by the server
+  (`frames.c`). A dialog has no minimise box, since it goes with its window.
+  The boxes light up under the pointer and work when the button is let go, so a
+  wrong press can be taken back by moving away. `window_title` changes the title.
+- **Resizing:** windows that ask for it (`WINDOW_RESIZABLE`) can be dragged by
+  every edge and corner, from 4 pixels outside the frame too; the opposite edge
+  stays. The bottom right corner shows a grip. Dragging shows an outline. When you let go, the program
   is sent `EVENT_RESIZE` with the new size. It calls `window_resize`, which
   makes new pixels (what fitted of the old picture is copied), and maps them
   again.
@@ -234,8 +243,11 @@ one of them, and its source is the example to copy from.
   paste and select all. Ctrl with the left and right arrows moves by words.
 - **The wheel** scrolls the list or text under the pointer. Scroll bars can be
   dragged.
+- **Dragging:** selected text moves within its box and is copied to any other;
+  Ctrl copies within one too. A `draggable` list gives `UI_DRAGGED`, and a
+  widget gives `UI_DROPPED` for the kinds in its `drops`.
 - **Your loop:** `ui_wait` says what happened (clicked, entered, changed,
-  selected, opened, menu item, resized, closed).
+  selected, opened, menu item, dragged, dropped, resized, closed).
 - **Not there yet:** drop-down choices, tabs, icons and undo.
 
 ### Dialogs
@@ -266,6 +278,26 @@ closes. Only a program itself can put a dialog on its window.
 - **Nobody can change it afterwards:** the server makes its own copy, and
   programs that paste get it for reading only.
 
+## Drag and drop
+
+A program calls `drag_start` while the mouse button is held in its window, with
+text (`DRAG_TEXT`) or the names of files (`DRAG_FILES`). The pointer then
+carries a label, which turns blue over a window that would take it. Letting go
+drops it there and brings that window to the front. Esc ends the drag.
+
+- **What the others see:** the window under the pointer is told only the kind
+  and the place (`EVENT_DRAG`). It gets the data if the user lets go there
+  (`EVENT_DROP`, `drag_take`), and nobody else ever does.
+- **Only from a real press:** a program cannot start a drag unless the user is
+  holding the button in its window.
+- **Nobody waits:** a window answers with `drag_accept`, but one that is slow or
+  hangs does not hold up the pointer. Only a "no" about the last place stops a
+  drop; without an answer it is delivered.
+- **The program that started it** always hears how it ended (`EVENT_DRAG_END`).
+
+Files can be dropped now, but no program offers them yet: the file manager
+(stage 7) will.
+
 ## Tests
 
 - **`run wintest` (self-test):** maps a window's pixels, updates parts of
@@ -273,6 +305,8 @@ closes. Only a program itself can put a dialog on its window.
   and that resizing keeps what fits and leaves old mappings valid. Then it
   misbehaves in every way it can, and checks that the desktop goes on.
   It also checks the clipboard, and what dialogs do to their windows.
+- **`run apitest` (self-test):** acts as a program built for version 1 of the
+  display protocol ([gui-api.md](gui-api.md)).
 - **`run ptytest` (self-test):** pseudo-terminals, and `/bin/sh` editing lines
   on one.
 - **`run texttest` (self-test):** UTF-8, the smooth font, 60 damaged font files,
@@ -287,10 +321,14 @@ closes. Only a program itself can put a dialog on its window.
   and keys, and checks the screen with `screendump`:
   - a toolkit window's pixels reach the screen;
   - typing into its text box and clicking its button reach the program;
-  - dragging its corner resizes it;
+  - dragging its corners and an edge resizes it;
+  - the boxes light up, and a press on the close box can be taken back;
   - Backspace in a text box takes away a whole "ï";
   - the minimise box and the taskbar work.
 - **`tests/hwtest.py`, terminal:** typing, history, Ctrl+C and Ctrl+D in the
   terminal, copy and paste, the wheel, resizing it and closing it.
 - **`tests/hwtest.py`, widgets:** `/bin/widgets` with the mouse, the keys and the
   wheel: selecting, copying, saving through the dialogs.
+- **`tests/hwtest.py`, drag:** text within a text area, a line of a list, the
+  terminal's text, a window that refuses, Esc, and a file dropped on a program and
+  on the terminal.

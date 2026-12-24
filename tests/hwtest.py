@@ -449,6 +449,36 @@ def test_desktop(args):
         check("dragging the corner resized the window",
               after is not None and after[2] == w + 60 and after[3] == h + 30, m)
 
+        # Its left edge: the right one stays where it was.
+        x, y, w, h = after
+        m.pointer(x + 1, y + 70, screen, True)
+        m.pointer(x + 20, y + 75, screen)
+        m.pointer(x + 41, y + 80, screen)
+        m.pointer(x + 41, y + 80, screen, False)
+        time.sleep(1.5)
+        check("dragging the left edge resizes it from there", m.window("wintest ui") == (x + 40, y, w - 40, h), m)
+        # A corner, from just outside the frame.
+        m.pointer(x + 40 - 2, y - 2, screen, True)
+        m.pointer(x + 20, y + 5, screen)
+        m.pointer(x + 40 - 32, y + 8, screen)
+        m.pointer(x + 40 - 32, y + 8, screen, False)
+        time.sleep(1.5)
+        check("and the top left corner both ways", m.window("wintest ui") == (x + 10, y + 10, w - 10, h - 10), m)
+        # The close box works when it is let go: somewhere else, nothing happens.
+        x, y, w, h = x + 10, y + 10, w - 10, h - 10
+        bx, by = x + w + 6 - 16 - 5 + 2, y + 6
+        m.pointer(bx - 60, by, screen)
+        plain = m.screen_pixel(bx, by)
+        m.pointer(bx + 9, by + 7, screen)
+        over = m.screen_pixel(bx, by)
+        m.pointer(bx + 9, by + 7, screen, True)
+        held = m.screen_pixel(bx, by)
+        check("a box shows the pointer, and that it is held", len({plain, over, held}) == 3, m)
+        m.pointer(bx - 60, by + 60, screen)
+        m.pointer(bx - 60, by + 60, screen, False)
+        time.sleep(1)
+        check("a press on the close box can be taken back", m.window("wintest ui", 1) == (x, y, w, h), m)
+
         # Minimise the clock with its box, then bring it back from the taskbar.
         cx, cy, cw, ch = m.window("Clock")
         m.pointer(cx + cw + 6 - 16 - 5 - 16 - 5 + 8, cy + 12, screen, True)
@@ -658,6 +688,93 @@ def test_widgets(args):
         m.stop()
 
 
+def test_drag(args):
+    """Dragging text and files between windows."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (drag test)", False, m)
+            return
+        check("root can log in (drag test)", m.log_in("root"), m)
+        m.command("start wintest drag 600", "Started wintest")
+        m.command("start terminal", "Started terminal")
+        m.command("start widgets", "Started widgets")
+        time.sleep(2)
+        m.command("windows move Terminal 20 560", "root:")
+        m.command("windows move Widgets 300 100", "root:")
+        m.command("windows move dragtest 20 100", "root:")
+        time.sleep(0.5)
+        check("three windows to drag between", all(m.window(t) for t in ("Terminal", "Widgets", "dragtest")), m)
+        screen, accent = (1280, 800), (37, 99, 235)
+        wx, wy = 300 + 3, 100 + 24                    # the drawing area of Widgets,
+        tx, ty = 20 + 3, 560 + 24                     # of the terminal,
+        source = (20 + 3 + 100, 100 + 24 + 50)        # and the middle of wintest's
+
+        def drag(start, end, drop=True):
+            """Drag; True if what the pointer carries shows that it may be dropped."""
+            m.pointer(*start, screen, True)
+            m.pointer(start[0] + 8, start[1] + 3, screen)
+            time.sleep(0.2)
+            m.pointer((start[0] + end[0]) // 2, (start[1] + end[1]) // 2, screen)
+            m.pointer(*end, screen)
+            time.sleep(0.4)
+            welcome = m.screen_pixel(end[0] + 14 + 3, end[1] + 14 + 3) == accent
+            if drop:
+                m.pointer(*end, screen, False)
+                time.sleep(0.5)
+            return welcome
+
+        # In the text area: its first line, to the end. Then a planet after it.
+        m.combo("ctrl", "home")
+        m.combo("shift", "end")
+        check("selected text can be dragged", drag((wx + 40, wy + 46), (wx + 30, wy + 118)), m)
+        check("and a line of a list", drag((wx + 420, wy + 255), (wx + 350, wy + 118)), m)
+
+        # Typed in the terminal, and from there into the text.
+        m.pointer(tx + 100, ty - 12, screen, True)
+        m.pointer(tx + 100, ty - 12, screen, False)
+        m.control("l")
+        m.keys("echo fromsh\n")
+        time.sleep(1)
+        for _ in range(2):
+            m.pointer(tx + 20, ty + 24, screen, True)
+            m.pointer(tx + 20, ty + 24, screen, False)
+        check("the terminal's text too", drag((tx + 20, ty + 24), (wx + 350, wy + 118)), m)
+        for at in ((20, 10), (30, 22 + 30)):          # File, Save as
+            m.pointer(wx + at[0], wy + at[1], screen, True)
+            m.pointer(wx + at[0], wy + at[1], screen, False)
+            time.sleep(0.5)
+        m.keys("/tmp/dragged.txt\n")
+        time.sleep(1)
+        start = len(m.out)
+        check("it all went where it was dropped", m.command("cat /tmp/dragged.txt", "lines.Venusfromsh"), m)
+        check("and moved within one text", m.out[start:].count(b"over many lines.") == 1, m)
+
+        # A window that takes nothing.
+        check("a window can refuse", not drag((wx + 420, wy + 255), source), m)
+        check("and then gets nothing", m.command("cat /tmp/drag.txt", "over, kind 1") and
+              b"\ndropped" not in m.out, m)
+
+        # Files.
+        drag(source, (wx + 100, wy + 80), drop=False)
+        m.key("esc")
+        m.pointer(wx + 100, wy + 80, screen, False)
+        time.sleep(0.5)
+        check("Esc ends a drag", m.command("cat /tmp/drag.txt", "ended 0") and m.window("Widgets", 1) is not None, m)
+        check("a file can be dragged", drag(source, (wx + 100, wy + 80)), m)
+        check("a program can open what is dropped", m.window("it's here.txt") is not None, m)
+        check("and the window it came from hears of it", m.command("cat /tmp/drag.txt", "ended 1"), m)
+        m.pointer(tx + 100, ty - 12, screen, True)
+        m.pointer(tx + 100, ty - 12, screen, False)
+        m.keys("cp ")
+        drag(source, (tx + 100, ty + 60))
+        m.keys("/tmp/copied\n")
+        time.sleep(1)
+        check("the terminal types a file's name in quotes", m.command("cat /tmp/copied", "found it"), m)
+    finally:
+        m.stop()
+
+
 def test_session(args):
     """init and the session manager: crashes, logging out, restarting."""
     m = Machine(args)
@@ -761,6 +878,7 @@ def main():
     test_desktop(args)
     test_terminal(args)
     test_widgets(args)
+    test_drag(args)
     test_session(args)
     test_restart(args)
     passed = sum(results)

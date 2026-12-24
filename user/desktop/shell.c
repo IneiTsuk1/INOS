@@ -295,7 +295,7 @@ void draw_shell(struct canvas *on, int ox, int oy, bool bar) {
     int n = tasks(list);
     /* Behind the buttons, at the right: what went wrong, or some help. */
     const char *text = notice[0] ? notice
-                     : "Menu: inos or Windows key   Drag: title bar   Resize: corner   _: minimise";
+                     : "Menu: inos or Windows key   Drag: title bar   Resize: edges   _: minimise";
     int wide = text_width(text);
     draw_text(on, screen.width - wide - 12 - ox, -oy, wide, TOP_BAR, text, notice[0] ? th->alert : th->panel_dim);
     struct rect m = menu_button;

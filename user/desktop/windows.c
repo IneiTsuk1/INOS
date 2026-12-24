@@ -24,32 +24,6 @@ bool rect_has(struct rect r, int x, int y) {
     return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
 }
 
-/* ---- A window's parts ------------------------------------------------------------ */
-
-struct rect frame_rect(const struct window *w) {
-    return (struct rect){ w->x, w->y, w->content.width + 2 * BORDER, w->content.height + TITLE_H + BORDER };
-}
-
-struct rect content_rect(const struct window *w) {
-    return (struct rect){ w->x + BORDER, w->y + TITLE_H, w->content.width, w->content.height };
-}
-
-struct rect close_box(const struct window *w) {
-    struct rect f = frame_rect(w);
-    return (struct rect){ f.x + f.w - BOX_SIZE - BOX_GAP, f.y + 4, BOX_SIZE, BOX_SIZE };
-}
-
-struct rect minimise_box(const struct window *w) {
-    struct rect r = close_box(w);
-    r.x -= BOX_SIZE + BOX_GAP;
-    return r;
-}
-
-struct rect grip_rect(const struct window *w) {
-    struct rect f = frame_rect(w);
-    return (struct rect){ f.x + f.w - GRIP, f.y + f.h - GRIP, GRIP, GRIP };
-}
-
 /* ---- The pile --------------------------------------------------------------------- */
 
 static struct window *top_window(void) {
@@ -115,14 +89,27 @@ static struct window *owner_for(int channel, const struct display_message *open)
     return owner;
 }
 
+/* As many whole characters as fit. */
+static void copy_title(struct window *w, const char *title) {
+    size_t length = 0;
+    for (size_t next; title[length] && (next = utf8_after(title, length)) < sizeof(w->title); ) length = next;
+    memcpy(w->title, title, length);
+    w->title[length] = '\0';
+}
+
+void set_title(struct window *w, const char *title) {
+    copy_title(w, title);
+    damage_frame(w);
+    damage_bar();
+}
+
 struct window *window_add(int channel, const struct display_message *open, uint32_t *pixels) {
     struct window *w = calloc(1, sizeof(*w));
     if (w == NULL) return NULL;
     w->id = next_id++;
     w->channel = channel;
-    size_t length = 0;                          /* as many whole characters as fit */
-    for (size_t next; open->text[length] && (next = utf8_after(open->text, length)) < sizeof(w->title); ) length = next;
-    memcpy(w->title, open->text, length);
+    w->drop_fd = w->keep_right = w->keep_bottom = -1;
+    copy_title(w, open->text);
     w->content = (struct canvas){ pixels, open->width, open->height, open->width };
     w->resizable = open->flags & WINDOW_RESIZABLE;
     w->owner = owner_for(channel, open);
@@ -175,14 +162,19 @@ static void unlink_window(struct window *w) {
 
 void window_remove(struct window *w) {
     struct window *dialog = dialog_of(w);
-    if (dialog) dialog->owner = NULL;           /* it is on its own now */
+    if (dialog) {
+        dialog->owner = NULL;                   /* it is on its own now, with every box */
+        damage_frame(dialog);
+    }
     input_forget(w);
+    drag_forget(w);
     unlink_window(w);
     if (!w->minimised) damage_window(w);
     damage_bar();
     if (focus == w) focus = NULL;
     update_focus();
     munmap(w->content.pixels, (size_t)w->content.width * (size_t)w->content.height * 4);
+    if (w->drop_fd >= 0) close(w->drop_fd);
     free(w);
 }
 
@@ -214,6 +206,7 @@ void set_minimised(struct window *w, bool minimised) {
 void move_window(struct window *w, int x, int y) {
     if (y < TOP_BAR) y = TOP_BAR;               /* keep the title bar reachable */
     if (y > screen.height - 8) y = screen.height - 8;
+    w->keep_right = w->keep_bottom = -1;
     if (x == w->x && y == w->y) return;
     if (!w->minimised) damage_window(w);        /* where it was ... */
     w->x = x;
@@ -225,11 +218,17 @@ void replace_pixels(struct window *w, uint32_t *pixels, int width, int height) {
     if (!w->minimised) damage_window(w);
     munmap(w->content.pixels, (size_t)w->content.width * (size_t)w->content.height * 4);
     w->content = (struct canvas){ pixels, width, height, width };
+    /* Its left or top edge was dragged: the opposite one stays. */
+    struct rect f = frame_rect(w);
+    if (w->keep_right >= 0) w->x = w->keep_right - f.w;
+    if (w->keep_bottom >= 0) w->y = w->keep_bottom - f.h < TOP_BAR ? TOP_BAR : w->keep_bottom - f.h;
+    w->keep_right = w->keep_bottom = -1;
     if (!w->minimised) damage_window(w);
 }
 
 bool request_resize(struct window *w, int width, int height) {
     if (!w->resizable) return false;
+    w->keep_right = w->keep_bottom = -1;
     int max_w = screen.width - 2 * BORDER, max_h = screen.height - TOP_BAR - TITLE_H - BORDER;
     if (width > max_w) width = max_w;
     if (height > max_h) height = max_h;

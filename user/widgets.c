@@ -1,6 +1,7 @@
 /* widgets: a window with every widget of the toolkit (lib/ui.h) and its
    dialogs (lib/dialog.h), to try them and to copy from. The menu opens a
-   text file, and saves what is in the text area. */
+   text file, and saves what is in the text area. Text can be dragged, and so
+   can a planet from the list; a file dropped on the text area opens. */
 #include "libc.h"
 #include "dialog.h"
 #include "ui.h"
@@ -51,7 +52,6 @@ static void say(const char *format, const char *what) {
 }
 
 static void open_file(void) {
-    if (!dialog_open_file(&ui, "Open a text file", path)) return;
     FILE *f = fopen(path, "r");
     char *text = calloc(1, UI_AREA_MAX + 1);
     if (f && text) {
@@ -61,6 +61,7 @@ static void open_file(void) {
         } else {
             ui_text_set(&area, text);
             say("Opened %s", path);
+            window_title(ui.window, strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
         }
     } else {
         dialog_message(&ui, "Open a text file", strerror(errno));
@@ -93,12 +94,24 @@ int main(void) {
                        "Gr\xC3\xBC\xC3\x9F" "e, se\xC3\xB1or!\n");
     ui_text_set(&name, planets[0]);
     progress.value = slider.value;
+    list.draggable = true;
+    area.drops = DRAG_FILES;
     place();
     for (;;) {
         struct ui_action a = ui_wait(&ui, 60000);
         if (a.kind == UI_CLOSED || (a.kind == UI_MENU && a.id == QUIT)) break;
         if (a.kind == UI_RESIZED) place();
-        if (a.kind == UI_MENU && a.id == OPEN) open_file();
+        if (a.kind == UI_MENU && a.id == OPEN && dialog_open_file(&ui, "Open a text file", path)) open_file();
+        if (a.kind == UI_DRAGGED) {
+            const char *planet = list.items[a.id];
+            drag_start(ui.window, DRAG_TEXT, planet, strlen(planet), planet);
+        }
+        if (a.kind == UI_DROPPED) {                 /* only the first of several files */
+            char *files = drag_take(ui.window, NULL);
+            snprintf(path, sizeof(path), "%.*s", files ? (int)strcspn(files, "\n") : 0, files ? files : "");
+            free(files);
+            open_file();
+        }
         if (a.kind == UI_MENU && a.id == SAVE) save_file();
         if (a.kind == UI_MENU && a.id == ABOUT) {
             dialog_message(&ui, "About", "This window shows every widget there is, so that you can try them, and copy "

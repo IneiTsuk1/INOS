@@ -15,7 +15,7 @@ static int length_of(const struct ui_widget *w) {
     return w->kind == UI_TEXTAREA ? w->area_length : (int)strlen(w->text);
 }
 
-static bool can_edit(const struct ui_widget *w) {
+bool ui_text_can_edit(const struct ui_widget *w) {
     return !w->read_only && !w->disabled;
 }
 
@@ -67,9 +67,9 @@ static void replace(struct ui_widget *w, int from, int to, const char *bytes, si
     put_cursor(w, from + (int)n, false);
 }
 
-void ui_text_paste(struct ui_widget *w, const char *text, size_t length) {
-    int from, to;
-    if (!can_edit(w) || length == 0) return;
+/* Text from another program, in the place of what is between two places. */
+static void insert(struct ui_widget *w, int from, int to, const char *text, size_t length) {
+    if (!ui_text_can_edit(w) || length == 0) return;
     /* Only what can be typed: a '\0' would end the text early, and a box
        has one line. */
     char *clean = malloc(length);
@@ -81,13 +81,29 @@ void ui_text_paste(struct ui_widget *w, const char *text, size_t length) {
         bool keep = (c >= ' ' && c != 0x7F) || (w->kind == UI_TEXTAREA && (c == '\n' || c == '\t'));
         clean[n++] = keep ? (char)c : ' ';
     }
-    selection(w, &from, &to);
     replace(w, from, to, clean, n);
     free(clean);
     w->want_x = -1;
     show_cursor(w);
 }
 
+void ui_text_paste(struct ui_widget *w, const char *text, size_t length) {
+    int from, to;
+    selection(w, &from, &to);
+    insert(w, from, to, text, length);
+}
+
+void ui_text_drop(struct ui_widget *w, int at, const char *text, size_t length, bool move) {
+    int from, to;
+    if (!ui_text_can_edit(w)) return;
+    if (move && selection(w, &from, &to)) {
+        if (at >= from && at <= to) return;     /* where it was */
+        replace(w, from, to, "", 0);
+        if (at > to) at -= to - from;
+    }
+    insert(w, at, at, text, length);
+    w->anchor = at;                             /* it is selected where it is now */
+}
 void ui_text_set(struct ui_widget *w, const char *text) {
     replace(w, 0, length_of(w), text, strlen(text));
     if (w->kind == UI_TEXTAREA) put_cursor(w, 0, false);    /* from its first line */
@@ -153,16 +169,20 @@ static const char *shown_text(const struct ui_widget *w, char stars[UI_TEXT_MAX]
 }
 
 /* From the start of its line. */
-static int cursor_x(const struct ui_widget *w) {
+static int x_of(const struct ui_widget *w, int place) {
     char stars[UI_TEXT_MAX];
     int start = 0;
-    size_t at = (size_t)w->cursor;
+    size_t at = (size_t)place;
     if (w->kind == UI_TEXTAREA) {
-        line_of(w, w->cursor, &start);
+        line_of(w, place, &start);
         return font_width_of(ui_text(w) + start, at - (size_t)start, theme()->text_size);
     }
     const char *shown = shown_text(w, stars, &at);
     return font_width_of(shown, at, theme()->text_size);
+}
+
+static int cursor_x(const struct ui_widget *w) {
+    return x_of(w, w->cursor);
 }
 
 /* Scroll so that the cursor is in view. */
@@ -219,11 +239,13 @@ void ui_text_draw(struct canvas *c, struct ui_widget *w, bool focused) {
         draw_line(&in, w->left, 0, in.height, shown, (int)strlen(shown), (int)first, (int)last, false, focused, ink);
         int high = font_height(th->text_size);
         if (focused) canvas_fill(&in, cursor_x(w) - w->left, (in.height - high) / 2, 1, high, ink);
+        if (w->drop_at) canvas_fill(&in, x_of(w, w->drop_at - 1) - w->left, (in.height - high) / 2, 2, high, th->accent);
         return;
     }
     const char *text = ui_text(w);
     int start = start_of(w, w->top), rows = rows_shown(w), cursor_start;
     int cursor_line = line_of(w, w->cursor, &cursor_start);
+    int drop_line = w->drop_at ? line_of(w, w->drop_at - 1, &cursor_start) : -1;
     for (int row = 0; row < rows + 1; row++) {
         int end = end_of(w, start), y = 2 + row * UI_LINE_H;
         /* A selected line break shows as a little more than the text. */
@@ -236,6 +258,9 @@ void ui_text_draw(struct canvas *c, struct ui_widget *w, bool focused) {
         if (focused && w->top + row == cursor_line) {
             canvas_fill(&in, cursor_x(w) - w->left, y + 1, 1, UI_LINE_H - 2, ink);
         }
+        if (w->top + row == drop_line) {
+            canvas_fill(&in, x_of(w, w->drop_at - 1) - w->left, y + 1, 2, UI_LINE_H - 2, th->accent);
+        }
         if (end == length_of(w)) break;
         start = end + 1;
     }
@@ -243,7 +268,7 @@ void ui_text_draw(struct canvas *c, struct ui_widget *w, bool focused) {
 
 /* ---- The mouse ------------------------------------------------------------------------------- */
 
-void ui_text_press(struct ui_widget *w, int x, int y, bool more) {
+int ui_text_at(const struct ui_widget *w, int x, int y) {
     int size = theme()->text_size, at;
     x -= w->x + INSET - w->left;
     if (w->kind == UI_TEXTAREA) {
@@ -258,9 +283,29 @@ void ui_text_press(struct ui_widget *w, int x, int y, bool more) {
         at = (int)n;
         if (w->secret) for (at = 0; n > 0; n--) at = (int)utf8_after(w->text, (size_t)at);
     }
-    put_cursor(w, at, more);
+    return at;
+}
+
+void ui_text_press(struct ui_widget *w, int x, int y, bool more) {
+    put_cursor(w, ui_text_at(w, x, y), more);
     w->want_x = -1;
     show_cursor(w);
+}
+
+bool ui_text_in_selection(const struct ui_widget *w, int at) {
+    int from, to;
+    return !w->secret && selection(w, &from, &to) && at >= from && at < to;
+}
+
+bool ui_text_drag(struct ui *ui, const struct ui_widget *w) {
+    int from, to;
+    if (w->secret || !selection(w, &from, &to)) return false;
+    char label[40];                             /* its first words */
+    const char *text = ui_text(w) + from;
+    size_t n = 0, length = (size_t)(to - from);
+    for (size_t next; n < length && text[n] != '\n' && (next = utf8_after(text, n)) <= length && next < 32; ) n = next;
+    snprintf(label, sizeof(label), "%.*s%s", (int)n, text, n < length ? "\xE2\x80\xA6" : "");
+    return drag_start(ui->window, DRAG_TEXT, text, length, label) == 0;
 }
 
 static bool in_word(char c) {
@@ -351,7 +396,7 @@ bool ui_text_key(struct ui *ui, struct ui_widget *w, int key, int modifiers) {
         copy(ui, w);
         return true;
     }
-    if (!can_edit(w)) return false;
+    if (!ui_text_can_edit(w)) return false;
     char bytes[4];
     if (key == CTRL_KEY('V')) {
         clipboard_ask(ui->window);              /* EVENT_PASTE comes back */

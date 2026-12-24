@@ -9,7 +9,10 @@
                       a toolkit window (item 65) for N seconds: a text box
                       (with TEXT in it) and a Save button; Enter in the
                       box, or Save, writes its text to /tmp/typed.txt (Save adds
-                      " clicked"), so the host-side tests can follow it */
+                      " clicked"), so the host-side tests can follow it
+     wintest drag N   a window for N seconds from which a file with an odd
+                      name can be dragged, and which takes nothing itself.
+                      What it is told goes to /tmp/drag.txt */
 #include "libc.h"
 #include "gui.h"
 #include "ui.h"
@@ -117,6 +120,47 @@ static int toolkit(int seconds, const char *start) {
     return 0;
 }
 
+#define DRAGGED "/tmp/it's here.txt"
+
+static int drag(int seconds) {
+    int window = window_create(W, H, "dragtest", 0);
+    FILE *file = fopen(DRAGGED, "w"), *log = fopen("/tmp/drag.txt", "w");
+    if (window < 0 || file == NULL || log == NULL) return 1;
+    fputs("found it\n", file);
+    fclose(file);
+    uint64_t end = (uint64_t)time(NULL) + (uint64_t)seconds;
+    struct window_event e;
+    bool down = false, over = false;
+    while ((uint64_t)time(NULL) < end) {
+        if (window_event(window, &e, 100) != 1) continue;
+        if (e.type == EVENT_CLOSE) break;
+        if (e.type == EVENT_MOUSE) {
+            if (!down && (e.buttons & MOUSE_LEFT)) {
+                drag_start(window, DRAG_FILES, DRAGGED "\n", strlen(DRAGGED "\n"), "One file");
+            }
+            down = e.buttons & MOUSE_LEFT;
+        }
+        if (e.type == EVENT_DRAG) {
+            drag_accept(window, false);
+            if (!over) fprintf(log, "over, kind %d\n", e.kind);
+            over = true;
+        }
+        if (e.type == EVENT_DRAG_LEAVE) {
+            fprintf(log, "left\n");
+            over = false;
+        }
+        if (e.type == EVENT_DROP) fprintf(log, "dropped\n");
+        if (e.type == EVENT_DRAG_END) {
+            fprintf(log, "ended %d\n", e.key);
+            down = false;
+        }
+        fflush(log);
+    }
+    window_close(window);
+    fclose(log);
+    return 0;
+}
+
 /* ---- Programs that do not play by the rules: the display server must not mind ---- */
 
 /* Shared memory of `bytes`, sealed or not. */
@@ -153,7 +197,8 @@ static bool still_works(void) {
 }
 
 static void rogues(void) {
-    struct display_message open = { .type = DISPLAY_OPEN, .x = -1, .width = W, .height = H, .text = "rogue" };
+    struct display_message open = { .type = DISPLAY_OPEN, .version = DISPLAY_VERSION, .x = -1, .width = W,
+                                    .height = H, .text = "rogue" };
     size_t bytes = W * H * 4;
     int fd = memory_of(bytes, true);
     check("sealed memory cannot shrink, only grow",
@@ -168,6 +213,16 @@ static void rogues(void) {
     check("half a message ends the channel", answer(say(&open, 7, -1)) == -1);
     odd = (struct display_message){ .type = DISPLAY_UPDATE, .width = 10, .height = 10 };
     check("so does drawing without a window", answer(say(&odd, sizeof(odd), -1)) == -1);
+
+    int odd_one = window_create(W, H, "odd", 0);
+    odd = (struct display_message){ .type = DISPLAY_ACCEPT, .id = 0x7FFFFFFF, .key = 1 };
+    channel_send(odd_one, &odd, sizeof(odd), -1);
+    odd = (struct display_message){ .type = DISPLAY_DRAG, .kind = 77, .width = -5 };
+    channel_send(odd_one, &odd, sizeof(odd), -1);
+    struct window_event e;
+    check("dragging nothing, and answering when nobody asked, do no harm",
+          wait_for(odd_one, EVENT_DRAG_END, &e, 2000) && e.key == 0 && still_works());
+    window_close(odd_one);
 
     /* One that never reads its events: many times more than fit. */
     int deaf = window_create(W, H, "deaf", 0);
@@ -300,8 +355,8 @@ static void dialogs(void) {
     pid_t pid = fork();
     if (pid == 0) {
         /* Another program's window cannot be made to wait for us. */
-        struct display_message open = { .type = DISPLAY_OPEN, .x = -1, .width = W, .height = H, .flags = WINDOW_DIALOG,
-                                        .id = d.id, .text = "intruder" };
+        struct display_message open = { .type = DISPLAY_OPEN, .version = DISPLAY_VERSION, .x = -1, .width = W,
+                                        .height = H, .flags = WINDOW_DIALOG, .id = d.id, .text = "intruder" };
         int c = say(&open, sizeof(open), memory_of(W * H * 4, true));
         struct display_message m;
         channel_receive(c, &m, sizeof(m), NULL);
@@ -318,6 +373,7 @@ static void dialogs(void) {
 
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "serve") == 0) return serve(atoi(argv[2]));
+    if (argc == 3 && strcmp(argv[1], "drag") == 0) return drag(atoi(argv[2]));
     if ((argc == 3 || argc == 4) && strcmp(argv[1], "ui") == 0) return toolkit(atoi(argv[2]), argv[3]);
 
     int window = window_create(W, H, "wintest", WINDOW_RESIZABLE);
@@ -326,6 +382,10 @@ int main(int argc, char **argv) {
         return 1;
     }
     struct window_event e;
+    int plain = window_dialog(window, 50, 50, "small", 0);
+    check("a window can have a new title", window_title(plain, "gr\xC3\xB6\xC3\x9F" "er") == 0 &&
+          find_window("gr\xC3\xB6\xC3\x9F" "er").type != 0 && find_window("small").type == 0);
+    window_close(plain);
     check("a new window gets the keys (EVENT_FOCUS)", wait_for(window, EVENT_FOCUS, &e, 2000) && e.key == 1);
 
     uint32_t *pixels = window_map(window, W, H);

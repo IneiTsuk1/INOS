@@ -1,0 +1,137 @@
+/* Drag and drop: one window hands over something while the mouse button is
+   held in it (DISPLAY_DRAG), and the window where the button is let go gets
+   it.
+
+   We keep the data. The windows on the way are told that something of this
+   kind is over them, but not what it is. They say whether they would take
+   it, but nobody waits for them: each EVENT_DRAG has a number, and only a
+   "no" about the newest place stops the drop. */
+#include "desktop.h"
+
+#define LABEL_H    24
+#define LABEL_MOST 260              /* pixels of text */
+#define LABEL_AWAY 14               /* from the pointer */
+
+static struct {
+    bool on;
+    struct window *from, *over;     /* over: it was told; NULL: nobody is under the pointer */
+    int kind, fd, length;
+    int x, y;
+    int step;                       /* the number of the newest EVENT_DRAG */
+    int answered;                   /* the newest one with an answer: */
+    bool yes;
+    char label[DISPLAY_TEXT_MAX];
+} drag;
+
+static struct rect label_rect(void) {
+    int w = text_width(drag.label);
+    if (w > LABEL_MOST) w = LABEL_MOST;
+    return (struct rect){ drag.x + LABEL_AWAY, drag.y + LABEL_AWAY, w + 20, LABEL_H };
+}
+
+bool drag_is_on(void) {
+    return drag.on;
+}
+
+int drag_step(void) {
+    return drag.step;
+}
+
+void drag_begin(struct window *w, const struct display_message *m, int fd) {
+    int x, y, copy = -1;
+    bool may = (m->kind == DRAG_TEXT || m->kind == DRAG_FILES) && !login_screen && !drag.on;
+    /* The button may be up already. */
+    if (may && take_press(w, &x, &y)) copy = copy_text(fd, m->width);
+    if (copy < 0) {
+        send_event(w, (struct window_event){ .type = EVENT_DRAG_END });
+        return;
+    }
+    drag.on = true;
+    drag.from = w;
+    drag.over = NULL;
+    drag.kind = m->kind;
+    drag.fd = copy;
+    drag.length = m->width;
+    drag.x = x;
+    drag.y = y;
+    snprintf(drag.label, sizeof(drag.label), "%s", m->text[0] ? m->text : m->kind == DRAG_TEXT ? "Text" : "Files");
+    damage_rect(label_rect());
+    drag_mouse(x, y, true, 0);
+}
+
+/* The window whose drawing area is there, unless it waits for its dialog. */
+static struct window *target_at(int x, int y) {
+    struct window *w;
+    int edges;
+    return part_at(x, y, &w, &edges) == PART_CONTENT && dialog_of(w) == NULL ? w : NULL;
+}
+
+void drag_mouse(int x, int y, bool held, int modifiers) {
+    struct window *w = target_at(x, y);
+    if (x != drag.x || y != drag.y) {
+        damage_rect(label_rect());
+        drag.x = x;
+        drag.y = y;
+        damage_rect(label_rect());
+    }
+    if (w != drag.over) {
+        if (drag.over) send_event(drag.over, (struct window_event){ .type = EVENT_DRAG_LEAVE });
+        drag.over = w;
+        drag.yes = false;
+        drag.step++;                            /* no answer so far is about this window */
+        damage_rect(label_rect());
+    }
+    if (w) {
+        struct rect c = content_rect(w);
+        struct window_event e = { .type = EVENT_DRAG, .x = x - c.x, .y = y - c.y, .modifiers = modifiers,
+                                  .kind = drag.kind };
+        bool refused = drag.answered == drag.step && !drag.yes;
+        if (held) {
+            drag.step++;
+            send_event(w, e);
+        } else if (!refused && w->drop_fd < 0) {    /* it has taken the one before */
+            w->drop_fd = drag.fd;
+            w->drop_length = drag.length;
+            drag.fd = -1;
+            drag.over = NULL;
+            e.type = EVENT_DROP;
+            raise_window(w);
+            send_event(w, e);
+            drag_end(true);
+            return;
+        }
+    }
+    if (!held) drag_end(false);
+}
+
+void drag_end(bool dropped) {
+    if (!drag.on) return;
+    drag.on = false;
+    damage_rect(label_rect());
+    if (drag.fd >= 0) close(drag.fd);
+    if (drag.over) send_event(drag.over, (struct window_event){ .type = EVENT_DRAG_LEAVE });
+    if (drag.from) send_event(drag.from, (struct window_event){ .type = EVENT_DRAG_END, .key = dropped });
+    drag.from = drag.over = NULL;
+}
+
+void drag_answer(const struct window *w, int step, bool yes) {
+    if (!drag.on || w != drag.over) return;
+    drag.answered = step;
+    if (yes != drag.yes) damage_rect(label_rect());
+    drag.yes = yes;
+}
+
+/* What is dragged stays, even when the window it came from closes. */
+void drag_forget(const struct window *w) {
+    if (drag.over == w) drag.over = NULL;
+    if (drag.from == w) drag.from = NULL;
+}
+
+void draw_drag(struct canvas *on, int ox, int oy, struct rect r) {
+    struct rect l = label_rect();
+    if (!drag.on || !rect_overlaps(l, r)) return;
+    const struct theme *th = theme();
+    canvas_fill(on, l.x - ox, l.y - oy, l.w, l.h, drag.yes ? th->accent : th->panel_edge);
+    canvas_fill(on, l.x - ox + 1, l.y - oy + 1, l.w - 2, l.h - 2, drag.yes ? th->accent : th->panel);
+    draw_text(on, l.x - ox + 10, l.y - oy, l.w - 20, l.h, drag.label, drag.yes ? th->accent_ink : th->panel_dim);
+}

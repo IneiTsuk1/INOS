@@ -25,7 +25,13 @@
    the arrows a slider or the choice among radio buttons. Clicking a widget
    gives it the keys. In text: Shift with the arrows (or dragging) selects,
    and Ctrl+C, X, V and A copy, cut, paste and select all. The wheel
-   scrolls the list or text under the pointer. */
+   scrolls the list or text under the pointer.
+
+   Selected text can be dragged to another place, box or window: within one
+   text it moves (with Ctrl it is copied). For more than text: a list with
+   `draggable` gives UI_DRAGGED when a line is dragged away, and the program
+   says what that is with drag_start(ui.window, ...). A widget that takes
+   the kinds in `drops` gives UI_DROPPED; then drag_take(ui.window, ...). */
 #pragma once
 #include "libc.h"
 #include "gui.h"
@@ -55,6 +61,9 @@ struct ui_widget {
     int value, min, max;           /* sliders and progress bars; check boxes and radio
                                       buttons: 1 if it is on */
     int group;                     /* radio buttons: only one with this number is on */
+    int drops;                     /* what can be dropped on it: DRAG_TEXT | DRAG_FILES */
+    int drop_at;                   /* text: something is over it, and would go to this place + 1 */
+    bool draggable;                /* lists: a line can be dragged away */
     bool secret;                   /* text boxes: show stars, for a password */
     bool read_only;                /* text: it can be selected and copied, not changed */
     bool edited;                   /* text: a key changed it */
@@ -96,6 +105,10 @@ struct ui {
     int64_t last_click_ms;         /* for double clicks on lists */
     int last_click_line;
     int last_click_x, last_click_y;
+    int press_x, press_y;          /* where the mouse button went down */
+    bool may_drag;                 /* that was on selected text */
+    struct ui_widget *dragged;     /* the text that is being dragged is this one's */
+    struct ui_widget *drop_on;     /* what is dragged is over this one, which takes it */
 };
 
 enum ui_action_kind {
@@ -110,6 +123,8 @@ enum ui_action_kind {
     UI_RESIZED,                    /* the window has a new size: place the widgets again */
     UI_KEY,                        /* a key no widget took: `key` */
     UI_CLOSED,                     /* the close box */
+    UI_DRAGGED,                    /* line `id` of a list is dragged away: drag_start */
+    UI_DROPPED,                    /* something was dropped on `widget`: `id` is its kind */
 };
 
 struct ui_action {
