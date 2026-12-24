@@ -47,7 +47,7 @@ static int lines_shown(const struct ui_widget *w) {
     return n > 0 ? n : 1;
 }
 
-/* ---- Scroll bars: in lists, icons and text areas ------------------------------------------- */
+/* ---- Scroll bars: in lists, icons, text areas and drawings ---------------------------------- */
 
 struct scroll { int total, shown, track, knob, at; };
 
@@ -56,6 +56,7 @@ static bool scroll_of(const struct ui_widget *w, struct scroll *s) {
     if (w->kind == UI_LIST) *s = (struct scroll){ .total = w->count, .shown = lines_shown(w) };
     else if (w->kind == UI_ICONS) *s = (struct scroll){ .total = ui_icons_rows(w), .shown = ui_icons_rows_shown(w) };
     else if (w->kind == UI_TEXTAREA) *s = (struct scroll){ .total = ui_text_lines(w), .shown = ui_text_rows(w) };
+    else if (w->kind == UI_DRAWING) *s = (struct scroll){ .total = w->max, .shown = w->h };
     else return false;
     if (s->total <= s->shown) return false;
     s->track = w->h - 4;
@@ -208,6 +209,7 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
     case UI_DRAWING: {
         struct canvas part = canvas_part(&p, w->x, w->y, w->w, w->h);
         if (part.width == w->w && part.height == w->h) w->draw(&part, w);
+        draw_scroll_bar(&p, w);
         break;
     }
     case UI_ICONS:

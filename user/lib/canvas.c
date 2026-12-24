@@ -1,5 +1,6 @@
 #include "canvas.h"
 #include "libc.h"
+#include "picture.h"
 #include "utf8.h"
 #include "../../src/font8x16.h"
 #include "../../src/font8x16_more.h"
@@ -276,10 +277,8 @@ struct info_header {
     uint32_t red_mask, green_mask, blue_mask, alpha_mask;       /* newer headers only */
 } __attribute__((packed));
 
-#define BMP_MAX_SIDE 4096
-#define BMP_MAX_FILE (96 * 1024 * 1024)
 
-static const char *decode(const uint8_t *file, size_t size, struct canvas *out) {
+const char *bmp_decode(const uint8_t *file, size_t size, struct canvas *out) {
     const struct file_header *f = (const struct file_header *)file;
     const struct info_header *h = (const struct info_header *)(file + sizeof(*f));
     /* A file can say anything: check every number first. */
@@ -297,7 +296,7 @@ static const char *decode(const uint8_t *file, size_t size, struct canvas *out) 
     }
     bool top_down = h->height < 0;
     int64_t width = h->width, height = top_down ? -(int64_t)h->height : h->height;
-    if (width <= 0 || height <= 0 || width > BMP_MAX_SIDE || height > BMP_MAX_SIDE) return "bad size";
+    if (width <= 0 || height <= 0 || width > PICTURE_MAX_SIDE || height > PICTURE_MAX_SIDE) return "bad size";
     size_t pixel_bytes = h->bits / 8, row_bytes = ((size_t)width * pixel_bytes + 3) & ~(size_t)3;
     if (f->pixels_at > size || size - f->pixels_at < row_bytes * (size_t)height) return "file too short";
 
@@ -315,16 +314,5 @@ static const char *decode(const uint8_t *file, size_t size, struct canvas *out) 
 }
 
 const char *bmp_load(const char *path, struct canvas *out) {
-    FILE *f = fopen(path, "rb");
-    if (f == NULL) return strerror(errno);
-    struct stat st;
-    const char *problem = "cannot read it";
-    if (fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= BMP_MAX_FILE) {
-        uint8_t *file = malloc((size_t)st.st_size);
-        if (file == NULL) problem = "not enough memory";
-        else if (fread(file, 1, (size_t)st.st_size, f) == (size_t)st.st_size) problem = decode(file, (size_t)st.st_size, out);
-        free(file);
-    }
-    fclose(f);
-    return problem;
+    return picture_load(path, out);
 }

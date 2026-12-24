@@ -1,0 +1,9 @@
+# See docs/apps.md
+id = org.inos.browser
+name = Web Browser
+version = 1.0
+about = Read pages on the web
+program = app.elf
+icon = icon.bmp
+permissions = network files-read
+opens = .html .htm

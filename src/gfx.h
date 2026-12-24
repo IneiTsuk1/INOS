@@ -63,6 +63,9 @@ void gfx_boot_splash(void);
    text console. NULL: it did not happen, so the console may show again. The
    text stays if the console has the screen already. */
 void gfx_going_down(const char *note);
+/* Wait until that shows, but not for long: just before the machine goes off.
+   The desktop's last thread may still be in gfx_end, drawing it. */
+void gfx_wait_gone(void);
 
 /* Never draw on the screen again: the kernel is halting, and its last
    message needs the screen (console_take_over). */

@@ -12,7 +12,7 @@ Each test boots QEMU with the given arguments (myos.iso, not the
 self-test image), plus a serial port on our stdin/stdout and a QMP
 socket for "pressing buttons", then talks to the shell over the serial
 port. Python's standard library only."""
-import json, os, re, select, socket, subprocess, sys, tempfile, time
+import http.server, json, os, re, select, socket, struct, subprocess, sys, tempfile, threading, time, zlib
 
 BOOT_TIMEOUT = 90
 STEP_TIMEOUT = 30
@@ -117,7 +117,10 @@ class Machine:
         """Type on the keyboard, whoever has the keys."""
         names = {" ": "spc", "\n": "ret", "/": "slash", "-": "minus", ".": "dot", "\t": "tab"}
         for ch in text:
-            self.key(names.get(ch, ch))
+            if ch == ":":
+                self.combo("shift", "semicolon")
+            else:
+                self.key(names.get(ch, ch))
 
     def combo(self, *names):
         """Press these keys in turn, then let them all go."""
@@ -354,7 +357,7 @@ def test_boot_to_desktop(args):
         click(700, 600)
         check("clicking elsewhere closes it", not menu_shows(), m)
         click(30, 14)
-        click(*program(10))
+        click(*program(11))
         check("choosing a program starts it", m.window("Sketch") is not None, m)
         check("choosing it closes the menu", not menu_shows(), m)
         m.key("meta_l")
@@ -365,9 +368,7 @@ def test_boot_to_desktop(args):
         m.key("down")
         m.key("down")
         m.key("down")
-        m.key("right")
-        m.key("right")
-        m.key("right")
+        m.key("down")
         m.key("ret")
         check("the arrow keys and Enter start a program", m.window("Bounce") is not None, m)
         m.key("meta_l")
@@ -1098,6 +1099,125 @@ def test_small_apps(args):
         m.stop()
 
 
+def png(width, height, colour):
+    """A PNG file, all in one colour."""
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress((b"\0" + bytes(colour) * width) * height)) + chunk(b"IEND", b""))
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    """The web server for test_browser."""
+    asked = []
+    PAGES = {
+        "/": "<title>First</title><a href='sent%20on'>To the second page</a><p><img src='red.png'><p>" +
+             "<p>Words to scroll past." * 60 + "<p><img src='green.png' alt='missing'>",
+        "/files": "<title>Files</title><a href='file:///etc/passwd'>A file of yours</a>",
+    }
+
+    def do_GET(self):
+        self.asked.append((self.path, dict(self.headers)))
+        kind, body, extra = "text/html", self.PAGES.get(self.path, "").encode(), {}
+        if self.path == "/red.png":
+            kind, body = "image/png", png(100, 40, (200, 30, 30))
+        elif self.path == "/green.png":
+            kind, body = "image/png", png(3000, 600, (30, 160, 60))
+        elif self.path == "/short":                  # it promises more than it sends
+            body, extra = b"<title>Short</title>", {"Content-Length": "5000"}
+        self.send_response(302 if self.path == "/sent%20on" else 200)
+        if self.path == "/sent%20on":
+            extra = {"Location": "/deep/../second"}
+        if self.path == "/second":                   # in parts, and not in UTF-8
+            self.send_header("Content-Type", "text/html; charset=ISO-8859-1")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for part in (b"<title>Sec", b"ond \xe9t\xe9</title><p>", b"x" * 5000, b""):
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
+            return
+        self.send_header("Content-Type", kind)
+        for name, value in extra.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+def test_browser(args):
+    """The web browser, with a web server of our own on this machine."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    host = "10.0.2.2:%d" % server.server_port        # QEMU's name for this machine
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (browser test)", False, m)
+            return
+        check("guest can log in (browser test)", m.log_in("guest"), m)
+        screen = (1280, 800)
+
+        def paths():
+            return [path for path, _ in Site.asked]
+
+        def go(address):
+            m.control("l")
+            m.keys(address + "\n")
+
+        def colour(x, y, wanted):                    # wait for it
+            for _ in range(20):
+                if m.screen_pixel(x, y) == wanted:
+                    return True
+                time.sleep(0.3)
+            return False
+
+        m.launch("web")
+        at = m.window("Web Browser", 8)
+        check("the browser opens", at is not None, m)
+        if at is None:
+            return
+        x, y = at[0] + 3 + 8 + 2 + 16, at[1] + TITLE + 44 + 2 + 16      # where a page's text starts
+        time.sleep(0.5)
+        m.keys(host + "\n")
+        check("it shows a page from a web server", m.window("First", 15) is not None, m)
+        check("with its pictures", colour(x + 50, y + 50, (200, 30, 30)), m)
+        head = Site.asked[0][1]
+        check("and says no more about itself than it must",
+              sorted(head) == ["Accept", "Connection", "Host", "User-Agent"] and head["User-Agent"] == "inos", m)
+        for _ in range(30):
+            if "/green.png" in paths():
+                break
+            time.sleep(0.2)
+        time.sleep(1)
+        m.key("end")
+        bottom = y - 18 + at[3] - 44 - 26 - 60
+        check("End goes to the end, where a wide picture was made to fit", colour(x + 20, bottom, (30, 160, 60)) and
+              m.screen_pixel(x + 820, bottom) != (30, 160, 60), m)
+        m.key("home")
+        check("Home back to the start", colour(x + 50, y + 50, (200, 30, 30)), m)
+        m.pointer(x + 30, y + 8, screen, True)
+        m.pointer(x + 30, y + 8, screen, False)
+        check("a click on a link opens it", m.window("Second \u00e9t\u00e9", 15) is not None and
+              paths()[-2:] == ["/sent%20on", "/second"], m)
+        m.key("backspace")
+        check("Backspace goes back", m.window("First", 15) is not None, m)
+        go(host + "/files")
+        check("another address can be typed", m.window("Files", 15) is not None, m)
+        m.pointer(x + 30, y + 8, screen, True)
+        m.pointer(x + 30, y + 8, screen, False)
+        check("a page on the web may not open files", m.window("Not shown", 10) is not None, m)
+        go(host + "/short")
+        time.sleep(2)
+        check("a page that did not arrive in full is not shown", "/short" in paths() and m.window("Not shown", 10) is not None, m)
+        m.command("start app open /www/index.html", "Started app")
+        check("a page on the disk opens in the browser", m.window("Hello from myos", 10) is not None, m)
+        check("and the browsers still run", m.command("ps", "browser") and "crashed" not in m.out.decode(errors="replace"), m)
+    finally:
+        m.stop()
+        server.shutdown()
+
+
 def test_disks_and_network(args):
     """What mount, umount and ping do, in windows: guest unmounts and mounts a
     disk with root's password, and asks the router to answer."""
@@ -1772,6 +1892,7 @@ def main():
     test_disks_and_network(args)
     test_icons(args)
     test_app_manager(args)
+    test_browser(args)
     test_settings(args)
     test_session(args)
     test_restart(args)

@@ -5,6 +5,7 @@
 #include "vmm.h"
 #include "print.h"
 #include "font.h"
+#include "thread.h"
 
 static struct canvas screen;        /* the framebuffer: what the monitor shows */
 static struct canvas back;          /* the back buffer: in RAM, same size     */
@@ -236,6 +237,11 @@ void gfx_going_down(const char *note) {
     const char *before = __atomic_exchange_n(&going_down, note, __ATOMIC_ACQ_REL);
     /* Not going down after all: the text console was waiting for this. */
     if (before && note == NULL && !__atomic_load_n(&in_use, __ATOMIC_ACQUIRE)) console_pause(false);
+}
+
+void gfx_wait_gone(void) {
+    if (__atomic_load_n(&going_down, __ATOMIC_ACQUIRE) == NULL) return;
+    for (int i = 0; i < 100 && __atomic_load_n(&in_use, __ATOMIC_ACQUIRE); i++) thread_sleep(10);
 }
 
 void gfx_stop(void) {
