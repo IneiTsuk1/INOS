@@ -404,8 +404,10 @@ bool vfs_list_node(const struct vfs_node *dir, vfs_visit visit, void *context) {
 
 int64_t vfs_read(const struct vfs_node *file, uint64_t offset, void *buffer, uint64_t length) {
     if (file->is_directory) return -1;
-    if (offset >= file->size) return 0;                   /* past the end */
-    if (length > file->size - offset) length = file->size - offset;
+    if (!file->ops->live) {
+        if (offset >= file->size) return 0;               /* past the end */
+        if (length > file->size - offset) length = file->size - offset;
+    }
     rwmutex_read_lock(&table_lock);
     struct vfs_mount *m = mount_of(file);
     int64_t result = -1;
@@ -419,7 +421,25 @@ int64_t vfs_read(const struct vfs_node *file, uint64_t offset, void *buffer, uin
     return result;
 }
 
-uint8_t *vfs_read_file(const struct vfs_node *file) {
+/* The same for a file that is made while we read it: in one go, so that its
+   beginning and its end belong together. */
+static uint8_t *read_live(struct vfs_node *file) {
+    for (uint64_t room = file->size + 1024;; room *= 2) {
+        uint8_t *data = kmalloc(room);
+        if (data == NULL) return NULL;
+        int64_t n = vfs_read(file, 0, data, room);
+        if (n >= 0 && (uint64_t)n < room) {
+            data[n] = '\0';
+            file->size = (uint64_t)n;
+            return data;
+        }
+        kfree(data);
+        if (n < 0) return NULL;
+    }
+}
+
+uint8_t *vfs_read_file(struct vfs_node *file) {
+    if (!file->is_directory && file->ops->live) return read_live(file);
     uint8_t *data = kmalloc(file->size + 1);
     if (data == NULL) return NULL;
     if (vfs_read(file, 0, data, file->size) != (int64_t)file->size) {
