@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Make the desktop's wallpaper: an aurora over mountains and a lake.
+"""Make the desktop's wallpapers: mountains and a lake, under an aurora, by day
+or by night. The desktop goes from one to the next as the day does.
 
-    python3 make_wallpaper.py OUT.bmp [WIDTH HEIGHT]
+    python3 make_wallpaper.py aurora|day|night OUT.bmp [WIDTH HEIGHT]
 
 1280 x 800 unless told otherwise, as a 24-bit BMP. Everything is drawn with
 maths, so the picture is our own and free to use.
@@ -12,8 +13,14 @@ import struct
 import sys
 
 SHORE = 0.735                       # how far down the lake starts
-SKY = [(0.0, (12, 28, 66)), (0.3, (26, 72, 138)), (0.55, (71, 122, 205)), (0.75, (150, 140, 222)),
+# The sky from the top down to the land, how bright the curtains of light and the
+# stars are, and what colour, and how much of it, lies over the land.
+AURORA_SKY = [(0.0, (12, 28, 66)), (0.3, (26, 72, 138)), (0.55, (71, 122, 205)), (0.75, (150, 140, 222)),
        (0.9, (232, 172, 220)), (1.0, (252, 214, 214))]
+DAY_SKY = [(0.0, (52, 116, 204)), (0.35, (98, 160, 228)), (0.7, (164, 206, 240)), (1.0, (226, 238, 246))]
+NIGHT_SKY = [(0.0, (6, 11, 28)), (0.45, (13, 27, 62)), (0.8, (32, 48, 100)), (1.0, (58, 68, 126))]
+LOOKS = {"aurora": (AURORA_SKY, 1.0, 1.0, None, 0.0), "day": (DAY_SKY, 0.0, 0.0, (176, 208, 232), 0.26),
+         "night": (NIGHT_SKY, 0.45, 1.3, (8, 14, 36), 0.58)}
 BLUE, ICE, VIOLET, MINT = (71, 139, 222), (169, 221, 245), (136, 118, 217), (113, 214, 189)
 
 
@@ -92,35 +99,52 @@ RIDGES = [(0.10, 0.035, 0.085, 0.035, (120, 124, 190), (196, 180, 226)),
           (0.245, -0.03, 0.055, 0.090, (24, 40, 84), (206, 218, 242))]
 
 
-def draw_sky(width, height, shore):
+def draw_clouds(rows, width, shore):
+    """Thin and high, drawn out by the wind, for the day."""
+    shape = Rock(77)
+    for y in range(shore):
+        t = y / shore
+        most = 0.62 * smooth(0.02, 0.3, t) * (1 - smooth(0.62, 0.95, t))
+        for x in range(width):
+            u = x / width
+            px, py = u * 3.2 + t * 1.3, t * 6 - u * 1.1
+            px, py = px + 0.7 * shape.at(px * 1.7 + 9, py * 1.7), py + 0.9 * shape.at(px * 1.3, py * 1.9 + 5)
+            v, size, all_of_them = 0.0, 0.5, 0.0
+            for _ in range(6):
+                v, all_of_them = v + shape.at(px, py) * size, all_of_them + size
+                px, py, size = px * 2.03 + 4.1, py * 2.3 + 1.7, size * 0.58
+            rows[y][x] = mix(rows[y][x], (250, 252, 255), most * smooth(0.46, 0.80, v / all_of_them))
+
+
+def draw_sky(width, height, shore, sky, curtains, starlight):
     waves, rays = Noise(3), Noise(8)
     rows = []
     for y in range(shore):
         t = y / shore
-        base = along(SKY, t)
+        base = along(sky, t)
         fade = smooth(0.0, 0.12, t) * (1 - smooth(0.62, 0.98, t))
         row = []
         for x in range(width):
             u = x / width
             c = base
-            for i, (foot, lean, wide, bright, low, high) in enumerate(CURTAINS):
+            for i, (foot, lean, wide, bright, low, high) in enumerate(CURTAINS if curtains else []):
                 # The further up, the further right; and it sways.
                 off = u - foot - lean * (0.75 - t) + 0.10 * (waves.at(t * 2.3 + i * 9.7) - 0.5)
                 if off < -wide or off > 2.6 * wide:
                     continue
                 shape = 1 - off / (-wide) if off < 0 else (1 - off / (2.6 * wide)) ** 2      # sharp on the left
                 ray = 0.55 + 0.45 * rays.at((u - lean * (0.75 - t)) * 46 + i * 31)
-                c = mix(c, mix(high, low, smooth(0.1, 0.65, t)), min(0.85, shape * ray * bright * fade))
+                c = mix(c, mix(high, low, smooth(0.1, 0.65, t)), min(0.85, shape * ray * bright * fade * curtains))
             row.append(c)
         rows.append(row)
     stars = random.Random(5)
-    for _ in range(width * height // 2600):
+    for _ in range(width * height // 2600 if starlight else 0):
         x, y, light = stars.randrange(width), int(stars.random() ** 1.8 * shore * 0.55), stars.random() ** 3
-        rows[y][x] = mix(rows[y][x], (255, 255, 255), 0.15 + 0.7 * light)
+        rows[y][x] = mix(rows[y][x], (255, 255, 255), min(1.0, (0.15 + 0.7 * light) * starlight))
     return rows
 
 
-def draw_mountains(rows, width, height, shore):
+def draw_mountains(rows, width, height, shore, over, much):
     for i, (left, middle, right, rough, shade, light) in enumerate(RIDGES):
         shape, rock = Noise(20 + i), Rock(40 + i)
         tops = []
@@ -148,6 +172,7 @@ def draw_mountains(rows, width, height, shore):
                 c = mix(mix(shade, (0, 0, 0), 0.28 * (1 - lit)), mix(shade, light, 0.30 + 0.62 * lit), snow)
                 c = mix(c, (96, 116, 180), 0.22 * lit * (1 - snow))
                 c = mix(c, (150, 134, 200), 0.38 * (deep / max(1.0, shore - top)) ** 3)      # haze over the water
+                c = mix(c, over, much) if over else c
                 rows[y][x] = mix(rows[y][x], c, min(1.0, y + 1 - top))
 
 
@@ -170,11 +195,13 @@ def draw_lake(rows, width, height, shore):
 
 
 def main():
-    path = sys.argv[1]
-    width, height = (int(sys.argv[2]), int(sys.argv[3])) if len(sys.argv) > 3 else (1280, 800)
+    (sky, curtains, starlight, over, much), path = LOOKS[sys.argv[1]], sys.argv[2]
+    width, height = (int(sys.argv[3]), int(sys.argv[4])) if len(sys.argv) > 4 else (1280, 800)
     shore = int(height * SHORE)
-    rows = draw_sky(width, height, shore)
-    draw_mountains(rows, width, height, shore)
+    rows = draw_sky(width, height, shore, sky, curtains, starlight)
+    if sys.argv[1] == "day":
+        draw_clouds(rows, width, shore)
+    draw_mountains(rows, width, height, shore, over, much)
     draw_lake(rows, width, height, shore)
     grain = random.Random(7)                    # hides the steps between nearly equal colours
     data = bytearray()

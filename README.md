@@ -73,6 +73,8 @@ On the desktop:
   back from the dock at the bottom. `windows` lists them (and can move,
   resize, minimise and raise them), `windows stats` shows the frame rate
   and draw time.
+- The button at the top right (or Windows+A) opens quick settings: dark colours,
+  quiet, the volume and the notifications. Windows+I opens Settings.
 - In the terminal, `sketch &` and `bounce &` start programs that open their
   own windows.
 

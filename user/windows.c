@@ -9,7 +9,7 @@ static const char usage[] =
     "       windows workspace NUMBER [WINDOW]        show it, or move a window there\n"
     "       windows move WINDOW X Y\n"
     "       windows resize WINDOW WIDTH HEIGHT\n"
-    "       windows panels                           where the bar, the dock and the launcher are\n"
+    "       windows panels                           where the bar, the dock and the other panels are\n"
     "       windows stats                            the display server's frames\n";
 
 static int server;

@@ -37,6 +37,8 @@ int main(int argc, char **argv) {
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
         struct window_event e;
-        if (window_event(window, &e, 1000 - (uint64_t)ts.tv_nsec / 1000000) == 1 && e.type == EVENT_CLOSE) return 0;
+        if (window_event(window, &e, 1000 - (uint64_t)ts.tv_nsec / 1000000) != 1) continue;
+        if (e.type == EVENT_CLOSE) return 0;
+        if (e.type == EVENT_THEME) shown = 0;
     }
 }

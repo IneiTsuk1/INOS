@@ -39,6 +39,12 @@ bool sound_present(void);
    cannot play). */
 int64_t sound_write(uint64_t offset, const void *data, uint64_t length);
 
+/* /dev/volume: how loud everything plays, 0 (silent) to 100, as text such as
+   "70\n". It works on the samples, so it is the same with every sound card;
+   what is in the ring already (a third of a second) keeps its volume. */
+int64_t sound_volume_read(uint64_t offset, void *buffer, uint64_t length);
+int64_t sound_volume_write(uint64_t offset, const void *buffer, uint64_t length);
+
 /* Start the sound thread, if a driver registered. */
 void sound_init(void);
 

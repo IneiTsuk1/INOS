@@ -2,7 +2,8 @@
    bar, the dock, the launcher and the login screen all draw with these.
 
    They come from /etc/theme, and then from .theme in the user's home
-   directory, when a program first asks. One setting a line:
+   directory, when a program first asks, and again before EVENT_THEME. One
+   setting a line:
 
        base = dark            start from the light or the dark colours
        accent = #16a34a       any name below
@@ -42,3 +43,4 @@ struct theme {
 };
 
 const struct theme *theme(void);
+void theme_reload(void);            /* window_event does this */

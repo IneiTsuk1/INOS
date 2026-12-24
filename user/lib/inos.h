@@ -100,6 +100,10 @@ int window_icon(int window, const char *name);
    has drawn and it is time for the next picture. That is up to 60 times a
    second, and once a second while the window is hidden. */
 int window_frame(int window);
+/* Tell the user something, also without a window: it shows for a moment, and
+   quick settings keep it. `title` has room for 31 bytes, `text` for 71;
+   `icon` is a name in /icons. 0, or -1: there is no desktop. */
+int notify(const char *title, const char *text, const char *icon);
 /* close() closes a window too, but keeps its pixels mapped until another
    window opens. */
 int window_close(int window);

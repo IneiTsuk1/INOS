@@ -50,8 +50,11 @@ The rules:
 6. **Desktop environment**, in the Aurora design. The look is done
    ([desktop.md](desktop.md#the-look-aurora)): colours, glass, round windows,
    wallpaper and icons. So are the top bar, the dock and the launcher with search,
-   as programs ([desktop.md](desktop.md#the-bar-the-dock-and-the-launcher)). Next: quick settings, notifications, settings, animations and
-   wallpapers that change.
+   as programs ([desktop.md](desktop.md#the-bar-the-dock-and-the-launcher)). So are quick
+   settings, notifications, the Settings program, animations and wallpapers that
+   change ([desktop.md](desktop.md#quick-settings-notifications-and-settings)). Left: icons on
+   the wallpaper, which come with the file manager, and Wi-Fi, Bluetooth and
+   brightness, which need drivers.
 7. **Applications** (started, [apps.md](apps.md)): apps are packages with a manifest and
    permissions. Files and the Text Editor are done. Next: an image viewer, a calculator, a
    system monitor and an application manager, and last a browser.

@@ -114,6 +114,7 @@ struct window *window_add(int channel, const struct display_message *open, uint3
     w->id = next_id++;
     w->channel = channel;
     w->drop_fd = -1;
+    w->version = open->version;
     strcpy(w->icon, "program");
     copy_title(w, open->text);
     w->content = (struct canvas){ pixels, open->width, open->height, open->width };
@@ -152,6 +153,7 @@ struct window *window_add(int channel, const struct display_message *open, uint3
         w->next = bottom;
         bottom = w;
     }
+    animate_open(w);
     damage_window(w);
     windows_changed();
     if (w->owner && w->owner->minimised) w->minimised = true;
@@ -177,6 +179,7 @@ void window_remove(struct window *w) {
     drag_forget(w);
     switcher_forget(w);
     unlink_window(w);
+    animate_close(w);
     if (!hidden(w)) damage_window(w);
     windows_changed();
     if (focus == w) focus = NULL;
@@ -205,6 +208,8 @@ void set_minimised(struct window *w, bool minimised) {
     if (w->minimised == minimised) return;
     for (w = window_root(w); w; w = dialog_of(w)) {
         damage_window(w);
+        if (minimised) animate_close(w);
+        else animate_open(w);
         w->minimised = minimised;
     }
     windows_changed();

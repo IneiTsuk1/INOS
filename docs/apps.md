@@ -34,7 +34,7 @@ opens = text .txt .md .c .h
 | `id` | Which app this is, wherever it is installed: no two have the same one. Letters, digits, `.`, `-` and `_`, with at least one dot |
 | `name` | What people see (up to 23 characters) |
 | `version` | Any text (up to 15 characters) |
-| `program` | The program, in the folder. Only apps in `/apps` may name one elsewhere, with its whole path, as the terminal does; those cannot be packed |
+| `program` | The program, in the folder. Only apps in `/apps` may name one elsewhere, with its whole path, as the terminal and Settings do; those cannot be packed |
 | `about` | One line. May be left out, as may all that follow |
 | `icon` | A BMP with alpha, 96 x 96: it is made smaller for each place. Without it, the one in `/icons` with the app's short name |
 | `permissions` | What it may do, see below. None: nothing special |

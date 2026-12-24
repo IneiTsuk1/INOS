@@ -69,6 +69,10 @@ def tile(colour):
     return box(0.5, 0.5, 15, 15, colour, 3.8)
 
 
+BELL = [box(4, 3.4, 8, 8.4, ICE, 4), box(4, 7, 8, 4.8, ICE), box(2.6, 10.6, 10.8, 1.7, ICE, 0.8), disc(8, 13.4, 1.3, ICE),
+        disc(8, 2.9, 1, ICE)]
+SPEAKER = [box(1.6, 5.8, 4, 4.4, ICE, 0.8), polygon([(4, 7.9), (8.4, 2.8), (8.4, 13.2)], ICE)]
+
 # A colour may be a pair: a gradient, from the top of the icon to the bottom.
 # Later shapes are on top.
 ICONS = {
@@ -93,6 +97,18 @@ ICONS = {
     "logout": [tile(DUSK), box(3, 3.5, 4, 9, WHITE, 1), line(6, 8, 12.4, 8, 1.5, WHITE),
                line(10, 5.6, 12.5, 8, 1.5, WHITE), line(10, 10.4, 12.5, 8, 1.5, WHITE), box(5.4, 5, 1.6, 6, VIOLET)],
     "restart": [tile(SEA), arc(8, 8.4, 3.9, 1.6, 60, 360, WHITE), polygon([(7.8, 2), (11.8, 4.5), (7.8, 7)], WHITE)],
+    "settings": [tile(STEEL), box(1, 1, 14, 14, DARK, 3.4), line(3.6, 5, 12.4, 5, 1.1, STEEL), line(3.6, 8, 12.4, 8, 1.1, STEEL),
+                 line(3.6, 11, 12.4, 11, 1.1, STEEL), disc(10, 5, 1.6, BLUE), disc(5.8, 8, 1.6, MINT), disc(9, 11, 1.6, VIOLET)],
+    # Without a tile: for the bar and quick settings.
+    "bell": BELL,
+    "quiet": BELL + [line(2.4, 2.4, 13.6, 13.6, 3, INK), line(2.4, 2.4, 13.6, 13.6, 1.3, ROSE)],
+    "sound": SPEAKER + [arc(8, 8, 3.2, 1.2, 45, 135, ICE), arc(8, 8, 6, 1.2, 45, 135, ICE)],
+    "sound-off": SPEAKER + [line(10.6, 6, 14.4, 10, 1.3, ROSE), line(14.4, 6, 10.6, 10, 1.3, ROSE)],
+    "network": [arc(8, 8, 6.4, 1.2, 0, 360, ICE), line(1.6, 8, 14.4, 8, 1.1, ICE), line(8, 1.6, 8, 14.4, 1.1, ICE),
+                arc(1.8, 8, 7.6, 1.1, 55, 125, ICE), arc(14.2, 8, 7.6, 1.1, 235, 305, ICE)],
+    "moon": [(lambda x, y: math.hypot(x - 7.4, y - 8.4) <= 5.8 and math.hypot(x - 10.4, y - 5.8) > 5, ICE)],
+    "motion": [disc(11, 8, 3.6, ICE), line(1.6, 5.2, 6, 5.2, 1.2, STEEL), line(0.9, 8, 5, 8, 1.2, STEEL),
+               line(1.6, 10.8, 6, 10.8, 1.2, STEEL)],
     "power": [tile(WARM), arc(8, 8.6, 4, 1.6, 38, 322, WHITE), line(8, 3.2, 8, 7.8, 1.6, WHITE)],
 }
 

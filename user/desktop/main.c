@@ -36,6 +36,19 @@ void desktop_quit(int code) {
     for (struct window *w = bottom; w; w = w->next) send_close(w);
 }
 
+void settings_reload(void) {
+    uint32_t glass = theme()->panel;
+    theme_reload();
+    animate_setting();
+    /* The picture takes a while: only if it is another one. */
+    if (wallpaper_setting_changed() || theme()->panel != glass) background_changed();
+    add_damage(0, 0, screen.width, screen.height);
+    for (struct window *w = bottom; w; w = w->next) {
+        if (w->version >= 3) send_event(w, (struct window_event){ .type = EVENT_THEME });
+    }
+    tell_theme();
+}
+
 static void read_input(void) {
     struct input_event events[16];
     ssize_t n;
@@ -67,6 +80,7 @@ int main(int argc, char **argv) {
     signal(SIGTERM, on_term);
     signal(SIGCHLD, on_child);
     signal(SIGPIPE, SIG_IGN);
+    animate_setting();
     if (!compose_start(display, &info) || !clients_start(4)) {
         fprintf(stderr, "desktop: cannot start: %s\n", strerror(errno));
         return 1;
@@ -76,23 +90,27 @@ int main(int argc, char **argv) {
 
     int64_t next_frame = 0;
     for (;;) {
-        int wait = shell_tick();
+        shell_tick();
         if (told_to_end || getppid() != session) desktop_quit(SESSION_DONE);
         int64_t now = now_us();
         if (quit_at && (bottom == NULL || now >= quit_at)) break;
         /* A signal just before poll does not end it: so look again every
            second whatever happens. */
-        int most = quit_at ? 50 : 1000;
-        if (wait < 0 || wait > most) wait = most;
-        if (have_damage() || frames_wanted()) {
+        int wait = quit_at ? 50 : 1000;
+        if (wallpaper_is_old()) background_changed();
+        if (have_damage() || frames_wanted() || animating()) {
             if (now >= next_frame) {
+                animate(now);
                 if (have_damage()) compose_all();
                 send_frames(now);
                 /* The next turn after this one: a late frame does not
                    move those that follow. */
                 next_frame += FRAME_US * ((now - next_frame) / FRAME_US + 1);
-            } else {
-                wait = (int)((next_frame - now) / 1000) + 1;
+                now = now_us();
+            }
+            /* Nobody wakes us for the next step of something that moves. */
+            if (have_damage() || frames_wanted() || animating()) {
+                wait = next_frame > now ? (int)((next_frame - now) / 1000) + 1 : 0;
             }
         }
         else send_frames(now);                  /* to the hidden ones */

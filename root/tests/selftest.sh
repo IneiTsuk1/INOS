@@ -248,6 +248,11 @@ run play /sounds/tone.wav
 run play /sounds/mono.wav
 sleep 1
 sound | grep "2 WAV files"
+sound | grep "volume 100"
+run sh /tests/volume.sh > /tmp/volume.txt; grep refused /tmp/volume.txt
+grep 40 /tmp/volume.txt
+sound | grep "volume 40"
+cat /proc/net | grep "Address: 10.0.2.15"
 run play /home/welcome.txt > /tmp/e.txt; grep "not a WAV" /tmp/e.txt
 
 # What a display server in user space needs (docs/gui.md): channels that

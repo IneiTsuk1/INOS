@@ -171,6 +171,18 @@ void canvas_blit(struct canvas *to, int x, int y, const struct canvas *from) {
     }
 }
 
+void canvas_mix(struct canvas *c, const struct canvas *other, int alpha) {
+    uint32_t a = (uint32_t)alpha + (alpha > 127), b = 256 - a;
+    for (int y = 0; y < c->height; y++) {
+        uint32_t *p = c->pixels + (size_t)y * (size_t)c->pitch;
+        const uint32_t *q = other->pixels + (size_t)y * (size_t)other->pitch;
+        for (int x = 0; x < c->width; x++) {
+            p[x] = (((p[x] & 0xFF00FF) * b + (q[x] & 0xFF00FF) * a) >> 8 & 0xFF00FF) |
+                   (((p[x] & 0xFF00) * b + (q[x] & 0xFF00) * a) >> 8 & 0xFF00);
+        }
+    }
+}
+
 void canvas_layer(struct canvas *to, int x, int y, const struct canvas *from) {
     int left = x, top = y, w = from->width, h = from->height;
     if (!clip(to, &x, &y, &w, &h)) return;

@@ -97,9 +97,11 @@ int text_width(const char *text) {
    left corner is at (ox, oy). */
 static void draw_window(struct canvas *on, const struct window *w, int ox, int oy) {
     struct rect c = content_rect(w);
+    fade_begin(on, w->shown);
     draw_frame(on, w, ox, oy);
     canvas_blit(on, c.x - ox, c.y - oy, &w->content);
     draw_over_content(on, w, ox, oy);
+    fade_end(on, w->shown);
 }
 
 static void draw_outline(struct canvas *on, int ox, int oy) {
@@ -122,7 +124,7 @@ static void compose(struct rect r) {
     struct canvas view = canvas_part(&screen, r.x, r.y, r.w, r.h);
     struct window *start = NULL;                /* the top window covering all of r */
     for (struct window *w = bottom; w; w = w->next) {
-        if (!hidden(w) && rect_contains(content_rect(w), r)) start = w;
+        if (!hidden(w) && w->shown == 255 && rect_contains(content_rect(w), r)) start = w;
     }
     struct window *next = start ? start : bottom;       /* the first to draw whole */
     if (start == NULL) {
@@ -140,6 +142,10 @@ static void compose(struct rect r) {
     }
     for (struct window *w = next; w; w = w->next) {
         if (!hidden(w) && rect_overlaps(with_shadow(frame_rect(w)), r)) draw_window(&view, w, r.x, r.y);
+    }
+    const struct window *g;
+    for (int i = 0; (g = ghost(i)); i++) {
+        if (rect_overlaps(with_shadow(frame_rect(g)), r)) draw_window(&view, g, r.x, r.y);
     }
     if (outline.w > 0 && rect_overlaps(outline, r)) draw_outline(&view, r.x, r.y);
     draw_panels(&view, r.x, r.y, r);
@@ -240,7 +246,18 @@ void compose_all(void) {
 
 /* ---- Starting ------------------------------------------------------------------------- */
 
-#define WALLPAPER "/pictures/wallpaper.bmp"
+/* The wallpaper, with the bar's glass on it: nothing under that moves. */
+static void make_background(void) {
+    wallpaper_draw(&background);
+    if (login_screen) return;
+    draw_glass(&background, (struct rect){ 0, 0, background.width, TOP_BAR }, 0, 0, 0, TINT);
+    canvas_fill_alpha(&background, 0, TOP_BAR - 1, background.width, 1, theme()->panel_edge, 60);
+}
+
+void background_changed(void) {
+    make_background();
+    add_damage(0, 0, screen.width, screen.height);
+}
 
 bool compose_start(int display, const struct display_info *info) {
     display_fd = display;
@@ -249,29 +266,7 @@ bool compose_start(int display, const struct display_info *info) {
     background = (struct canvas){ malloc((size_t)screen.width * (size_t)screen.height * 4),
                                   screen.width, screen.height, screen.width };
     if (screen.pixels == NULL || background.pixels == NULL) return false;
-    for (int y = 0; y < background.height; y++) {   /* behind, or instead of, the wallpaper */
-        int t = y * 255 / background.height;
-        canvas_fill(&background, 0, y, background.width, 1, RGB(20 + t / 4, 30 + t / 5, 70 + t / 3));
-    }
-    struct canvas picture;
-    const char *problem = bmp_load(WALLPAPER, &picture);
-    if (problem) {
-        fprintf(stderr, "desktop: %s: %s\n", WALLPAPER, problem);
-    } else {
-        /* As large as it takes to fill the screen: what is too much hangs over. */
-        int w = background.width, h = (int)((int64_t)w * picture.height / picture.width);
-        if (h < background.height) {
-            h = background.height;
-            w = (int)((int64_t)h * picture.width / picture.height);
-        }
-        canvas_photo(&background, (background.width - w) / 2, (background.height - h) / 2, w, h, &picture);
-        free(picture.pixels);
-    }
-    if (!login_screen) {                        /* the bar is glass, but nothing under it moves */
-        draw_glass(&background, (struct rect){ 0, 0, background.width, TOP_BAR }, 0, 0, 0, TINT);
-        canvas_fill_alpha(&background, 0, TOP_BAR - 1, background.width, 1, theme()->panel_edge, 60);
-    }
     second_start = now_us();
-    add_damage(0, 0, screen.width, screen.height);
+    background_changed();
     return true;
 }

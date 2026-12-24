@@ -1,7 +1,7 @@
 /* The display server (/bin/desktop): the session manager (user/session.c)
    lends it the screen, the keyboard and the mouse, and runs it as the user
    who logged in. It manages every program's windows, and draws them all. The
-   bar, the dock and the launcher are programs too, on glass that it draws.
+   bar, the dock and the other panels are programs too, on glass that it draws.
 
      main.c      starting, waiting for something to happen, stopping
      clients.c   the programs' channels: display_protocol.h
@@ -11,7 +11,10 @@
      input.c     the mouse and the keyboard
      shortcuts.c the desktop's own keys, and the window switcher
      glass.c     blurred glass, and shadows
-     panels.c    the bar, the dock and the launcher
+     animate.c   fading in and out
+     wallpaper.c the picture behind everything
+     panels.c    the bar, the dock and the other panels
+     notices.c   notifications
      drag.c      what is dragged from one window to another
      clipboard.c what was copied
      shell.c     starting programs, and the panels again when they end
@@ -45,7 +48,7 @@
 #define TOP_BAR    28               /* the bar along the top of the desktop    */
 #define WORKSPACES 4
 #define ICON_NAME  32
-#define MAX_GLASS  3                /* over the windows: the dock, the launcher and the switcher */
+#define MAX_GLASS  PANELS           /* over the windows: every panel but the bar, and the switcher */
 
 struct rect { int x, y, w, h; };
 
@@ -80,6 +83,8 @@ struct window {
     int event_count;
     char icon[ICON_NAME];
     int workspace;
+    int shown;                      /* of 255: less while it fades in (animate.c) */
+    int version;                    /* of the protocol its program speaks */
     bool swept;                     /* Win+D minimised it */
     enum zone zone;
     struct rect free;               /* its frame before it went to that zone */
@@ -176,6 +181,7 @@ extern struct canvas screen;        /* the picture that display_present shows */
 extern struct rect outline;         /* while an edge is dragged (w 0: none) */
 
 bool compose_start(int display, const struct display_info *info);
+void background_changed(void);      /* the wallpaper or the theme: make it again */
 void add_damage(int x, int y, int w, int h);
 void damage_rect(struct rect r);
 void damage_window(const struct window *w);     /* with its shadow */
@@ -217,6 +223,34 @@ void draw_glass_edge(struct canvas *on, struct rect r, int ox, int oy, int radiu
 struct rect with_shadow(struct rect r);
 void draw_shadow(struct canvas *on, struct rect r, int ox, int oy);
 
+/* ---- animate.c --------------------------------------------------------------------- */
+
+void animate_setting(void);         /* read it (again) */
+int fade_from(void);                /* what fades in starts with this `shown`: 0, or 255 if nothing moves */
+void animate_open(struct window *w);
+void animate_close(const struct window *w);     /* call it while it still shows */
+bool animating(void);
+void animate(int64_t now);          /* before each frame */
+const struct window *ghost(int i);  /* what still shows of closed windows; NULL: no more */
+/* Around drawing something that is only `shown` of 255 there. */
+void fade_begin(const struct canvas *view, int shown);
+void fade_end(struct canvas *view, int shown);
+
+/* ---- wallpaper.c --------------------------------------------------------------------- */
+
+void wallpaper_draw(struct canvas *on);
+bool wallpaper_setting_changed(void);
+bool wallpaper_is_old(void);        /* time for the next one */
+
+/* ---- notices.c ----------------------------------------------------------------------- */
+
+void notice_add(pid_t from, const char *text);  /* text: DISPLAY_TEXT_MAX bytes, as in DISPLAY_NOTIFY */
+void show_notice(const char *format, ...) __attribute__((format(printf, 1, 2)));     /* one of ours */
+bool notice_get(int number, struct display_message *out);       /* 0: the newest. False: no more */
+bool notice_dismiss(int id, bool show);     /* 0: all. False: there is none */
+bool notices_unseen(void);
+void notices_seen(void);
+
 /* ---- drag.c ------------------------------------------------------------------------ */
 
 void drag_begin(struct window *w, const struct display_message *m, int fd);
@@ -237,16 +271,20 @@ void panel_remove(struct window *w);
 bool panel_pixels(struct window *w, uint32_t *pixels, int width, int height);  /* for the next update */
 void panel_update(struct window *w, struct rect part);
 int work_bottom(void);              /* windows that fill the screen end here, above the dock */
-bool launcher_shows(void);
-void show_launcher(bool show);
-bool launcher_key(int key);         /* false: it is not open, and the key is for a window */
+bool panel_shows(int which);
+void show_panel(int which, bool show);          /* the launcher, quick settings or a notification */
+void hide_popups(void);             /* the first two */
+bool popup_key(int key);            /* false: neither is open, and the key is for a window */
+bool panels_moving(void);           /* fading in or out: */
+void panels_move(int step);
 /* The panels' share of the mouse: true if no window may see it. `busy`: a
    window has the mouse. */
 bool panel_mouse(int x, int y, int buttons, int wheel, bool pressed, bool busy);
 void windows_changed(void);         /* or what else the panels show: they will be told */
 void tell_panels(void);
+void tell_theme(void);              /* them too: EVENT_THEME */
 int panel_line(int line, char *out, size_t size);       /* 0: there is no such line */
-int panel_glass(struct rect *out);  /* where glass is over the windows: how many, at most 2 */
+int panel_glass(struct rect *out);  /* where glass is over the windows: how many, at most PANELS - 1 */
 void draw_bar(struct canvas *on, int ox, int oy);
 void draw_panels(struct canvas *on, int ox, int oy, struct rect r);
 
@@ -255,15 +293,12 @@ void draw_panels(struct canvas *on, int ox, int oy, struct rect r);
 void shell_start(bool after_crash);
 void start_command(char *line);     /* "program arguments"; it is changed */
 void start_terminal(void);
-void show_notice(const char *format, ...) __attribute__((format(printf, 1, 2)));
-const char *current_notice(void);   /* "": there is none */
-/* Programs that ended, and a notice whose time is up: when to call it
-   next, in ms, or -1. */
-int shell_tick(void);
+void shell_tick(void);              /* programs that ended */
 
 /* ---- main.c ------------------------------------------------------------------------ */
 
 int64_t now_us(void);
 bool quitting(void);
 void desktop_quit(int code);        /* close every window, then end with this exit code */
+void settings_reload(void);         /* the user changed them */
 extern bool login_screen;           /* only the login window: no panels, no boxes */

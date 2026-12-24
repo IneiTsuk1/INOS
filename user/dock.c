@@ -81,7 +81,7 @@ static void look(void) {
     if (panel_ask(dock, &m, NULL, NULL) == 0) here = m.key;     /* first: which workspace */
     m = (struct display_message){ .type = DISPLAY_LIST };
     window_count = focused_id = 0;
-    if (panel_ask(dock, &m, each_window, &here) == 0) launcher = m.flags & 1;
+    if (panel_ask(dock, &m, each_window, &here) == 0) launcher = m.flags & LIST_LAUNCHER;
     cell_count = 0;
     cells[cell_count++] = (struct cell){ .window = -1 };
     for (int i = 0; i < app_count; i++) cells[cell_count++] = (struct cell){ .app = &apps[i], .window = -1 };
@@ -161,7 +161,7 @@ static int cell_at(int x) {
 }
 
 static void click(int i) {
-    struct display_message m = { .type = DISPLAY_LAUNCHER, .key = 2 };
+    struct display_message m = { .type = DISPLAY_SHOW, .id = PANEL_LAUNCHER, .key = 2 };
     if (i < 0) return;
     if (i > 0) {
         const struct cell *c = &cells[i];
@@ -200,7 +200,7 @@ int main(void) {
         if (e.type == PANEL_CHANGED) look();
         if (e.type == EVENT_MOUSE) under = cell_at(e.x);
         if (e.type == PANEL_LEAVE) under = -1;
-        if (under != was || e.type == PANEL_CHANGED) draw();
+        if (under != was || e.type == PANEL_CHANGED || e.type == EVENT_THEME) draw();
         if (e.type == EVENT_MOUSE) {
             if ((e.buttons & MOUSE_LEFT) && !(held & MOUSE_LEFT)) click(under);
             held = e.buttons;

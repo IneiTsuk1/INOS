@@ -46,7 +46,11 @@ Its icon is `/icons/greet-16.bmp` and `-32.bmp`, if there are such files
 (`tools/make_icons.py`).
 
 Without the toolkit: `window_create`, draw in what `window_map` gives,
-`window_update`, and wait with `window_event`. `user/sketch.c` does that.
+`window_update`, and wait with `window_event`. `user/sketch.c` does that. Such a
+program draws everything again when `EVENT_THEME` comes: the user chose other colours.
+
+To tell the user something while they do something else:
+`notify("Greet", "Your tea is ready", "greet")`. It works without a window too.
 
 ## What stays the same
 
@@ -72,13 +76,14 @@ in it, and does not compile if one changes. The self-test runs it.
   those you do not know.
 
 **Not promised:** how things look (sizes, colours, the font), `ui_internal.h`,
-and the messages from 100 up, which only the `windows` command and the bar, the
-dock and the launcher (`panel.h`) use.
+and the messages from 100 up, which only the `windows` command, the panels
+(`panel.h`) and `settings.h` use.
 
 | Version | What is new |
 | --- | --- |
 | 1 | Windows, dialogs, the clipboard, titles, drag and drop |
 | 2 | `window_icon`, `window_frame` |
+| 3 | `notify`; `EVENT_THEME`, and `UI_THEME` from `ui_wait` |
 
 ## Changing it
 

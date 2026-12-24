@@ -143,6 +143,7 @@ enum ui_action_kind {
     UI_KEY,                        /* a key no widget took: `key` */
     UI_CLOSED,                     /* the close box */
     UI_DRAGGED,                    /* line `id` of a list is dragged away: drag_start */
+    UI_THEME,                      /* the user chose other colours, and everything was drawn again */
     UI_DROPPED,                    /* something was dropped on `widget`: `id` is its kind; on
                                       icons, `key` is the item, or -1 */
     UI_CONTEXT,                    /* the right mouse button on `widget` (NULL: beside them all):
