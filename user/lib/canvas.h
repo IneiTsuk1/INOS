@@ -67,6 +67,6 @@ void canvas_photo(struct canvas *to, int x, int y, int w, int h, const struct ca
    malloc; NULL if there is not enough memory. */
 struct canvas canvas_shrink(const struct canvas *from, int width, int height);
 
-/* Read a 24- or 32-bit .bmp file: *out has pixels from malloc, with alpha.
-   NULL, or what is wrong with it. */
+/* Read a picture's file: *out has pixels from malloc, with alpha. NULL, or
+   what is wrong with it. The older name of picture_load (picture.h). */
 const char *bmp_load(const char *path, struct canvas *out);

@@ -5,6 +5,7 @@
 #include "dialog.h"
 #include "files.h"
 #include "font.h"
+#include "picture.h"
 #include "theme.h"
 #include "ui.h"
 
@@ -116,11 +117,6 @@ static int by_name(const void *a, const void *b) {
     return strcasecmp(*(char *const *)a, *(char *const *)b);
 }
 
-static bool is_picture(const char *name) {
-    size_t n = strlen(name);
-    return n > 4 && strcasecmp(name + n - 4, ".bmp") == 0;
-}
-
 /* The pictures beside `path`, which may have come or gone since. */
 static void look_around(void) {
     char dir[PATH_MAX];
@@ -132,7 +128,7 @@ static void look_around(void) {
     DIR *d = opendir(dir);
     if (d == NULL) return;
     for (struct dirent *e; (e = readdir(d)) != NULL; ) {
-        if (!is_picture(e->d_name)) continue;
+        if (!picture_name(e->d_name)) continue;
         char **more = realloc(names, ((size_t)count + 1) * sizeof(*names));
         if (more == NULL) break;
         names = more;
@@ -151,7 +147,7 @@ static void load(const char *file) {
     if (realpath(file, full) == NULL) snprintf(full, sizeof(full), "/%s", file + (*file == '/'));
     strcpy(path, full);
     look_around();
-    const char *wrong = bmp_load(path, &new);
+    const char *wrong = picture_load(path, &new);
     if (wrong) {
         snprintf(text, sizeof(text), "%.200s: %s", strrchr(path, '/') + 1, wrong);
         problem = text;

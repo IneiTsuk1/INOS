@@ -184,6 +184,8 @@ APP_ICONS = {
              [line(8 + 3.4 * x, 8.6 + 3.4 * y, 8 + 5.2 * x, 8.6 + 5.2 * y, 1.2, INK)
               for x, y in ((1, 0), (-1, 0), (0, 1), (0, -1), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7), (-0.7, -0.7))],
     "imageviewer": ICONS["picture"],
+    "browser": [tile(DUSK), disc(8, 8, 5.4, WHITE), arc(8, 8, 4.6, 0.9, 0, 360, BLUE), line(3.4, 8, 12.6, 8, 0.9, BLUE),
+                line(8, 3.4, 8, 12.6, 0.9, BLUE), arc(3.4, 8, 5.6, 0.9, 55, 125, BLUE), arc(12.6, 8, 5.6, 0.9, 235, 305, BLUE)],
     "calculator": [tile(DARK), box(3, 2.8, 10, 3, ICE, 0.9)] +
                   [box(3 + 2.7 * i, 7.2 + 2.2 * j, 1.9, 1.5, BLUE if i == 3 else PAPER, 0.5) for i in range(4) for j in range(3)],
     "systemmonitor": [tile(SEA), box(2, 3, 12, 10, DARK, 1.6), line(3.4, 9, 5.6, 9, 1.1, MINT), line(5.6, 9, 7, 5.4, 1.1, MINT),

@@ -140,7 +140,7 @@ writes over a file that another program changed.
 
 ## Image Viewer
 
-`user/apps/imageviewer`: .bmp pictures. The arrows (or Page Up and Down) show the others in the folder; the wheel, + and -
+`user/apps/imageviewer`: .bmp and .png pictures. The arrows (or Page Up and Down) show the others in the folder; the wheel, + and -
 zoom; 0 fits it in the window, 1 is a pixel for a pixel; drag to move it; R turns what is shown, not the file.
 
 ## Calculator
@@ -159,6 +159,24 @@ It reads `/proc/stat` and `/proc/tasks`, which are made for programs:
 - `tasks`: a line for each thread: id, process (0: the kernel's), parent, user, state, CPU, nice, CPU time in microseconds, memory in
   kB, and the name.
 
+## Web Browser
+
+`user/apps/browser`: pages from `http://` addresses, and `.html` files. It shows their text, links, lists and pictures
+(PNG and BMP), in the desktop's colours.
+
+- **Keys:** Ctrl+L goes to the address; Alt+Left and Right, or Backspace, go back and forward; Ctrl+R fetches the page
+  again; Esc stops; Ctrl with +, - and 0 changes the size of the text; the arrows, Page Up and Down, Space, Home and End scroll.
+- **Not yet:** `https`, which most web sites need (inos has no TLS), style sheets, forms, JPEG and GIF pictures, and columns that
+  line up in tables: the cells of a row stand one after the other.
+- **Never:** a page's programs do not run, cookies are not kept or sent, and a server is told only `User-Agent: inos`. A page
+  from the web cannot open files on this computer, also not when its server sends the browser on to one.
+- It may use the network and read files (`network files-read`), and nothing else: the kernel stops it from writing files or starting programs,
+  also if a page should find a mistake in it.
+
+How it works: `fetch.c` gets an address in a thread of its own, `html.c` turns a page into a list of pieces (text with a
+look, line ends, pictures), and `layout.c` puts those on lines for the window's width. `url.c` takes addresses apart. None of
+the four trusts what it reads. A page may have 4 MiB, and its pictures 8 million pixels together.
+
 ## Mines
 
 `user/packages/mines`, in the catalogue: a click opens a field, the right button puts a flag on it. Or the arrows, Space and F;
@@ -167,7 +185,7 @@ N starts again.
 ## Tests
 
 - `run apptest` (self-test): each right that `deny` takes, manifests, and installing,
-  updating and removing as guest, with broken and hostile packages. `run apptest desktop`: what the desktop refuses an app.
+  updating and removing as guest, with broken and hostile packages; reading PNG pictures. `run apptest desktop`: what the desktop refuses an app.
 - `tests/hwtest.py`, apps: Files and the Text Editor with the mouse and the keys, and an app installed while the
   desktop runs. Small apps: the calculator, the image viewer and the system monitor. App manager: installing a
-  game from the catalogue, playing it, and removing it.
+  game from the catalogue, playing it, and removing it. Browser: pages, pictures and links from a web server in the test itself.

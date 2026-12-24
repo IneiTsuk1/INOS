@@ -37,7 +37,7 @@
 #include "gui.h"
 
 #define UI_MAX_WIDGETS 32
-#define UI_TEXT_MAX    128
+#define UI_TEXT_MAX    256
 #define UI_AREA_MAX    (4 << 20)   /* bytes in a text area */
 #define UI_MENU_BAR_H  22          /* the menu bar's height, when there is one */
 #define UI_LINE_H      18          /* one line of a list */
@@ -66,7 +66,7 @@ struct ui_widget {
     int area_length, area_room;
     int left, want_x;              /* text: pixels scrolled away; where Up and Down aim */
     const char *const *items;      /* lists and icons: the lines, `count` of them */
-    int count, selected, top;      /* lists: the chosen line, and the first shown (text areas too) */
+    int count, selected, top;      /* lists: the chosen line, and the first shown (text areas and drawings too) */
     const char *icon;              /* buttons: a small icon in the place of the label */
     enum ui_view view;             /* icons: */
     const char *const *icons;      /* the name of each item's icon (icon.h) */
@@ -101,7 +101,9 @@ struct ui_widget {
 #define UI_TEXTAREA_INIT                { .kind = UI_TEXTAREA, .want_x = -1 }
 
 /* The program draws this one itself (canvas.h), and gets UI_CLICKED
-   (at `x`, `y`; and so does UI_CONTEXT), UI_PULLED, UI_WHEEL and UI_KEY for it. */
+   (at `x`, `y`; and so does UI_CONTEXT), UI_PULLED, UI_WHEEL and UI_KEY for it.
+   If what it shows is `max` pixels high, and that is more than fits, it has a
+   scroll bar: `top` is the first row to draw, which the bar changes. */
 #define UI_DRAWING_INIT(how)            { .kind = UI_DRAWING, .draw = (how) }
 
 /* A menu on the menu bar: a title, and items; each item has a number

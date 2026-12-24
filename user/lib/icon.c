@@ -60,8 +60,8 @@ bool icon_known(const char *name) {
 
 const char *icon_for_file(const char *name, const struct stat *st) {
     static const struct { const char *end, *icon; } kinds[] = {
-        { ".bmp", "file-picture" }, { ".wav", "file-sound" }, { ".app", "file-app" }, { ".txt", "file-text" },
-        { ".md", "file-text" }, { ".html", "file-text" }, { ".css", "file-text" }, { ".c", "file-text" },
+        { ".bmp", "file-picture" }, { ".png", "file-picture" }, { ".wav", "file-sound" }, { ".app", "file-app" }, { ".txt", "file-text" },
+        { ".md", "file-text" }, { ".html", "file-text" }, { ".htm", "file-text" }, { ".css", "file-text" }, { ".c", "file-text" },
         { ".h", "file-text" }, { ".sh", "file-text" }, { ".lua", "file-text" }, { ".conf", "file-text" },
     };
     static const struct { const char *name, *icon; } folders[] = {

@@ -6,4 +6,4 @@ about = Write and change text files
 program = app.elf
 icon = icon.bmp
 permissions = files
-opens = text .txt .md .c .h .sh .lua .html .css .conf
+opens = text .txt .md .c .h .sh .lua .css .conf
