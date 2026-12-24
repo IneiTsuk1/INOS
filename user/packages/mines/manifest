@@ -1,0 +1,7 @@
+# See docs/apps.md
+id = org.inos.mines
+name = Mines
+version = 1.0
+about = Find where the mines are, and step on none
+program = app.elf
+icon = icon.bmp

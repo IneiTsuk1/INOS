@@ -23,7 +23,7 @@ part of it is explained step by step there.
 | Storage | Block devices for IDE (DMA), virtio-blk, AHCI and NVMe disks, MBR and GPT partitions, retries and read-only after disk errors; a block cache with read-ahead and write-back; read/write ext2 and FAT32 (long names), tmpfs at `/tmp`, `/proc`; a virtual file system with a lock per mount, `mount`/`umount`, clean/dirty marks checked at boot ([docs/storage.md](docs/storage.md)); file descriptors, tar |
 | Shell | Line editing and history, pipes, redirection, variables, `man`, a full-screen text editor |
 | Security | Users and groups with ext2 permissions checked on every path, `login`, `su` and `passwd` with SHA-256-crypt hashes in `/etc/shadow`, set-user-id programs, a system call fuzzer in the self-test, stack canaries in the kernel and in programs, SMEP/SMAP, ASLR for programs and for the kernel itself (KASLR) ([docs/security.md](docs/security.md)) |
-| Apps | A file manager, a text editor, an image viewer, a calculator and a system monitor; apps are packages with a manifest, icon and permissions that the kernel enforces, installed with `app` or by a double click ([docs/apps.md](docs/apps.md)) |
+| Apps | A file manager, a text editor, an image viewer, a calculator, a system monitor and an application manager; apps are packages with a manifest, icon and permissions that the kernel enforces, installed with `app` or by a double click ([docs/apps.md](docs/apps.md)) |
 | Sessions | `/bin/init` runs the background services and starts crashed ones again; a login screen, a desktop that runs as the user, startup programs, and programs that close before the machine goes off ([docs/session.md](docs/session.md)) |
 | Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
 | Devices | USB through xHCI (keyboards, mice, sticks as block devices), Intel HD Audio playing WAV files through `/dev/audio`, a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
@@ -288,6 +288,7 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 | `src/` | The kernel |
 | `user/` | User programs; each `user/NAME.c` becomes `/bin/NAME` |
 | `user/apps/` | Apps; each `user/apps/NAME/` becomes `/apps/NAME` ([docs/apps.md](docs/apps.md)) |
+| `user/packages/` | Apps that come as packages to install, in `/packages` |
 | `root/` | Files copied onto the ext2 disk (`root.img`, disk 0) |
 | `disk/` | Files copied onto the FAT32 disk (`disk.img`, disk 1) |
 | `tools/make_pictures.py` | Makes the BMP pictures in `root/pictures` |

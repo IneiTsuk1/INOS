@@ -1,0 +1,9 @@
+# It may do everything, because the apps it starts and installs must not have
+# its limits too. See docs/apps.md.
+id = org.inos.appmanager
+name = Applications
+version = 1.0
+about = See, install and remove apps
+program = app.elf
+icon = icon.bmp
+permissions = all

@@ -161,20 +161,35 @@ user/build/desktop.elf: $(DESKTOP_OBJECTS) user/build/start.o $(LIBC_OBJECTS) us
 
 # Apps (docs/apps.md): user/apps/NAME/*.c make user/build/apps/NAME.elf, which
 # goes on the disk as /apps/NAME/app.elf, with the manifest and an icon beside
-# it. One without .c files is a manifest for a program in /bin.
+# it. One without .c files is a manifest for a program in /bin. Those in
+# user/packages are made the same way, but come as packages that can be installed.
 APPS := $(notdir $(patsubst %/,%,$(wildcard user/apps/*/)))
 APP_ELFS := $(patsubst %,user/build/apps/%.elf,$(notdir $(patsubst %/main.c,%,$(wildcard user/apps/*/main.c))))
+PACKAGES := $(notdir $(patsubst %/,%,$(wildcard user/packages/*/)))
+PACKAGE_FILES := $(patsubst %,build/packages/%.app,$(PACKAGES))
 APP_ICONS := $(patsubst user/build/apps/%.elf,build/icons/%.bmp,$(APP_ELFS))
-APP_OBJECTS = $(patsubst user/apps/%.c,user/build/apps/%.o,$(wildcard user/apps/$(1)/*.c))
+APP_OBJECTS = $(patsubst user/%.c,user/build/%.o,$(wildcard user/apps/$(1)/*.c user/packages/$(1)/*.c))
 
 user/build/apps/%.o: user/apps/%.c $(wildcard user/apps/*/*.h) $(USER_HEADERS) Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
+user/build/packages/%.o: user/packages/%.c $(wildcard user/packages/*/*.h) $(USER_HEADERS) Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
 .SECONDEXPANSION:
-$(APP_ELFS): user/build/apps/%.elf: $$(call APP_OBJECTS,%) user/build/start.o $(LIBC_OBJECTS) user/linker.ld
+$(APP_ELFS) $(patsubst %,user/build/apps/%.elf,$(PACKAGES)): user/build/apps/%.elf: $$(call APP_OBJECTS,%) user/build/start.o $(LIBC_OBJECTS) user/linker.ld
 	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
 	      user/build/start.o $(call APP_OBJECTS,$*) $(LIBC_OBJECTS) -o $@
+
+build/packages/%.app: user/build/apps/%.elf build/icons/%.bmp user/packages/%/manifest
+	rm -rf build/packages/$* && mkdir -p build/packages/$*
+	cp user/packages/$*/manifest build/packages/$*/manifest
+	cp user/build/apps/$*.elf build/packages/$*/app.elf
+	cp build/icons/$*.bmp build/packages/$*/icon.bmp
+	chmod 755 build/packages/$*/app.elf
+	tar --format=ustar --owner=0 --group=0 -C build/packages -cf $@ $*
 
 build/icons/%.bmp: tools/make_icons.py
 	@mkdir -p build/icons
@@ -241,7 +256,7 @@ build/wallpapers/%.bmp: tools/make_wallpaper.py
 	@mkdir -p build/wallpapers
 	python3 tools/make_wallpaper.py $* $@
 
-root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) $(wildcard user/apps/*/manifest) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf tools/make_icons.py $(WALLPAPERS)
+root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) $(PACKAGE_FILES) $(wildcard user/apps/*/manifest) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf tools/make_icons.py $(WALLPAPERS)
 	rm -rf build/root root.img
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
 	         build/root/root build/root/home/guest
@@ -251,6 +266,8 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) $(wildcard user/ap
 	for a in $(APPS); do cp user/apps/$$a/manifest build/root/apps/$$a/; done
 	for a in $(patsubst user/build/apps/%.elf,%,$(APP_ELFS)); do \
 	    cp user/build/apps/$$a.elf build/root/apps/$$a/app.elf; cp build/icons/$$a.bmp build/root/apps/$$a/icon.bmp; done
+	mkdir -p build/root/packages
+	cp $(PACKAGE_FILES) build/root/packages/
 	mkdir -p build/root/sounds build/root/fonts build/root/icons
 	mkdir -p build/root/pictures/wallpapers
 	cp $(WALLPAPERS) build/root/pictures/wallpapers/

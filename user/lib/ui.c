@@ -408,6 +408,14 @@ static struct ui_action act(enum ui_action_kind kind, struct ui_widget *w, int i
     return (struct ui_action){ .kind = kind, .widget = w, .id = id };
 }
 
+/* The same, with a place in the widget. */
+static struct ui_action act_at(enum ui_action_kind kind, struct ui_widget *w, int id, int x, int y) {
+    struct ui_action a = act(kind, w, id);
+    a.x = x - w->x;
+    a.y = y - w->y;
+    return a;
+}
+
 /* A check box, radio button or slider gets a new value. */
 static struct ui_action set_value(struct ui *ui, struct ui_widget *w, int value) {
     if (value < w->min) value = w->min;
@@ -534,6 +542,7 @@ static struct ui_action dragged(struct ui *ui, int x, int y) {
         a.y = y - ui->press_y;
         ui->press_x = x;
         ui->press_y = y;
+        if (a.x || a.y) ui->may_choose = false;     /* not a click any more */
         return a.x || a.y ? a : act(UI_NOTHING, w, 0);
     } else if (ui->may_drag) {
         /* The desktop has the mouse from here, until EVENT_DRAG_END. */
@@ -562,12 +571,7 @@ static bool double_click(struct ui *ui, int x, int y) {
 static struct ui_action wheel_for(struct ui *ui, int x, int y, int steps) {
     for (int i = 0; i < ui->count && ui->open_menu < 0; i++) {
         struct ui_widget *w = ui->widgets[i];
-        if (inside(w, x, y) && w->kind == UI_DRAWING) {
-            struct ui_action a = act(UI_WHEEL, w, steps);
-            a.x = x - w->x;
-            a.y = y - w->y;
-            return a;
-        }
+        if (inside(w, x, y) && w->kind == UI_DRAWING) return act_at(UI_WHEEL, w, steps, x, y);
         if (!inside(w, x, y) || (w->kind != UI_LIST && w->kind != UI_ICONS && w->kind != UI_TEXTAREA)) continue;
         scroll_to_line(w, w->top + steps * WHEEL_LINES);
         ui_redraw(ui, w);
@@ -618,7 +622,7 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
         ui->press_y = y;
         if (w == NULL || !takes_keys(w)) return act(UI_CONTEXT, NULL, -1);
         ui_focus(ui, w);
-        if (w->kind != UI_LIST && w->kind != UI_ICONS) return act(UI_CONTEXT, w, -1);
+        if (w->kind != UI_LIST && w->kind != UI_ICONS) return act_at(UI_CONTEXT, w, -1, x, y);
         int line = w->kind == UI_ICONS ? ui_icons_at(w, x, y) : w->top + (y - w->y - 2) / UI_LINE_H;
         if (line >= w->count) line = -1;
         if (w->kind == UI_ICONS) ui_icons_press(w, line, 0);
@@ -643,6 +647,7 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
                 ui->bar_grab = at >= 0 && at < s.knob ? at : s.knob / 2;
                 return dragged(ui, x, y);
             }
+            if (w->kind == UI_DRAWING) ui->may_choose = true;
             if (w->kind == UI_BUTTON) {
                 w->pressed = true;
                 ui_redraw(ui, w);
@@ -701,6 +706,8 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
             if (inside(w, x, y)) return act(UI_CLICKED, w, 0);   /* let go on it: pressed */
         } else if ((w->kind == UI_CHECKBOX || w->kind == UI_RADIO) && inside(w, x, y)) {
             return set_value(ui, w, w->kind == UI_RADIO ? 1 : !w->value);
+        } else if (w->kind == UI_DRAWING) {
+            if (ui->may_choose && inside(w, x, y)) return act_at(UI_CLICKED, w, 0, x, y);
         } else if (w->kind == UI_ICONS) {
             if (!ui->may_choose || ui->on_bar) return act(UI_NOTHING, w, 0);
             ui_choose(w, w->selected);
