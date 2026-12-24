@@ -169,7 +169,7 @@ void signal_deliver(struct interrupt_frame *frame) {
             if (default_ignores(sig)) continue;
             if (default_stops(sig)) {
                 thread_stop_self(sig);          /* back here after SIGCONT */
-                if (t->kill_pending) exit_program_signal(t->kill_signal ? t->kill_signal : SIGKILL);
+                if (thread_killed_by(t)) exit_program_signal(thread_killed_by(t));
                 continue;
             }
             exit_program_signal(sig);

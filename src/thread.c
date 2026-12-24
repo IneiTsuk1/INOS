@@ -1195,8 +1195,8 @@ void thread_exit(void) {
        address space is still there and this thread can still sleep. */
     if (me->address_space && me->areas) vm_sync_all(me);
     /* Spawned by another program? Tell the parent (its wait wakes up). */
-    if (me->kill_pending) {                     /* killed: 128 + the signal, as shells say */
-        int sig = me->kill_signal ? me->kill_signal : SIGKILL;
+    int sig = thread_killed_by(me);
+    if (sig) {                                  /* killed: 128 + the signal, as shells say */
         if (me->exit_code) *me->exit_code = 128 + sig;
         if (me->status) me->status->signal = sig;
     }
@@ -1272,6 +1272,13 @@ bool thread_kill(int id) {
     return thread_kill_signal(id, SIGKILL);
 }
 
+/* t may be running on another CPU, and looks at kill_pending without a lock:
+   the signal is there before it. The first one counts. */
+static void mark_killed(struct thread *t, int sig) {
+    if (!t->kill_signal) t->kill_signal = sig;
+    __atomic_store_n(&t->kill_pending, true, __ATOMIC_RELEASE);
+}
+
 /* With threads_lock held: kill t, if it is a user program's thread. A
    status record to report (it ended at once) goes in *ended, for the
    caller to give process_ended once it holds no lock. */
@@ -1285,8 +1292,7 @@ static bool kill_locked(struct thread *t, int sig, struct child_status **ended) 
            it gives up the wait and ends itself on its way out of
            the kernel. If it has not blocked yet, the note makes
            its thread_block return at once. */
-        t->kill_pending = true;
-        if (!t->kill_signal) t->kill_signal = sig;
+        mark_killed(t, sig);
         if (t->state == THREAD_BLOCKED) make_ready(t);
         else t->wakeup_pending = true;
         killed = true;
@@ -1294,8 +1300,7 @@ static bool kill_locked(struct thread *t, int sig, struct child_status **ended) 
         /* Running on another CPU, holding a mutex (step 36), or in
            a mutex's line of waiters: it cannot just vanish. It
            ends itself at an interrupt once it holds no mutex. */
-        t->kill_pending = true;
-        if (!t->kill_signal) t->kill_signal = sig;
+        mark_killed(t, sig);
         killed = true;
     } else if (t->state != THREAD_DEAD) {
         if (t->state == THREAD_READY) queue_remove(q, t);
