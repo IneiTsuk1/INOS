@@ -92,6 +92,13 @@ int64_t sys_seteuid(struct interrupt_frame *f);
 int64_t sys_setgid(struct interrupt_frame *f);
 int64_t sys_setegid(struct interrupt_frame *f);
 
+/* Disks and the network, as a whole (sys_admin.c). */
+int64_t sys_statvfs(struct interrupt_frame *f);
+int64_t sys_mount(struct interrupt_frame *f);
+int64_t sys_umount(struct interrupt_frame *f);
+int64_t sys_ping(struct interrupt_frame *f);
+int64_t sys_net_renew(struct interrupt_frame *f);
+
 /* Time and the system (sys_time.c). */
 int64_t sys_nanosleep(struct interrupt_frame *f);
 int64_t sys_uname(struct interrupt_frame *f);

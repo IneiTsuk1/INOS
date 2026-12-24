@@ -106,7 +106,7 @@ static void cmd_ping(int argc, char **argv) {
     for (uint32_t i = 1; i <= count && !keyboard_interrupted(); i++) {
         uint8_t ttl = 0;
         sent++;
-        int64_t us = icmp_ping(to, i, 1000, &ttl);
+        int64_t us = icmp_ping(to, 1000, &ttl);
         if (us >= 0) {
             kprintf("reply from %s: seq=%u ttl=%u time=%lu.%03lu ms\n", address, i, ttl,
                     (uint64_t)us / 1000, (uint64_t)us % 1000);

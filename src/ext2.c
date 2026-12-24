@@ -1222,6 +1222,15 @@ static bool ext2_setattr(struct vfs_node *node, uint16_t mode, uint32_t uid, uin
     return true;
 }
 
+static bool ext2_usage(void *instance, struct vfs_usage *out) {
+    const struct ext2_fs *fs = instance;
+    out->block_size = fs->block_size;
+    out->blocks = fs->sb.blocks_count;
+    out->free = fs->sb.free_blocks;
+    out->read_only = fs->read_only || blockdev_disk(fs->disk, &(uint64_t){ 0 })->read_only;
+    return true;
+}
+
 const struct vfs_ops ext2_ops = {
     .type     = "ext2",
     .root     = ext2_root,
@@ -1238,5 +1247,6 @@ const struct vfs_ops ext2_ops = {
     .setattr  = ext2_setattr,
     .sync     = ext2_sync,
     .unmount  = ext2_unmount,
+    .usage    = ext2_usage,
     .shared_reads = true,       /* reads only use kmalloc buffers, and pointer_lock */
 };

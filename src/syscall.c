@@ -1767,6 +1767,9 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_FCNTL, sys_fcntl, "fcntl"),
     CALL(SYS_FTRUNCATE, sys_ftruncate, "ftruncate"),
     CALL(SYS_POLL, sys_poll, "poll"),
+    CALL(SYS_STATVFS, sys_statvfs, "statvfs"),
+    CALL(SYS_MOUNT, sys_mount, "mount"),
+    CALL(SYS_UMOUNT, sys_umount, "umount"),
     /* Processes */
     CALL(SYS_EXIT, sys_exit, "exit"),
     CALL(SYS_FORK, sys_fork, "fork"),
@@ -1837,6 +1840,8 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_SENDTO, sys_sendto, "sendto"),
     CALL(SYS_RECVFROM, sys_recvfrom, "recvfrom"),
     CALL(SYS_SOCKTIMEOUT, sys_socktimeout, "socktimeout"),
+    CALL(SYS_PING, sys_ping, "ping"),
+    CALL(SYS_NET_RENEW, sys_net_renew, "net_renew"),
     /* inos's own */
     CALL(SYS_SPAWN, sys_spawn, "spawn"),
     CALL(SYS_DENY, sys_deny, "deny"),

@@ -40,6 +40,12 @@ static struct vfs_mount mounts[MAX_MOUNTS];
    mount and unmount take it alone. Lock order: table, then one mount. */
 static struct rwmutex table_lock;
 
+/* The table's own fields. Mounting changes them with this held too (after
+   the table), so that vfs_each_mount needs only this: /proc is read with the
+   table held shared, and taking that again would wait for ever if a mount
+   got in line in between. */
+static struct mutex names_lock;
+
 MUTEX_STATS(fs_table, &table_lock.stats, "fs mount table");
 MUTEX_STATS(fs0, &mounts[0].lock.stats, "fs mount 0");
 MUTEX_STATS(fs1, &mounts[1].lock.stats, "fs mount 1");
@@ -128,6 +134,7 @@ int vfs_mount(const char *path, const struct vfs_ops *ops, void *fs, const char 
     if (mount_at(full)) result = -EBUSY;
     else if (slot == NULL) result = -ENOSPC;
     else {
+        mutex_lock(&names_lock);
         size_t length = strlen(full);
         memcpy(slot->path, full, length + 1);
         slot->length = length;
@@ -140,6 +147,7 @@ int vfs_mount(const char *path, const struct vfs_ops *ops, void *fs, const char 
         slot->users = 0;
         slot->generation = next_generation++;
         slot->used = true;
+        mutex_unlock(&names_lock);
     }
     rwmutex_write_unlock(&table_lock);
     return result;
@@ -166,10 +174,14 @@ int vfs_unmount(const char *path) {
     }
     if (result == 0) {
         /* Nobody is inside it: every call holds the table, which we hold. */
-        if (m->ops->unmount) m->ops->unmount(m->fs);
+        const struct vfs_ops *ops = m->ops;
+        void *fs = m->fs;
+        mutex_lock(&names_lock);
         m->used = false;
         m->fs = NULL;
         m->ops = NULL;
+        mutex_unlock(&names_lock);
+        if (ops->unmount) ops->unmount(fs);
     }
     rwmutex_write_unlock(&table_lock);
     return result;
@@ -190,12 +202,12 @@ void vfs_sync(void) {
 
 void vfs_each_mount(void (*fn)(const char *path, const char *type, const char *source,
                                int users, void *context), void *context) {
-    rwmutex_read_lock(&table_lock);
+    mutex_lock(&names_lock);
     for (int i = 0; i < MAX_MOUNTS; i++) {
         struct vfs_mount *m = &mounts[i];
         if (m->used) fn(m->path, m->ops->type, m->source, m->users, context);
     }
-    rwmutex_read_unlock(&table_lock);
+    mutex_unlock(&names_lock);
 }
 
 static void print_mount(const char *path, const char *type, const char *source, int users,
@@ -316,6 +328,21 @@ bool vfs_find_link(const char *path, struct vfs_node *out) {
     return find(path, out, false);
 }
 
+bool vfs_usage(const char *path, struct vfs_usage *out) {
+    rwmutex_read_lock(&table_lock);
+    struct held h = { NULL, false };
+    struct vfs_node node;
+    bool found = walk(path, &node, true, &h, false, NULL);
+    if (found) {
+        memset(out, 0, sizeof(*out));
+        out->type = h.mount->ops->type;
+        if (h.mount->ops->usage) found = h.mount->ops->usage(h.mount->fs, out);
+    }
+    unlock_mount(&h);
+    rwmutex_read_unlock(&table_lock);
+    return found;
+}
+
 /* The last name of "/mnt/usb": "usb". */
 static const char *last_name(const char *path) {
     const char *name = path;
@@ -377,8 +404,10 @@ bool vfs_list_node(const struct vfs_node *dir, vfs_visit visit, void *context) {
 
 int64_t vfs_read(const struct vfs_node *file, uint64_t offset, void *buffer, uint64_t length) {
     if (file->is_directory) return -1;
-    if (offset >= file->size) return 0;                   /* past the end */
-    if (length > file->size - offset) length = file->size - offset;
+    if (!file->ops->live) {
+        if (offset >= file->size) return 0;               /* past the end */
+        if (length > file->size - offset) length = file->size - offset;
+    }
     rwmutex_read_lock(&table_lock);
     struct vfs_mount *m = mount_of(file);
     int64_t result = -1;
@@ -392,7 +421,25 @@ int64_t vfs_read(const struct vfs_node *file, uint64_t offset, void *buffer, uin
     return result;
 }
 
-uint8_t *vfs_read_file(const struct vfs_node *file) {
+/* The same for a file that is made while we read it: in one go, so that its
+   beginning and its end belong together. */
+static uint8_t *read_live(struct vfs_node *file) {
+    for (uint64_t room = file->size + 1024;; room *= 2) {
+        uint8_t *data = kmalloc(room);
+        if (data == NULL) return NULL;
+        int64_t n = vfs_read(file, 0, data, room);
+        if (n >= 0 && (uint64_t)n < room) {
+            data[n] = '\0';
+            file->size = (uint64_t)n;
+            return data;
+        }
+        kfree(data);
+        if (n < 0) return NULL;
+    }
+}
+
+uint8_t *vfs_read_file(struct vfs_node *file) {
+    if (!file->is_directory && file->ops->live) return read_live(file);
     uint8_t *data = kmalloc(file->size + 1);
     if (data == NULL) return NULL;
     if (vfs_read(file, 0, data, file->size) != (int64_t)file->size) {

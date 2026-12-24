@@ -1,6 +1,8 @@
+#include <stddef.h>
 #include <stdint.h>
 #include "power.h"
 #include "acpi.h"
+#include "gfx.h"
 #include "init.h"
 #include "storage.h"
 #include "thread.h"
@@ -37,11 +39,14 @@ bool power_init(void) {
 void power_off(void) {
     storage_sync();                             /* the write-back cache, and clean marks */
     kprintf("Switching off.\n");
+    gfx_wait_gone();
     acpi_power_off();
+    gfx_going_down(NULL);                       /* still here: show the messages */
 }
 
 void power_reboot(void) {
     storage_sync();
+    gfx_wait_gone();
     acpi_reset();
     /* Ask the keyboard controller to pulse the CPU's reset line. */
     kprintf("Resetting through the keyboard controller.\n");

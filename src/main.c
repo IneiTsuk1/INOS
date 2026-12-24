@@ -33,6 +33,7 @@
 #include "vfs.h"
 #include "thread.h"
 #include "cpu.h"
+#include "cmdline.h"
 #include "protect.h"
 #include "canary.h"
 #include "edu.h"
@@ -74,30 +75,6 @@ static volatile struct limine_hhdm_request hhdm_request = {
     .id = LIMINE_HHDM_REQUEST_ID,
     .revision = 0,
 };
-
-/* Ask for the command line from limine.conf. With nothing on it, the
-   kernel boots to the desktop. "text" boots to the shell on the whole
-   screen, showing the kernel's messages. "selftest" runs the tests in
-   /tests/selftest.sh instead of the shell (make test). */
-__attribute__((used, section(".limine_requests")))
-static volatile struct limine_executable_cmdline_request cmdline_request = {
-    .id = LIMINE_EXECUTABLE_CMDLINE_REQUEST_ID,
-    .revision = 0,
-};
-
-/* Is `word` one of the space-separated words on the command line? */
-static bool cmdline_has(const char *word) {
-    if (cmdline_request.response == NULL || cmdline_request.response->cmdline == NULL) return false;
-    const char *p = cmdline_request.response->cmdline;
-    size_t length = strlen(word);
-    while (*p) {
-        while (*p == ' ') p++;
-        const char *start = p;
-        while (*p && *p != ' ') p++;
-        if ((size_t)(p - start) == length && strncmp(start, word, length) == 0) return true;
-    }
-    return false;
-}
 
 /* Ask for the kernel's ELF file itself: its symbol table names the
    functions the profiler finds (ksyms.c). */
@@ -185,7 +162,8 @@ __attribute__((no_stack_protector)) void kmain(void) {
 
     struct limine_framebuffer *fb = framebuffer_request.response->framebuffers[0];
     bool selftest = cmdline_has("selftest");
-    bool to_desktop = !selftest && !cmdline_has("text");
+    bool recovery = cmdline_has("recovery") || cmdline_has("text");
+    bool to_desktop = !selftest && !recovery;
     console_init(fb, to_desktop);           /* to the desktop: keep the messages, show a picture */
     gfx_init(fb);                           /* graphics can take the screen over (step 52) */
 
@@ -286,7 +264,7 @@ __attribute__((no_stack_protector)) void kmain(void) {
     if (have_files && dns_save_config()) kprintf("dns: wrote /etc/resolv.conf\n");
 
     /* From here on programs run the machine, starting with init. This
-       shell stays on the text console and the serial port. */
+       shell stays on the serial port, and on the screen in recovery mode. */
     bool have_init = have_files && init_start(to_desktop);
     if (selftest) shell_selftest(have_disk, have_files);
     if (have_files && !have_init) kprintf("init: could not start /bin/init\n");
@@ -300,6 +278,9 @@ __attribute__((no_stack_protector)) void kmain(void) {
         kprintf("No desktop: %s.\n", have_files ? "the session manager did not start"
                                                 : "there is no root file system");
         console_pause(false);
+        shell_recovery_help();
+    } else if (recovery) {
+        shell_recovery_help();
     }
     shell_run(have_disk, have_files);
 

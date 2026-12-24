@@ -5,10 +5,12 @@
 #include "vmm.h"
 #include "print.h"
 #include "font.h"
+#include "thread.h"
 
 static struct canvas screen;        /* the framebuffer: what the monitor shows */
 static struct canvas back;          /* the back buffer: in RAM, same size     */
 static bool have_screen;
+static const char *going_down;      /* what gfx_end shows, or NULL           */
 static bool in_use;                 /* someone has taken over the screen     */
 static volatile bool stopped;       /* gfx_stop: the kernel is halting       */
 
@@ -212,9 +214,9 @@ void gfx_init(struct limine_framebuffer *fb) {
     have_screen = true;
 }
 
-void gfx_boot_splash(void) {
-    if (!have_screen) return;
-    const char *name = "INOS", *note = "Starting...";
+/* The system's name, and what it is doing, on the whole screen. */
+static void draw_splash(const char *note) {
+    const char *name = "INOS";
     int scale = screen.height >= 600 ? 6 : 3;
     int y = (screen.height - GFX_TEXT_H * scale) / 2 - GFX_TEXT_H;
     gfx_fill(&screen, 0, 0, screen.width, screen.height, RGB(16, 24, 39));       /* Midnight, as user/lib/theme.c */
@@ -225,6 +227,21 @@ void gfx_boot_splash(void) {
     }
     gfx_text(&screen, (screen.width - gfx_text_width(note, 1)) / 2, y + GFX_TEXT_H * (scale + 1), note,
              RGB(163, 180, 207), 1);
+}
+
+void gfx_boot_splash(void) {
+    if (have_screen) draw_splash("Starting...");
+}
+
+void gfx_going_down(const char *note) {
+    const char *before = __atomic_exchange_n(&going_down, note, __ATOMIC_ACQ_REL);
+    /* Not going down after all: the text console was waiting for this. */
+    if (before && note == NULL && !__atomic_load_n(&in_use, __ATOMIC_ACQUIRE)) console_pause(false);
+}
+
+void gfx_wait_gone(void) {
+    if (__atomic_load_n(&going_down, __ATOMIC_ACQUIRE) == NULL) return;
+    for (int i = 0; i < 100 && __atomic_load_n(&in_use, __ATOMIC_ACQUIRE); i++) thread_sleep(10);
 }
 
 void gfx_stop(void) {
@@ -318,7 +335,9 @@ void gfx_present_all(void) {
 }
 
 void gfx_end(void) {
+    const char *note = __atomic_load_n(&going_down, __ATOMIC_ACQUIRE);
     cursor_visible = false;
-    console_pause(false);                       /* it draws all its text again */
+    if (note == NULL) console_pause(false);     /* it draws all its text again */
+    else if (!stopped) draw_splash(note);
     __atomic_store_n(&in_use, false, __ATOMIC_RELEASE);
 }
