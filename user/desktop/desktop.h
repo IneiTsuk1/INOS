@@ -100,7 +100,8 @@ struct window {
 };
 
 extern struct window *bottom;       /* the pile, bottom window first */
-extern struct window *focus;        /* the top one that is not hidden: it has the keys */
+extern struct window *focus;        /* the top one that is not hidden: it has the keys. NULL: none,
+                                       or a click on the wallpaper took them */
 extern int workspace;               /* the one that shows, from 0 */
 
 bool hidden(const struct window *w);            /* minimised, or on another workspace */
@@ -116,6 +117,7 @@ struct window *dialog_of(const struct window *w);      /* or NULL. While there i
 struct window *window_root(struct window *w);          /* itself, or whose dialog it is */
 /* Both of these take its dialogs, or its owner, along. */
 void raise_window(struct window *w);
+void focus_desktop(bool yes);       /* no window has the keys, until one is raised or opened */
 void set_minimised(struct window *w, bool minimised);
 void set_title(struct window *w, const char *title);
 void show_window(struct window *w);             /* wherever it is, and to the front */
@@ -272,19 +274,28 @@ bool panel_pixels(struct window *w, uint32_t *pixels, int width, int height);  /
 void panel_update(struct window *w, struct rect part);
 int work_bottom(void);              /* windows that fill the screen end here, above the dock */
 bool panel_shows(int which);
-void show_panel(int which, bool show);          /* the launcher, quick settings or a notification */
-void hide_popups(void);             /* the first two */
-bool popup_key(int key);            /* false: neither is open, and the key is for a window */
+void show_panel(int which, bool show);          /* the launcher or one after it */
+void place_menu(int x, int y);      /* where the pointer was: call it before show_panel */
+void hide_popups(void);             /* the launcher, quick settings and the menu */
+bool popup_key(int key);            /* false: none is open, and the key is for a window */
+void icons_key(int key, int modifiers);         /* no window has the keys */
 bool panels_moving(void);           /* fading in or out: */
 void panels_move(int step);
 /* The panels' share of the mouse: true if no window may see it. `busy`: a
    window has the mouse. */
-bool panel_mouse(int x, int y, int buttons, int wheel, bool pressed, bool busy);
+bool panel_mouse(int x, int y, int buttons, int wheel, int modifiers, bool busy);
+/* For dragging: is the left button that went down on it still held? Then that
+   press is no longer the panel's. */
+bool panel_take_press(const struct window *w);
+struct window *icons_at(int x, int y);          /* the icons' panel, if the wallpaper is there; or NULL */
+bool is_panel(const struct window *w);
+struct rect panel_rect(const struct window *w); /* where it is */
 void windows_changed(void);         /* or what else the panels show: they will be told */
 void tell_panels(void);
 void tell_theme(void);              /* them too: EVENT_THEME */
 int panel_line(int line, char *out, size_t size);       /* 0: there is no such line */
 int panel_glass(struct rect *out);  /* where glass is over the windows: how many, at most PANELS - 1 */
+void draw_icons(struct canvas *on, int ox, int oy, struct rect r);
 void draw_bar(struct canvas *on, int ox, int oy);
 void draw_panels(struct canvas *on, int ox, int oy, struct rect r);
 

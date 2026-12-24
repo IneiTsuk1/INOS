@@ -82,7 +82,7 @@ bool have_damage(void) {
     return damage_count > 0;
 }
 
-/* ---- Drawing: wallpaper, bar, then windows from the bottom up -------------------- */
+/* ---- Drawing: wallpaper, icons, bar, then windows from the bottom up -------------------- */
 
 void draw_text(struct canvas *on, int x, int y, int width, int h, const char *text, uint32_t colour) {
     int size = theme()->text_size;
@@ -130,6 +130,7 @@ static void compose(struct rect r) {
     if (start == NULL) {
         struct canvas wallpaper = canvas_part(&background, r.x, r.y, r.w, r.h);
         canvas_blit(&view, 0, 0, &wallpaper);
+        draw_icons(&view, r.x, r.y, r);
         if (r.y < TOP_BAR) draw_bar(&view, r.x, r.y);
     } else {
         if (!over_content(start, r)) {

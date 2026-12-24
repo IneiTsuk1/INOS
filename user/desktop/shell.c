@@ -8,9 +8,9 @@
 #define QUICK_US     5000000        /* a panel that ends sooner than this ... */
 #define MOST_QUICK   3              /* ... so many times in a row is not started again */
 
-/* The panels, in the order of PANEL_BAR and so on: started again when they end. */
+/* The panels, in the order of PANEL_ICONS and so on: started again when they end. */
 static struct panel_program { const char *path; pid_t pid; int64_t since; int quick; } parts[] = {
-    { .path = "/bin/topbar" }, { .path = "/bin/dock" }, { .path = "/bin/launcher" },
+    { .path = "/bin/icons" }, { .path = "/bin/topbar" }, { .path = "/bin/dock" }, { .path = "/bin/launcher" },
     { .path = "/bin/quick" }, { .path = "/bin/toast" },
 };
 #define PARTS ((int)(sizeof(parts) / sizeof(parts[0])))

@@ -1,8 +1,10 @@
-/* The bar, the dock, the launcher, quick settings and the notification that
-   pops up. Each is a program (user/topbar.c, dock.c ...) that draws what is on it, with alpha; we put the glass
-   under it, and decide where it is and when it gets the mouse and the keys.
-   They are not in the pile of windows: the bar is below all of them, the
-   others above. Without them the desktop still works, with the keys. */
+/* The icons on the wallpaper, the bar, the dock, the launcher, quick settings,
+   the notification that pops up, and the icons' menu. Each is of a program
+   (user/icons.c, topbar.c, dock.c ...) that draws what is on it, with alpha; we
+   put the glass under it, and decide where it is and when it gets the mouse and
+   the keys. They are not in the pile of windows: the icons and the bar are below
+   all of them, the others above. Without them the desktop still works, with the
+   keys. */
 #include "desktop.h"
 
 #define DOCK_GAP  8                 /* around the dock's glass, and the one at the top right */
@@ -21,6 +23,7 @@ static struct panel panels[PANELS];
 static struct panel *held;          /* a button went down on it: it gets the mouse until it is let go */
 static struct panel *over;          /* the pointer was on it */
 static bool changed;                /* tell them */
+static int menu_x, menu_y;
 static int asked = -1;              /* this one shows once it is there: its program is still starting */
 
 static struct panel *panel_of(const struct window *w) {
@@ -32,6 +35,13 @@ static struct panel *panel_of(const struct window *w) {
 static struct rect place_of(const struct panel *p) {
     int w = p->w.content.width, h = p->w.content.height;
     struct rect r = { (screen.width - w) / 2, 0, w, h };
+    if (p == &panels[PANEL_ICONS]) return (struct rect){ 0, TOP_BAR, w, h };
+    if (p == &panels[PANEL_MENU]) {             /* beside the pointer, where there is room */
+        r.x = menu_x + w <= screen.width ? menu_x : menu_x - w;
+        r.y = menu_y + h <= work_bottom() ? menu_y : menu_y - h;
+        if (r.x < 0) r.x = 0;
+        if (r.y < TOP_BAR) r.y = TOP_BAR;
+    }
     if (p == &panels[PANEL_DOCK]) r.y = screen.height - DOCK_GAP - h;
     if (p == &panels[PANEL_LAUNCHER]) r.y = TOP_BAR + (work_bottom() - TOP_BAR - h) / 2;
     if (p == &panels[PANEL_QUICK] || p == &panels[PANEL_TOAST]) {
@@ -56,8 +66,13 @@ static struct rect glass_of(const struct panel *p) {
 
 static void damage_panel(const struct panel *p) {
     if (p->shown == 0) return;
-    if (p == &panels[PANEL_BAR]) damage_rect(rect_of(p));
+    if (p <= &panels[PANEL_BAR]) damage_rect(rect_of(p));
     else damage_rect(rect_union(rect_of(p), with_shadow(glass_of(p))));
+}
+
+static void room_changed(void) {
+    work_area_changed();
+    changed = true;
 }
 
 int work_bottom(void) {
@@ -97,10 +112,12 @@ void panel_remove(struct window *w) {
     damage_panel(p);
     if (held == p) held = NULL;
     if (over == p) over = NULL;
+    drag_forget(w);
+    if (w->drop_fd >= 0) close(w->drop_fd);
     unmap(&p->next);
     unmap(&p->w.content);
     *p = (struct panel){ 0 };
-    if (work_bottom() != bottom_was) work_area_changed();
+    if (work_bottom() != bottom_was) room_changed();
 }
 
 bool panel_pixels(struct window *w, uint32_t *pixels, int width, int height) {
@@ -122,10 +139,10 @@ void panel_update(struct window *w, struct rect part) {
         p->next.pixels = NULL;
         if (p < &panels[PANEL_LAUNCHER] && !p->visible) {
             p->visible = true;
-            p->shown = p == &panels[PANEL_BAR] ? 255 : fade_from();
+            p->shown = p <= &panels[PANEL_BAR] ? 255 : fade_from();
         }
         damage_panel(p);
-        if (work_bottom() != bottom_was) work_area_changed();
+        if (work_bottom() != bottom_was) room_changed();
         if (asked == p - panels) {
             asked = -1;
             show_panel((int)(p - panels), true);
@@ -139,7 +156,7 @@ void panel_update(struct window *w, struct rect part) {
 
 /* ---- Showing and hiding them --------------------------------------------------------- */
 
-static const char *const names[PANELS] = { "bar", "dock", "launcher", "quick", "toast" };
+static const char *const names[PANELS] = { "icons", "bar", "dock", "launcher", "quick", "toast", "menu" };
 
 bool panel_shows(int which) {
     return panels[which].visible;
@@ -177,16 +194,34 @@ void show_panel(int which, bool show) {
     changed = true;
 }
 
+static const int popups[] = { PANEL_LAUNCHER, PANEL_QUICK, PANEL_MENU };
+#define POPUPS ((int)(sizeof(popups) / sizeof(popups[0])))
+
 void hide_popups(void) {
     asked = -1;
-    show_panel(PANEL_LAUNCHER, false);
-    show_panel(PANEL_QUICK, false);
+    for (int i = 0; i < POPUPS; i++) show_panel(popups[i], false);
+}
+
+void place_menu(int x, int y) {
+    damage_panel(&panels[PANEL_MENU]);          /* the one before may be fading out */
+    menu_x = x;
+    menu_y = y;
+    damage_panel(&panels[PANEL_MENU]);
 }
 
 bool popup_key(int key) {
-    struct panel *p = &panels[panels[PANEL_QUICK].visible ? PANEL_QUICK : PANEL_LAUNCHER];
-    if (p->visible) send_event(&p->w, (struct window_event){ .type = EVENT_KEY, .key = key });
-    return p->visible;
+    for (int i = 0; i < POPUPS; i++) {
+        struct panel *p = &panels[popups[i]];
+        if (!p->visible) continue;
+        send_event(&p->w, (struct window_event){ .type = EVENT_KEY, .key = key });
+        return true;
+    }
+    return false;
+}
+
+void icons_key(int key, int modifiers) {
+    struct panel *p = &panels[PANEL_ICONS];
+    if (p->there) send_event(&p->w, (struct window_event){ .type = EVENT_KEY, .key = key, .modifiers = modifiers });
 }
 
 bool panels_moving(void) {
@@ -209,27 +244,62 @@ void panels_move(int step) {
 
 /* ---- The mouse ------------------------------------------------------------------------ */
 
+/* A window's edge can be held from just outside it, where the wallpaper shows. */
+static bool on_window(int x, int y) {
+    struct window *w;
+    int edges;
+    return part_at(x, y, &w, &edges) != PART_NONE;
+}
+
 static struct panel *panel_at(int x, int y) {
     for (int i = PANELS - 1; i >= 0; i--) {
         struct panel *p = &panels[i];
-        if (!p->visible || !rect_has(glass_of(p), x, y)) continue;
-        return i == PANEL_BAR && window_at(x, y) ? NULL : p;
+        struct rect r = glass_of(p);
+        if (i == PANEL_ICONS) r = (struct rect){ 0, TOP_BAR, screen.width, screen.height - TOP_BAR };
+        if (!p->visible || !rect_has(r, x, y)) continue;
+        return (i == PANEL_BAR && window_at(x, y)) || (i == PANEL_ICONS && on_window(x, y)) ? NULL : p;
     }
     return NULL;
 }
 
-bool panel_mouse(int x, int y, int buttons, int wheel, bool pressed, bool busy) {
+struct window *icons_at(int x, int y) {
+    return panel_at(x, y) == &panels[PANEL_ICONS] ? &panels[PANEL_ICONS].w : NULL;
+}
+
+bool is_panel(const struct window *w) {
+    return panel_of(w) != NULL;
+}
+
+struct rect panel_rect(const struct window *w) {
+    return rect_of(panel_of(w));
+}
+
+bool panel_take_press(const struct window *w) {
+    if (held == NULL || held != panel_of(w)) return false;
+    held = NULL;
+    return true;
+}
+
+bool panel_mouse(int x, int y, int buttons, int wheel, int modifiers, bool busy) {
+    static int last;
+    int went_down = buttons & ~last;
+    bool pressed = went_down & MOUSE_LEFT;
+    last = buttons;
     struct panel *p = held ? held : busy ? NULL : panel_at(x, y);
     if (over && over != p) send_event(&over->w, (struct window_event){ .type = PANEL_LEAVE });
     over = p;
     /* A click on a window or the wallpaper closes them, and does what it
        always does. The bar and the dock have buttons for them. */
-    if (pressed && p == NULL) hide_popups();
+    bool on_icons = p == &panels[PANEL_ICONS];
+    if (went_down && (p == NULL || on_icons)) hide_popups();
+    if (went_down && p != &panels[PANEL_MENU]) show_panel(PANEL_MENU, false);
+    if (went_down && on_icons) focus_desktop(true);
     if (p == NULL) return false;
     if (pressed) held = p;
     if (buttons == 0) held = NULL;
     struct rect r = rect_of(p);
-    struct window_event e = { .type = EVENT_MOUSE, .x = x - r.x, .y = y - r.y, .buttons = buttons };
+    struct window_event e = { .type = EVENT_MOUSE, .x = x - r.x, .y = y - r.y, .buttons = buttons,
+                              .modifiers = modifiers };
     send_event(&p->w, e);
     if (wheel) {
         e.type = EVENT_WHEEL;
@@ -272,6 +342,12 @@ int panel_glass(struct rect *out) {
     int n = 0;
     for (int i = PANEL_DOCK; i < PANELS; i++) if (panels[i].shown) out[n++] = glass_of(&panels[i]);
     return n;
+}
+
+void draw_icons(struct canvas *on, int ox, int oy, struct rect r) {
+    const struct panel *p = &panels[PANEL_ICONS];
+    struct rect at = rect_of(p);
+    if (p->visible && rect_overlaps(at, r)) canvas_layer(on, at.x - ox, at.y - oy, &p->w.content);
 }
 
 void draw_bar(struct canvas *on, int ox, int oy) {

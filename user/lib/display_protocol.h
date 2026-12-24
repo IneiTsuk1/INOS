@@ -80,9 +80,10 @@ enum display_message_type {
                                    Carries the pixels, with alpha in the top byte: they
                                    show from the next DISPLAY_UPDATE. So do those of
                                    DISPLAY_RESIZE. The answer is a DISPLAY_OPENED    */
-    DISPLAY_SCREEN     = 111,   /* DISPLAY_DONE has its width and height          */
-    DISPLAY_SHOW       = 112,   /* id: PANEL_LAUNCHER, PANEL_QUICK or PANEL_TOAST; key: 0
-                                   hide it, 1 show it, 2 the other one            */
+    DISPLAY_SCREEN     = 111,   /* DISPLAY_DONE has its width and height; x, y: where the
+                                   part between the bar and the dock begins and ends */
+    DISPLAY_SHOW       = 112,   /* id: PANEL_LAUNCHER, or one after it; key: 0 hide it, 1 show
+                                   it, 2 the other one. PANEL_MENU: at x, y        */
     DISPLAY_START      = 113,   /* text: a program and its arguments              */
     DISPLAY_NOTICES    = 114,   /* gives a DISPLAY_LINE for each notification, newest
                                    first: id; x: how many seconds ago; text as in
@@ -111,8 +112,12 @@ enum display_message_type {
 #define LIST_NEWS     4                 /* a notification that quick settings have not shown yet */
 
 /* Panels, and the events that only they get */
-enum { PANEL_BAR, PANEL_DOCK, PANEL_LAUNCHER, PANEL_QUICK, PANEL_TOAST, PANELS };
-#define PANEL_CHANGED 100               /* a window, the workspace, a notification or a panel:
+/* From the bottom up: the windows are between the bar and the dock. PANEL_ICONS
+   gets the mouse on all of the wallpaper, not only on its picture, and the
+   keys after a click there. */
+enum { PANEL_ICONS, PANEL_BAR, PANEL_DOCK, PANEL_LAUNCHER, PANEL_QUICK, PANEL_TOAST, PANEL_MENU, PANELS };
+#define PANEL_CHANGED 100               /* a window, the workspace, a notification, a panel or the
+                                           room between the bar and the dock:
                                            ask for the list again                 */
 #define PANEL_LEAVE   101               /* the pointer is no longer over it       */
 

@@ -7,6 +7,7 @@
 
            wallpaper = dynamic     by the time of day; or the path of a .bmp file
            animations = on         or off
+           icons = on              off: none on the wallpaper
            quiet = off             on: notifications do not pop up
            volume = 100            0 to 100
 

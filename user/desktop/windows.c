@@ -37,11 +37,13 @@ bool hidden(const struct window *w) {
     return w->minimised || w->workspace != workspace;
 }
 
+static bool on_desktop;             /* a click on the wallpaper took the keys from the windows */
+
 /* The top window that is not hidden has the keys. When that changes,
    both frames change colour, and the programs are told. */
 static void update_focus(void) {
     struct window *now = NULL;
-    for (struct window *w = bottom; w; w = w->next) if (!hidden(w)) now = w;
+    for (struct window *w = bottom; w; w = w->next) if (!hidden(w) && !on_desktop) now = w;
     if (now == focus) return;
     if (focus) {
         damage_frame(focus);
@@ -53,6 +55,12 @@ static void update_focus(void) {
     }
     focus = now;
     windows_changed();
+}
+
+void focus_desktop(bool yes) {
+    if (yes == on_desktop) return;
+    on_desktop = yes;
+    update_focus();
 }
 
 struct window *window_with_id(int id) {
@@ -158,6 +166,7 @@ struct window *window_add(int channel, const struct display_message *open, uint3
     windows_changed();
     if (w->owner && w->owner->minimised) w->minimised = true;
     else if (w->owner) raise_window(w);         /* the two together, on top */
+    if (!(open->flags & WINDOW_BEHIND)) on_desktop = false;
     update_focus();
     return w;
 }
@@ -199,6 +208,7 @@ static void put_on_top(struct window *w) {
 }
 
 void raise_window(struct window *w) {
+    focus_desktop(false);
     if (top_window() == w && w->owner == NULL) return;
     for (w = window_root(w); w; w = dialog_of(w)) put_on_top(w);
     update_focus();
@@ -213,6 +223,7 @@ void set_minimised(struct window *w, bool minimised) {
         w->minimised = minimised;
     }
     windows_changed();
+    if (!minimised) on_desktop = false;
     update_focus();
 }
 
@@ -228,6 +239,7 @@ void set_workspace(int number) {
     if (number == workspace) return;
     input_let_go();                             /* a window cannot be dragged along */
     workspace = number;
+    on_desktop = false;
     windows_changed();
     add_damage(0, 0, screen.width, screen.height);
     update_focus();

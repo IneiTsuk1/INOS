@@ -193,7 +193,7 @@ class Machine:
         it does not show."""
         start = len(self.out)
         self.type("windows panels\r")
-        self.read_until("\n  toast: ", 10, start)
+        self.read_until("\n  menu: ", 10, start)
         self.read_until("\nroot:", 10, len(self.out) - 1)
         m = re.search(r"  %s: at (-?\d+),(-?\d+), (\d+) x (\d+) pixels" % name, self.out[start:].decode(errors="replace"))
         return tuple(int(v) for v in m.groups()) if m else None
@@ -1364,6 +1364,121 @@ def test_restart(args):
         m.stop()
 
 
+def test_icons(args):
+    """The icons on the wallpaper: opening, dragging, the menu, the trash."""
+    m = Machine(args)
+    screen = (1280, 800)
+
+    def button(name, down):
+        m.qmp_command("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": name}}]})
+        time.sleep(0.05)
+
+    def click(x, y, name="left", times=1):
+        m.pointer(x, y, screen)
+        for _ in range(times):
+            button(name, True)
+            button(name, False)
+        time.sleep(0.6)
+
+    def drag(start, end):
+        m.pointer(*start, screen)
+        button("left", True)
+        for step in range(1, 11):
+            m.pointer(start[0] + (end[0] - start[0]) * step // 10, start[1] + (end[1] - start[1]) * step // 10, screen)
+        time.sleep(0.3)
+        button("left", False)
+        time.sleep(0.6)
+
+    def has(folder, name):                          # tried for a while: a copy takes its time
+        for _ in range(4):
+            start = len(m.out)
+            m.type("run ls /home/guest/%s\r" % folder)
+            m.read_until("\nroot:", 5, start)
+            if re.search(r"\n%s\r?\n" % re.escape(name), m.out[start:].decode(errors="replace")):
+                return True
+            time.sleep(0.5)
+        return False
+
+    def icon(i):                                    # the middle of its picture
+        return 6 + 50 + 100 * (i // 7), 28 + 6 + 31 + 100 * (i % 7)
+
+    def menu_line(i):
+        x, y, w, h = m.panel("menu")
+        return x + 60, y + 6 + 28 * i + 14
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT) or not m.log_in("guest"):
+            check("guest logs in (icons test)", False, m)
+            return
+        for name in ("one.txt", "two.txt"):
+            m.command("save /home/guest/Desktop/%s this is %s" % (name, name), "root:")
+            m.command("run chown guest:guest /home/guest/Desktop/" + name, "root:")
+        time.sleep(3)                               # it looks every two seconds
+        check("Home, the trash and two files are on the wallpaper", m.panel("icons") == (0, 28, 112, 412), m)
+        click(*icon(0), times=2)
+        files = m.window("guest", 8)
+        check("a double click on Home opens Files there", files is not None, m)
+        m.command("windows move guest 300 60", "root:")     # not over the icons
+        time.sleep(0.5)
+        click(*icon(2), times=2)
+        check("and on a text the Text Editor", m.window("one.txt", 8) is not None, m)
+        m.command("windows move one.txt 320 100", "root:")
+        m.keys("abc")
+        time.sleep(0.4)
+        check("which has the keys", m.window("* one.txt") is not None, m)
+        m.control("s")
+        time.sleep(0.4)
+
+        click(*icon(3))                             # it has the keys now, not the editor
+        m.keys("xyz")
+        m.key("delete")
+        time.sleep(0.6)
+        check("Delete puts a file in the trash", has(".trash/files", "two.txt") and not has("Desktop", "two.txt"), m)
+        check("and no window saw a key", m.window("one.txt", 1) is not None, m)
+
+        # A new folder comes before the files.
+        click(1180, 640, "right")
+        check("the right button opens a menu", m.panel("menu") is not None, m)
+        m.key("esc")
+        time.sleep(0.5)
+        check("Esc closes it", m.panel("menu") is None, m)
+        click(1180, 640, "right")
+        click(*menu_line(0))
+        check("New folder makes one", has("Desktop", "New folder"), m)
+        m.command("run mkdir /home/guest/Desktop/box", "root:")
+        m.command("run chown guest:guest /home/guest/Desktop/box", "root:")
+        time.sleep(3)
+        drag(icon(4), icon(2))
+        check("drag a file on a folder: it moves", has("Desktop/box", "one.txt") and not has("Desktop", "one.txt"), m)
+        drag(icon(3), icon(1))
+        check("and the folder on the trash", has(".trash/files", "New folder") and not has("Desktop", "New folder"), m)
+
+        # From Files and back: Pictures is in the user's home.
+        m.command("windows minimise one.txt", "root:")
+        m.command("windows raise guest", "root:")
+        time.sleep(0.6)
+        inside = (300 + 3 + 168 + 60, 60 + TITLE + 86 + 92)     # the sixth: after Desktop, Documents, Downloads ...
+        drag((inside[0] + 112 * 4, inside[1] - 92), (1180, 640))
+        check("drag from a window to the wallpaper", has("Desktop", "Pictures") and not has(".", "Pictures"), m)
+        drag(icon(3), (inside[0] + 224, inside[1] + 60))
+        check("and from there into the window", has(".", "Pictures") and not has("Desktop", "Pictures"), m)
+
+        click(1180, 640, "right")
+        click(*menu_line(3))
+        check("the icons can be hidden", m.panel("icons") == (0, 28, 1, 1) and
+              m.command("cat /home/guest/.desktop", "\nicons = off", 5), m)
+        click(1180, 640, "right")
+        click(*menu_line(3))
+        check("and shown again", m.panel("icons") == (0, 28, 112, 312), m)
+        click(1180, 640, "right")
+        click(*menu_line(2))
+        check("Change the wallpaper opens Settings", m.window("Settings", 8) is not None, m)
+        m.command("kill %s" % m.process("icons"), "root:")
+        time.sleep(1.5)
+        check("the icons start again when they end", m.panel("icons") == (0, 28, 112, 312), m)
+    finally:
+        m.stop()
+
+
 def test_apps(args):
     """The file manager and the text editor, as people use them."""
     m = Machine(args)
@@ -1410,7 +1525,7 @@ def test_apps(args):
         if files is None:
             return
         time.sleep(0.5)
-        click(*item(0), times=2)
+        click(*item(1), times=2)
         check("a double click goes into a folder", m.window("Documents") == files, m)
         m.control("n")                               # a new folder: its name is asked
         time.sleep(0.7)
@@ -1514,6 +1629,7 @@ def main():
     test_drag(args)
     test_apps(args)
     test_small_apps(args)
+    test_icons(args)
     test_app_manager(args)
     test_settings(args)
     test_session(args)

@@ -45,7 +45,7 @@ void input_forget(const struct window *w) {
 }
 
 bool take_press(const struct window *w, int *x, int *y) {
-    if (mouse_owner != w || !(last_buttons & MOUSE_LEFT)) return false;
+    if (!(last_buttons & MOUSE_LEFT) || (mouse_owner != w && !panel_take_press(w))) return false;
     mouse_owner = NULL;
     *x = last_x;
     *y = last_y;
@@ -214,7 +214,7 @@ static void handle_mouse(int x, int y, int buttons, int wheel) {
         drag_mouse(x, y, buttons & MOUSE_LEFT, modifiers);
         return;
     }
-    if (panel_mouse(x, y, buttons, wheel, pressed, dragging || sizing || boxed || mouse_owner)) {
+    if (panel_mouse(x, y, buttons, wheel, modifiers, dragging || sizing || boxed || mouse_owner)) {
         light_box(NULL, PART_NONE, false);
         return;
     }
@@ -264,8 +264,9 @@ void handle_input(const struct input_event *e) {
     if (e->type == INPUT_KEY && e->state != INPUT_RELEASED && e->key != 0) {
         if (drag_is_on()) {
             if (e->key == 27) drag_end(false);  /* Esc: never mind */
-        } else if (!popup_key(e->key) && focus) {
-            send_event(focus, (struct window_event){ .type = EVENT_KEY, .key = e->key, .modifiers = modifiers });
+        } else if (!popup_key(e->key)) {
+            if (focus) send_event(focus, (struct window_event){ .type = EVENT_KEY, .key = e->key, .modifiers = modifiers });
+            else if (!login_screen) icons_key(e->key, modifiers);
         }
     }
 }

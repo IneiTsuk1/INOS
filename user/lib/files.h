@@ -7,6 +7,8 @@
 
 /* dir/name, in `out` (PATH_MAX bytes). False (ENAMETOOLONG): it does not fit. */
 bool files_join(char *out, const char *dir, const char *name);
+/* The same with a name that is not there yet: "notes.txt", "notes (2).txt" ... */
+bool files_free_name(char *out, const char *dir, const char *name);
 
 /* How a long job goes, for whoever watches it from another thread. */
 struct files_job {
@@ -26,3 +28,6 @@ int files_delete(const char *path, struct files_job *job);
 int files_move(const char *from, const char *to, struct files_job *job);
 /* How much is in it, folders and links not counted. */
 void files_measure(const char *path, uint64_t *bytes, int *files, const volatile bool *stop);
+/* All the names in a folder in one number, which changes when they do; 0: it
+   cannot be read. */
+uint32_t files_look(const char *path);
