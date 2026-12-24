@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "vfs.h"
+#include "inos/abi.h"
 
 /* Users and permissions (item 71): who may read, change and run which
    files, by the Unix rules. A file has an owner (uid), a group (gid) and
@@ -38,6 +39,10 @@ bool perm_owns(const struct vfs_node *node);
    sticky bit adds a rule here; write and search permission on the
    directory are checked separately. */
 bool perm_sticky_ok(const struct vfs_node *dir, const struct vfs_node *entry);
+
+/* Has the calling process given up any of `what` (DENY_ bits, inos/abi.h)?
+   The calls above count that in. */
+bool perm_denied(uint32_t what);
 
 /* Is the calling process running as root (effective id 0)? */
 bool perm_root(void);

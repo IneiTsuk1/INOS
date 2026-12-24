@@ -73,6 +73,11 @@ static const struct device *device_of(const struct vfs_node *node) {
     return &devices[node->id - 2];
 }
 
+bool devfs_is_audio(const struct vfs_node *node) {
+    const struct device *d = node->ops == &devfs_ops ? device_of(node) : NULL;
+    return d != NULL && d->write == sound_write;
+}
+
 static bool there(const struct device *d) {
     return d->present == NULL || d->present();
 }

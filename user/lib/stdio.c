@@ -588,6 +588,19 @@ int mkstemp(char *template_name) {
     return -1;
 }
 
+/* The same for a directory, which only we may use. */
+char *mkdtemp(char *template_name) {
+    size_t n = strlen(template_name);
+    errno = EINVAL;
+    if (n < 6 || strcmp(template_name + n - 6, "XXXXXX") != 0) return NULL;
+    for (int tries = 0; tries < 100; tries++) {
+        random_name(template_name + n - 6);
+        if (mkdir(template_name, 0700) == 0) return template_name;
+        if (errno != EEXIST) return NULL;
+    }
+    return NULL;
+}
+
 char *tmpnam(char *name) {
     static char own[L_tmpnam];
     if (name == NULL) name = own;

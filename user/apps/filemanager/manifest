@@ -1,0 +1,9 @@
+# See docs/apps.md
+id = org.inos.filemanager
+name = Files
+version = 1.0
+about = Look at, open, copy, move and delete files
+program = app.elf
+icon = icon.bmp
+permissions = all
+opens = folder

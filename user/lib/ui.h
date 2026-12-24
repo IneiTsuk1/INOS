@@ -42,7 +42,14 @@
 #define UI_MENU_BAR_H  22          /* the menu bar's height, when there is one */
 #define UI_LINE_H      18          /* one line of a list */
 
-enum ui_kind { UI_LABEL, UI_BUTTON, UI_TEXTBOX, UI_LIST, UI_CHECKBOX, UI_RADIO, UI_SLIDER, UI_PROGRESS, UI_TEXTAREA };
+enum ui_kind { UI_LABEL, UI_BUTTON, UI_TEXTBOX, UI_LIST, UI_CHECKBOX, UI_RADIO, UI_SLIDER, UI_PROGRESS, UI_TEXTAREA, UI_ICONS };
+
+/* How UI_ICONS shows its items. */
+enum ui_view {
+    UI_VIEW_GRID,                  /* big icons, the names under them */
+    UI_VIEW_ROWS,                  /* a line each: a small icon, the name, and `notes` */
+    UI_VIEW_SIDE,                  /* the places at the side of a window: no box */
+};
 
 struct ui_widget {
     enum ui_kind kind;
@@ -55,8 +62,13 @@ struct ui_widget {
     char *area;                    /* text areas: ui_text, on the heap (ui_text_free) */
     int area_length, area_room;
     int left, want_x;              /* text: pixels scrolled away; where Up and Down aim */
-    const char *const *items;      /* lists: the lines, `count` of them */
+    const char *const *items;      /* lists and icons: the lines, `count` of them */
     int count, selected, top;      /* lists: the chosen line, and the first shown (text areas too) */
+    const char *icon;              /* buttons: a small icon in the place of the label */
+    enum ui_view view;             /* icons: */
+    const char *const *icons;      /* the name of each item's icon (icon.h) */
+    const char *const *notes;      /* rows: what stands at the right of each; or NULL */
+    bool *marks;                   /* `count` of them: several can be chosen; or NULL */
     bool pressed;                  /* a button held down */
     int value, min, max;           /* sliders and progress bars; check boxes and radio
                                       buttons: 1 if it is on */
@@ -79,11 +91,13 @@ struct ui_widget {
 #define UI_RADIO_INIT(text, number, on) { .kind = UI_RADIO, .label = (text), .group = (number), .value = (on) }
 #define UI_SLIDER_INIT(least, most, now)   { .kind = UI_SLIDER, .min = (least), .max = (most), .value = (now) }
 #define UI_PROGRESS_INIT(most)          { .kind = UI_PROGRESS, .max = (most) }
+#define UI_ICON_BUTTON_INIT(name, text) { .kind = UI_BUTTON, .icon = (name), .label = (text) }
+#define UI_ICONS_INIT(how)              { .kind = UI_ICONS, .view = (how), .selected = -1 }
 #define UI_TEXTAREA_INIT                { .kind = UI_TEXTAREA, .want_x = -1 }
 
 /* A menu on the menu bar: a title, and items; each item has a number
    the program chose, which ui_wait gives back when it is picked. */
-#define UI_MENU_ITEMS 8
+#define UI_MENU_ITEMS 12
 struct ui_menu {
     const char *title;
     const char *items[UI_MENU_ITEMS];
@@ -98,6 +112,9 @@ struct ui {
     int count, focus;              /* focus: the widget with the keys, or -1 */
     struct ui_menu *menus;         /* the menu bar (ui_menus), or NULL */
     int menu_count, open_menu;     /* open_menu: the dropped-down menu, or -1 */
+    const struct ui_menu *popup;   /* ui_popup's, while it is open, */
+    int popup_x, popup_y;          /* and where */
+    int menu_line;                 /* the item under the pointer, or -1 */
     int held;                      /* the widget a mouse button went down on, or -1 */
     bool on_bar;                   /* on its scroll bar; */
     int bar_grab;                  /* and this far below the top of its knob */
@@ -107,6 +124,8 @@ struct ui {
     int last_click_x, last_click_y;
     int press_x, press_y;          /* where the mouse button went down */
     bool may_drag;                 /* that was on selected text */
+    bool may_choose;               /* or on one of several chosen icons: if it is only a click,
+                                      that one stays chosen alone */
     struct ui_widget *dragged;     /* the text that is being dragged is this one's */
     struct ui_widget *drop_on;     /* what is dragged is over this one, which takes it */
 };
@@ -125,14 +144,20 @@ enum ui_action_kind {
     UI_CLOSED,                     /* the close box */
     UI_DRAGGED,                    /* line `id` of a list is dragged away: drag_start */
     UI_THEME,                      /* the user chose other colours, and everything was drawn again */
-    UI_DROPPED,                    /* something was dropped on `widget`: `id` is its kind */
+    UI_DROPPED,                    /* something was dropped on `widget`: `id` is its kind; on
+                                      icons, `key` is the item, or -1 */
+    UI_CONTEXT,                    /* the right mouse button on `widget` (NULL: beside them all):
+                                      `id` is the item of a list or icons, now chosen, or -1.
+                                      ui_popup shows a menu there */
+    UI_PASTED,                     /* the answer to clipboard_ask, when no text has the keys:
+                                      clipboard_take(ui.window, ...) */
 };
 
 struct ui_action {
     enum ui_action_kind kind;
     struct ui_widget *widget;
     int id, key;
-    int modifiers;                 /* with UI_KEY: INPUT_SHIFT, INPUT_CTRL ... */
+    int modifiers;                 /* with UI_KEY and UI_DROPPED: INPUT_SHIFT, INPUT_CTRL ... */
 };
 
 /* Open a window (flags: WINDOW_RESIZABLE) and map its pixels. -1 if
@@ -153,12 +178,25 @@ void ui_redraw(struct ui *ui, struct ui_widget *w);
 /* Give a list new lines (it keeps nothing: `items` must stay valid). */
 void ui_list_set(struct ui_widget *list, const char *const *items, int count);
 
+/* The same for icons: `icons`, and `notes` and `marks` or NULL. */
+void ui_icons_set(struct ui_widget *w, const char *const *items, const char *const *icons,
+                  const char *const *notes, bool *marks, int count);
+/* Choose one item of a list or icons, and scroll to it; -1: none. */
+void ui_choose(struct ui_widget *w, int item);
+
+/* Show a menu where the mouse button went down last (after UI_CONTEXT).
+   UI_MENU says what was picked. `menu` must stay valid until then. */
+void ui_popup(struct ui *ui, const struct ui_menu *menu);
+
 /* Give a widget the keys. */
 void ui_focus(struct ui *ui, const struct ui_widget *w);
 
 /* The text of a text box or area, and setting it. */
 const char *ui_text(const struct ui_widget *w);
 void ui_text_set(struct ui_widget *w, const char *text);
+/* Select from one byte position to another, and scroll there: the cursor is
+   at `to`. */
+void ui_text_select(struct ui_widget *w, int from, int to);
 /* Free a text area's text: when the window closes. */
 void ui_text_free(struct ui_widget *area);
 

@@ -4,7 +4,8 @@
     python3 make_icons.py OUTDIR
 
 writes NAME-16.bmp, NAME-32.bmp and NAME-48.bmp for each icon: 32-bit BMPs with an alpha
-channel, as make_pictures.py makes. Each icon is a list of shapes on a square
+channel, as make_pictures.py makes. `--app NAME FILE` writes one icon of 96 x 96
+for an app (docs/apps.md). Each icon is a list of shapes on a square
 of 16 x 16 units, so every size comes from one drawing. Everything is drawn
 with maths, so the icons are our own and free to use.
 """
@@ -112,6 +113,67 @@ ICONS = {
 }
 
 
+def folder(*mark):
+    """A folder, with a mark on its front."""
+    return [box(1, 2.6, 6.6, 5, DEEP, 1.4), box(1, 4, 14, 9.6, DEEP, 1.6), box(1, 5.2, 14, 8.6, SKY, 1.6)] + list(mark)
+
+
+def sheet(*mark):
+    """A sheet of paper, with something on it."""
+    return [box(2.6, 1, 10.8, 14, STEEL, 1.6), box(3, 1.4, 10, 13.2, PAPER, 1.3)] + list(mark)
+
+
+def lines(colour, x, y, w, count, gap=2.1):
+    return [line(x, y + gap * i, x + (w if i < count - 1 else w * 0.6), y + gap * i, 0.9, colour) for i in range(count)]
+
+
+NOTE = [disc(6.6, 11.2, 1.3, DEEP), line(7.6, 11, 7.6, 7.4, 0.8, DEEP), line(7.6, 7.4, 10.2, 6.8, 0.9, DEEP)]
+HILLS = [polygon([(4.4, 11.8), (7, 8), (9.6, 11.8)], DEEP), polygon([(7.6, 11.8), (9.8, 9.2), (11.8, 11.8)], VIOLET)]
+DOWN = [line(8, 7, 8, 11.4, 1.1, DEEP), line(6.2, 9.8, 8, 11.6, 1.1, DEEP), line(9.8, 9.8, 8, 11.6, 1.1, DEEP)]
+
+# What the file manager shows, and its buttons and places, which are only lines.
+ICONS.update({
+    "folder": folder(),
+    "folder-documents": folder(*lines(DEEP, 5.5, 7.6, 5, 3, 1.9)),
+    "folder-downloads": folder(*DOWN),
+    "folder-music": folder(*NOTE),
+    "folder-pictures": folder(*HILLS),
+    "file": sheet(),
+    "file-text": sheet(*lines(STEEL, 5, 4.6, 6, 5)),
+    "file-picture": sheet(box(4.2, 4.6, 7.6, 7.2, ICE, 0.8), *HILLS),
+    "file-sound": sheet(*NOTE),
+    "file-app": [tile(DUSK), box(4, 5.4, 8, 6.6, WHITE, 1), line(4.4, 7.4, 11.6, 7.4, 0.8, VIOLET), line(8, 5.6, 8, 9.2, 1.1, VIOLET)],
+    "back": [line(3.5, 8, 12.5, 8, 1.5, BLUE), line(3.5, 8, 7, 4.5, 1.5, BLUE), line(3.5, 8, 7, 11.5, 1.5, BLUE)],
+    "forward": [line(3.5, 8, 12.5, 8, 1.5, BLUE), line(12.5, 8, 9, 4.5, 1.5, BLUE), line(12.5, 8, 9, 11.5, 1.5, BLUE)],
+    "up": [line(8, 3.5, 8, 12.5, 1.5, BLUE), line(8, 3.5, 4.5, 7, 1.5, BLUE), line(8, 3.5, 11.5, 7, 1.5, BLUE)],
+    "new-folder": folder(line(8, 6.8, 8, 12, 1.4, WHITE), line(5.4, 9.4, 10.6, 9.4, 1.4, WHITE)),
+    "view-rows": [line(5.5, 4 + 4 * i, 13.5, 4 + 4 * i, 1.4, BLUE) for i in range(3)] + [disc(2.8, 4 + 4 * i, 0.9, BLUE) for i in range(3)],
+    "view-grid": [box(2.4 + 6 * i, 2.4 + 6 * j, 5, 5, BLUE, 1.2) for i in range(2) for j in range(2)],
+    "place-home": [line(2.2, 8, 8, 2.8, 1.4, BLUE), line(8, 2.8, 13.8, 8, 1.4, BLUE), line(4, 7.6, 4, 13.2, 1.4, BLUE),
+                   line(12, 7.6, 12, 13.2, 1.4, BLUE), line(4, 13.2, 12, 13.2, 1.4, BLUE)],
+    "place-documents": [line(4, 2.4, 4, 13.6, 1.3, BLUE), line(4, 2.4, 12, 2.4, 1.3, BLUE), line(12, 2.4, 12, 13.6, 1.3, BLUE),
+                        line(4, 13.6, 12, 13.6, 1.3, BLUE), line(6.4, 6, 9.6, 6, 1.1, BLUE), line(6.4, 9, 9.6, 9, 1.1, BLUE)],
+    "place-downloads": [line(8, 2.4, 8, 10, 1.4, BLUE), line(4.8, 7, 8, 10.2, 1.4, BLUE), line(11.2, 7, 8, 10.2, 1.4, BLUE),
+                        line(3, 13.4, 13, 13.4, 1.4, BLUE)],
+    "place-music": [disc(5, 12, 2.1, BLUE), line(6.5, 12, 6.5, 3.6, 1.2, BLUE), line(6.5, 3.6, 12.5, 2.8, 1.5, BLUE),
+                    line(12.5, 2.8, 12.5, 10.6, 1.2, BLUE), disc(11, 10.8, 2.1, BLUE)],
+    "place-pictures": [line(2.4, 3.4, 13.6, 3.4, 1.3, BLUE), line(2.4, 12.6, 13.6, 12.6, 1.3, BLUE), line(2.4, 3.4, 2.4, 12.6, 1.3, BLUE),
+                       line(13.6, 3.4, 13.6, 12.6, 1.3, BLUE), disc(10.4, 6.4, 1.2, BLUE), polygon([(3.4, 12), (6.4, 6.8), (9.8, 12)], BLUE)],
+    "place-trash": [line(2.8, 4.2, 13.2, 4.2, 1.4, BLUE), line(6.4, 2.6, 9.6, 2.6, 1.3, BLUE), line(4.2, 4.4, 4.9, 13.4, 1.3, BLUE),
+                    line(11.8, 4.4, 11.1, 13.4, 1.3, BLUE), line(4.9, 13.4, 11.1, 13.4, 1.3, BLUE), line(8, 6.8, 8, 11, 1.1, BLUE)],
+    "place-computer": [line(2.4, 3.2, 13.6, 3.2, 1.3, BLUE), line(2.4, 10.6, 13.6, 10.6, 1.3, BLUE), line(2.4, 3.2, 2.4, 10.6, 1.3, BLUE),
+                       line(13.6, 3.2, 13.6, 10.6, 1.3, BLUE), line(8, 10.8, 8, 13.4, 1.3, BLUE), line(5.4, 13.4, 10.6, 13.4, 1.3, BLUE)],
+    "place-disk": [box(1.8, 4.4, 12.4, 7.2, BLUE, 1.6), box(3.1, 5.7, 9.8, 4.6, FROST, 0.6), disc(10.8, 8, 1, BLUE)],
+})
+
+# The icons of the apps in user/apps, one big one each (--app NAME FILE).
+APP_ICONS = {
+    "filemanager": folder(line(5.4, 10.6, 10.6, 10.6, 1.4, WHITE)),
+    "texteditor": [tile(PAPER), *lines(STEEL, 3.6, 4.4, 7.4, 4, 2.4), line(8.4, 10.6, 12.6, 5.2, 2.5, BLUE),
+                   polygon([(7.1, 12.4), (7.4, 9.9), (9.4, 11.4)], INK)],
+}
+
+
 def draw(shapes, size):
     """Rows of (red, green, blue, alpha), each the mean of 5 x 5 points."""
     fine = 5
@@ -146,6 +208,9 @@ def write_bmp(path, rows):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--app":
+        write_bmp(sys.argv[3], draw(APP_ICONS.get(sys.argv[2], ICONS["program"]), 96))
+        return
     for name, shapes in ICONS.items():
         for size in (16, 32, 48):
             write_bmp(os.path.join(sys.argv[1], "%s-%d.bmp" % (name, size)), draw(shapes, size))

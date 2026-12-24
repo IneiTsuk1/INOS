@@ -32,6 +32,7 @@
 #include "perm.h"
 #include "channel.h"
 #include "display.h"
+#include "devfs.h"
 
 /* The system call layer. A program puts a call number in rax and its
    arguments in rdi, rsi, rdx, r10, r8 and r9, and runs syscall (or int
@@ -520,6 +521,8 @@ static int64_t sys_open(struct interrupt_frame *f) {
     } else if (!perm_may(&file->node, (access != O_WRONLY ? PERM_READ : 0) |
                                       (access != O_RDONLY || (flags & O_TRUNC) ? PERM_WRITE : 0))) {
         error = -EACCES;                        /* its mode does not allow it (item 71) */
+    } else if (devfs_is_audio(&file->node) && perm_denied(DENY_SOUND)) {
+        error = -EACCES;
     } else if (file->node.is_directory) {
         if (access != O_RDONLY) error = -EISDIR;
         file->kind = FILE_DIR;
@@ -1221,6 +1224,7 @@ static int64_t change_owner(struct vfs_node *n, uint64_t uid_arg, uint64_t gid_a
     uint32_t uid = uid_arg == (uint64_t)-1 || (uint32_t)uid_arg == UINT32_MAX ? n->uid : (uint32_t)uid_arg;
     uint32_t gid = gid_arg == (uint64_t)-1 || (uint32_t)gid_arg == UINT32_MAX ? n->gid : (uint32_t)gid_arg;
     bool root = p == NULL || p->euid == 0;
+    if (perm_denied(DENY_WRITE)) return -EPERM;
     if (!root && (uid != n->uid || p->euid != n->uid || (gid != n->gid && gid != p->egid))) return -EPERM;
     uint16_t mode = n->mode & 07777;
     if (uid != n->uid || gid != n->gid) mode &= (uint16_t)~(PERM_SETUID | PERM_SETGID);
@@ -1369,6 +1373,7 @@ static struct socket *get_socket(uint64_t fd, int64_t *error) {
 
 static int64_t sys_socket(struct interrupt_frame *f) {
     if (ARG1 != SOCKET_TCP && ARG1 != SOCKET_UDP) return -EINVAL;
+    if (perm_denied(DENY_NETWORK)) return -EPERM;
     struct socket *s = socket_new((int)ARG1);
     return s == NULL ? -ENOMEM : socket_fd(s);
 }
@@ -1477,7 +1482,7 @@ static int64_t sys_socktimeout(struct interrupt_frame *f) {
    descriptor (MAP_SHARED) to draw, read it for input, close it to give
    them back. */
 static int64_t sys_display_open(struct interrupt_frame *f) {
-    if (!perm_root()) return -EPERM;
+    if (!perm_root() || perm_denied(DENY_ALL)) return -EPERM;
     struct display_info info;
     struct open_file *file = new_file(FILE_DISPLAY, O_RDWR);
     if (file == NULL) return -ENOMEM;
@@ -1539,7 +1544,7 @@ static int64_t read_input_events(struct open_file *file, uint64_t buffer, uint64
 
 static struct channel_peer caller(void) {
     struct thread *p = process_current();
-    return (struct channel_peer){ .pid = p->id, .uid = p->euid, .gid = p->egid };
+    return (struct channel_peer){ .pid = p->id, .uid = p->euid, .gid = p->egid, .denied = p->denied };
 }
 
 static int64_t channel_name(uint64_t address, char *name) {
@@ -1834,6 +1839,7 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_SOCKTIMEOUT, sys_socktimeout, "socktimeout"),
     /* inos's own */
     CALL(SYS_SPAWN, sys_spawn, "spawn"),
+    CALL(SYS_DENY, sys_deny, "deny"),
     CALL(SYS_DISPLAY_OPEN, sys_display_open, "display_open"),
     CALL(SYS_DISPLAY_INFO, sys_display_info, "display_info"),
     CALL(SYS_DISPLAY_PRESENT, sys_display_present, "display_present"),

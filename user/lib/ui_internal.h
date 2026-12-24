@@ -7,6 +7,17 @@
 #include "theme.h"
 #include "utf8.h"
 
+/* Icons (ui_icons.c). */
+void ui_icons_draw(struct canvas *c, const struct ui_widget *w, bool focused);
+int ui_icons_rows(const struct ui_widget *w);           /* in all, */
+int ui_icons_rows_shown(const struct ui_widget *w);     /* and in view */
+int ui_icons_at(const struct ui_widget *w, int x, int y);       /* the item there, or -1 */
+/* A click on an item, or on none (-1). False: it is one of several chosen
+   ones, and stays so until it is clear that they are not dragged. */
+bool ui_icons_press(struct ui_widget *w, int item, int modifiers);
+/* A key: false if it means nothing there. */
+bool ui_icons_key(struct ui_widget *w, int key, int modifiers);
+
 #define UI_BAR_W 12                 /* a scroll bar, inside a list or a text area */
 
 void ui_text_draw(struct canvas *c, struct ui_widget *w, bool focused);

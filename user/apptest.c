@@ -1,0 +1,276 @@
+/* apptest: apps (docs/apps.md): what a program gives up with deny, manifests,
+   packages, and `app`. Run as root: a child becomes the guest user.
+   `apptest desktop`: what the desktop refuses an app; the desktop must run. */
+#include "libc.h"
+#include "apps.h"
+#include "display_protocol.h"
+#include "files.h"
+
+#define WORK "/tmp/apptest"
+
+static int passed, failed;
+
+static void check(bool ok, const char *what) {
+    printf("  %s  %s\n", ok ? "ok    " : "FAILED", what);
+    if (ok) passed++;
+    else failed++;
+}
+
+static bool failed_with(int result, int e) {
+    return result < 0 && errno == e;
+}
+
+/* The checks in a child of its own: what it gives up, it gives up for good. */
+static void apart(void (*checks)(void)) {
+    fflush(stdout);
+    pid_t pid = fork();
+    int status = 0;
+    if (pid == 0) {
+        passed = failed = 0;
+        checks();
+        fflush(stdout);
+        _exit(failed ? 1 : 0);
+    }
+    waitpid(pid, &status, 0);
+    check(pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0, "all of those");
+}
+
+static bool make_file(const char *path, const char *text, mode_t mode) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    bool ok = fd >= 0 && write(fd, text, strlen(text)) == (ssize_t)strlen(text) && fchmod(fd, mode) == 0;
+    if (fd >= 0) close(fd);
+    return ok;
+}
+
+/* Run a program with a shell command line: its exit code. */
+static int run(const char *line) {
+    int status;
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        execv("/bin/sh", (char *[]){ "sh", "-c", (char *)line, NULL });
+        _exit(127);
+    }
+    return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+/* ---- Giving up rights ------------------------------------------------------------ */
+
+static void files_only_read(void) {
+    check(deny(DENY_WRITE, 0) == DENY_WRITE, "give up writing");
+    int fd = open(WORK "/private", O_RDONLY);
+    check(fd >= 0, "our own private file can still be read");
+    close(fd);
+    check(failed_with(open(WORK "/private", O_WRONLY), EACCES), "but not written");
+    check(failed_with(open(WORK "/new", O_WRONLY | O_CREAT, 0644), EACCES), "no new file");
+    check(failed_with(unlink(WORK "/private"), EACCES), "nor delete one");
+    check(failed_with(rename(WORK "/private", WORK "/p"), EACCES), "nor rename one");
+    check(failed_with(chmod(WORK "/private", 0666), EPERM), "nor open it to everyone");
+    check(failed_with(chown(WORK "/private", 1000, 1000), EPERM), "nor change its owner");
+    fd = open(WORK "/open", O_WRONLY);
+    check(fd >= 0, "what everyone may write, it may");
+    close(fd);
+}
+
+static void files_not_at_all(void) {
+    check(deny(DENY_READ | DENY_WRITE, 0) == (DENY_READ | DENY_WRITE), "give up reading and writing");
+    check(failed_with(open(WORK "/private", O_RDONLY), EACCES), "our own private file is closed");
+    check(failed_with(access(WORK "/private", R_OK), EACCES), "access() says so too");
+    int fd = open("/etc/passwd", O_RDONLY);
+    check(fd >= 0, "what everyone may read, it may");
+    close(fd);
+    check(deny(0, 0) == (DENY_READ | DENY_WRITE), "there is no way back");
+}
+
+static void the_rest(void) {
+    int parent = getppid();
+    check(failed_with(deny(64, 0), EINVAL) && failed_with(deny(1, 2), EINVAL), "bits that do not exist: EINVAL");
+    check(deny(DENY_NETWORK | DENY_SOUND | DENY_PROCESSES | DENY_PROGRAMS, 0) == 60, "give up all but files");
+    check(failed_with(socket(SOCKET_TCP), EPERM), "no sockets");
+    check(failed_with(open("/dev/audio", O_WRONLY), EACCES) || errno == ENOENT, "no sound");
+    check(kill(parent, 0) < 0, "no signals to other programs of ours");
+    pid_t child = fork();
+    if (child == 0) {
+        execv("/bin/true", (char *[]){ "true", NULL });
+        _exit(errno == EPERM ? 7 : 8);
+    }
+    int status = 0;
+    check(child > 0 && waitpid(child, &status, 0) == child && WEXITSTATUS(status) == 7, "no other programs");
+    struct spawn_request r = { "/bin/true", "", { -1, -1, -1 }, 0 };
+    check(failed_with(spawn(&r), EPERM), "not with spawn either");
+    child = fork();
+    if (child == 0) for (;;) pause();
+    check(kill(child, SIGKILL) == 0 && waitpid(child, &status, 0) == child, "but it may end its own children");
+}
+
+static void at_exec(void) {
+    check(deny(DENY_WRITE, DENY_AT_EXEC) == 0, "ask for it at the next execve: not yet");
+    int fd = open(WORK "/private", O_WRONLY);
+    check(fd >= 0, "until then nothing changes");
+    close(fd);
+    check(run("cat " WORK "/private > /dev/null && ! echo x > " WORK "/private 2> /dev/null") == 0, "the next program has it");
+}
+
+/* ---- Apps ------------------------------------------------------------------------------ */
+
+static const char good[] = "id = org.inos.apptest\nname = App Test\nversion = 1.0\nprogram = app.elf\npermissions = files-read\n"
+                           "opens = .apptest\n";
+
+static const char *manifest_problem(const char *text, struct app_info *app) {
+    mkdir(WORK "/probe", 0755);
+    make_file(WORK "/probe/app.elf", "x", 0755);
+    make_file(WORK "/probe/manifest", text, 0644);
+    return apps_read(WORK "/probe", app);
+}
+
+static void manifests(void) {
+    struct app_info app;
+    check(manifest_problem(good, &app) == NULL && strcmp(app.name, "probe") == 0 && strcmp(app.title, "App Test") == 0 &&
+          app.denied == (DENY_ALL & ~DENY_READ), "a manifest is read");
+    check(manifest_problem("name = X\nversion = 1\nprogram = app.elf\n", &app) != NULL, "no id: refused");
+    check(manifest_problem("id = a.b\nname = X\nversion = 1\nprogram = ../../../bin/sh\n", &app) != NULL, "a program outside its folder: refused");
+    check(manifest_problem("id = a.b\nname = X\nversion = 1\nprogram = /bin/sh\n", &app) != NULL, "one in /bin, for an app outside /apps: refused");
+    check(manifest_problem("id = a.b\nname = X\nversion = 1\nprogram = app.elf\npermissions = fly\n", &app) != NULL, "an unknown permission: refused");
+    check(manifest_problem("id = a.b\nname = X\nversion = 1\nprogram = app.elf\ncolour = red\n", &app) == NULL, "an unknown key: ignored");
+    check(manifest_problem("id = a.b\nname = X\nversion = 1\nprogram = app.elf\n", &app) == NULL && app.denied == DENY_ALL, "no permissions asked: none");
+    check(apps_find("filemanager", &app) && app.denied == 0 && apps_find("texteditor", &app) && app.denied == (DENY_ALL & ~3), "the system's own apps");
+    check(apps_for_file("/etc", &app) && strcmp(app.name, "filemanager") == 0, "folders open in Files");
+    check(apps_for_file("/etc/passwd", &app) && strcmp(app.name, "texteditor") == 0, "text opens in the Text Editor");
+    check(!apps_for_file("/bin/sh", &app), "a program opens in nothing");
+}
+
+static bool cut_short(const char *from, const char *to, size_t length) {
+    char part[1024];
+    int in = open(from, O_RDONLY), out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    bool ok = length <= sizeof(part) && in >= 0 && out >= 0 && read(in, part, length) == (ssize_t)length &&
+              write(out, part, length) == (ssize_t)length;
+    if (in >= 0) close(in);
+    if (out >= 0) close(out);
+    return ok;
+}
+
+/* As the guest, with an app of its own: a script would need /bin/sh, so its
+   program is a copy of /bin/cat, with the right to read files. */
+static void packages(void) {
+    struct app_info app;
+    if (setgid(1000) != 0 || setuid(1000) != 0) check(false, "become guest");
+    setenv("HOME", "/home/guest", 1);
+    umask(022);
+    check(run("mkdir -p " WORK "/g/hello && cp /bin/cat " WORK "/g/hello/app.elf") == 0 && chmod(WORK "/g/hello/app.elf", 0755) == 0 &&
+          make_file(WORK "/g/hello/manifest", good, 0644), "make an app");
+    pid_t child = fork();
+    if (child == 0) {
+        deny(DENY_SOUND, 0);
+        _exit(run("printf 'guest\\nother-one\\nother-one\\n' | passwd > /dev/null 2>&1") == 0);
+    }
+    int status = 0;
+    check(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "a set-user-id program gives no rights to one that gave some up");
+    make_file("/home/guest/secret", "mine\n", 0600);
+    check(run("app pack " WORK "/g/hello " WORK "/g/hello.app") == 0, "pack it");
+    check(run("app info " WORK "/g/hello.app | grep org.inos.apptest > /dev/null") == 0, "look at the package");
+    check(run("app install " WORK "/g/hello.app") == 0 && apps_find("hello", &app) && app.own, "the guest installs it for itself");
+    check(run("app list | grep 'only yours' > /dev/null") == 0, "it is in the list");
+    check(run("app run hello /home/guest/secret | grep mine > /dev/null") == 0, "it runs, and may read");
+    check(run("! app run hello < /dev/null > /dev/null 2> /dev/null; app open " WORK "/g/x.apptest 2> /dev/null") != 0, "no such file to open");
+    check(make_file(WORK "/g/x.apptest", "opened\n", 0644) &&
+          run("app open " WORK "/g/x.apptest | grep opened > /dev/null") == 0, "it opens its kind of file");
+
+    char less[sizeof(good)], *word;             /* an update, without the permission */
+    strcpy(less, good);
+    word = strstr(less, "files-read");
+    memset(word, ' ', 10);
+    memcpy(strstr(less, "1.0"), "1.1", 3);
+    make_file(WORK "/g/hello/manifest", less, 0644);
+    check(run("app install " WORK "/g/hello | grep Updated > /dev/null") == 0, "an update, from a folder");
+    check(run("app run hello /home/guest/secret > /dev/null 2>&1") != 0, "without the permission it may not read");
+    check(run("app remove texteditor 2> /dev/null") != 0, "the guest cannot remove everyone's apps");
+
+    check(run("cp -r " WORK "/g/hello " WORK "/g/other && app install " WORK "/g/other 2> /dev/null") != 0, "the same app under another name: refused");
+    check(run("cp -r " WORK "/g/hello " WORK "/g/texteditor && app install " WORK "/g/texteditor 2> /dev/null") != 0, "another app's name: refused");
+    check(cut_short(WORK "/g/hello.app", WORK "/g/cut.app", 700) && run("app install " WORK "/g/cut.app 2> /dev/null") != 0, "half a package: refused");
+    check(run("app install /etc/passwd 2> /dev/null") != 0, "not a package: refused");
+    check(run("app run hello /etc/passwd > /dev/null") == 0, "and the installed one is still whole");
+    check(run("app remove hello > /dev/null") == 0 && !apps_find("hello", &app), "remove it");
+    check(run("ls -a /home/guest/.apps | grep -E 'new|old|hello' > /dev/null") != 0, "nothing stays behind");
+    files_delete("/home/guest/.apps", NULL);
+    unlink("/home/guest/secret");
+}
+
+/* An archive that tries to write outside its folder. */
+static void bad_paths(void) {
+    static const char *const names[] = { "../evil", "/tmp/evil", "x/../../evil", "x//evil", "x/./evil" };
+    bool refused = true;
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        unsigned char h[512] = { 0 };
+        unsigned sum = 8 * ' ';
+        strcpy((char *)h, names[i]);
+        strcpy((char *)h + 100, "0000644");
+        strcpy((char *)h + 124, "00000000000");
+        h[156] = '0';
+        memcpy(h + 257, "ustar\00000", 8);
+        for (int j = 0; j < 512; j++) sum += h[j];
+        snprintf((char *)h + 148, 8, "%06o", sum);
+        FILE *f = fopen(WORK "/evil.app", "w");
+        if (f == NULL) refused = false;
+        else {
+            fwrite(h, 1, 512, f);
+            memset(h, 0, 512);
+            fwrite(h, 1, 512, f);
+            fclose(f);
+        }
+        refused &= run("app info " WORK "/evil.app 2>&1 | grep 'wrong place' > /dev/null") == 0;
+    }
+    check(refused && access("/tmp/evil", F_OK) < 0, "a package with paths out of its folder: refused");
+}
+
+/* ---- The desktop ------------------------------------------------------------------------- */
+
+static int ask_for_list(void) {
+    struct display_message m = { .type = DISPLAY_LIST };
+    int s = channel_connect(DISPLAY_CHANNEL);
+    if (s < 0 || channel_send(s, &m, sizeof(m), -1) < 0) return -1;
+    while (channel_receive(s, &m, sizeof(m), NULL) > 0) {
+        if (m.type != DISPLAY_DONE) continue;
+        close(s);
+        return m.error;
+    }
+    close(s);
+    return -1;
+}
+
+static void at_the_desktop(void) {
+    check(ask_for_list() == 0, "a program may ask for the list of windows");
+    deny(DENY_SOUND, 0);
+    check(ask_for_list() == EPERM, "one that gave something up may not");
+}
+
+int main(int argc, char **argv) {
+    if (geteuid() != 0) {
+        printf("apptest: run it as root\n");
+        return 1;
+    }
+    if (argc > 1 && strcmp(argv[1], "desktop") == 0) {
+        at_the_desktop();
+    } else {
+        umask(022);
+        files_delete(WORK, NULL);
+        mkdir(WORK, 0755);
+        mkdir(WORK "/g", 0755);
+        chown(WORK "/g", 1000, 1000);
+        make_file(WORK "/private", "secret\n", 0600);
+        make_file(WORK "/open", "all\n", 0666);
+        printf("Rights:\n");
+        apart(files_only_read);
+        apart(files_not_at_all);
+        apart(the_rest);
+        apart(at_exec);
+        printf("Apps:\n");
+        manifests();
+        apart(packages);
+        bad_paths();
+        files_delete(WORK, NULL);
+    }
+    printf("apptest: %d passed, %d failed\n", passed, failed);
+    return failed ? 1 : 0;
+}

@@ -1,0 +1,9 @@
+# See docs/apps.md
+id = org.inos.texteditor
+name = Text Editor
+version = 1.0
+about = Write and change text files
+program = app.elf
+icon = icon.bmp
+permissions = files
+opens = text .txt .md .c .h .sh .lua .html .css .conf

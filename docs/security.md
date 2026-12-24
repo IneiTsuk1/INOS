@@ -103,6 +103,12 @@ to root with modes 0755 and 0644, and sets the exceptions: `/etc/shadow`
 by guest, and `/tmp` 1777. `debugfs` comes with `mke2fs` (e2fsprogs);
 `make DEBUGFS=/path/to/debugfs` if it is elsewhere.
 
+### Apps
+
+Installed apps run with less than their user may do: only what their manifest
+asks for. The kernel keeps the limits, and a program cannot get back what it gave up
+([apps.md](apps.md#permissions)).
+
 ### What it does not do yet
 
 - Supplementary groups: a process has one group.

@@ -82,7 +82,7 @@ static void check_channels(void) {
     check("poll says a client is waiting", ready(listener, POLLIN, 5000));
     int client = channel_accept(listener);
     check("accept it", client >= 0);
-    struct channel_peer peer = { 0, 9, 9 };
+    struct channel_peer peer = { .uid = 9, .gid = 9 };
     check("the kernel says who it is", channel_peer(client, &peer) == 0 && peer.pid == child && peer.uid == 0);
     check("poll says a message is there", ready(client, POLLIN, 5000));
     check("a buffer too small: EMSGSIZE, and the message stays",

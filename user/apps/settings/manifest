@@ -1,0 +1,8 @@
+# The program itself is a part of the system: this makes it an app too, so
+# that it is in the lists of apps. See docs/apps.md.
+id = org.inos.settings
+name = Settings
+version = 1.0
+about = The desktop's looks and other choices
+program = /bin/settings
+permissions = all

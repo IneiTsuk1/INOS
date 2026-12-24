@@ -10,6 +10,7 @@
 #include "string.h"
 #include "syscall.h"
 #include "thread.h"
+#include "perm.h"
 #include "timer.h"
 #include "tsc.h"
 #include "lock.h"
@@ -157,7 +158,7 @@ int64_t sys_getrandom(struct interrupt_frame *f) {
 }
 
 int64_t sys_reboot(struct interrupt_frame *f) {
-    if (process_current()->euid != 0) return -EPERM;
+    if (process_current()->euid != 0 || perm_denied(DENY_ALL)) return -EPERM;
     if (ARG1 == RB_POWER_OFF) {
         power_off();                            /* syncs the disks first */
         return -EIO;                            /* still here: ACPI did not do it */

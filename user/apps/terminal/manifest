@@ -1,0 +1,8 @@
+# The terminal itself is a part of the system: this makes it an app too, so
+# that it is in the lists of apps. See docs/apps.md.
+id = org.inos.terminal
+name = Terminal
+version = 1.0
+about = A command line, with /bin/sh
+program = /bin/terminal
+permissions = all

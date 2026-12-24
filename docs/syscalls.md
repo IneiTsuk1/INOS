@@ -311,6 +311,7 @@ They give `ENOSYS`, and will not be used again.
 | 211 | `display_info` | A display's size and where the pointer is, for a program that was given the descriptor |
 | 209 | `display_present` | Show part of the display's picture (x, y, width, height; cut to the screen) |
 | 210 | `display_cursor` | Move the pointer, or hide it |
+| 212 | `deny(what, flags)` | Give up rights for good (`DENY_` bits in `abi.h`): this program and all that it starts, or with `DENY_AT_EXEC` only from the next `execve` or `spawn` on. Returns all that is given up by now, so `deny(0, 0)` asks ([apps.md](apps.md#permissions)) |
 | 204 | `vmstat` | Paging counters |
 | 205 | `syscall_stats` | Calls, errors and TSC time for each call number |
 | 240, 241 | `buggy_peek`, `buggy_call` | Deliberately unsafe calls, for the `exploit` demo (step 39). Only in a kernel built with `make DEMO_BUGS=1`; otherwise `-ENOSYS` |

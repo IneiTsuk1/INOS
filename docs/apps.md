@@ -1,0 +1,136 @@
+# Applications
+
+An application ("app") is a folder with everything it needs, and a manifest
+that says what it is and what it may do:
+
+```
+/apps/filemanager/manifest
+                 /app.elf
+                 /icon.bmp
+/apps/texteditor/...
+```
+
+Apps in `/apps` are everyone's, and only root can change them. Each user can
+have more in `.apps` in their home directory. The launcher shows all of them,
+Files finds the right one for a file, and `app` installs and removes them.
+
+## The manifest
+
+Lines of `key = value`; those that start with `#` are comments.
+
+```
+id = org.inos.texteditor
+name = Text Editor
+version = 1.0
+about = Write and change text files
+program = app.elf
+icon = icon.bmp
+permissions = files
+opens = text .txt .md .c .h
+```
+
+| Key | What |
+| --- | --- |
+| `id` | Which app this is, wherever it is installed: no two have the same one. Letters, digits, `.`, `-` and `_`, with at least one dot |
+| `name` | What people see (up to 23 characters) |
+| `version` | Any text (up to 15 characters) |
+| `program` | The program, in the folder. Only apps in `/apps` may name one elsewhere, with its whole path, as the terminal and Settings do; those cannot be packed |
+| `about` | One line. May be left out, as may all that follow |
+| `icon` | A BMP with alpha, 96 x 96: it is made smaller for each place. Without it, the one in `/icons` with the app's short name |
+| `permissions` | What it may do, see below. None: nothing special |
+| `opens` | File endings, `text` for any other file that is text, `folder` for folders |
+
+`id`, `name`, `version` and `program` must be there. A key that the system does not
+know is left alone; a permission it does not know means that the app is not
+installed. The folder's name is the app's *short name* (letters, digits, `-` and `_`,
+up to 23), which `app run`, `/etc/dock` and `ps` use.
+
+## Permissions
+
+An app may never do more than the user who starts it. It also has to ask for these:
+
+| Permission | Without it |
+| --- | --- |
+| `files-read` | Only files that everyone may read |
+| `files` | The same, and it changes only what everyone may change |
+| `network` | No sockets |
+| `sound` | No `/dev/audio` |
+| `programs` | It cannot start other programs |
+| `processes` | No signals to, and no priorities for, programs other than itself and its children |
+| `all` | Everything the user may do; the desktop's windows too |
+
+**How it works.** The kernel enforces this, not the app or the library.
+`deny(what, flags)` (system call 212) gives rights up for good: for the program, and for all
+that it starts. `app run` calls it with `DENY_AT_EXEC`, so that the app itself begins with
+what its manifest asks for. Set-user-id programs give no new rights to a program that
+gave some up. `init` and the desktop see on the channel (`channel_peer`) what a program gave up,
+and take no requests to manage windows or services from it: otherwise an app could have
+the desktop start a program for it. The checks are in `src/perm.c`.
+
+**What it does not do.**
+
+- Files that everyone may read stay readable without `files-read`, and most files are
+  made that way (0644). Keep what is private at 0600.
+- `files` is a lot of trust: an app that can write in your home directory can write
+  `.startup` there, whose programs run without limits at the next login.
+- There is no question at the first use: the manifest is shown when you install the app.
+- A program in `/bin`, or one started by its path, has no limits. Only `app run` sets them.
+- An app sees the clipboard only while its window has the keys, as any program does.
+
+## `app`
+
+| Command | What it does |
+| --- | --- |
+| `app list` | What is installed |
+| `app info NAME`, or a package or folder | What it is, and what it may do |
+| `app run NAME [ARGUMENTS]` | Start it |
+| `app open FILE` | Start the app for this file |
+| `app install PACKAGE`, or a folder | Install or update: as root in `/apps`, as anyone else in `~/.apps` |
+| `app remove NAME` | Remove it |
+| `app pack FOLDER PACKAGE` | Make a package |
+
+A package (`NAME.app`) is a tar archive (ustar) with one folder, so
+`tar --format=ustar -cf NAME.app NAME` on another machine makes one too. A double click in Files
+installs one, after showing what it may do.
+
+An install is unpacked beside its place and checked there, then renamed: it is whole or
+not there. It is refused if a file would go outside the folder, or if another app has the
+name or the id. Packages are not signed: install what you trust. Close an app before you
+update or remove it: its program is read from the disk as it runs.
+
+## Making an app
+
+1. Make `user/apps/NAME/` with a `manifest`, a `main.c` and any other `.c` and `.h` files.
+   `make` builds them into `/apps/NAME/app.elf` on the root disk.
+2. Add its icon to `APP_ICONS` in `tools/make_icons.py`. Without one it gets the icon for programs.
+3. For a line in the dock, add its short name to `root/etc/dock`.
+
+[gui-api.md](gui-api.md) is about windows and widgets. `user/lib/apps.h` finds apps and
+reads manifests, and `user/lib/files.h` copies, moves and deletes whole folders.
+
+## Files
+
+`user/apps/filemanager`. At the left are the places of the user, the trash, and the disks.
+
+- **Mouse:** a double click opens. The right button has a menu: Open with, Cut, Copy, Rename,
+  Properties and more. Drag to another folder, a place or another window to move; with Ctrl, to copy.
+- **Keys:** arrows and Enter; Ctrl+C, X and V; Ctrl+R renames; Ctrl+N makes a folder; Ctrl+L goes to the path;
+  Delete puts in the trash, with Shift it deletes at once; Backspace goes up; Alt+Left and Right go
+  back and forward.
+- **Trash:** `~/.trash`. Something on another disk cannot go there: it asks whether to delete it for good.
+- Copying runs in a thread of its own, with a window that can stop it.
+
+It has the permission `all`, because what it starts would otherwise have its limits too.
+
+## Text Editor
+
+`user/apps/texteditor`: files up to 4 MiB. Ctrl+N, O, S, Shift+S and Q; Ctrl+Z and Ctrl+Y undo and
+redo; Ctrl+F finds and replaces, in small letters or capitals. It asks before a changed text goes, and before it
+writes over a file that another program changed.
+
+## Tests
+
+- `run apptest` (self-test): each right that `deny` takes, manifests, and installing,
+  updating and removing as guest, with broken and hostile packages. `run apptest desktop`: what the desktop refuses an app.
+- `tests/hwtest.py`, apps: Files and the Text Editor with the mouse and the keys, and an app installed while the
+  desktop runs.

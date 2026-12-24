@@ -43,6 +43,11 @@ int wait_code(int id, int *code);
    (the way inos programs read them before argv). */
 int64_t args(char *buffer, uint64_t size);
 
+/* Give up rights for good (DENY_ bits, inos/abi.h), for this program and all
+   that it starts: now, or with DENY_AT_EXEC for what it runs next. deny(0, 0)
+   only asks. Returns what the program has given up by now. */
+int deny(int what, int flags);
+
 /* Milliseconds since the machine started. */
 uint64_t uptime(void);
 

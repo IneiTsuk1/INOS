@@ -55,8 +55,9 @@ The rules:
    change ([desktop.md](desktop.md#quick-settings-notifications-and-settings)). Left: icons on
    the wallpaper, which come with the file manager, and Wi-Fi, Bluetooth and
    brightness, which need drivers.
-7. **Applications:** the file manager and the system monitor first, then an
-   editor, and last a browser.
+7. **Applications** (started, [apps.md](apps.md)): apps are packages with a manifest and
+   permissions. Files and the Text Editor are done. Next: an image viewer, a calculator, a
+   system monitor and an application manager, and last a browser.
 
 The foundation comes after the display server because the clipboard, drag
 and drop, focus and decorations all live in it.
