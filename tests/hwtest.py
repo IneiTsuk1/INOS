@@ -215,7 +215,10 @@ class Machine:
     def launch(self, name):
         """Open the launcher, search for this, and press Enter on it."""
         self.key("meta_l")
-        time.sleep(0.3)
+        for _ in range(20):                          # on a slow machine it may still be starting
+            if self.panel("launcher"):
+                break
+            time.sleep(0.3)
         self.keys(name)
         time.sleep(0.3)
         self.key("ret")
