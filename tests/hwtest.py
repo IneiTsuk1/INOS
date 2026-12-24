@@ -329,9 +329,9 @@ def test_boot_to_desktop(args):
         check("with its clock and picture", re.search(r"Clock: at", listing) is not None
               and re.search(r"Picture: at", listing) is not None, m)
 
-        # The launcher: 4 programs in a row (Applications, Calculator, Files, Image Viewer,
-        # Settings, System Monitor, Terminal, Text Editor, Sketch,
-        # Bouncing balls, Widgets, Clock), and at the left how to end.
+        # The launcher: 4 programs in a row (Applications, Calculator, Disks, Files,
+        # Image Viewer, Network, Settings, System Monitor, Terminal, Text Editor,
+        # Sketch, Bouncing balls, Widgets, Clock), and at the left how to end.
         def program(i):
             x, y, w, h = m.panel("launcher")
             return x + 192 + 118 * (i % 4) + 59, y + 64 + 104 * (i // 4) + 40
@@ -354,7 +354,7 @@ def test_boot_to_desktop(args):
         click(700, 600)
         check("clicking elsewhere closes it", not menu_shows(), m)
         click(30, 14)
-        click(*program(8))
+        click(*program(10))
         check("choosing a program starts it", m.window("Sketch") is not None, m)
         check("choosing it closes the menu", not menu_shows(), m)
         m.key("meta_l")
@@ -366,6 +366,8 @@ def test_boot_to_desktop(args):
         m.key("down")
         m.key("down")
         m.key("right")
+        m.key("right")
+        m.key("right")
         m.key("ret")
         check("the arrow keys and Enter start a program", m.window("Bounce") is not None, m)
         m.key("meta_l")
@@ -374,7 +376,7 @@ def test_boot_to_desktop(args):
         m.key("ret")
         check("typing searches, and Enter starts what is found", m.window("Widgets") is not None, m)
         click(30, 14)
-        click(*program(6))
+        click(*program(8))
         m.window("Terminal")                         # wait until it is there
         check("Terminal in the launcher opens a terminal", m.command("windows", "(focus)")
               and re.search(r"Terminal: at [^\n]*\(focus\)", m.out.decode(errors="replace")) is not None, m)
@@ -1096,6 +1098,99 @@ def test_small_apps(args):
         m.stop()
 
 
+def test_disks_and_network(args):
+    """What mount, umount and ping do, in windows: guest unmounts and mounts a
+    disk with root's password, and asks the router to answer."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (disks and network test)", False, m)
+            return
+        check("guest can log in (disks and network test)", m.log_in("guest"), m)
+        screen = (1280, 800)
+
+        def click(x, y):
+            m.pointer(x, y, screen)
+            for down in (True, False):
+                m.qmp_command("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": "left"}}]})
+                time.sleep(0.05)
+            time.sleep(0.4)
+
+        def mounted(name):                           # and how the table looks
+            start = len(m.out)
+            m.command("cat /proc/volumes", "mount dev")
+            return ("mount %s " % name).encode() in m.out[start:]
+
+        def wait_mounted(name, wanted):
+            for _ in range(10):
+                if mounted(name) == wanted:
+                    return True
+                time.sleep(0.5)
+            return False
+
+        m.launch("disks")
+        at = m.window("Disks", 8)
+        check("Disks opens", at is not None, m)
+        if at is None:
+            return
+        time.sleep(0.5)
+        x, y = at[0] + 3, at[1] + TITLE
+        change = (x + 580 - 12 - 45, y + 480 - 12 - 15)
+        start = len(m.out)
+        m.command("cat /proc/volumes", "mount dev")
+        disks = re.findall(rb"\ndisk (\S+) ", m.out[start:])
+        click(*change)
+        check("the disk that INOS runs from has no Unmount", m.window("Only root may do this", 1) is None, m)
+        click(x + 100, y + 12 + 4 + 26 * disks.index(b"usb0p1") + 13)
+        click(*change)
+        check("Unmount asks for root's password", m.window("Only root may do this") is not None, m)
+        m.keys("wrong\n")
+        time.sleep(2.5)
+        check("a wrong one does nothing, and it asks again",
+              m.window("Only root may do this") is not None and mounted("usb0p1"), m)
+        m.keys("root\n")
+        check("the right one unmounts the stick", wait_mounted("usb0p1", False), m)
+        time.sleep(0.5)
+        click(*change)
+        m.window("Only root may do this")
+        m.keys("root\n")
+        check("and mounts it where it was", wait_mounted("usb0p1", True) and
+              m.command("cat /mnt/usb0p1/hello.txt", "found on an extra disk"), m)
+        time.sleep(0.5)
+        click(change[0] - 96, change[1])
+        check("Open shows it in Files", m.window("usb0p1", 8) is not None, m)
+        m.control("q")
+
+        m.launch("network")
+        at = m.window("Network", 8)
+        check("Network opens", at is not None, m)
+        if at is None:
+            return
+        time.sleep(0.5)
+        x, y = at[0] + 3, at[1] + TITLE
+
+        def marks(count):                            # the colours of the marks in the list
+            return [m.screen_pixel(x + 32, y + 236 + 26 * i) for i in range(count)]
+        mint = (113, 214, 189)
+        click(x + 60, y + 144 + 15)
+        time.sleep(3)
+        check("the check goes as far as the router", marks(4) == [mint] * 4, m)
+        for _ in range(20):                          # the name server takes as long as it takes
+            if marks(5)[4] in (mint, (240, 128, 150)):
+                break
+            time.sleep(0.5)
+        time.sleep(4)
+        click(x + 548 - 84 - 8 - 42, y + 186 + 15)
+        time.sleep(5)
+        check("Ping gets four answers from the router", marks(4) == [mint] * 4 and marks(5)[4] != mint, m)
+        click(x + 12 + 168 + 60, y + 144 + 15)
+        check("a new address needs root's password", m.window("Only root may do this") is not None, m)
+        m.keys("root\n")
+        check("and then the network is asked for one", m.window("New address", 8) is not None, m)
+    finally:
+        m.stop()
+
+
 def test_app_manager(args):
     """Applications: install from the catalogue, start, play, and remove."""
     m = Machine(args)
@@ -1155,8 +1250,8 @@ def test_app_manager(args):
             time.sleep(0.7)
         click(*installed)
         time.sleep(1)
-        # Applications, Calculator, Files, Image Viewer, and then Mines.
-        click(first[0], first[1] + 4 * 26)
+        # Applications, Calculator, Disks, Files, Image Viewer, and then Mines.
+        click(first[0], first[1] + 5 * 26)
         m.key("delete")
         time.sleep(0.7)
         check("Delete asks before it removes", m.window("Remove an app") is not None, m)
@@ -1629,6 +1724,7 @@ def main():
     test_drag(args)
     test_apps(args)
     test_small_apps(args)
+    test_disks_and_network(args)
     test_icons(args)
     test_app_manager(args)
     test_settings(args)

@@ -159,6 +159,32 @@ It reads `/proc/stat` and `/proc/tasks`, which are made for programs:
 - `tasks`: a line for each thread: id, process (0: the kernel's), parent, user, state, CPU, nice, CPU time in microseconds, memory in
   kB, and the name.
 
+## Disks
+
+`user/apps/disks`: every disk and partition, how full it is and where it is mounted. Open shows one in Files; Mount and
+Unmount ask for root's password (below), and are the way to take a USB stick out safely. The disk that INOS runs from cannot be
+unmounted. It reads `/proc/volumes`, made for programs, and `statvfs`:
+
+- `disk NAME PARENT KB rw|ro FAILED MODEL`: a disk or partition; the parent is `-` for a whole disk; how many transfers failed.
+- `mount SOURCE TYPE USERS PATH`: what is mounted, and how many files are open there.
+
+## Network
+
+`user/apps/networkcheck`: the address, router and name server, and three things to do:
+
+- **Check the network** goes from the card outwards (cable, address, router, names, a web server) and says in words what
+  is wrong at the first step that fails. The last two steps ask for `example.com`.
+- **Ping** asks a machine four times to answer; **Look up** finds a name's address.
+- **New address** asks DHCP again, with root's password. Without an answer the old address stays.
+
+A thread asks the questions, so the window never waits. It reads `/proc/net` and `/proc/netcard`.
+
+## What only root may do, from a window
+
+`user/lib/admin.h`: `admin_run` asks for root's password in a dialog and gives it to `/bin/su`, which checks it and runs one
+command. The app itself never becomes root. As root there is no question. It needs the permission `all`, because a
+program that gave up rights gets none back from `su`.
+
 ## Mines
 
 `user/packages/mines`, in the catalogue: a click opens a field, the right button puts a flag on it. Or the arrows, Space and F;
@@ -170,4 +196,6 @@ N starts again.
   updating and removing as guest, with broken and hostile packages. `run apptest desktop`: what the desktop refuses an app.
 - `tests/hwtest.py`, apps: Files and the Text Editor with the mouse and the keys, and an app installed while the
   desktop runs. Small apps: the calculator, the image viewer and the system monitor. App manager: installing a
-  game from the catalogue, playing it, and removing it.
+  game from the catalogue, playing it, and removing it. Disks and network: unmounting and mounting a USB stick with a
+  wrong and the right password, the check, ping, and a new address.
+- `run admintest` (self-test): the system calls behind Disks and Network, and who may use them.

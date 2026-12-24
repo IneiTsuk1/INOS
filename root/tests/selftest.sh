@@ -339,5 +339,12 @@ rm /selftest.tar
 # Network (QEMU's user network answers on 10.0.2.2)
 ping 10.0.2.2 2
 
+run ping 10.0.2.2 1 > /tmp/p.txt; grep "1 sent, 1 received" /tmp/p.txt
+cat /proc/netcard | grep "Link:     up"
+cat /proc/volumes | grep "mount ata0 ext2"
+run mount > /tmp/p.txt; grep "/tmp  (tmpfs on tmpfs)" /tmp/p.txt
+run umount /nosuch 2> /tmp/e.txt; grep "nothing is mounted there" /tmp/e.txt
+run admintest
+
 # Speed: memory copies and disk reads, cold and warm cache
 bench

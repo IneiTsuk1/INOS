@@ -40,6 +40,12 @@ static struct vfs_mount mounts[MAX_MOUNTS];
    mount and unmount take it alone. Lock order: table, then one mount. */
 static struct rwmutex table_lock;
 
+/* The table's own fields. Mounting changes them with this held too (after
+   the table), so that vfs_each_mount needs only this: /proc is read with the
+   table held shared, and taking that again would wait for ever if a mount
+   got in line in between. */
+static struct mutex names_lock;
+
 MUTEX_STATS(fs_table, &table_lock.stats, "fs mount table");
 MUTEX_STATS(fs0, &mounts[0].lock.stats, "fs mount 0");
 MUTEX_STATS(fs1, &mounts[1].lock.stats, "fs mount 1");
@@ -128,6 +134,7 @@ int vfs_mount(const char *path, const struct vfs_ops *ops, void *fs, const char 
     if (mount_at(full)) result = -EBUSY;
     else if (slot == NULL) result = -ENOSPC;
     else {
+        mutex_lock(&names_lock);
         size_t length = strlen(full);
         memcpy(slot->path, full, length + 1);
         slot->length = length;
@@ -140,6 +147,7 @@ int vfs_mount(const char *path, const struct vfs_ops *ops, void *fs, const char 
         slot->users = 0;
         slot->generation = next_generation++;
         slot->used = true;
+        mutex_unlock(&names_lock);
     }
     rwmutex_write_unlock(&table_lock);
     return result;
@@ -166,10 +174,14 @@ int vfs_unmount(const char *path) {
     }
     if (result == 0) {
         /* Nobody is inside it: every call holds the table, which we hold. */
-        if (m->ops->unmount) m->ops->unmount(m->fs);
+        const struct vfs_ops *ops = m->ops;
+        void *fs = m->fs;
+        mutex_lock(&names_lock);
         m->used = false;
         m->fs = NULL;
         m->ops = NULL;
+        mutex_unlock(&names_lock);
+        if (ops->unmount) ops->unmount(fs);
     }
     rwmutex_write_unlock(&table_lock);
     return result;
@@ -190,12 +202,12 @@ void vfs_sync(void) {
 
 void vfs_each_mount(void (*fn)(const char *path, const char *type, const char *source,
                                int users, void *context), void *context) {
-    rwmutex_read_lock(&table_lock);
+    mutex_lock(&names_lock);
     for (int i = 0; i < MAX_MOUNTS; i++) {
         struct vfs_mount *m = &mounts[i];
         if (m->used) fn(m->path, m->ops->type, m->source, m->users, context);
     }
-    rwmutex_read_unlock(&table_lock);
+    mutex_unlock(&names_lock);
 }
 
 static void print_mount(const char *path, const char *type, const char *source, int users,
@@ -314,6 +326,21 @@ bool vfs_find(const char *path, struct vfs_node *out) {
 
 bool vfs_find_link(const char *path, struct vfs_node *out) {
     return find(path, out, false);
+}
+
+bool vfs_usage(const char *path, struct vfs_usage *out) {
+    rwmutex_read_lock(&table_lock);
+    struct held h = { NULL, false };
+    struct vfs_node node;
+    bool found = walk(path, &node, true, &h, false, NULL);
+    if (found) {
+        memset(out, 0, sizeof(*out));
+        out->type = h.mount->ops->type;
+        if (h.mount->ops->usage) found = h.mount->ops->usage(h.mount->fs, out);
+    }
+    unlock_mount(&h);
+    rwmutex_read_unlock(&table_lock);
+    return found;
 }
 
 /* The last name of "/mnt/usb": "usb". */

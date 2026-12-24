@@ -1,0 +1,8 @@
+# See docs/apps.md. "all": mounting runs /bin/su, which asks for root's password.
+id = org.inos.disks
+name = Disks
+version = 1.0
+about = The disks, how full they are, and mounting them
+program = app.elf
+icon = icon.bmp
+permissions = all

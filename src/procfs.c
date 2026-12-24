@@ -2,6 +2,7 @@
 #include "blockdev.h"
 #include "bcache.h"
 #include "cpu.h"
+#include "e1000e.h"
 #include "heap.h"
 #include "irq.h"
 #include "mutex.h"
@@ -156,6 +157,43 @@ static void show_net(int pid) {
     kprintf("DNS:     %s\n", ip_text(net.dns, text));
 }
 
+/* The network card itself, whether it has an address or not; nothing if
+   there is no card. */
+static void show_netcard(int pid) {
+    (void)pid;
+    char text[18];
+    uint64_t sent, received, dropped;
+    if (!e1000e_present()) return;
+    e1000e_counts(&sent, &received, &dropped);
+    kprintf("MAC:      %s\n", mac_text(net.mac, text));
+    kprintf("Link:     %s\n", e1000e_link_up() ? "up" : "down");
+    kprintf("Lease:    %u s\n", net.lease_seconds);
+    kprintf("Sent:     %lu\nReceived: %lu\nDropped:  %lu\n", sent, received, dropped);
+}
+
+/* The disks and what is mounted, for programs. A line for each disk and
+   partition, with what it is a part of ("-": nothing), its size in kB, ro or
+   rw, how many transfers failed, and the model, which is last:
+     disk NAME PARENT KB rw|ro FAILED MODEL
+   and one for each mount, with the path last:
+     mount SOURCE TYPE USERS PATH */
+static void volume_line(const char *path, const char *type, const char *source, int users, void *context) {
+    (void)context;
+    kprintf("mount %s %s %d %s\n", source, type, users, path);
+}
+
+static void show_volumes(int pid) {
+    (void)pid;
+    for (int i = 0; i < blockdev_count(); i++) {
+        struct blockdev *d = blockdev_get(i);
+        uint64_t offset;
+        const struct blockdev *whole = blockdev_disk(d, &offset);
+        kprintf("disk %s %s %lu %s %lu %s\n", d->name, d->parent ? d->parent->name : "-", d->sectors / 2,
+                whole->read_only ? "ro" : "rw", whole->failures, whole->model[0] ? whole->model : "-");
+    }
+    vfs_each_mount(volume_line, NULL);
+}
+
 struct proc_file {
     const char *name;
     void (*show)(int pid);
@@ -172,6 +210,8 @@ static const struct proc_file files[] = {
     { "threads",    show_threads },
     { "cache",      show_cache },
     { "net",        show_net },
+    { "netcard",    show_netcard },
+    { "volumes",    show_volumes },
     { "stat",       show_stat },
     { "tasks",      show_tasks },
 };

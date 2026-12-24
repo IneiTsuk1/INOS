@@ -1,0 +1,8 @@
+# See docs/apps.md. "all": a new address needs /bin/su, which asks for root's password.
+id = org.inos.networkcheck
+name = Network
+version = 1.0
+about = Is the network working, and if not, why
+program = app.elf
+icon = icon.bmp
+permissions = all

@@ -7,6 +7,7 @@
 #include "blockdev.h"
 #include "ext2.h"
 #include "fat.h"
+#include "mutex.h"
 #include "print.h"
 #include "procfs.h"
 #include "devfs.h"
@@ -66,7 +67,9 @@ static bool is_mounted(const char *source) {
     return s.found;
 }
 
-int storage_mount(const char *source, const char *path, const char *type) {
+static struct mutex mounting;       /* so that two cannot open the same disk at once */
+
+static int mount_one(const char *source, const char *path, const char *type) {
     const struct vfs_ops *ops = NULL;
     void *fs = NULL;
     if (strcmp(source, "tmpfs") == 0 || (type && strcmp(type, "tmpfs") == 0)) {
@@ -88,6 +91,13 @@ int storage_mount(const char *source, const char *path, const char *type) {
     }
     int error = vfs_mount(path, ops, fs, source);
     if (error && ops->unmount) ops->unmount(fs);
+    return error;
+}
+
+int storage_mount(const char *source, const char *path, const char *type) {
+    mutex_lock(&mounting);
+    int error = mount_one(source, path, type);
+    mutex_unlock(&mounting);
     return error;
 }
 

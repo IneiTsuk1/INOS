@@ -170,6 +170,10 @@ ICONS.update({
                     line(11.8, 4.4, 11.1, 13.4, 1.3, BLUE), line(4.9, 13.4, 11.1, 13.4, 1.3, BLUE), line(8, 6.8, 8, 11, 1.1, BLUE)],
     "place-computer": [line(2.4, 3.2, 13.6, 3.2, 1.3, BLUE), line(2.4, 10.6, 13.6, 10.6, 1.3, BLUE), line(2.4, 3.2, 2.4, 10.6, 1.3, BLUE),
                        line(13.6, 3.2, 13.6, 10.6, 1.3, BLUE), line(8, 10.8, 8, 13.4, 1.3, BLUE), line(5.4, 13.4, 10.6, 13.4, 1.3, BLUE)],
+    # What came of a question.
+    "mark-good": [disc(8, 8, 6.4, MINT), line(5.2, 8.2, 7.2, 10.3, 1.5, INK), line(7.2, 10.3, 11, 6, 1.5, INK)],
+    "mark-bad": [disc(8, 8, 6.4, ROSE), line(5.8, 5.8, 10.2, 10.2, 1.5, WHITE), line(10.2, 5.8, 5.8, 10.2, 1.5, WHITE)],
+    "mark-wait": [disc(4 + 4 * i, 8, 1.3, STEEL) for i in range(3)],
     "place-disk": [box(1.8, 4.4, 12.4, 7.2, BLUE, 1.6), box(3.1, 5.7, 9.8, 4.6, FROST, 0.6), disc(10.8, 8, 1, BLUE)],
 })
 
@@ -188,6 +192,10 @@ APP_ICONS = {
                   [box(3 + 2.7 * i, 7.2 + 2.2 * j, 1.9, 1.5, BLUE if i == 3 else PAPER, 0.5) for i in range(4) for j in range(3)],
     "systemmonitor": [tile(SEA), box(2, 3, 12, 10, DARK, 1.6), line(3.4, 9, 5.6, 9, 1.1, MINT), line(5.6, 9, 7, 5.4, 1.1, MINT),
                       line(7, 5.4, 9, 11, 1.1, MINT), line(9, 11, 10.4, 8, 1.1, MINT), line(10.4, 8, 12.6, 8, 1.1, MINT)],
+    "disks": [tile(DARK), box(2.6, 4.6, 10.8, 6.8, ICE, 1.6), box(3.4, 5.4, 9.2, 3.2, DEEP, 0.9), disc(11.2, 10, 0.75, MINT),
+              line(4.2, 10, 8, 10, 0.9, STEEL)],
+    "networkcheck": [tile(DEEP), arc(8, 8, 5, 1.2, 0, 360, WHITE), line(3, 8, 13, 8, 1, WHITE), line(8, 3, 8, 13, 1, WHITE),
+                arc(3.4, 8, 5.6, 1, 55, 125, WHITE), arc(12.6, 8, 5.6, 1, 235, 305, WHITE)],
 }
 
 

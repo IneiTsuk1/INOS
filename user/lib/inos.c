@@ -52,6 +52,22 @@ int syscall_stats(struct syscall_stat *out, int count) {
     return (int)__syscall_ret(__syscall2(SYS_SYSCALL_STATS, out, count));
 }
 
+int mount(const char *source, const char *path, const char *type) {
+    return (int)__syscall_ret(__syscall3(SYS_MOUNT, (long)source, (long)path, (long)type));
+}
+
+int umount(const char *path) {
+    return (int)__syscall_ret(__syscall1(SYS_UMOUNT, path));
+}
+
+int64_t ping(uint32_t ip, uint64_t ms, uint32_t *ttl) {
+    return __syscall_ret(__syscall3(SYS_PING, (long)ip, (long)ms, (long)ttl));
+}
+
+int net_renew(void) {
+    return (int)__syscall_ret(__syscall0(SYS_NET_RENEW));
+}
+
 int deny(int what, int flags) {
     return (int)__syscall_ret(__syscall2(SYS_DENY, what, flags));
 }
