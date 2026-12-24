@@ -326,7 +326,7 @@ def test_boot_to_desktop(args):
         check("with its clock and picture", re.search(r"Clock: at", listing) is not None
               and re.search(r"Picture: at", listing) is not None, m)
 
-        # The launcher: 4 programs in a row (Calculator, Files, Image Viewer,
+        # The launcher: 4 programs in a row (Applications, Calculator, Files, Image Viewer,
         # Settings, System Monitor, Terminal, Text Editor, Sketch,
         # Bouncing balls, Widgets, Clock), and at the left how to end.
         def program(i):
@@ -351,7 +351,7 @@ def test_boot_to_desktop(args):
         click(700, 600)
         check("clicking elsewhere closes it", not menu_shows(), m)
         click(30, 14)
-        click(*program(7))
+        click(*program(8))
         check("choosing a program starts it", m.window("Sketch") is not None, m)
         check("choosing it closes the menu", not menu_shows(), m)
         m.key("meta_l")
@@ -362,6 +362,7 @@ def test_boot_to_desktop(args):
         m.key("down")
         m.key("down")
         m.key("down")
+        m.key("right")
         m.key("ret")
         check("the arrow keys and Enter start a program", m.window("Bounce") is not None, m)
         m.key("meta_l")
@@ -370,7 +371,7 @@ def test_boot_to_desktop(args):
         m.key("ret")
         check("typing searches, and Enter starts what is found", m.window("Widgets") is not None, m)
         click(30, 14)
-        click(*program(5))
+        click(*program(6))
         m.window("Terminal")                         # wait until it is there
         check("Terminal in the launcher opens a terminal", m.command("windows", "(focus)")
               and re.search(r"Terminal: at [^\n]*\(focus\)", m.out.decode(errors="replace")) is not None, m)
@@ -1092,6 +1093,78 @@ def test_small_apps(args):
         m.stop()
 
 
+def test_app_manager(args):
+    """Applications: install from the catalogue, start, play, and remove."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (app manager test)", False, m)
+            return
+        check("guest can log in (app manager test)", m.log_in("guest"), m)
+        screen = (1280, 800)
+
+        def click(x, y, button="left"):
+            m.pointer(x, y, screen)
+            for down in (True, False):
+                m.qmp_command("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": button}}]})
+                time.sleep(0.05)
+            time.sleep(0.6)
+
+        def has_mines():
+            start = len(m.out)
+            m.command("ls /home/guest/.apps", "root:")
+            m.read_until("\nroot:", 5, start + 20)
+            return b"mines/" in m.out[start:]
+
+        m.launch("applic")
+        at = m.window("Applications", 8)
+        check("Applications opens", at is not None, m)
+        if at is None:
+            return
+        time.sleep(1)
+        x, y, w, h = at[0] + 3, at[1] + TITLE, at[2], at[3]
+        installed, catalogue, first, change = (x + 80, y + 29), (x + 80, y + 59), (x + 300, y + 27), (x + w - 50, y + h - 24)
+        click(*first)
+        click(*change)
+        check("guest cannot remove what is everyone's", m.window("Remove an app", 1) is None, m)
+        click(*catalogue)
+        time.sleep(1)
+        click(*first)
+        click(*change)
+        check("Install asks first", m.window("Install an app") is not None and not has_mines(), m)
+        m.key("tab")
+        m.key("ret")
+        time.sleep(2)
+        check("and then installs it, for this user", has_mines(), m)
+        click(x + w - 140, y + h - 24)
+        at = m.window("Mines", 8)
+        check("Open starts it", at is not None, m)
+        if at is not None:
+            time.sleep(0.7)
+            cell = (at[0] + 3 + 12 + 30 * 5 + 15, at[1] + TITLE + 44 + 30 * 5 + 15)
+            m.pointer(5, 700, screen)
+            before = m.screen_pixel(cell[0] + 9, cell[1] + 9)
+            click(*cell)
+            m.pointer(5, 700, screen)
+            time.sleep(0.4)
+            check("a click opens a field", m.screen_pixel(cell[0] + 9, cell[1] + 9) == (255, 255, 255) != before, m)
+            m.combo("alt", "f4")
+            time.sleep(0.7)
+        click(*installed)
+        time.sleep(1)
+        # Applications, Calculator, Files, Image Viewer, and then Mines.
+        click(first[0], first[1] + 4 * 26)
+        m.key("delete")
+        time.sleep(0.7)
+        check("Delete asks before it removes", m.window("Remove an app") is not None, m)
+        m.key("tab")
+        m.key("ret")
+        time.sleep(1.5)
+        check("and then it is gone", not has_mines() and m.window("Applications") is not None, m)
+    finally:
+        m.stop()
+
+
 def test_settings(args):
     """Quick settings, notifications, the Settings program, and what they
     change: every program shows it at once, and it is saved."""
@@ -1438,6 +1511,7 @@ def main():
     test_drag(args)
     test_apps(args)
     test_small_apps(args)
+    test_app_manager(args)
     test_settings(args)
     test_session(args)
     test_restart(args)

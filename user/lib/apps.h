@@ -18,6 +18,7 @@
 #define APPS_DIR      "/apps"
 #define APPS_OWN_DIR  ".apps"       /* in the home directory */
 #define APP_NAME_MAX  24            /* a short name, with its '\0' */
+#define APPS_CATALOGUE "/packages"  /* packages that came with the system, not installed */
 #define APP_PACKAGE   ".app"        /* how a package's file name ends */
 
 /* What a manifest says, checked. */
@@ -43,6 +44,10 @@ const char *apps_read(const char *dir, struct app_info *out);
    One that a user installed hides none of /apps: the name must be new. */
 struct app_info *apps_installed(int *count);
 bool apps_find(const char *name, struct app_info *out);
+
+/* Run `app WHAT ON` and wait: "info", "install" or "remove". What it said goes
+   in `out`. Its exit code, 0 if it worked; or -1. */
+int apps_ask(const char *what, const char *on, char *out, size_t size);
 
 /* What a permission is called in a manifest, and in words, for i from 0;
    false after the last. */

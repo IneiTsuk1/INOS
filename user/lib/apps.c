@@ -112,6 +112,28 @@ const char *apps_read(const char *dir, struct app_info *out) {
     return NULL;
 }
 
+int apps_ask(const char *what, const char *on, char *out, size_t size) {
+    int ends[2], status;
+    size_t used = 0;
+    out[0] = '\0';
+    if (pipe(ends) < 0) return -1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(ends[1], STDOUT_FILENO);
+        dup2(ends[1], STDERR_FILENO);
+        close(ends[0]);
+        close(ends[1]);
+        execv("/bin/app", (char *[]){ "app", (char *)what, (char *)on, NULL });
+        _exit(127);
+    }
+    close(ends[1]);
+    for (ssize_t n; pid > 0 && used + 1 < size && (n = read(ends[0], out + used, size - 1 - used)) > 0; ) used += (size_t)n;
+    out[used] = '\0';
+    close(ends[0]);
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return -1;
+    return WEXITSTATUS(status);
+}
+
 /* ---- What is installed ------------------------------------------------------------------ */
 
 static bool own_dir(char *out, size_t size) {
