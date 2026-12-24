@@ -199,10 +199,10 @@ class Machine:
         return tuple(int(v) for v in m.groups()) if m else None
 
     def dock_cell(self, i):
-        """Where to click for it: 0 is the launcher, then come the 4 programs in
+        """Where to click for it: 0 is the launcher, then come the 6 programs in
         /etc/dock, a line, and the other windows."""
         x, y, w, h = self.panel("dock")
-        return x + 6 + 46 * i + (11 if i > 4 else 0) + 23, y + h // 2
+        return x + 6 + 46 * i + (11 if i > 6 else 0) + 23, y + h // 2
 
     def launch(self, name):
         """Open the launcher, search for this, and press Enter on it."""
@@ -318,7 +318,8 @@ def test_boot_to_desktop(args):
         check("with its clock and picture", re.search(r"Clock: at", listing) is not None
               and re.search(r"Picture: at", listing) is not None, m)
 
-        # The launcher: 4 programs in a row, and at the left how to end.
+        # The launcher: 4 programs in a row (Files, Terminal, Text Editor, Sketch,
+        # Bouncing balls, Widgets, Clock), and at the left how to end.
         def program(i):
             x, y, w, h = m.panel("launcher")
             return x + 192 + 118 * (i % 4) + 59, y + 64 + 104 * (i // 4) + 40
@@ -341,7 +342,7 @@ def test_boot_to_desktop(args):
         click(700, 600)
         check("clicking elsewhere closes it", not menu_shows(), m)
         click(30, 14)
-        click(*program(0))
+        click(*program(3))
         check("choosing a program starts it", m.window("Sketch") is not None, m)
         check("choosing it closes the menu", not menu_shows(), m)
         m.key("meta_l")
@@ -350,7 +351,7 @@ def test_boot_to_desktop(args):
         check("Esc closes it", not menu_shows(), m)
         m.key("meta_l")
         m.key("down")
-        m.key("right")
+        m.key("down")
         m.key("ret")
         check("the arrow keys and Enter start a program", m.window("Bounce") is not None, m)
         m.key("meta_l")
@@ -359,7 +360,7 @@ def test_boot_to_desktop(args):
         m.key("ret")
         check("typing searches, and Enter starts what is found", m.window("Widgets") is not None, m)
         click(30, 14)
-        click(*program(3))
+        click(*program(1))
         m.window("Terminal")                         # wait until it is there
         check("Terminal in the launcher opens a terminal", m.command("windows", "(focus)")
               and re.search(r"Terminal: at [^\n]*\(focus\)", m.out.decode(errors="replace")) is not None, m)
@@ -378,13 +379,13 @@ def test_boot_to_desktop(args):
 
         m.command("windows raise Widgets", "root:")
         time.sleep(0.5)
-        click(*m.dock_cell(4))
+        click(*m.dock_cell(6))
         check("the dock minimises the window with the keys", "minimised" in widgets(), m)
-        click(*m.dock_cell(4))
+        click(*m.dock_cell(6))
         check("and brings it back", "(focus)" in widgets(), m)
         m.command("windows workspace 2", "root:")
         time.sleep(0.5)
-        click(*m.dock_cell(4))
+        click(*m.dock_cell(6))
         time.sleep(1.5)
         start = len(m.out)
         m.command("windows", "root:")
@@ -554,7 +555,7 @@ def test_desktop(args):
         check("the minimise box minimises", m.command("windows", "Clock: at %d,%d, %d x %d pixels, minimised" % (cx, cy, cw, ch)), m)
         # The dock: windows in the order they opened; the clock and the picture start together.
         clock = 0 if re.search(r"1  Clock: at", m.out.decode(errors="replace")) else 1
-        cell = m.dock_cell(5 + clock)
+        cell = m.dock_cell(7 + clock)
         m.pointer(*cell, screen, True)
         m.pointer(*cell, screen, False)
         time.sleep(0.5)
@@ -1038,7 +1039,7 @@ def test_session(args):
         check("init starts a killed session manager again",
               process("session") not in (None, old) and m.window("Log in", 10) is not None, m)
         check("root logs in again", m.log_in("root"), m)
-        m.launch("text")
+        m.launch("text con")
         time.sleep(3)
         check("Text console, for root, gives the console back", console_shows(), m)
         check("and init does not start it again", m.command("service", "session    desktop  done"), m)
@@ -1072,6 +1073,143 @@ def test_restart(args):
         m.stop()
 
 
+def test_apps(args):
+    """The file manager and the text editor, as people use them."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (apps test)", False, m)
+            return
+        check("guest can log in (apps test)", m.log_in("guest"), m)
+        screen = (1280, 800)
+
+        def button(name, down):
+            m.qmp_command("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": name}}]})
+            time.sleep(0.05)
+
+        def click(x, y, name="left", times=1):
+            m.pointer(x, y, screen)
+            for _ in range(times):
+                button(name, True)
+                button(name, False)
+            time.sleep(0.6)
+
+        def says(line, expect):                      # what a command prints, not its echo
+            for _ in range(4):
+                start = len(m.out)
+                m.type(line + "\r")
+                m.read_until("\nroot:", 5, start)
+                if expect in m.out[start:].decode(errors="replace").split("\n", 1)[-1]:
+                    return True
+                time.sleep(0.7)
+            return False
+
+        def write(name, text):                       # one of the guest's documents
+            m.command("save /home/guest/Documents/%s %s" % (name, text), "root:")
+            m.command("run chown guest:guest /home/guest/Documents/" + name, "root:")
+
+        def item(i):                                 # the middle of one of the icons
+            x, y, w, h = files
+            return x + 3 + 168 + 60 + 112 * (i % 5), y + TITLE + 86 + 92 * (i // 5)
+
+        # Files, from the dock, at home.
+        click(*m.dock_cell(1))
+        files = m.window("guest")
+        check("the dock opens Files, at home", files is not None, m)
+        if files is None:
+            return
+        time.sleep(0.5)
+        click(*item(0), times=2)
+        check("a double click goes into a folder", m.window("Documents") == files, m)
+        m.control("n")                               # a new folder: its name is asked
+        time.sleep(0.7)
+        m.keys("work\n")
+        check("Ctrl+N makes a folder", says("run ls -l /home/guest/Documents", "work"), m)
+        write("a.txt", "first")
+        time.sleep(3)                                # it looks every two seconds
+        click(*item(1))
+        m.control("c")
+        time.sleep(0.4)
+        click(*item(0), times=2)
+        check("Files shows the new file, and goes into the new folder", m.window("work") == files, m)
+        m.control("v")
+        check("copy and paste", says("cat /home/guest/Documents/work/a.txt", "first"), m)
+        m.key("backspace")
+        time.sleep(0.7)
+        check("Backspace goes up", m.window("Documents") == files, m)
+
+        # Drag the file on the folder: it moves, and the one there is asked about.
+        m.command("rm /home/guest/Documents/work/a.txt", "root:")
+        time.sleep(0.5)
+        fx, fy = item(1)
+        tx, ty = item(0)
+        m.pointer(fx, fy, screen)
+        button("left", True)
+        for step in range(1, 11):
+            m.pointer(fx + (tx - fx) * step // 10, fy + (ty - fy) * step // 10, screen)
+        button("left", False)
+        check("drag a file on a folder: it moves", says("cat /home/guest/Documents/work/a.txt", "first") and
+              not says("run ls /home/guest/Documents", "a.txt"), m)
+
+        # The trash.
+        click(*item(0))
+        m.key("delete")
+        check("Delete puts it in the trash", says("run ls /home/guest/.trash/files", "work"), m)
+        check("and out of the folder", not says("run ls /home/guest/Documents", "work"), m)
+
+        # The text editor: a file opens in it from Files.
+        write("b.txt", "one two one")
+        time.sleep(3)
+        click(*item(0), times=2)
+        check("a double click on text opens the Text Editor", m.window("b.txt", 8) is not None, m)
+        time.sleep(0.5)
+        m.key("end")
+        m.keys(" three")
+        check("its title tells of changes", m.window("* b.txt") is not None, m)
+        m.control("s")
+        check("Ctrl+S saves", says("cat /home/guest/Documents/b.txt", "one two one three"), m)
+        check("and the title says so", m.window("b.txt") is not None, m)
+        m.control("z")
+        m.control("s")
+        time.sleep(0.5)
+        check("Ctrl+Z takes back what was typed", not says("cat /home/guest/Documents/b.txt", "three"), m)
+        m.control("f")
+        time.sleep(0.4)
+        m.keys("one")
+        m.key("tab")                                 # Next, Replace by
+        m.key("tab")
+        m.keys("four")
+        m.key("tab")                                 # Replace, All
+        m.key("tab")
+        m.key("ret")
+        time.sleep(0.5)
+        m.control("s")
+        check("find and replace", says("cat /home/guest/Documents/b.txt", "four two four"), m)
+        m.key("esc")
+        m.keys("x")
+        time.sleep(0.4)
+        m.combo("alt", "f4")
+        time.sleep(0.8)
+        check("closing with changes asks first", m.window("Not saved yet") is not None, m)
+        m.key("esc")
+        time.sleep(0.5)
+        check("Esc keeps the text open", m.window("* b.txt") is not None, m)
+        check("the editor may not start programs or use the network", says("run app info texteditor", "Read") and
+              not says("run app info texteditor", "etwork"), m)
+
+        # An app that is installed while the desktop runs is in the launcher.
+        m.command("run cp -r /apps/texteditor /tmp/notes", "root:")
+        m.command("save /tmp/notes/manifest id = org.inos.notes", "root:")
+        for line in ("name = Notes", "version = 1.0", "program = app.elf", "icon = icon.bmp", "permissions = files"):
+            m.command("append /tmp/notes/manifest " + line, "root:")
+        check("install an app while the desktop runs", says("run app install /tmp/notes", "Installed Notes 1.0"), m)
+        m.launch("notes")
+        time.sleep(1.5)
+        check("the launcher has an app installed just now", m.window("New text", 8) is not None, m)
+    finally:
+        m.stop()
+
+
 def main():
     args = sys.argv[1:]
     test_serial_and_power_button(args)
@@ -1083,6 +1221,7 @@ def main():
     test_widgets(args)
     test_windows(args)
     test_drag(args)
+    test_apps(args)
     test_session(args)
     test_restart(args)
     passed = sum(results)

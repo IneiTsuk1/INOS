@@ -12,6 +12,7 @@
 #include "user.h"
 #include "timer.h"
 #include "inos/abi.h"
+#include "perm.h"
 #include "inos/errno.h"
 
 /* ---- Processes ----------------------------------------------------------- */
@@ -41,6 +42,7 @@ static int64_t copy_strings(uint64_t array, char *out, uint32_t *used, uint32_t 
 }
 
 int64_t sys_execve(struct interrupt_frame *f) {
+    if (perm_denied(DENY_PROGRAMS)) return -EPERM;
     char path[PATH_MAX];
     int64_t error = copy_string_from_user(path, ARG1, sizeof(path));
     if (error) return error;
@@ -209,6 +211,7 @@ int64_t sys_getpgid(struct interrupt_frame *f) {
 int64_t sys_spawn(struct interrupt_frame *f) {
     struct spawn_request r;
     char path[PATH_MAX], args[ARGS_MAX];
+    if (perm_denied(DENY_PROGRAMS)) return -EPERM;
     if (!copy_from_user(&r, ARG1, sizeof(r))) return -EFAULT;
     int64_t error = copy_string_from_user(path, r.path, sizeof(path));
     if (error) return error;
@@ -221,6 +224,16 @@ int64_t sys_spawn(struct interrupt_frame *f) {
         }
     }
     return process_spawn(path, args, r.fds, r.nice);
+}
+
+/* deny(what, flags): give up rights (DENY_ bits), now or at the next execve
+   or spawn. There is no way back. Returns all that the program has given up
+   by now. */
+int64_t sys_deny(struct interrupt_frame *f) {
+    struct thread *t = process_current();
+    if ((ARG1 & ~(uint64_t)DENY_ALL) || (ARG2 & ~(uint64_t)DENY_AT_EXEC)) return -EINVAL;
+    __atomic_fetch_or(ARG2 & DENY_AT_EXEC ? &t->denied_at_exec : &t->denied, (uint32_t)ARG1, __ATOMIC_SEQ_CST);
+    return t->denied;
 }
 
 /* ---- Memory ------------------------------------------------------------- */

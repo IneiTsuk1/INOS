@@ -196,6 +196,14 @@ static void show_cursor(struct ui_widget *w) {
     if (line >= w->top + rows) w->top = line - rows + 1;
 }
 
+void ui_text_select(struct ui_widget *w, int from, int to) {
+    int n = length_of(w);
+    w->anchor = from < 0 ? 0 : from > n ? n : from;
+    w->cursor = to < 0 ? 0 : to > n ? n : to;
+    w->want_x = -1;
+    show_cursor(w);
+}
+
 /* ---- Drawing ------------------------------------------------------------------------------ */
 
 /* One line, `n` bytes long, `h` high at `y`. What is between `from` and

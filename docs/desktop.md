@@ -79,12 +79,15 @@ windows and shortcuts work without it.
   left are Log out, Restart, Shut down, and for root Text console; the search
   finds those too.
 
-The launcher's programs come from [`/etc/desktop.menu`](../root/etc/desktop.menu). Both
-files are read when the desktop starts, and have one program a line:
+The launcher has the installed apps ([apps.md](apps.md)), looked up each time it opens, and the
+programs in [`/etc/desktop.menu`](../root/etc/desktop.menu). That file and `/etc/dock` have one program a line:
 
 ```
 Label = program arguments
+name
 ```
+
+The second form is the short name of an installed app.
 
 Programs that are not on the disk are left out. Terminal and Clock are always
 in the launcher; "Clock" brings back the one there is.
@@ -321,6 +324,7 @@ one of them, and its source is the example to copy from.
 | Text box | One line; `secret` shows stars |
 | Text area | Many lines, up to 4 MiB; `read_only` for text that is only shown |
 | List | Lines to choose from; a double click or Enter opens one |
+| Icons | Files or places, as a grid, as rows with notes, or as a sidebar; several can be chosen |
 | Check box, radio buttons | On or off; one of a `group` |
 | Slider, progress bar | A `value` from `min` to `max` |
 | Menu bar | Drop-down menus |
@@ -336,8 +340,9 @@ one of them, and its source is the example to copy from.
   Ctrl copies within one too. A `draggable` list gives `UI_DRAGGED`, and a
   widget gives `UI_DROPPED` for the kinds in its `drops`.
 - **Your loop:** `ui_wait` says what happened (clicked, entered, changed,
-  selected, opened, menu item, dragged, dropped, resized, closed).
-- **Not there yet:** drop-down choices, tabs, icons and undo.
+  selected, opened, menu item, dragged, dropped, right-clicked, pasted, resized, closed).
+- **Menus** can also open at the pointer: `ui_popup`.
+- **Not there yet:** drop-down choices, tabs and undo.
 
 ### Dialogs
 

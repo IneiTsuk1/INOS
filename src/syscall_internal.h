@@ -84,6 +84,7 @@ int64_t sys_alarm(struct interrupt_frame *f);
 
 int64_t sys_getuid(struct interrupt_frame *f);
 int64_t sys_geteuid(struct interrupt_frame *f);
+int64_t sys_deny(struct interrupt_frame *f);
 int64_t sys_getgid(struct interrupt_frame *f);
 int64_t sys_getegid(struct interrupt_frame *f);
 int64_t sys_setuid(struct interrupt_frame *f);

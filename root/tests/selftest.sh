@@ -179,6 +179,12 @@ run lua /tests/luatest.lua
 # Security (items 71 to 75). Users and permissions: what the guest user may
 # not do, and login, su and passwd
 run permtest
+# Apps: what a program gives up with deny, manifests and packages (docs/apps.md)
+run apptest
+run app list | grep "Text Editor"
+run app pack /apps/texteditor /tmp/t.app
+tar -tf /tmp/t.app | grep "texteditor/manifest"
+rm /tmp/t.app
 # Stack canaries in programs catch a buffer overrun
 run ssptest
 # The kernel is at a random address (KASLR), and the exploit demo's buggy
@@ -271,6 +277,7 @@ run init 2> /tmp/e.txt; grep "it runs already" /tmp/e.txt
 run desktop 2> /tmp/e.txt; grep "the session manager starts this" /tmp/e.txt
 desktop root
 start terminal
+run apptest desktop
 sleep 1
 windows | grep "Terminal: at"
 windows | grep "Clock: at"

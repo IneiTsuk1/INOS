@@ -1234,6 +1234,7 @@ bool thread_exists(int id) {
    only a process whose real or effective user id is theirs. */
 static bool may_act_on_locked(const struct thread *me, struct thread *t) {
     const struct thread *p = thread_process(t);
+    if ((me->denied & DENY_PROCESSES) && p != me && p->parent_id != me->id) return false;
     return me->euid == 0 || me->uid == p->uid || me->uid == p->euid ||
            me->euid == p->uid || me->euid == p->euid;
 }

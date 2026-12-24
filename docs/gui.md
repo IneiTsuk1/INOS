@@ -52,8 +52,9 @@ The rules:
    wallpaper and icons. So are the top bar, the dock and the launcher with search,
    as programs ([desktop.md](desktop.md#the-bar-the-dock-and-the-launcher)). Next: quick settings, notifications, settings, animations and
    wallpapers that change.
-7. **Applications:** the file manager and the system monitor first, then an
-   editor, and last a browser.
+7. **Applications** (started, [apps.md](apps.md)): apps are packages with a manifest and
+   permissions. Files and the Text Editor are done. Next: an image viewer, a calculator, a
+   system monitor and an application manager, and last a browser.
 
 The foundation comes after the display server because the clipboard, drag
 and drop, focus and decorations all live in it.

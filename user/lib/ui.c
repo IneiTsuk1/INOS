@@ -1,5 +1,6 @@
 /* The toolkit (item 65): see ui.h. */
 #include "ui_internal.h"
+#include "icon.h"
 #include "time.h"
 
 #define MENU_W    160
@@ -46,13 +47,14 @@ static int lines_shown(const struct ui_widget *w) {
     return n > 0 ? n : 1;
 }
 
-/* ---- Scroll bars: in lists and text areas ------------------------------------------- */
+/* ---- Scroll bars: in lists, icons and text areas ------------------------------------------- */
 
 struct scroll { int total, shown, track, knob, at; };
 
 /* False if everything is in view: there is no bar. */
 static bool scroll_of(const struct ui_widget *w, struct scroll *s) {
     if (w->kind == UI_LIST) *s = (struct scroll){ .total = w->count, .shown = lines_shown(w) };
+    else if (w->kind == UI_ICONS) *s = (struct scroll){ .total = ui_icons_rows(w), .shown = ui_icons_rows_shown(w) };
     else if (w->kind == UI_TEXTAREA) *s = (struct scroll){ .total = ui_text_lines(w), .shown = ui_text_rows(w) };
     else return false;
     if (s->total <= s->shown) return false;
@@ -143,6 +145,14 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
         draw_label(&p, w, ink);
         break;
     case UI_BUTTON: {
+        if (w->icon) {                          /* flat, until it has the pointer's button or the keys */
+            if (focused) canvas_round(&p, w->x, w->y, w->w, w->h, ROUND, th->accent, 255);
+            if (focused) canvas_round(&p, w->x + 1, w->y + 1, w->w - 2, w->h - 2, ROUND - 1, th->face, 255);
+            if (w->pressed || w->value) canvas_round(&p, w->x + 1, w->y + 1, w->w - 2, w->h - 2, ROUND - 1, th->pressed, 255);
+            icon_draw(&p, w->x + (w->w - 16) / 2, w->y + (w->h - 16) / 2, 16, w->icon);
+            if (w->disabled) canvas_fill_alpha(&p, w->x, w->y, w->w, w->h, th->face, 170);
+            break;
+        }
         box(&p, w->x, w->y, w->w, w->h, ROUND, w->pressed ? th->pressed : th->button, outline);
         const char *label = w->label ? w->label : "";
         int room = w->w - 8, wide = width_of(label);
@@ -195,6 +205,10 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
         if (range > 0) canvas_round(&p, w->x + 2, w->y + 2, (int)((int64_t)(w->w - 4) * done / range), w->h - 4, ROUND - 2, th->accent, 255);
         break;
     }
+    case UI_ICONS:
+        ui_icons_draw(&p, w, focused);
+        draw_scroll_bar(&p, w);
+        break;
     case UI_LIST: {
         box(&p, w->x, w->y, w->w, w->h, ROUND, th->field, outline);
         int shown = lines_shown(w);
@@ -231,13 +245,49 @@ static int menu_x(struct ui *ui, int menu) {
     return x;
 }
 
+#define POPUP 1000                 /* open_menu, when it is not one of the menu bar's */
+
+/* The menu that is open, or NULL, and where it is. */
+static const struct ui_menu *open_one(struct ui *ui, int *x, int *y) {
+    if (ui->open_menu < 0) return NULL;
+    *x = ui->open_menu == POPUP ? ui->popup_x : menu_x(ui, ui->open_menu);
+    *y = ui->open_menu == POPUP ? ui->popup_y : UI_MENU_BAR_H;
+    return ui->open_menu == POPUP ? ui->popup : &ui->menus[ui->open_menu];
+}
+
+/* Its item at (x, y), or -1. */
+static int menu_item_at(struct ui *ui, int x, int y) {
+    int left, top;
+    const struct ui_menu *m = open_one(ui, &left, &top);
+    if (m == NULL || x < left || x >= left + MENU_W || y < top + 2) return -1;
+    int line = (y - top - 2) / UI_LINE_H;
+    return line < m->count ? line : -1;
+}
+
 static void draw_open_menu(struct ui *ui) {
-    if (ui->open_menu < 0) return;
+    int x, y;
+    const struct ui_menu *m = open_one(ui, &x, &y);
+    if (m == NULL) return;
     struct canvas p = canvas(ui);
-    struct ui_menu *m = &ui->menus[ui->open_menu];
-    int x = menu_x(ui, ui->open_menu), y = UI_MENU_BAR_H, h = m->count * UI_LINE_H + 4;
-    box(&p, x, y, MENU_W, h, ROUND, theme()->field, theme()->edge);
-    for (int i = 0; i < m->count; i++) text_in(&p, x + 8, y + 2 + i * UI_LINE_H, MENU_W - 16, UI_LINE_H, m->items[i], theme()->ink);
+    const struct theme *th = theme();
+    box(&p, x, y, MENU_W, m->count * UI_LINE_H + 4, ROUND, th->field, th->edge);
+    for (int i = 0; i < m->count; i++) {
+        bool here = i == ui->menu_line;
+        if (here) canvas_round(&p, x + 2, y + 2 + i * UI_LINE_H, MENU_W - 4, UI_LINE_H, ROUND - 1, th->accent, 255);
+        text_in(&p, x + 8, y + 2 + i * UI_LINE_H, MENU_W - 16, UI_LINE_H, m->items[i], here ? th->accent_ink : th->ink);
+    }
+}
+
+void ui_popup(struct ui *ui, const struct ui_menu *menu) {
+    int h = menu->count * UI_LINE_H + 4;
+    ui->popup = menu;
+    ui->popup_x = ui->press_x + MENU_W <= ui->width ? ui->press_x : ui->width - MENU_W;
+    ui->popup_y = ui->press_y + h <= ui->height ? ui->press_y : ui->height - h;
+    if (ui->popup_x < 0) ui->popup_x = 0;
+    if (ui->popup_y < 0) ui->popup_y = 0;
+    ui->open_menu = POPUP;
+    ui->menu_line = -1;
+    ui_draw(ui);
 }
 
 void ui_draw(struct ui *ui) {
@@ -263,7 +313,7 @@ void ui_redraw(struct ui *ui, struct ui_widget *w) {
 
 static int open_ui(struct ui *ui, struct ui *owner, const char *title, int width, int height, int flags) {
     memset(ui, 0, sizeof(*ui));
-    ui->focus = ui->open_menu = ui->held = ui->last_click_line = -1;
+    ui->focus = ui->open_menu = ui->held = ui->last_click_line = ui->menu_line = -1;
     ui->window = owner ? window_dialog(owner->window, width, height, title, flags)
                        : window_create(width, height, title, flags);
     if (ui->window < 0) return -1;
@@ -447,6 +497,13 @@ static struct ui_action key_for(struct ui *ui, int key, int modifiers) {
         ui_redraw(ui, w);
         return act(w->selected != was ? UI_SELECTED : UI_NOTHING, w, w->selected);
     }
+    case UI_ICONS: {
+        int was = w->selected;
+        if (key == '\n' && was >= 0) return act(UI_OPENED, w, was);
+        if (!ui_icons_key(w, key, modifiers)) return unused;
+        ui_redraw(ui, w);
+        return act(UI_SELECTED, w, w->selected);
+    }
     case UI_LABEL: case UI_PROGRESS:
         break;
     }
@@ -473,7 +530,7 @@ static struct ui_action dragged(struct ui *ui, int x, int y) {
     } else if (w->kind == UI_TEXTBOX || w->kind == UI_TEXTAREA) {
         ui_text_press(w, x, y, true);
         ui_redraw(ui, w);
-    } else if (w->kind == UI_LIST && w->draggable && far && w->selected >= 0) {
+    } else if ((w->kind == UI_LIST || w->kind == UI_ICONS) && w->draggable && far && w->selected >= 0) {
         ui->held = -1;
         return act(UI_DRAGGED, w, w->selected);
     }
@@ -493,7 +550,7 @@ static bool double_click(struct ui *ui, int x, int y) {
 static struct ui_action wheel_for(struct ui *ui, int x, int y, int steps) {
     for (int i = 0; i < ui->count && ui->open_menu < 0; i++) {
         struct ui_widget *w = ui->widgets[i];
-        if (!inside(w, x, y) || (w->kind != UI_LIST && w->kind != UI_TEXTAREA)) continue;
+        if (!inside(w, x, y) || (w->kind != UI_LIST && w->kind != UI_ICONS && w->kind != UI_TEXTAREA)) continue;
         scroll_to_line(w, w->top + steps * WHEEL_LINES);
         ui_redraw(ui, w);
     }
@@ -503,23 +560,32 @@ static struct ui_action wheel_for(struct ui *ui, int x, int y, int steps) {
 static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int modifiers) {
     bool down = (buttons & MOUSE_LEFT) && !(ui->last_buttons & MOUSE_LEFT);
     bool up = !(buttons & MOUSE_LEFT) && (ui->last_buttons & MOUSE_LEFT);
+    bool right = (buttons & MOUSE_RIGHT) && !(ui->last_buttons & MOUSE_RIGHT);
     ui->last_buttons = buttons;
 
-    if (down && ui->menu_count > 0) {               /* the menu bar, and an open menu */
+    if (ui->open_menu >= 0 && !down && !right) {    /* the item under the pointer is lit */
+        int line = menu_item_at(ui, x, y);
+        if (line == ui->menu_line) return act(UI_NOTHING, NULL, 0);
+        ui->menu_line = line;
+        ui_draw(ui);
+        return act(UI_NOTHING, NULL, 0);
+    }
+    if (down || right) {                            /* the menu bar, and an open menu */
+        bool on_bar = ui->menu_count > 0 && y < UI_MENU_BAR_H;
         if (ui->open_menu >= 0) {
-            struct ui_menu *m = &ui->menus[ui->open_menu];
-            int mx = menu_x(ui, ui->open_menu), line = (y - UI_MENU_BAR_H - 2) / UI_LINE_H;
-            bool on_item = x >= mx && x < mx + MENU_W && y >= UI_MENU_BAR_H + 2 && line < m->count;
-            ui->open_menu = -1;
+            int line = menu_item_at(ui, x, y), mx, my;
+            const struct ui_menu *m = open_one(ui, &mx, &my);
+            ui->open_menu = ui->menu_line = -1;
             ui_draw(ui);
-            if (on_item) return act(UI_MENU, NULL, m->ids[line]);
-            if (y >= UI_MENU_BAR_H) return act(UI_NOTHING, NULL, 0);   /* a click that only closes it */
+            if (line >= 0) return act(UI_MENU, NULL, m->ids[line]);
+            if (!on_bar) return act(UI_NOTHING, NULL, 0);   /* a click that only closes it */
         }
-        if (y < UI_MENU_BAR_H) {
+        if (on_bar) {
             for (int i = 0; i < ui->menu_count; i++) {
                 int mx = menu_x(ui, i), w = width_of(ui->menus[i].title) + 16;
                 if (x >= mx && x < mx + w) {
                     ui->open_menu = i;
+                    ui->menu_line = -1;
                     ui_draw(ui);
                 }
             }
@@ -527,12 +593,28 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
         }
     }
 
+    if (right && ui->held < 0) {
+        struct ui_widget *w = NULL;
+        for (int i = 0; i < ui->count && w == NULL; i++) if (inside(ui->widgets[i], x, y)) w = ui->widgets[i];
+        ui->press_x = x;
+        ui->press_y = y;
+        if (w == NULL || !takes_keys(w)) return act(UI_CONTEXT, NULL, -1);
+        ui_focus(ui, w);
+        if (w->kind != UI_LIST && w->kind != UI_ICONS) return act(UI_CONTEXT, w, -1);
+        int line = w->kind == UI_ICONS ? ui_icons_at(w, x, y) : w->top + (y - w->y - 2) / UI_LINE_H;
+        if (line >= w->count) line = -1;
+        if (w->kind == UI_ICONS) ui_icons_press(w, line, 0);
+        else if (line >= 0) w->selected = line;
+        ui_redraw(ui, w);
+        return act(UI_CONTEXT, w, line);
+    }
+
     if (down) {
         for (int i = 0; i < ui->count; i++) {
             struct ui_widget *w = ui->widgets[i];
             if (!inside(w, x, y) || !takes_keys(w)) continue;
             ui->held = i;
-            ui->may_drag = false;
+            ui->may_drag = ui->may_choose = false;
             ui->press_x = x;
             ui->press_y = y;
             set_focus(ui, i);
@@ -559,6 +641,18 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
                 ui_redraw(ui, w);
             } else if (w->kind == UI_SLIDER) {
                 return dragged(ui, x, y);
+            } else if (w->kind == UI_ICONS) {
+                int item = ui_icons_at(w, x, y);
+                bool twice = double_click(ui, x, y) && item == ui->last_click_line;
+                ui->last_click_line = item;
+                ui->may_choose = !ui_icons_press(w, item, modifiers);
+                if (item < 0) ui->held = -1;        /* there is nothing to drag */
+                ui_redraw(ui, w);
+                if (twice && item >= 0) {
+                    ui->held = ui->last_click_line = -1;
+                    return act(UI_OPENED, w, item);
+                }
+                return act(UI_SELECTED, w, item);
             } else if (w->kind == UI_LIST) {
                 int line = w->top + (y - w->y - 2) / UI_LINE_H;
                 if (line < 0 || line >= w->count) {
@@ -589,6 +683,11 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
             if (inside(w, x, y)) return act(UI_CLICKED, w, 0);   /* let go on it: pressed */
         } else if ((w->kind == UI_CHECKBOX || w->kind == UI_RADIO) && inside(w, x, y)) {
             return set_value(ui, w, w->kind == UI_RADIO ? 1 : !w->value);
+        } else if (w->kind == UI_ICONS) {
+            if (!ui->may_choose || ui->on_bar) return act(UI_NOTHING, w, 0);
+            ui_choose(w, w->selected);
+            ui_redraw(ui, w);
+            return act(UI_SELECTED, w, w->selected);
         } else if (ui->may_drag) {                  /* only a click after all */
             ui_text_press(w, x, y, false);
             ui_redraw(ui, w);
@@ -630,7 +729,12 @@ static struct ui_action dropped(struct ui *ui, const struct window_event *e) {
     struct ui_widget *w = drop_target(ui, e->x, e->y, e->kind);
     show_drop(ui, NULL, 0);
     if (w == NULL) return act(UI_NOTHING, NULL, 0);
-    if (w->drops & e->kind) return act(UI_DROPPED, w, e->kind);
+    if (w->drops & e->kind) {
+        struct ui_action a = act(UI_DROPPED, w, e->kind);
+        a.key = w->kind == UI_ICONS ? ui_icons_at(w, e->x, e->y) : -1;
+        a.modifiers = e->modifiers;
+        return a;
+    }
     size_t length;
     char *text = drag_take(ui->window, &length);
     if (text == NULL) return act(UI_NOTHING, NULL, 0);
@@ -651,7 +755,7 @@ struct ui_action ui_wait(struct ui *ui, uint64_t ms) {
         if (e.type == EVENT_CLOSE) return act(UI_CLOSED, NULL, 0);
         if (e.type == EVENT_KEY) {
             if (ui->open_menu >= 0 && e.key == 27) {    /* Esc closes a menu */
-                ui->open_menu = -1;
+                ui->open_menu = ui->menu_line = -1;
                 ui_draw(ui);
                 continue;
             }
@@ -662,8 +766,9 @@ struct ui_action ui_wait(struct ui *ui, uint64_t ms) {
             a = wheel_for(ui, e.x, e.y, e.wheel);
         } else if (e.type == EVENT_PASTE) {
             size_t length;
-            char *pasted = clipboard_take(ui->window, &length);
             struct ui_widget *w = ui->focus >= 0 ? ui->widgets[ui->focus] : NULL;
+            if (w == NULL || !is_text(w)) return act(UI_PASTED, w, 0);
+            char *pasted = clipboard_take(ui->window, &length);
             if (w && pasted && takes_keys(w) && (w->kind == UI_TEXTBOX || w->kind == UI_TEXTAREA)) {
                 ui_text_paste(w, pasted, length);
                 a = show_text(ui, w);
@@ -677,11 +782,13 @@ struct ui_action ui_wait(struct ui *ui, uint64_t ms) {
             ui->pixels = pixels;
             ui->width = e.x;
             ui->height = e.y;
-            ui->open_menu = -1;
+            ui->open_menu = ui->menu_line = -1;
             return act(UI_RESIZED, NULL, 0);        /* the program places, then ui_draw */
         } else if (e.type == EVENT_DRAG) {
             struct ui_widget *w = drop_target(ui, e.x, e.y, e.kind);
-            show_drop(ui, w, w && is_text(w) && !(w->drops & e.kind) ? ui_text_at(w, e.x, e.y) + 1 : 0);
+            int at = w && is_text(w) && !(w->drops & e.kind) ? ui_text_at(w, e.x, e.y) + 1
+                   : w && w->kind == UI_ICONS ? ui_icons_at(w, e.x, e.y) + 1 : 0;
+            show_drop(ui, w, at);
             drag_accept(ui->window, w != NULL);
         } else if (e.type == EVENT_DRAG_LEAVE) {
             show_drop(ui, NULL, 0);

@@ -121,14 +121,29 @@ static int open_with(struct display_message m) {
     return channel;
 }
 
+/* What a window's icon is at first: the program's name, or for an app
+   (apps.h), whose program is often called app.elf, its folder's. */
+static void program_icon(char *out, size_t size) {
+    const char *path = __argc > 0 ? __argv[0] : "", *name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    size_t length = strlen(name);
+    if (strcmp(name, "app.elf") == 0 && name > path + 1) {
+        const char *end = name - 1;
+        for (name = end; name > path && name[-1] != '/'; ) name--;
+        length = (size_t)(end - name);
+    }
+    snprintf(out, size, "%.*s", (int)length, name);
+}
+
 static int create(int x, int y, int width, int height, const char *title, int flags, int owner) {
     struct display_message m = { .type = DISPLAY_OPEN, .x = x, .y = y, .width = width, .height = height,
                                  .flags = flags, .id = owner, .version = DISPLAY_VERSION };
     snprintf(m.text, sizeof(m.text), "%s", title);
     int channel = open_with(m);
     if (channel < 0) return -1;
-    const char *name = __argc > 0 ? __argv[0] : "", *slash = strrchr(name, '/');
-    window_icon(channel, slash ? slash + 1 : name);
+    char name[32];
+    program_icon(name, sizeof(name));
+    window_icon(channel, name);
     return channel;
 }
 

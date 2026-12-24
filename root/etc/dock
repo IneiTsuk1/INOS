@@ -1,7 +1,9 @@
 # The programs that are always in the dock, one a line:
 #   Label = program arguments
-# as in desktop.menu. Read when the desktop starts.
-Terminal = terminal
+# as in desktop.menu, or only the short name of an installed app (`app list`). Read when the desktop starts.
+filemanager
+texteditor
+terminal
 Sketch = sketch
 Bouncing balls = bounce
 Widgets = widgets

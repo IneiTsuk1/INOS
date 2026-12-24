@@ -1,7 +1,8 @@
 /* launcher: every program, with a search. At the left who is logged in, and
    how to end; at the right the search and the programs that match it. Type to
-   search, the arrows choose, Enter starts, Esc closes. The programs are in
-   /etc/desktop.menu; the terminal and the clock are always there.
+   search, the arrows choose, Enter starts, Esc closes. It has the installed apps
+   (docs/apps.md) and the programs in /etc/desktop.menu; the terminal and the
+   clock are always there.
 
    The desktop starts it (user/desktop/shell.c), puts glass under it, and
    shows it when it is asked for; until then it waits, drawn already. */
@@ -218,10 +219,16 @@ static void add_app(const char *label, const char *name) {
     snprintf(a->icon, sizeof(a->icon), "%s", name);
 }
 
-int main(void) {
-    app_count = apps_load(LIST_FILE, apps, MAX_APPS - 2);
+/* The installed apps first, then the other programs. */
+static void load_apps(void) {
+    app_count = apps_add_installed(apps, 0, MAX_APPS / 2);
+    app_count += apps_load(LIST_FILE, apps + app_count, MAX_APPS - 2 - app_count);
     add_app("Terminal", "terminal");
     add_app("Clock", "clock");
+}
+
+int main(void) {
+    load_apps();
     if (geteuid() != 0) ending_count--;
     const struct passwd *who = getpwuid(geteuid());
     snprintf(user, sizeof(user), "%s", who ? who->pw_name : "?");
@@ -244,6 +251,10 @@ int main(void) {
             search[0] = '\0';
             side = -1;
             held = 0;                           /* nobody tells us when that button is let go */
+            find();
+        }
+        if (e.type == EVENT_FOCUS && e.key != 0) {      /* shown: an app may have come or gone */
+            load_apps();
             find();
         }
         if (e.type == EVENT_KEY) press_key(e.key);

@@ -146,6 +146,7 @@ uint64_t user_memory_limit(void) {
    its group (item 71): how /bin/su and /bin/passwd may do what their
    users may not, under the rules those programs keep. */
 static void apply_set_ids(struct thread *t, const struct vfs_node *file) {
+    if (t->denied) return;      /* it gave up rights: nothing may give it others */
     if (file->mode & PERM_SETUID) t->euid = file->uid;
     if (file->mode & PERM_SETGID) t->egid = file->gid;
 }
@@ -263,6 +264,8 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
     t->signal_depth = 0;
     t->saved_mask_valid = false;
     t->altstack_sp = t->altstack_size = 0;
+    t->denied |= t->denied_at_exec;             /* from here on (SYS_DENY) */
+    t->denied_at_exec = 0;
     apply_set_ids(t, file);
     user_exec_reset(t);
     t->areas = areas;                           /* the new program's segments */

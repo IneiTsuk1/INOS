@@ -51,6 +51,7 @@ int system(const char *command);
 /* A new file from a template ending in XXXXXX, opened for reading and
    writing; the X's become its name. */
 int mkstemp(char *template_name);
+char *mkdtemp(char *template_name);
 #define PATH_MAX 4096               /* a buffer this big holds what realpath gives */
 char *realpath(const char *path, char *resolved);
 

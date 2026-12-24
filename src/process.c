@@ -77,6 +77,8 @@ static void inherit_process(const struct thread *parent, struct thread *child,
     child->gid = parent->gid;
     child->egid = parent->egid;
     child->umask = parent->umask;
+    child->denied = parent->denied;
+    child->denied_at_exec = parent->denied_at_exec;
     child->affinity = parent->affinity;         /* as Linux: fork and spawn keep it */
     child->times = parent->times;               /* a time command counts children too */
     cpu_times_get(child->times);
@@ -98,6 +100,8 @@ static bool setup_child(struct thread *child, void *arg) {
     if (!syscall_inherit_files(s->parent, child, s->fds)) return false;
     child->nice = s->nice;
     inherit_process(s->parent, child, s->status);
+    child->denied |= child->denied_at_exec;     /* a new program, as after execve */
+    child->denied_at_exec = 0;
     child->heap_limit = s->parent->heap_limit;
     return true;
 }
@@ -353,6 +357,23 @@ void process_forget_children(struct thread *t) {
 
 /* ---- execve ------------------------------------------------------------------ */
 
+/* What ps calls the program at `path`: its last name. Those of apps are all
+   called app.elf (docs/apps.md): there it is the name of the app's folder. */
+static const char *program_name(const char *path, char *folder, size_t size) {
+    size_t last = 0, before = 0;                /* where the last two names start */
+    for (size_t i = 0; path[i]; i++) {
+        if (path[i] != '/') continue;
+        before = last;
+        last = i + 1;
+    }
+    if (strcmp(path + last, "app.elf") != 0 || last < before + 2) return path + last;
+    size_t length = last - 1 - before;
+    if (length > size - 1) length = size - 1;
+    memcpy(folder, path + before, length);
+    folder[length] = '\0';
+    return folder;
+}
+
 int64_t process_execve(const char *given, const struct program_args *args) {
     struct thread *me = thread_current();
     /* Only a program's first thread may run another program: it keeps the
@@ -373,7 +394,6 @@ int64_t process_execve(const char *given, const struct program_args *args) {
         }
     }
     me->threads_ending = false;                 /* the new program may make threads */
-    const char *name = path;
-    for (const char *c = path; *c; c++) if (*c == '/') name = c + 1;
-    return user_exec(me, &file, args, name);    /* returns only on failure */
+    char folder[VFS_NAME_MAX] = { 0 };
+    return user_exec(me, &file, args, program_name(path, folder, sizeof(folder)));  /* returns only on failure */
 }

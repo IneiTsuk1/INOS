@@ -214,7 +214,7 @@ static void handle_request(int client) {
     struct init_message done = { .type = INIT_DONE };
     if (m.type == INIT_LIST) {
         for (int i = 0; i < service_count; i++) send_line(client, &services[i]);
-    } else if (channel_peer(client, &who) < 0 || who.uid != 0) {
+    } else if (channel_peer(client, &who) < 0 || who.uid != 0 || who.denied) {
         done.error = EPERM;
     } else if (m.type == INIT_RESTART_MACHINE || m.type == INIT_POWER_OFF) {
         power = m.type == INIT_RESTART_MACHINE ? SIGUSR1 : SIGUSR2;

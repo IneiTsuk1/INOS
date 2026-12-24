@@ -389,4 +389,19 @@ struct input_event {
 struct channel_peer {
     int32_t pid;
     uint32_t uid, gid;
+    uint32_t denied;            /* DENY_ bits: what it had given up */
 };
+
+/* deny: what a program gives up, for itself and for all that it starts, and
+   never gets back. On files, it is then treated as a user who owns nothing:
+   only what a file allows everyone is left (docs/apps.md). */
+#define DENY_READ       1       /* reading what its user may read, but not everyone  */
+#define DENY_WRITE      2       /* changing, making and deleting that                */
+#define DENY_NETWORK    4       /* sockets                                           */
+#define DENY_SOUND      8       /* /dev/audio                                        */
+#define DENY_PROGRAMS  16       /* starting other programs (spawn and execve)        */
+#define DENY_PROCESSES 32       /* signals to, and priorities of, programs that are
+                                   neither itself nor its children                   */
+#define DENY_ALL       63
+#define DENY_AT_EXEC    1       /* deny's second argument: not now, but for the program
+                                   that execve or spawn starts next                  */

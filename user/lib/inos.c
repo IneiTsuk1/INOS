@@ -52,6 +52,10 @@ int syscall_stats(struct syscall_stat *out, int count) {
     return (int)__syscall_ret(__syscall2(SYS_SYSCALL_STATS, out, count));
 }
 
+int deny(int what, int flags) {
+    return (int)__syscall_ret(__syscall2(SYS_DENY, what, flags));
+}
+
 int display_open(struct display_info *info) {
     return (int)__syscall_ret(__syscall1(SYS_DISPLAY_OPEN, info));
 }

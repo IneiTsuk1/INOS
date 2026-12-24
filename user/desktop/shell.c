@@ -37,6 +37,8 @@ static struct { pid_t pid; char name[24]; } started[MAX_CLIENTS];
 static pid_t start_program(const char *path, const char *arguments) {
     struct spawn_request r = { path, arguments, { -1, -1, -1 }, 0 };
     const char *name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+    char app[24];                           /* `app run NAME` becomes that app */
+    if (strcmp(path, "/bin/app") == 0 && sscanf(arguments, "run %23s", app) == 1) name = app;
     pid_t pid = spawn(&r);
     if (pid < 0) {
         show_notice("Could not start %s: %s", name, strerror(errno));

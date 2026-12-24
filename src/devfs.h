@@ -7,3 +7,6 @@
    Mount it with vfs_mount("/dev", &devfs_ops, devfs_instance(), "dev"). */
 void *devfs_instance(void);
 extern const struct vfs_ops devfs_ops;
+
+/* Is this /dev/audio? */
+bool devfs_is_audio(const struct vfs_node *node);
