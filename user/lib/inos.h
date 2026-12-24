@@ -65,7 +65,7 @@ int syscall_stats(struct syscall_stat *out, int count);
    (docs/gui.md). window_open fails if there is no desktop. poll says
    when an event is waiting. */
 struct window_event;
-#define WINDOW_RESIZABLE 1          /* window_create: give it a resize corner */
+#define WINDOW_RESIZABLE 1          /* window_create: its edges and corners can be dragged */
 #define WINDOW_BEHIND    2          /* open below the other windows, without taking the keys */
 #define WINDOW_DIALOG    4          /* window_dialog sets it */
 int window_open(int width, int height, const char *title);
@@ -87,6 +87,7 @@ uint32_t *window_map(int window, int width, int height);
 void window_unmap(uint32_t *pixels, int width, int height);
 int window_update(int window, int x, int y, int width, int height);
 int window_resize(int window, int width, int height);
+int window_title(int window, const char *title);        /* a new one */
 /* close() closes a window too, but keeps its pixels mapped until another
    window opens. */
 int window_close(int window);
@@ -98,6 +99,20 @@ int window_close(int window);
 int clipboard_copy(int window, const char *text, size_t length);
 int clipboard_ask(int window);
 char *clipboard_take(int window, size_t *length);
+
+/* Drag and drop. While the mouse button that went down in our window is
+   still held, drag_start hands the desktop what the pointer now carries,
+   with a few words to show beside it. The window gets no more of that press;
+   EVENT_DRAG_END says how it ended, always. The window under the pointer,
+   ours or another program's, gets EVENT_DRAG for each movement, and answers
+   with drag_accept; it sees only the kind until the user lets go there. Then
+   EVENT_DROP comes, and drag_take gives the data (free it), as
+   clipboard_take does. */
+#define DRAG_TEXT  1                /* UTF-8, up to 1 MiB */
+#define DRAG_FILES 2                /* absolute paths, each ending with '\n' */
+int drag_start(int window, int kind, const char *data, size_t length, const char *label);
+int drag_accept(int window, bool yes);
+char *drag_take(int window, size_t *length);
 
 /* ---- The display: for a display server (docs/gui.md) ----
    Take the whole screen, the keyboard and the mouse (root only; EBUSY

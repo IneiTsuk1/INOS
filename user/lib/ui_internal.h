@@ -18,6 +18,15 @@ bool ui_text_key(struct ui *ui, struct ui_widget *w, int key, int modifiers);
    there is selected. */
 void ui_text_press(struct ui_widget *w, int x, int y, bool more);
 void ui_text_select_word(struct ui_widget *w);
+int ui_text_at(const struct ui_widget *w, int x, int y);       /* the place there */
+
+/* Dragging text: is the place `at` in the selected part? Hand that part to
+   the desktop. Put what was dropped at `at`; `move`: it is our own selected
+   part, which goes from where it was. */
+bool ui_text_in_selection(const struct ui_widget *w, int at);
+bool ui_text_drag(struct ui *ui, const struct ui_widget *w);
+void ui_text_drop(struct ui_widget *w, int at, const char *text, size_t length, bool move);
+bool ui_text_can_edit(const struct ui_widget *w);
 
 /* What was pasted. */
 void ui_text_paste(struct ui_widget *w, const char *text, size_t length);

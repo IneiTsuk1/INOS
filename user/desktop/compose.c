@@ -68,15 +68,6 @@ void damage_window(const struct window *w) {
     add_damage(f.x, f.y, f.w + SHADOW, f.h + SHADOW);
 }
 
-void damage_frame(const struct window *w) {
-    struct rect f = frame_rect(w);
-    if (w->minimised) return;
-    add_damage(f.x, f.y, f.w, TITLE_H);
-    add_damage(f.x, f.y + TITLE_H, BORDER, f.h - TITLE_H);
-    add_damage(f.x + f.w - BORDER, f.y + TITLE_H, BORDER, f.h - TITLE_H);
-    add_damage(f.x, f.y + f.h - BORDER, f.w, BORDER);
-}
-
 void damage_outline(void) {
     struct rect o = outline;
     if (o.w == 0) return;
@@ -104,36 +95,10 @@ int text_width(const char *text) {
 /* Everything is drawn on a canvas that is a part of the screen, whose top
    left corner is at (ox, oy). */
 static void draw_window(struct canvas *on, const struct window *w, int ox, int oy) {
-    struct rect f = frame_rect(w), c = close_box(w), m = minimise_box(w);
-    const struct theme *th = theme();
-    const uint32_t white = th->frame_ink;
-    int x = f.x - ox, y = f.y - oy;
-    canvas_fill_alpha(on, x + SHADOW, y + f.h, f.w, SHADOW, RGB(0, 0, 0), 90);
-    canvas_fill_alpha(on, x + f.w, y + SHADOW, SHADOW, f.h - SHADOW, RGB(0, 0, 0), 90);
-    uint32_t frame = w == focus ? th->accent : th->frame;
-    canvas_fill(on, x, y, f.w, TITLE_H, frame);
-    canvas_fill(on, x, y + TITLE_H, BORDER, f.h - TITLE_H, frame);
-    canvas_fill(on, x + f.w - BORDER, y + TITLE_H, BORDER, f.h - TITLE_H, frame);
-    canvas_fill(on, x, y + f.h - BORDER, f.w, BORDER, frame);
-    draw_text(on, x + 10, y, (login_screen ? f.w : m.x - f.x) - BOX_GAP - 10, TITLE_H, w->title,
-              w == focus ? th->accent_ink : white);
-    if (!login_screen) {
-        int bx = c.x - ox, by = c.y - oy;
-        canvas_fill(on, bx, by, BOX_SIZE, BOX_SIZE, th->close);
-        canvas_line(on, bx + 4, by + 4, bx + 11, by + 11, white);
-        canvas_line(on, bx + 11, by + 4, bx + 4, by + 11, white);
-        canvas_fill(on, m.x - ox, m.y - oy, BOX_SIZE, BOX_SIZE, th->box);
-        canvas_fill(on, m.x - ox + 4, m.y - oy + 11, 8, 2, white);
-    }
-    canvas_blit(on, x + BORDER, y + TITLE_H, &w->content);
-    if (w->resizable) {                         /* the corner: three short diagonal lines */
-        struct rect g = grip_rect(w);
-        int x1 = g.x + GRIP - 2 - ox, y1 = g.y + GRIP - 2 - oy;
-        for (int i = 3; i <= 11; i += 4) {
-            canvas_line(on, x1 - i, y1, x1, y1 - i, RGB(30, 41, 59));
-            canvas_line(on, x1 - i + 1, y1, x1, y1 - i + 1, RGB(203, 213, 225));
-        }
-    }
+    struct rect c = content_rect(w);
+    draw_frame(on, w, ox, oy);
+    canvas_blit(on, c.x - ox, c.y - oy, &w->content);
+    draw_grip(on, w, ox, oy);
 }
 
 static void draw_outline(struct canvas *on, int ox, int oy) {
@@ -179,6 +144,7 @@ static void compose(struct rect r) {
     }
     if (outline.w > 0 && rect_overlaps(outline, r)) draw_outline(&view, r.x, r.y);
     draw_menu(&view, r.x, r.y, r);
+    draw_drag(&view, r.x, r.y, r);
     display_present(display_fd, r.x, r.y, r.w, r.h);
 }
 

@@ -38,10 +38,10 @@ The rules:
    screen, and runs the desktop as the user who logged in. Crashed desktops and
    services start again, and programs close before the machine goes off
    ([session.md](session.md)).
-4. **Foundation** (started): UTF-8 text, a font renderer and themes are done
-   ([desktop.md](desktop.md#text-and-fonts)), and so are more widgets,
-   dialogs, the clipboard and the mouse wheel. Next are drag and drop, standard
-   decorations and the stable application API.
+4. **Foundation** (done): UTF-8 text, a font renderer, themes, more widgets,
+   dialogs, the clipboard, the mouse wheel, drag and drop, and the same frame
+   around every window ([desktop.md](desktop.md)). The application API is
+   stable from here ([gui-api.md](gui-api.md)).
 5. **Window management:** maximise and restore, snapping, keyboard shortcuts,
    workspaces, application icons, smoother resizing, and frame pacing.
    Changing the resolution and several monitors need a display driver first:
@@ -111,8 +111,8 @@ a program connects to `/display`, sends the title, the size and its pixels, and
 gets the window's number back. Then it sends "this part changed" or new pixels
 of another size, and receives events. Closing the channel closes the window.
 Programs use the calls in `inos.h` (`window_create`, `window_map`,
-`window_update`, `window_event` ...), which speak this for them, so the messages
-may still change; stage 4 makes the API a promise.
+`window_update`, `window_event` ...), which speak this for them. Both are stable:
+[gui-api.md](gui-api.md) says what that means.
 
 ## Try it
 

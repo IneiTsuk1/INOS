@@ -8,17 +8,27 @@
 
 #define RGB(r, g, b) ((uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
 
-/* What window_event gives. */
+/* What window_event gives. More may come: a program must ignore those it
+   does not know (docs/gui-api.md). */
 #define EVENT_KEY   1               /* a key was pressed: `key`              */
 #define EVENT_MOUSE 2               /* moved, or a button changed: x, y, buttons */
 #define EVENT_CLOSE 3               /* the close box: time to end            */
-#define EVENT_RESIZE 4              /* the resize corner was let go: x, y are the new
+#define EVENT_RESIZE 4              /* an edge or corner was let go: x, y are the new
                                        width and height; call window_resize to take it */
 #define EVENT_FOCUS 5               /* key 1: our window gets the keys now; 0: no more */
 #define EVENT_WHEEL 6               /* the mouse wheel turned over our window, which may
                                        not have the keys: x, y, and `wheel` steps, positive
                                        towards the hand (down) */
 #define EVENT_PASTE 7               /* what clipboard_ask asked for: clipboard_take it */
+/* Something is dragged over our window (`kind`: DRAG_TEXT or DRAG_FILES),
+   which need not have the keys. EVENT_DRAG: it is at x, y; answer with
+   drag_accept. EVENT_DRAG_LEAVE: it is no longer over us. EVENT_DROP: it
+   was let go at x, y; drag_take gives it. */
+#define EVENT_DRAG       8
+#define EVENT_DRAG_LEAVE 9
+#define EVENT_DROP       10
+#define EVENT_DRAG_END   11         /* what we dragged (drag_start) has ended; key 1: a
+                                       window got it, 0: none did */
 #define MOUSE_LEFT   1
 #define MOUSE_RIGHT  2
 #define MOUSE_MIDDLE 4
@@ -43,6 +53,7 @@ struct window_event {
     int buttons;
     int wheel;
     int modifiers;                  /* held: INPUT_SHIFT, INPUT_CTRL, INPUT_ALT ... (inos/abi.h) */
+    int kind;                       /* EVENT_DRAG and EVENT_DROP: DRAG_TEXT or DRAG_FILES */
 };
 
 /* window_open(width, height, title), window_draw(window, pixels) and

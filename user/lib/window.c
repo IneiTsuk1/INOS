@@ -14,8 +14,10 @@ struct client_window {
     uint32_t *pixels;               /* mapped by us; NULL: no window here */
     int width, height;
     int id;                         /* the server's number for it */
-    char *pasted;                   /* EVENT_PASTE brought it: clipboard_take gives it away */
-    size_t pasted_length;
+    struct received { char *text; size_t length; }
+        pasted,                     /* EVENT_PASTE brought it: clipboard_take gives it away */
+        dropped;                    /* the same for EVENT_DROP and drag_take */
+    int drag;                       /* the last EVENT_DRAG's id, for the answer */
     bool lent;                      /* window_map gave the pixels to the program: it unmaps them */
 };
 static struct client_window windows[MAX_WINDOWS];      /* by descriptor */
@@ -35,7 +37,8 @@ static size_t bytes_of(int width, int height) {
 /* Stop using a window's pixels. The program may still have them. */
 static void let_go(struct client_window *w) {
     if (w->pixels && !w->lent) munmap(w->pixels, bytes_of(w->width, w->height));
-    free(w->pasted);
+    free(w->pasted.text);
+    free(w->dropped.text);
     *w = (struct client_window){ 0 };
 }
 
@@ -90,7 +93,7 @@ static int create(int x, int y, int width, int height, const char *title, int fl
         return -1;
     }
     struct display_message m = { .type = DISPLAY_OPEN, .x = x, .y = y, .width = width, .height = height,
-                                 .flags = flags, .id = owner };
+                                 .flags = flags, .id = owner, .version = DISPLAY_VERSION };
     snprintf(m.text, sizeof(m.text), "%s", title);
     bool ok = channel < MAX_WINDOWS && send_message(channel, &m, fd) == 0;
     close(fd);                                  /* the mapping and the message keep it */
@@ -201,7 +204,16 @@ int window_draw(int window, const uint32_t *pixels) {
     return window_update(window, 0, 0, w->width, w->height);
 }
 
-int clipboard_copy(int window, const char *text, size_t length) {
+int window_title(int window, const char *title) {
+    struct display_message m = { .type = DISPLAY_TITLE };
+    snprintf(m.text, sizeof(m.text), "%s", title);
+    return get(window) ? send_message(window, &m, -1) : -1;
+}
+
+/* ---- The clipboard, and drag and drop ---- */
+
+/* Send a message with `length` bytes of text, in shared memory. */
+static int send_text(int window, struct display_message *m, const char *text, size_t length) {
     void *memory;
     if (get(window) == NULL) return -1;
     if (length == 0 || length > CLIPBOARD_MAX) {
@@ -212,10 +224,40 @@ int clipboard_copy(int window, const char *text, size_t length) {
     if (fd < 0) return -1;
     memcpy(memory, text, length);
     munmap(memory, length);
-    struct display_message m = { .type = DISPLAY_COPY, .width = (int)length };
-    int result = send_message(window, &m, fd);
+    m->width = (int)length;
+    int result = send_message(window, m, fd);
     close(fd);
     return result;
+}
+
+/* Keep the text that came with an event. */
+static void keep(struct received *r, int fd, int bytes) {
+    free(r->text);
+    *r = (struct received){ 0 };
+    if (fd < 0 || bytes < 1 || bytes > CLIPBOARD_MAX) return;
+    size_t length = (size_t)bytes;
+    void *memory = mmap(NULL, length, PROT_READ, MAP_SHARED, fd, 0);
+    if (memory == MAP_FAILED) return;
+    r->text = malloc(length + 1);
+    if (r->text) {
+        memcpy(r->text, memory, length);
+        r->text[length] = '\0';
+        r->length = length;
+    }
+    munmap(memory, length);
+}
+
+/* Give it to the program: "" if there is none. */
+static char *take(struct received *r, size_t *length) {
+    char *text = r && r->text ? r->text : strdup("");
+    if (length) *length = r && r->text ? r->length : 0;
+    if (r) *r = (struct received){ 0 };
+    return text;
+}
+
+int clipboard_copy(int window, const char *text, size_t length) {
+    struct display_message m = { .type = DISPLAY_COPY };
+    return send_text(window, &m, text, length);
 }
 
 int clipboard_ask(int window) {
@@ -225,27 +267,25 @@ int clipboard_ask(int window) {
 
 char *clipboard_take(int window, size_t *length) {
     struct client_window *w = get(window);
-    char *text = w && w->pasted ? w->pasted : strdup("");
-    if (length) *length = w && w->pasted ? w->pasted_length : 0;
-    if (w) w->pasted = NULL;
-    return text;
+    return take(w ? &w->pasted : NULL, length);
 }
 
-/* The text that came with EVENT_PASTE. */
-static void keep_pasted(struct client_window *w, int fd, int bytes) {
-    free(w->pasted);
-    w->pasted = NULL;
-    if (fd < 0 || bytes < 1 || bytes > CLIPBOARD_MAX) return;
-    size_t length = (size_t)bytes;
-    void *memory = mmap(NULL, length, PROT_READ, MAP_SHARED, fd, 0);
-    if (memory == MAP_FAILED) return;
-    w->pasted = malloc(length + 1);
-    if (w->pasted) {
-        memcpy(w->pasted, memory, length);
-        w->pasted[length] = '\0';
-        w->pasted_length = length;
-    }
-    munmap(memory, length);
+int drag_start(int window, int kind, const char *data, size_t length, const char *label) {
+    struct display_message m = { .type = DISPLAY_DRAG, .kind = kind };
+    snprintf(m.text, sizeof(m.text), "%s", label);
+    return send_text(window, &m, data, length);
+}
+
+int drag_accept(int window, bool yes) {
+    struct client_window *w = get(window);
+    if (w == NULL) return -1;
+    struct display_message m = { .type = DISPLAY_ACCEPT, .id = w->drag, .key = yes };
+    return send_message(window, &m, -1);
+}
+
+char *drag_take(int window, size_t *length) {
+    struct client_window *w = get(window);
+    return take(w ? &w->dropped : NULL, length);
 }
 
 int window_event(int window, struct window_event *e, uint64_t ms) {
@@ -257,7 +297,11 @@ int window_event(int window, struct window_event *e, uint64_t ms) {
     struct display_message m;
     int fd = -1;
     ssize_t n = channel_receive(window, &m, sizeof(m), &fd);
-    if (n == sizeof(m) && m.type == DISPLAY_EVENT && m.event == EVENT_PASTE) keep_pasted(w, fd, m.width);
+    if (n == sizeof(m) && m.type == DISPLAY_EVENT) {
+        if (m.event == EVENT_PASTE) keep(&w->pasted, fd, m.width);
+        if (m.event == EVENT_DROP) keep(&w->dropped, fd, m.width);
+        if (m.event == EVENT_DRAG) w->drag = m.id;
+    }
     if (fd >= 0) close(fd);
     if (n < 0) return -1;
     if (n == 0) {                               /* the desktop has gone: time to end */
@@ -266,6 +310,6 @@ int window_event(int window, struct window_event *e, uint64_t ms) {
     }
     if (n != sizeof(m) || m.type != DISPLAY_EVENT) return 0;
     *e = (struct window_event){ .type = m.event, .key = m.key, .x = m.x, .y = m.y, .buttons = m.buttons,
-                                .wheel = m.wheel, .modifiers = m.modifiers };
+                                .wheel = m.wheel, .modifiers = m.modifiers, .kind = m.kind };
     return 1;
 }

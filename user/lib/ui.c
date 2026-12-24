@@ -6,6 +6,7 @@
 #define DOUBLE_MS 400
 #define WHEEL_LINES 3              /* for each step */
 #define MARK 16                    /* the box of a check box, the circle of a radio button */
+#define DRAG_AWAY 4                /* pixels: less is a click by an unsteady hand */
 #define KNOB 12                    /* a slider's */
 
 static int64_t now_ms(void) {
@@ -132,6 +133,7 @@ static int knob_x(const struct ui_widget *w) {
 
 static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
     struct canvas p = canvas(ui);
+    uint32_t outline = focused || w == ui->drop_on ? theme()->accent : theme()->edge;
     if (w->hidden || w->w <= 0 || w->h <= 0) return;
     const struct theme *th = theme();
     uint32_t ink = w->disabled ? th->dim : th->ink;
@@ -141,7 +143,7 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
         break;
     case UI_BUTTON: {
         canvas_fill(&p, w->x, w->y, w->w, w->h, w->pressed ? th->pressed : th->button);
-        frame(&p, w->x, w->y, w->w, w->h, focused ? th->accent : th->edge);
+        frame(&p, w->x, w->y, w->w, w->h, outline);
         const char *label = w->label ? w->label : "";
         int room = w->w - 8, wide = width_of(label);
         if (wide > room) wide = room;
@@ -150,7 +152,7 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
     }
     case UI_TEXTBOX: case UI_TEXTAREA:
         canvas_fill(&p, w->x, w->y, w->w, w->h, w->disabled ? th->face : th->field);
-        frame(&p, w->x, w->y, w->w, w->h, focused ? th->accent : th->edge);
+        frame(&p, w->x, w->y, w->w, w->h, outline);
         ui_text_draw(&p, w, focused);
         draw_scroll_bar(&p, w);
         break;
@@ -200,7 +202,7 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
     }
     case UI_LIST: {
         canvas_fill(&p, w->x, w->y, w->w, w->h, th->field);
-        frame(&p, w->x, w->y, w->w, w->h, focused ? th->accent : th->edge);
+        frame(&p, w->x, w->y, w->w, w->h, outline);
         int shown = lines_shown(w);
         for (int i = 0; i < shown && w->top + i < w->count; i++) {
             int line = w->top + i, ly = w->y + 2 + i * UI_LINE_H;
@@ -462,6 +464,7 @@ static struct ui_action key_for(struct ui *ui, int key, int modifiers) {
 static struct ui_action dragged(struct ui *ui, int x, int y) {
     struct ui_widget *w = ui->widgets[ui->held];
     struct scroll s;
+    bool far = abs(x - ui->press_x) > DRAG_AWAY || abs(y - ui->press_y) > DRAG_AWAY;
     if (ui->on_bar && scroll_of(w, &s)) {
         int room = s.track - s.knob, at = y - w->y - 2 - ui->bar_grab;
         if (room > 0) scroll_to_line(w, (int)(((int64_t)at * (s.total - s.shown) + room / 2) / room));
@@ -470,9 +473,16 @@ static struct ui_action dragged(struct ui *ui, int x, int y) {
         int room = w->w - KNOB, at = x - w->x - KNOB / 2;
         if (at < 0) at = 0;
         if (room > 0) return set_value(ui, w, w->min + (int)(((int64_t)at * (w->max - w->min) + room / 2) / room));
+    } else if (ui->may_drag) {
+        /* The desktop has the mouse from here, until EVENT_DRAG_END. */
+        if (far && ui_text_drag(ui, w)) ui->dragged = w;
+        if (far) ui->held = -1;
     } else if (w->kind == UI_TEXTBOX || w->kind == UI_TEXTAREA) {
         ui_text_press(w, x, y, true);
         ui_redraw(ui, w);
+    } else if (w->kind == UI_LIST && w->draggable && far && w->selected >= 0) {
+        ui->held = -1;
+        return act(UI_DRAGGED, w, w->selected);
     }
     return act(UI_NOTHING, w, 0);
 }
@@ -529,6 +539,9 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
             struct ui_widget *w = ui->widgets[i];
             if (!inside(w, x, y) || !takes_keys(w)) continue;
             ui->held = i;
+            ui->may_drag = false;
+            ui->press_x = x;
+            ui->press_y = y;
             set_focus(ui, i);
             struct scroll s;
             ui->on_bar = x >= w->x + w->w - UI_BAR_W && scroll_of(w, &s);
@@ -541,8 +554,12 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
                 w->pressed = true;
                 ui_redraw(ui, w);
             } else if (w->kind == UI_TEXTBOX || w->kind == UI_TEXTAREA) {
-                ui_text_press(w, x, y, modifiers & INPUT_SHIFT);
+                /* On selected text it may be the start of a drag: wait and see. */
+                ui->may_drag = !(modifiers & INPUT_SHIFT) && ui_text_in_selection(w, ui_text_at(w, x, y));
+                if (!ui->may_drag) ui_text_press(w, x, y, modifiers & INPUT_SHIFT);
                 if (double_click(ui, x, y)) {
+                    if (ui->may_drag) ui_text_press(w, x, y, false);
+                    ui->may_drag = false;
                     ui_text_select_word(w);
                     ui->held = -1;                  /* moving a little must not undo that */
                 }
@@ -551,7 +568,10 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
                 return dragged(ui, x, y);
             } else if (w->kind == UI_LIST) {
                 int line = w->top + (y - w->y - 2) / UI_LINE_H;
-                if (line < 0 || line >= w->count) return act(UI_NOTHING, w, 0);
+                if (line < 0 || line >= w->count) {
+                    ui->held = -1;                  /* there is nothing to drag */
+                    return act(UI_NOTHING, w, 0);
+                }
                 bool twice = double_click(ui, x, y) && line == ui->last_click_line;
                 ui->last_click_line = line;
                 int was = w->selected;
@@ -576,9 +596,56 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
             if (inside(w, x, y)) return act(UI_CLICKED, w, 0);   /* let go on it: pressed */
         } else if ((w->kind == UI_CHECKBOX || w->kind == UI_RADIO) && inside(w, x, y)) {
             return set_value(ui, w, w->kind == UI_RADIO ? 1 : !w->value);
+        } else if (ui->may_drag) {                  /* only a click after all */
+            ui_text_press(w, x, y, false);
+            ui_redraw(ui, w);
         }
     }
     return act(UI_NOTHING, NULL, 0);
+}
+
+/* ---- What is dragged over the window ------------------------------------------------------ */
+
+static bool is_text(const struct ui_widget *w) {
+    return w->kind == UI_TEXTBOX || w->kind == UI_TEXTAREA;
+}
+
+/* The widget there, if it takes this. Text goes into any text, and so do the
+   names of files unless the program wants those itself. */
+static struct ui_widget *drop_target(struct ui *ui, int x, int y, int kind) {
+    if (ui->open_menu >= 0) return NULL;
+    for (int i = 0; i < ui->count; i++) {
+        struct ui_widget *w = ui->widgets[i];
+        if (!inside(w, x, y) || w->disabled) continue;
+        if ((w->drops & kind) || (is_text(w) && ui_text_can_edit(w))) return w;
+    }
+    return NULL;
+}
+
+/* Show where it would go; w NULL: nowhere. */
+static void show_drop(struct ui *ui, struct ui_widget *w, int at) {
+    struct ui_widget *old = ui->drop_on;
+    if (w == old && (w == NULL || w->drop_at == at)) return;
+    ui->drop_on = w;
+    if (old) old->drop_at = 0;
+    if (w) w->drop_at = at;
+    if (old && old != w) ui_redraw(ui, old);
+    if (w) ui_redraw(ui, w);
+}
+
+static struct ui_action dropped(struct ui *ui, const struct window_event *e) {
+    struct ui_widget *w = drop_target(ui, e->x, e->y, e->kind);
+    show_drop(ui, NULL, 0);
+    if (w == NULL) return act(UI_NOTHING, NULL, 0);
+    if (w->drops & e->kind) return act(UI_DROPPED, w, e->kind);
+    size_t length;
+    char *text = drag_take(ui->window, &length);
+    if (text == NULL) return act(UI_NOTHING, NULL, 0);
+    while (w->kind == UI_TEXTBOX && length > 0 && text[length - 1] == '\n') length--;   /* after a file's name */
+    ui_text_drop(w, ui_text_at(w, e->x, e->y), text, length, ui->dragged == w && !(e->modifiers & INPUT_CTRL));
+    free(text);
+    ui_focus(ui, w);
+    return show_text(ui, w);
 }
 
 struct ui_action ui_wait(struct ui *ui, uint64_t ms) {
@@ -619,8 +686,18 @@ struct ui_action ui_wait(struct ui *ui, uint64_t ms) {
             ui->height = e.y;
             ui->open_menu = -1;
             return act(UI_RESIZED, NULL, 0);        /* the program places, then ui_draw */
-        } else if (e.type == EVENT_FOCUS) {
-            continue;
+        } else if (e.type == EVENT_DRAG) {
+            struct ui_widget *w = drop_target(ui, e.x, e.y, e.kind);
+            show_drop(ui, w, w && is_text(w) && !(w->drops & e.kind) ? ui_text_at(w, e.x, e.y) + 1 : 0);
+            drag_accept(ui->window, w != NULL);
+        } else if (e.type == EVENT_DRAG_LEAVE) {
+            show_drop(ui, NULL, 0);
+        } else if (e.type == EVENT_DROP) {
+            a = dropped(ui, &e);
+        } else if (e.type == EVENT_DRAG_END) {
+            ui->dragged = NULL;
+            ui->held = -1;
+            ui->last_buttons = 0;                   /* the desktop saw it go up */
         }
         if (a.kind != UI_NOTHING) return a;
     }

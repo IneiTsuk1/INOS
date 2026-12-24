@@ -276,6 +276,7 @@ windows | grep "Terminal: at"
 windows | grep "Clock: at"
 service | grep "session    desktop  running"
 run wintest
+run apitest
 run displaytest serve 1 > /tmp/e.txt; grep "cannot take the display" /tmp/e.txt
 start wintest serve 5
 sleep 1
