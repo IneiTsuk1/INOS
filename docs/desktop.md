@@ -27,7 +27,7 @@ The session manager starts it for each user who logs in, and as that user
 | `input.c` | The mouse and the keyboard |
 | `shortcuts.c` | The desktop's own keys, and the window switcher |
 | `glass.c` | Blurred glass, and shadows |
-| `panels.c` | Where the bar, the dock and the other panels are, and their mouse and keys |
+| `panels.c` | Where the icons, the bar, the dock and the other panels are, and their mouse and keys |
 | `animate.c` | Fading in and out |
 | `wallpaper.c` | The picture behind everything, by the time of day |
 | `notices.c` | The notifications |
@@ -97,11 +97,39 @@ Programs that are not on the disk are left out. Terminal and Clock are always
 in the launcher; "Clock" brings back the one there is.
 
 **How they work:** a panel is a window without a frame (`user/lib/panel.h`), whose
-pixels have alpha. The server puts glass under them, because only it knows what is
-behind. When a window, the workspace or the notice changes, it sends `PANEL_CHANGED`,
+pixels have alpha. The server puts glass under them (not under the icons below),
+because only it knows what is behind. When a window, the workspace or the notice changes, it sends `PANEL_CHANGED`,
 and the panel asks for the list again. It only takes panels, and their requests,
 from root's programs and those of the user whose desktop it is.
 `windows panels` shows where they are.
+
+## The icons on the wallpaper
+
+`user/icons.c`, one more of those programs. It shows your home, your trash, and what
+is in the `Desktop` folder in your home directory, which it makes if it is not there.
+They are in columns from the top left, folders first and then by name; if there is no
+room for them all, the last one opens the folder.
+
+- **Open:** a double click or Enter. Folders open in Files, and files in the app for
+  them. Files also opens for a package or a program, with it chosen, and asks before
+  it installs or runs that.
+- **Choose:** a click, with Ctrl several, Ctrl+A all files, or the arrows. A click on
+  the wallpaper or an icon takes the keys from the window that had them; a click on a
+  window gives them back.
+- **Drag** files to a window, on a folder or on the trash, and from a window to the
+  wallpaper, which means the `Desktop` folder. They are moved, or copied with Ctrl. If
+  the name is there already, the new one becomes "name (2)": nothing is replaced.
+- **Delete** puts what is chosen in the trash.
+- **The right button** has a menu: open, show in Files, or move to the trash; and
+  beside the icons a new folder, the folder in Files, the wallpaper, and hide the icons.
+
+Renaming, pasting and the rest are in Files. The icons cannot be put in places of
+your own.
+
+The server gives this panel the mouse on all of the wallpaper, but it only draws and
+keeps in memory the columns with icons. Its menu is a second panel, because it must
+be above the windows. What is dropped is moved by a child process, so that a long copy
+does not stop the icons.
 
 ## Quick settings, notifications and Settings
 
@@ -115,7 +143,7 @@ from root's programs and those of the user whose desktop it is.
   `notify(title, text, icon)`, also without a window. The server keeps the newest 20.
 - **Settings** (`user/settings.c`): in the launcher, in quick settings, or
   Windows+I. Light or dark, the accent colour, the text size, animations, the
-  wallpaper, the volume, quiet, and what the machine is.
+  wallpaper, the icons on it, the volume, quiet, and what the machine is.
 
 What you choose is saved in two text files in your home directory, which can be
 edited by hand too: `.theme` ([below](#themes)) and `.desktop`. What they do not
@@ -124,6 +152,7 @@ say comes from [`/etc/theme`](../root/etc/theme) and [`/etc/desktop`](../root/et
 ```
 wallpaper = dynamic      by the time of day, or the path of a .bmp file
 animations = on
+icons = on               off: none on the wallpaper
 quiet = off
 volume = 100
 ```
@@ -478,6 +507,8 @@ Files can be dropped now, but no program offers them yet: the file manager
 - **`tests/hwtest.py`, drag:** text within a text area, a line of a list, the
   terminal's text, a window that refuses, Esc, and a file dropped on a program and
   on the terminal.
+- **`tests/hwtest.py`, icons:** open, choose, drag to and from a window, on a folder and
+  on the trash, the menu, and hide them.
 - **`tests/hwtest.py`, settings:** Settings and quick settings change the colours, the
   accent and the wallpaper, and save them; a notification pops up, or not while it is
   quiet; windows fade, or not.

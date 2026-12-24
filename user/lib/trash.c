@@ -1,7 +1,8 @@
-/* The trash: .trash in the user's home directory. What was deleted is in
-   .trash/files, and .trash/info has a file with the same name for each, with
-   the path it had. */
-#include "filemanager.h"
+/* See trash.h. What was deleted is in .trash/files, and .trash/info has a file
+   with the same name for each, with the path it had. */
+#include "trash.h"
+#include "files.h"
+#include "libc.h"
 
 static char files_dir[PATH_MAX], info_dir[PATH_MAX];
 
@@ -27,7 +28,7 @@ bool in_trash(const char *dir) {
 
 static bool put_one(const char *path) {
     char place[PATH_MAX], info[PATH_MAX];
-    if (!free_name(place, files_dir, strrchr(path, '/') + 1) ||
+    if (!files_free_name(place, files_dir, strrchr(path, '/') + 1) ||
         !files_join(info, info_dir, strrchr(place, '/') + 1)) return false;
     FILE *f = fopen(info, "we");
     if (f == NULL) return false;

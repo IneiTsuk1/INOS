@@ -10,7 +10,7 @@
 
 /* The panels: started again when they end. */
 static struct panel_program { const char *path; pid_t pid; int64_t since; int quick; } parts[] = {
-    { .path = "/bin/topbar" }, { .path = "/bin/dock" }, { .path = "/bin/launcher" },
+    { .path = "/bin/icons" }, { .path = "/bin/topbar" }, { .path = "/bin/dock" }, { .path = "/bin/launcher" },
     { .path = "/bin/quick" }, { .path = "/bin/toast" },
 };
 #define PARTS ((int)(sizeof(parts) / sizeof(parts[0])))

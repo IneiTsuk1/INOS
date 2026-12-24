@@ -57,3 +57,22 @@ bool icon_known(const char *name) {
     const struct icon *icon = find(name);
     return icon && icon->sizes[0].pixels;
 }
+
+const char *icon_for_file(const char *name, const struct stat *st) {
+    static const struct { const char *end, *icon; } kinds[] = {
+        { ".bmp", "file-picture" }, { ".wav", "file-sound" }, { ".app", "file-app" }, { ".txt", "file-text" },
+        { ".md", "file-text" }, { ".html", "file-text" }, { ".css", "file-text" }, { ".c", "file-text" },
+        { ".h", "file-text" }, { ".sh", "file-text" }, { ".lua", "file-text" }, { ".conf", "file-text" },
+    };
+    static const struct { const char *name, *icon; } folders[] = {
+        { "Documents", "folder-documents" }, { "Downloads", "folder-downloads" }, { "Music", "folder-music" },
+        { "Pictures", "folder-pictures" }, { "pictures", "folder-pictures" }, { "sounds", "folder-music" },
+    };
+    if (S_ISDIR(st->st_mode)) {
+        for (size_t i = 0; i < sizeof(folders) / sizeof(folders[0]); i++) if (strcmp(name, folders[i].name) == 0) return folders[i].icon;
+        return "folder";
+    }
+    const char *dot = strrchr(name, '.');
+    for (size_t i = 0; dot && i < sizeof(kinds) / sizeof(kinds[0]); i++) if (strcasecmp(dot, kinds[i].end) == 0) return kinds[i].icon;
+    return st->st_mode & 0111 ? "program" : "file";
+}

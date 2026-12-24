@@ -59,11 +59,14 @@ void drag_begin(struct window *w, const struct display_message *m, int fd) {
     drag_mouse(x, y, true, 0);
 }
 
-/* The window whose drawing area is there, unless it waits for its dialog. */
+/* The window whose drawing area is there, unless it waits for its dialog; or
+   the icons on the wallpaper. */
 static struct window *target_at(int x, int y) {
     struct window *w;
     int edges;
-    return part_at(x, y, &w, &edges) == PART_CONTENT && dialog_of(w) == NULL ? w : NULL;
+    enum part part = part_at(x, y, &w, &edges);
+    if (part == PART_NONE) return icons_at(x, y);
+    return part == PART_CONTENT && dialog_of(w) == NULL ? w : NULL;
 }
 
 void drag_mouse(int x, int y, bool held, int modifiers) {
@@ -82,7 +85,7 @@ void drag_mouse(int x, int y, bool held, int modifiers) {
         damage_rect(label_rect());
     }
     if (w) {
-        struct rect c = content_rect(w);
+        struct rect c = is_panel(w) ? panel_rect(w) : content_rect(w);
         struct window_event e = { .type = EVENT_DRAG, .x = x - c.x, .y = y - c.y, .modifiers = modifiers,
                                   .kind = drag.kind };
         bool refused = drag.answered == drag.step && !drag.yes;
@@ -95,7 +98,7 @@ void drag_mouse(int x, int y, bool held, int modifiers) {
             drag.fd = -1;
             drag.over = NULL;
             e.type = EVENT_DROP;
-            raise_window(w);
+            if (!is_panel(w)) raise_window(w);
             send_event(w, e);
             drag_end(true);
             return;

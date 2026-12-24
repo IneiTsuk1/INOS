@@ -3,7 +3,7 @@
    dragged into folders, to the places at the left, and to and from other
    windows (with Ctrl they are copied, not moved).
 
-   `app run filemanager [FOLDER]` */
+   `app run filemanager [FOLDER | FILE]`: with a file, it is chosen in its folder */
 #include "filemanager.h"
 #include "icon.h"
 
@@ -58,26 +58,6 @@ static char *cut;
 
 /* ---- What is in a folder -------------------------------------------------------------- */
 
-static const char *icon_for(const char *path, const char *name, const struct stat *st) {
-    static const struct { const char *end, *icon; } kinds[] = {
-        { ".bmp", "file-picture" }, { ".wav", "file-sound" }, { ".app", "file-app" }, { ".txt", "file-text" },
-        { ".md", "file-text" }, { ".html", "file-text" }, { ".css", "file-text" }, { ".c", "file-text" },
-        { ".h", "file-text" }, { ".sh", "file-text" }, { ".lua", "file-text" }, { ".conf", "file-text" },
-    };
-    static const struct { const char *name, *icon; } folders[] = {
-        { "Documents", "folder-documents" }, { "Downloads", "folder-downloads" }, { "Music", "folder-music" },
-        { "Pictures", "folder-pictures" }, { "pictures", "folder-pictures" }, { "sounds", "folder-music" },
-    };
-    (void)path;
-    if (S_ISDIR(st->st_mode)) {
-        for (size_t i = 0; i < sizeof(folders) / sizeof(folders[0]); i++) if (strcmp(name, folders[i].name) == 0) return folders[i].icon;
-        return "folder";
-    }
-    const char *dot = strrchr(name, '.');
-    for (size_t i = 0; dot && i < sizeof(kinds) / sizeof(kinds[0]); i++) if (strcasecmp(dot, kinds[i].end) == 0) return kinds[i].icon;
-    return st->st_mode & 0111 ? "program" : "file";
-}
-
 static int compare(const void *a, const void *b) {
     const struct item *x = a, *y = b;
     if (x->folder != y->folder) return x->folder ? -1 : 1;
@@ -89,20 +69,6 @@ static int compare(const void *a, const void *b) {
 
 static bool shows(const char *name) {
     return strcmp(name, ".") != 0 && strcmp(name, "..") != 0 && (hidden_too || name[0] != '.');
-}
-
-/* All the names in one number: it changes when they do. */
-static uint32_t look_at(const char *path) {
-    uint32_t sum = 1;
-    DIR *d = opendir(path);
-    if (d == NULL) return 0;
-    for (struct dirent *e; (e = readdir(d)) != NULL; ) {
-        uint32_t one = 2166136261u ^ (uint32_t)e->d_ino;
-        for (const char *p = e->d_name; *p; p++) one = (one ^ (unsigned char)*p) * 16777619u;
-        sum += one;                             /* in any order */
-    }
-    closedir(d);
-    return sum ? sum : 1;
 }
 
 static bool more_room(void) {
@@ -129,7 +95,7 @@ static void add_item(const char *name) {
     if (!files_join(path, dir, name) || (stat(path, &st) < 0 && lstat(path, &st) < 0)) return;
     if (count == room && !more_room()) return;
     struct item *it = &items[count];
-    *it = (struct item){ .name = strdup(name), .icon = icon_for(path, name, &st), .folder = S_ISDIR(st.st_mode),
+    *it = (struct item){ .name = strdup(name), .icon = icon_for_file(name, &st), .folder = S_ISDIR(st.st_mode),
                          .size = (uint64_t)st.st_size, .changed = (uint64_t)st.st_mtime };
     if (it->name == NULL) return;
     time_t changed = (time_t)st.st_mtime;
@@ -200,7 +166,7 @@ static void read_folder(const char *choose) {
     if (choose && first >= 0) ui_choose(&list, first);
     else if (list.top >= count) list.top = 0;
     list.selected = list.anchor = first;
-    seen = look_at(dir);
+    seen = files_look(dir);
     say();
 }
 
@@ -218,7 +184,7 @@ static void add_place(const char *label, const char *path, const char *icon) {
 
 static void find_places(void) {
     static const struct { const char *name, *icon; } own[] = {
-        { "Documents", "place-documents" }, { "Downloads", "place-downloads" },
+        { "Desktop", "place-desktop" }, { "Documents", "place-documents" }, { "Downloads", "place-downloads" },
         { "Music", "place-music" }, { "Pictures", "place-pictures" },
     };
     const char *home = getenv("HOME");
@@ -476,7 +442,7 @@ static bool good_name(const char *name) {
 
 static void make_new(bool folder) {
     char name[UI_TEXT_MAX], path[PATH_MAX];
-    if (!free_name(path, dir, folder ? "New folder" : "New file.txt")) return;
+    if (!files_free_name(path, dir, folder ? "New folder" : "New file.txt")) return;
     snprintf(name, sizeof(name), "%s", strrchr(path, '/') + 1);
     if (!dialog_input(&ui, folder ? "New folder" : "New text file", "Its name:", name, sizeof(name)) || !good_name(name)) return;
     int fd = -1;
@@ -717,7 +683,7 @@ static void look_again(void) {
             slash[slash == above] = '\0';
         }
         go_to(above, NULL);
-    } else if (look_at(dir) != seen) {
+    } else if (files_look(dir) != seen) {
         refresh(NULL);
     }
 }
@@ -736,7 +702,9 @@ int main(int argc, char **argv) {
     list.drops = side.drops = DRAG_FILES;
     snprintf(start, sizeof(start), "%s", argc > 1 ? argv[1] : home && access(home, R_OK) == 0 ? home : "/");
     place();
-    go_to(stat(start, &st) == 0 && S_ISDIR(st.st_mode) ? start : "/", NULL);
+    char *name = NULL;
+    if (stat(start, &st) == 0 && !S_ISDIR(st.st_mode) && (name = strrchr(start, '/')) != NULL) *name++ = '\0';
+    go_to(name && start[0] == '\0' ? "/" : name || access(start, F_OK) == 0 ? start : "/", name);
     if (dir[0] == '\0') go_to("/", NULL);
 
     int64_t looked = now_ms();

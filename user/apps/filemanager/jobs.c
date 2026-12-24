@@ -27,7 +27,7 @@ static int replace(struct job *j, const char *from, const char *to) {
     snprintf(dir, sizeof(dir), "%s", to);
     char *slash = strrchr(dir, '/');
     slash[slash == dir] = '\0';
-    if (!free_name(aside, dir, ".replaced")) return ENAMETOOLONG;
+    if (!files_free_name(aside, dir, ".replaced")) return ENAMETOOLONG;
     if (rename(to, aside) < 0) return errno;
     int error = j->move ? files_move(from, to, &j->state) : files_copy(from, to, &j->state);
     if (error) {
@@ -135,19 +135,6 @@ bool job_measure(struct ui *ui, char *const *paths, int count, uint64_t *bytes, 
 
 /* ---- Copying and moving ------------------------------------------------------------------ */
 
-bool free_name(char *out, const char *dir, const char *name) {
-    struct stat st;
-    char other[300];
-    if (!files_join(out, dir, name)) return false;
-    const char *dot = strrchr(name, '.');
-    size_t base = dot && dot > name ? (size_t)(dot - name) : strlen(name);
-    for (int n = 2; lstat(out, &st) == 0; n++) {
-        snprintf(other, sizeof(other), "%.*s (%d)%s", (int)base, name, n, name + base);
-        if (n > 9999 || !files_join(out, dir, other)) return false;
-    }
-    return true;
-}
-
 static void parent_of(char *out, const char *path) {
     snprintf(out, PATH_MAX, "%s", path);
     char *slash = strrchr(out, '/');
@@ -167,7 +154,7 @@ bool job_transfer(struct ui *ui, char *const *paths, int count, const char *to, 
         parent_of(where, paths[i]);
         bool same = strcmp(where, to) == 0;     /* where it is already */
         if (same && move) continue;
-        bool fits = same ? free_name(where, to, name) : files_join(where, to, name);
+        bool fits = same ? files_free_name(where, to, name) : files_join(where, to, name);
         j.to[i] = fits ? strdup(where) : NULL;
         if (j.to[i] == NULL || same || lstat(where, &st) < 0) continue;
         if (first < 0) first = i;
@@ -184,7 +171,7 @@ bool job_transfer(struct ui *ui, char *const *paths, int count, const char *to, 
         for (int i = first; i < count && (answer == SKIP || answer == BOTH); i++) {
             if (j.to[i] == NULL || lstat(j.to[i], &st) < 0) continue;
             free(j.to[i]);
-            j.to[i] = answer == BOTH && free_name(where, to, strrchr(paths[i], '/') + 1) ? strdup(where) : NULL;
+            j.to[i] = answer == BOTH && files_free_name(where, to, strrchr(paths[i], '/') + 1) ? strdup(where) : NULL;
         }
     }
     bool ok = go && run(ui, &j);
