@@ -3,7 +3,7 @@
 # as in desktop.menu, or only the short name of an installed app (`app list`). Read when the desktop starts.
 filemanager
 texteditor
-terminal
+settings
 Sketch = sketch
 Bouncing balls = bounce
 Widgets = widgets

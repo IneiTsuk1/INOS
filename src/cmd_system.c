@@ -1042,6 +1042,25 @@ static void cmd_service(int argc, char **argv) {
     shell_run_same(argc, argv);
 }
 
+void shell_recovery_help(void) {
+    kprintf("\nRecovery mode: root's shell, with no desktop.\n\n"
+            "  desktop                    start the desktop (again)\n"
+            "  service                    what runs in the background, and what failed\n"
+            "  run passwd NAME            give NAME a new password\n"
+            "  rm /home/NAME/.theme       forget NAME's colours; .desktop: their other\n"
+            "                             settings; .startup: the programs they start with\n"
+            "  edit /etc/services         what runs in the background; /etc/startup: what\n"
+            "                             starts with everyone's desktop\n"
+            "  cat /proc/volumes          the disks, and where they are mounted\n"
+            "  reboot, shutdown           restart, or switch off\n\n"
+            "Page Up shows the kernel's messages. recovery shows this again.\n");
+}
+
+static void cmd_recovery(int argc, char **argv) {
+    (void)argc; (void)argv;
+    shell_recovery_help();
+}
+
 static void cmd_reboot(int argc, char **argv) {
     (void)argc; (void)argv;
     init_power(true);                           /* the programs end first */
@@ -1103,6 +1122,7 @@ const struct command system_commands[] = {
     { "fsgsbase", "fsgsbase [on|off]", "show or switch the FSGSBASE instructions", NEEDS_NOTHING, cmd_fsgsbase },
     { "protect", "protect [on|off]", "show or switch SMEP and SMAP",             NEEDS_NOTHING, cmd_protect },
     { "service", "service [start NAME [ARGUMENT] | stop NAME | restart NAME]", "list the services init runs, or start and stop one", NEEDS_FILES, cmd_service },
+    { "recovery", "recovery",        "how to repair a machine whose desktop does not start", NEEDS_NOTHING, cmd_recovery },
     { "reboot", "reboot",            "restart the computer",                     NEEDS_NOTHING, cmd_reboot },
     { "shutdown", "shutdown",        "switch the computer off (ACPI)",           NEEDS_NOTHING, cmd_shutdown },
     { NULL, NULL, NULL, NEEDS_NOTHING, NULL },

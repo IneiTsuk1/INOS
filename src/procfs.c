@@ -1,6 +1,7 @@
 #include "procfs.h"
 #include "blockdev.h"
 #include "bcache.h"
+#include "cmdline.h"
 #include "cpu.h"
 #include "e1000e.h"
 #include "heap.h"
@@ -194,6 +195,11 @@ static void show_volumes(int pid) {
     vfs_each_mount(volume_line, NULL);
 }
 
+static void show_cmdline(int pid) {
+    (void)pid;
+    kprintf("%s\n", cmdline_text());
+}
+
 struct proc_file {
     const char *name;
     void (*show)(int pid);
@@ -214,6 +220,7 @@ static const struct proc_file files[] = {
     { "volumes",    show_volumes },
     { "stat",       show_stat },
     { "tasks",      show_tasks },
+    { "cmdline",    show_cmdline },
 };
 #define FILE_COUNT (sizeof(files) / sizeof(files[0]))
 

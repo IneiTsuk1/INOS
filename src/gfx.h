@@ -58,6 +58,12 @@ void gfx_init(struct limine_framebuffer *fb);
    it needs no memory, so it can come first. The console must be paused. */
 void gfx_boot_splash(void);
 
+/* The machine is about to switch off or restart: whoever gives the screen
+   back from now on (gfx_end) leaves a picture that says `note`, and not the
+   text console. NULL: it did not happen, so the console may show again. The
+   text stays if the console has the screen already. */
+void gfx_going_down(const char *note);
+
 /* Never draw on the screen again: the kernel is halting, and its last
    message needs the screen (console_take_over). */
 void gfx_stop(void);

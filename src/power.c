@@ -1,6 +1,8 @@
+#include <stddef.h>
 #include <stdint.h>
 #include "power.h"
 #include "acpi.h"
+#include "gfx.h"
 #include "init.h"
 #include "storage.h"
 #include "thread.h"
@@ -38,6 +40,7 @@ void power_off(void) {
     storage_sync();                             /* the write-back cache, and clean marks */
     kprintf("Switching off.\n");
     acpi_power_off();
+    gfx_going_down(NULL);                       /* still here: show the messages */
 }
 
 void power_reboot(void) {

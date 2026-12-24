@@ -50,7 +50,7 @@ The login screen is the first thing people see, and then their desktop
 - **Quiet boot:** the boot menu is hidden (`quiet: yes`); a key in the first
   2 seconds shows it. The console starts paused and `gfx_boot_splash` draws a
   picture. The messages still go to the serial port, and are kept: leave the
-  desktop (`Text console` in root's launcher) and scroll back with Page Up.
+  desktop (recovery mode in the boot menu, or `service stop session` as root) and scroll back with Page Up.
 - **When there is no desktop:** without a root file system, or if the desktop
   cannot start, the console takes the screen and shows the messages.
 - **Kernel panics:** `console_take_over` stops all other drawing and puts the
@@ -80,7 +80,7 @@ windows and shortcuts work without it.
 - **The launcher** (`user/launcher.c`): the INOS button, the first button in the
   dock or the Windows key (PS/2 or USB) opens it. Type to search, choose with the
   arrows or the mouse, Enter starts, Esc clears the search and then closes. At the
-  left are Log out, Restart, Shut down, and for root Text console; the search
+  left are Log out, Restart, Shut down, and for root in recovery mode Text console; the search
   finds those too.
 
 The launcher has the installed apps ([apps.md](apps.md)), looked up each time it opens, and the

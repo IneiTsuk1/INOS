@@ -37,7 +37,7 @@ static const struct ending { const char *label, *icon; int code; } endings[] = {
     { "Log out", "logout", SESSION_DONE },
     { "Restart", "restart", SESSION_RESTART },
     { "Shut down", "power", SESSION_SHUT_DOWN },
-    { "Text console", "terminal", SESSION_TEXT_CONSOLE },       /* root only: it is a root shell */
+    { "Text console", "terminal", SESSION_TEXT_CONSOLE },       /* root only, in recovery mode: it is a root shell */
 };
 static int ending_count = 4;
 
@@ -227,9 +227,22 @@ static void load_apps(void) {
     add_app("Clock", "clock");
 }
 
+/* Was the machine booted to the text console (recovery mode)? */
+static bool in_recovery(void) {
+    char line[256] = "", *next;
+    FILE *f = fopen("/proc/cmdline", "re");
+    if (f == NULL) return false;
+    fgets(line, sizeof(line), f);
+    fclose(f);
+    for (char *word = strtok_r(line, " \n", &next); word; word = strtok_r(NULL, " \n", &next)) {
+        if (strcmp(word, "recovery") == 0 || strcmp(word, "text") == 0) return true;
+    }
+    return false;
+}
+
 int main(void) {
     load_apps();
-    if (geteuid() != 0) ending_count--;
+    if (geteuid() != 0 || !in_recovery()) ending_count--;
     const struct passwd *who = getpwuid(geteuid());
     snprintf(user, sizeof(user), "%s", who ? who->pw_name : "?");
     panel = panel_open(PANEL_LAUNCHER, W, H, 0);

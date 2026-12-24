@@ -343,6 +343,7 @@ run ping 10.0.2.2 1 > /tmp/p.txt; grep "1 sent, 1 received" /tmp/p.txt
 cat /proc/netcard | grep "Link:     up"
 cat /proc/volumes | grep "mount ata0 ext2"
 run mount > /tmp/p.txt; grep "/tmp  (tmpfs on tmpfs)" /tmp/p.txt
+cat /proc/cmdline | grep selftest
 run umount /nosuch 2> /tmp/e.txt; grep "nothing is mounted there" /tmp/e.txt
 run admintest
 

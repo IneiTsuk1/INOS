@@ -15,9 +15,27 @@ the machine:
 ```
 
 The kernel's own shell is still there, on the serial port and on the text
-console. It is the machine's root console. You get the text console with the
-boot menu's text entry, with "Text console" in root's launcher, or when there
-is no desktop.
+console. It is the machine's root console. In ordinary use nobody meets it:
+starting, logging out, restarting and switching off show pictures, not text.
+You get it with recovery mode (below), or when there is no desktop.
+
+## Recovery mode
+
+Press a key in the first two seconds after switching on, and pick
+`INOS (recovery mode)`. It boots without the desktop: the kernel's messages
+and root's shell have the whole screen. Type `recovery` for the usual repairs
+(a new password, a user's settings or startup programs to forget) and
+`desktop` to try the desktop again. In this mode root's launcher also has
+"Text console", to come back.
+
+This shell asks for no password. Whoever can reach the keyboard at boot is
+root, as with the entry it replaces.
+
+The entry puts `recovery` on the kernel's command line (`text`, the old name,
+does the same). `/proc/cmdline` shows the line. inos also ends up on the text
+console by itself when there is no root file system, or the login screen
+crashes three times in a minute. The kernel's log goes to the serial port in
+every mode.
 
 ## Logging in
 
@@ -47,7 +65,7 @@ NAME = WHEN PROGRAM ARGUMENTS
 | WHEN | Started |
 | --- | --- |
 | `boot` | with the machine |
-| `desktop` | the same, but not after a boot to the text console |
+| `desktop` | the same, but not in recovery mode |
 | `manual` | when `service start NAME` asks |
 
 - `service` lists them, and `service start|stop|restart NAME` manages one. Only
@@ -85,11 +103,16 @@ If init does not manage that in 20 seconds, the kernel goes on without it.
 Only root may take the display, and the display server must not be root: it
 handles input from every program, and starts programs for the user. So the
 session manager takes the display itself, listens on the channel `/display`,
-and lends both to `/bin/desktop` as open descriptors. That has three more good
+and lends both to `/bin/desktop` as open descriptors. That has more good
 effects:
 
 - The text console does not flash between the login screen and the desktop, or
   when a desktop crashes: the session manager still has the screen.
+- Nor does it show while the machine goes down. init says so first
+  (`reboot(RB_SOON_OFF)` or `RB_SOON_RESTART`), and when the session manager
+  then gives the screen back, the kernel leaves "Shutting down..." or
+  "Restarting..." on it. If ACPI does not switch the machine off, or the
+  kernel panics, the text shows after all.
 - No other program can take the name `/display` and pretend to be the desktop.
 - Programs that connect while a desktop restarts just wait a moment.
 
@@ -97,7 +120,7 @@ The login screen's display server runs as `nobody`, and accepts windows from
 root only. A program that somebody left running cannot put a fake password
 window there. Only the greeter, which reads `/etc/shadow`, is root.
 
-"Text console" is in root's menu only, because that console is a root shell.
+"Text console" is in root's menu only, and only in recovery mode, because that console is a root shell.
 The session manager checks it too, and does not rely on the menu.
 
 ## Not there yet
