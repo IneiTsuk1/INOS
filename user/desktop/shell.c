@@ -8,9 +8,10 @@
 #define TASK_GAP   6
 #define WORKSPACE_W 22
 #define MAX_TASKS  MAX_CLIENTS
-#define MENU_W     200              /* the start menu, and one of its lines */
-#define MENU_ROW   26
-#define MENU_PAD   4
+#define MENU_W     220              /* the start menu, and one of its lines */
+#define MENU_ROW   28
+#define MENU_PAD   8
+#define MENU_GAP   6                /* it floats this far below the bar */
 #define STARTUP_FILE "/etc/startup"
 #define NOTICE_US  6000000          /* how long a notice shows */
 
@@ -197,7 +198,7 @@ static void load_menu(void) {
 }
 
 static struct rect menu_rect(void) {
-    return (struct rect){ menu_button.x, TOP_BAR, MENU_W, item_count * MENU_ROW + 2 * MENU_PAD };
+    return (struct rect){ menu_button.x + 2, TOP_BAR + MENU_GAP, MENU_W, item_count * MENU_ROW + 2 * MENU_PAD };
 }
 
 static struct rect menu_line(int i) {
@@ -209,12 +210,17 @@ bool menu_is_open(void) {
     return menu_open;
 }
 
+bool menu_glass(struct rect *r) {
+    *r = menu_rect();
+    return menu_open;
+}
+
 static void show_menu(bool open) {
     if (menu_open == open) return;
     menu_open = open;
     menu_at = -1;
-    damage_rect(menu_rect());
-    damage_bar();                               /* its button changes colour */
+    damage_rect(with_shadow(menu_rect()));
+    damage_rect(menu_button);                   /* it changes colour */
 }
 
 static void select_line(int i) {
@@ -285,14 +291,16 @@ bool menu_mouse(int x, int y, int buttons, bool pressed, bool busy) {
 
 void draw_menu(struct canvas *on, int ox, int oy, struct rect r) {
     struct rect m = menu_rect();
-    if (!menu_open || !rect_overlaps(m, r)) return;
+    if (!menu_open || !rect_overlaps(with_shadow(m), r)) return;
     const struct theme *th = theme();
-    canvas_fill(on, m.x - ox, m.y - oy, m.w, m.h, th->panel_edge);
-    canvas_fill(on, m.x - ox + 1, m.y - oy + 1, m.w - 2, m.h - 2, th->panel);
+    draw_shadow(on, m, ox, oy);
+    if (!rect_overlaps(m, r)) return;           /* only its shadow is there */
+    draw_glass(on, m, ox, oy, GLASS_RADIUS);
+    draw_glass_edge(on, m, ox, oy, GLASS_RADIUS);
     for (int i = 0; i < item_count; i++) {
         struct rect l = menu_line(i);
-        if (i == menu_at) canvas_fill(on, l.x - ox, l.y - oy, l.w, l.h, th->accent);
-        if (items[i].new_group) canvas_fill(on, l.x - ox, l.y - oy, l.w, 1, th->panel_edge);
+        if (i == menu_at) canvas_round(on, l.x - ox, l.y - oy, l.w, l.h, 7, th->accent, 255);
+        if (items[i].new_group) canvas_fill_alpha(on, l.x - ox + 4, l.y - oy, l.w - 8, 1, th->panel_edge, 70);
         const char *slash = strrchr(items[i].path, '/');
         draw_icon(on, l.x - ox + 7, l.y - oy + (MENU_ROW - 16) / 2, 16, items[i].icon ? items[i].icon
                   : slash ? slash + 1 : items[i].path);
@@ -315,23 +323,27 @@ void draw_shell(struct canvas *on, int ox, int oy, bool bar) {
     int end = n ? task_button(n - 1, n).x + TASK_W : TASK_X;
     if (notice[0] || first.x - wide - 12 >= end) draw_text(on, first.x - wide - 12 - ox, -oy, wide, TOP_BAR, text, notice[0] ? th->alert : th->panel_dim);
     struct rect m = menu_button;
-    canvas_fill(on, m.x - ox, m.y - oy, m.w, m.h, menu_open ? th->accent : th->panel_low);
-    wide = text_width("inos");
-    draw_text(on, m.x - ox + (m.w - wide) / 2, m.y - oy, wide, m.h, "inos", menu_open ? th->accent_ink : th->panel_ink);
+    canvas_round(on, m.x - ox, m.y - oy, m.w, m.h, 6, th->panel_edge, menu_open ? 80 : 30);
+    if (menu_open) canvas_round(on, m.x - ox + 8, m.y - oy + m.h - 2, m.w - 16, 2, 1, th->accent, 255);
+    draw_icon(on, m.x - ox + 5, m.y - oy + (m.h - 16) / 2, 16, "inos");
+    draw_text(on, m.x - ox + 25, m.y - oy, m.w - 26, m.h, "INOS", th->panel_ink);
     for (int i = 0; i < n; i++) {
         struct rect b = task_button(i, n);
-        canvas_fill(on, b.x - ox, b.y - oy, b.w, b.h, list[i] == active ? th->accent
-                    : list[i]->minimised ? th->panel_low : th->panel_edge);
+        /* The one with the keys is the brightest glass, with a line under it. */
+        canvas_round(on, b.x - ox, b.y - oy, b.w, b.h, 6, th->panel_edge, list[i] == active ? 80
+                     : list[i]->minimised ? 12 : 36);
+        if (list[i] == active) canvas_round(on, b.x - ox + 8, b.y - oy + b.h - 2, b.w - 16, 2, 1, th->accent, 255);
         draw_icon(on, b.x - ox + 4, b.y - oy + (b.h - 16) / 2, 16, list[i]->icon);
         draw_text(on, b.x - ox + 24, b.y - oy, b.w - 28, b.h, list[i]->title,
-                  list[i] == active ? th->accent_ink : list[i]->minimised ? th->panel_dim : th->panel_ink);
+                  list[i]->minimised ? th->panel_dim : th->panel_ink);
     }
     for (int i = 0; i < WORKSPACES; i++) {      /* brighter if there are windows on it */
         struct rect b = workspace_button(i);
         char number[2] = { (char)('1' + i), '\0' };
         bool used = false;
         for (struct window *w = bottom; w; w = w->next) used |= w->workspace == i;
-        canvas_fill(on, b.x - ox, b.y - oy, b.w, b.h, i == workspace ? th->accent : used ? th->panel_edge : th->panel_low);
+        canvas_round(on, b.x - ox, b.y - oy, b.w, b.h, 6, i == workspace ? th->accent : th->panel_edge,
+                     i == workspace ? 255 : used ? 60 : 16);
         draw_text(on, b.x - ox + (b.w - text_width(number)) / 2, b.y - oy, b.w, b.h, number,
                   i == workspace ? th->accent_ink : used ? th->panel_ink : th->panel_dim);
     }

@@ -33,11 +33,12 @@ static void text_in(struct canvas *c, int x, int y, int width, int h, const char
     font_draw_in(c, x, y + (h - font_height(size)) / 2, width, s, colour, size);
 }
 
-static void frame(struct canvas *p, int x, int y, int w, int h, uint32_t colour) {
-    canvas_fill(p, x, y, w, 1, colour);
-    canvas_fill(p, x, y + h - 1, w, 1, colour);
-    canvas_fill(p, x, y, 1, h, colour);
-    canvas_fill(p, x + w - 1, y, 1, h, colour);
+#define ROUND 5                    /* the corners of buttons and boxes */
+
+/* A box with a line around it. Its corners show what is behind it. */
+static void box(struct canvas *p, int x, int y, int w, int h, int radius, uint32_t inside, uint32_t line) {
+    canvas_round(p, x, y, w, h, radius, line, 255);
+    canvas_round(p, x + 1, y + 1, w - 2, h - 2, radius - 1, inside, 255);
 }
 
 static int lines_shown(const struct ui_widget *w) {
@@ -71,7 +72,7 @@ static void scroll_to_line(struct ui_widget *w, int line) {
 
 static void draw_scroll_bar(struct canvas *c, const struct ui_widget *w) {
     struct scroll s;
-    if (scroll_of(w, &s)) canvas_fill(c, w->x + w->w - UI_BAR_W + 3, w->y + 2 + s.at, UI_BAR_W - 6, s.knob, theme()->edge);
+    if (scroll_of(w, &s)) canvas_round(c, w->x + w->w - UI_BAR_W + 3, w->y + 2 + s.at, UI_BAR_W - 6, s.knob, UI_BAR_W, theme()->edge, 255);
 }
 
 /* ---- Drawing ------------------------------------------------------------------------------ */
@@ -113,7 +114,6 @@ int ui_label_lines(const char *text, int width) {
 
 static void draw_label(struct canvas *c, const struct ui_widget *w, uint32_t ink) {
     const char *s = w->label ? w->label : "", *next;
-    canvas_fill(c, w->x, w->y, w->w, w->h, theme()->face);
     if (w->h < 2 * UI_LINE_H) {
         text_in(c, w->x, w->y, w->w, w->h, s, ink);
         return;
@@ -137,13 +137,13 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
     if (w->hidden || w->w <= 0 || w->h <= 0) return;
     const struct theme *th = theme();
     uint32_t ink = w->disabled ? th->dim : th->ink;
+    canvas_fill(&p, w->x, w->y, w->w, w->h, th->face);      /* around round corners */
     switch (w->kind) {
     case UI_LABEL:
         draw_label(&p, w, ink);
         break;
     case UI_BUTTON: {
-        canvas_fill(&p, w->x, w->y, w->w, w->h, w->pressed ? th->pressed : th->button);
-        frame(&p, w->x, w->y, w->w, w->h, outline);
+        box(&p, w->x, w->y, w->w, w->h, ROUND, w->pressed ? th->pressed : th->button, outline);
         const char *label = w->label ? w->label : "";
         int room = w->w - 8, wide = width_of(label);
         if (wide > room) wide = room;
@@ -151,13 +151,11 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
         break;
     }
     case UI_TEXTBOX: case UI_TEXTAREA:
-        canvas_fill(&p, w->x, w->y, w->w, w->h, w->disabled ? th->face : th->field);
-        frame(&p, w->x, w->y, w->w, w->h, outline);
+        box(&p, w->x, w->y, w->w, w->h, ROUND, w->disabled ? th->face : th->field, outline);
         ui_text_draw(&p, w, focused);
         draw_scroll_bar(&p, w);
         break;
     case UI_CHECKBOX: case UI_RADIO: {
-        canvas_fill(&p, w->x, w->y, w->w, w->h, th->face);
         int x = w->x + 1, y = w->y + (w->h - MARK) / 2;
         uint32_t inside = w->value && !w->disabled ? th->accent : th->field, edge = focused ? th->accent : th->edge;
         uint32_t mark = w->disabled ? th->dim : th->accent_ink;
@@ -166,8 +164,7 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
             draw_disc(&p, x + 1, y + 1, MARK - 2, inside);
             if (w->value) draw_disc(&p, x + 5, y + 5, MARK - 10, mark);
         } else {
-            canvas_fill(&p, x, y, MARK, MARK, inside);
-            frame(&p, x, y, MARK, MARK, edge);
+            box(&p, x, y, MARK, MARK, ROUND, inside, edge);
             for (int i = 0; i < 2 && w->value; i++) {
                 canvas_line(&p, x + 3, y + 7 + i, x + 6, y + 10 + i, mark);
                 canvas_line(&p, x + 6, y + 10 + i, x + 12, y + 4 + i, mark);
@@ -183,11 +180,10 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
         break;
     }
     case UI_SLIDER: {
-        canvas_fill(&p, w->x, w->y, w->w, w->h, th->face);
         int at = knob_x(w), middle = w->y + w->h / 2;
         uint32_t colour = w->disabled ? th->edge : th->accent;
-        canvas_fill(&p, w->x, middle - 2, w->w, 4, th->pressed);
-        canvas_fill(&p, w->x, middle - 2, at, 4, colour);
+        canvas_round(&p, w->x, middle - 2, w->w, 4, 2, th->pressed, 255);
+        canvas_round(&p, w->x, middle - 2, at, 4, 2, colour, 255);
         draw_disc(&p, w->x + at - 1, middle - KNOB / 2 - 1, KNOB + 2, focused ? th->ink : th->face);
         draw_disc(&p, w->x + at, middle - KNOB / 2, KNOB, colour);
         break;
@@ -195,19 +191,18 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
     case UI_PROGRESS: {
         int done = w->value < w->min ? 0 : w->value > w->max ? w->max - w->min : w->value - w->min;
         int range = w->max - w->min;
-        canvas_fill(&p, w->x, w->y, w->w, w->h, th->field);
-        frame(&p, w->x, w->y, w->w, w->h, th->edge);
-        if (range > 0) canvas_fill(&p, w->x + 2, w->y + 2, (int)((int64_t)(w->w - 4) * done / range), w->h - 4, th->accent);
+        box(&p, w->x, w->y, w->w, w->h, ROUND, th->field, th->edge);
+        if (range > 0) canvas_round(&p, w->x + 2, w->y + 2, (int)((int64_t)(w->w - 4) * done / range), w->h - 4, ROUND - 2, th->accent, 255);
         break;
     }
     case UI_LIST: {
-        canvas_fill(&p, w->x, w->y, w->w, w->h, th->field);
-        frame(&p, w->x, w->y, w->w, w->h, outline);
+        box(&p, w->x, w->y, w->w, w->h, ROUND, th->field, outline);
         int shown = lines_shown(w);
         for (int i = 0; i < shown && w->top + i < w->count; i++) {
             int line = w->top + i, ly = w->y + 2 + i * UI_LINE_H;
             bool chosen = line == w->selected;
-            if (chosen) canvas_fill(&p, w->x + 2, ly, w->w - 2 - (w->count > shown ? UI_BAR_W : 2), UI_LINE_H, focused ? th->accent : th->pressed);
+            if (chosen) canvas_round(&p, w->x + 2, ly, w->w - 2 - (w->count > shown ? UI_BAR_W : 2), UI_LINE_H, ROUND - 1,
+                                     focused ? th->accent : th->pressed, 255);
             text_in(&p, w->x + 6, ly, w->w - 8 - UI_BAR_W, UI_LINE_H, w->items[line],
                     chosen && focused ? th->accent_ink : ink);
         }
@@ -220,12 +215,11 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
 static void draw_menu_bar(struct ui *ui) {
     struct canvas p = canvas(ui);
     if (ui->menu_count == 0) return;
-    canvas_fill(&p, 0, 0, ui->width, UI_MENU_BAR_H, theme()->button);
-    canvas_fill(&p, 0, UI_MENU_BAR_H - 1, ui->width, 1, theme()->edge);
+    canvas_fill(&p, 0, UI_MENU_BAR_H - 1, ui->width, 1, theme()->button);
     int x = 6;
     for (int i = 0; i < ui->menu_count; i++) {
         int w = width_of(ui->menus[i].title) + 16;
-        if (i == ui->open_menu) canvas_fill(&p, x, 0, w, UI_MENU_BAR_H - 1, theme()->accent);
+        if (i == ui->open_menu) canvas_round(&p, x, 0, w, UI_MENU_BAR_H - 1, ROUND, theme()->accent, 255);
         text_in(&p, x + 8, 0, w, UI_MENU_BAR_H - 1, ui->menus[i].title, i == ui->open_menu ? theme()->accent_ink : theme()->ink);
         x += w;
     }
@@ -242,8 +236,7 @@ static void draw_open_menu(struct ui *ui) {
     struct canvas p = canvas(ui);
     struct ui_menu *m = &ui->menus[ui->open_menu];
     int x = menu_x(ui, ui->open_menu), y = UI_MENU_BAR_H, h = m->count * UI_LINE_H + 4;
-    canvas_fill(&p, x, y, MENU_W, h, theme()->field);
-    frame(&p, x, y, MENU_W, h, theme()->edge);
+    box(&p, x, y, MENU_W, h, ROUND, theme()->field, theme()->edge);
     for (int i = 0; i < m->count; i++) text_in(&p, x + 8, y + 2 + i * UI_LINE_H, MENU_W - 16, UI_LINE_H, m->items[i], theme()->ink);
 }
 

@@ -12,7 +12,7 @@
 
 int main(void) {
     struct ui ui;
-    struct ui_widget welcome = UI_LABEL_INIT("Welcome to inos");
+    struct ui_widget welcome = UI_LABEL_INIT("Welcome to INOS");
     struct ui_widget user_label = UI_LABEL_INIT("User name"), password_label = UI_LABEL_INIT("Password");
     struct ui_widget user = UI_TEXTBOX_INIT, password = UI_TEXTBOX_INIT;
     struct ui_widget message = UI_LABEL_INIT("");

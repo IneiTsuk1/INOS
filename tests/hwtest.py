@@ -18,6 +18,12 @@ BOOT_TIMEOUT = 90
 STEP_TIMEOUT = 30
 
 
+# The desktop's looks: user/desktop/desktop.h, user/lib/theme.c.
+TITLE = 30                                           # a title bar's height
+MIDNIGHT, FROST, ACCENT = (16, 24, 39), (237, 242, 250), (71, 139, 222)
+MENU_LINE = (16, 22)                                 # under the taskbar's INOS while its menu is open
+
+
 class Machine:
     def __init__(self, args):
         self.dir = tempfile.mkdtemp(prefix="inos-hw.")
@@ -144,8 +150,8 @@ class Machine:
         self.qmp_command("input-send-event", {"events": events})
         time.sleep(0.1)
 
-    def screen_pixel(self, x, y):
-        """The colour at (x, y) on the screen, from QEMU's screendump."""
+    def screen_part(self, x, y, w, h):
+        """Its rows of red, green and blue bytes, from QEMU's screendump."""
         path = os.path.join(self.dir, "screen.ppm")
         self.qmp_command("screendump", {"filename": path})
         with open(path, "rb") as f:
@@ -161,8 +167,12 @@ class Machine:
             at = end
         at += 1
         width = int(fields[1])
-        i = at + (y * width + x) * 3
-        return tuple(data[i:i + 3])
+        starts = [at + (row * width + x) * 3 for row in range(y, y + h)]
+        return [data[i:i + 3 * w] for i in starts]
+
+    def screen_pixel(self, x, y):
+        """The colour at (x, y) on the screen."""
+        return tuple(self.screen_part(x, y, 1, 1)[0])
 
     def window(self, title, tries=5):
         """(x, y, width, height) of a window, from the windows command
@@ -260,7 +270,7 @@ def test_boot_to_desktop(args):
             return
         splash = False
         for _ in range(40):                          # the splash's background, at the left edge
-            splash = splash or m.screen_pixel(5, 300) == (15, 23, 42)
+            splash = splash or m.screen_pixel(5, 300) == MIDNIGHT
             if splash or b"Type help" in m.out:
                 break
             m.read_until("Type help and press Enter.", 0.1)
@@ -284,9 +294,9 @@ def test_boot_to_desktop(args):
         check("with its clock and picture", re.search(r"Clock: at", listing) is not None
               and re.search(r"Picture: at", listing) is not None, m)
 
-        # The start menu: 200 pixels wide under the inos button, lines 26 high.
+        # The start menu: 220 pixels wide under the INOS button, lines 28 high.
         def line(i):
-            return 60, 28 + 4 + 26 * i + 13
+            return 60, 28 + 6 + 8 + 28 * i + 14
 
         def click(x, y):
             m.pointer(x, y, screen, True)
@@ -295,7 +305,7 @@ def test_boot_to_desktop(args):
 
         def menu_shows():
             time.sleep(0.3)
-            return m.screen_pixel(4, 100) == (71, 85, 105)      # its edge
+            return m.screen_pixel(*MENU_LINE) == ACCENT
 
         click(30, 14)
         check("clicking inos opens the start menu", menu_shows(), m)
@@ -421,8 +431,8 @@ def test_desktop(args):
             return
         x, y, w, h = win
         # The toolkit's face colour, inside the window, on the real screen.
-        colour = m.screen_pixel(x + 3 + w - 6, y + 24 + h - 6)
-        check("the program's shared pixels reach the screen", colour == (241, 245, 249), m)
+        colour = m.screen_pixel(x + 3 + w - 6, y + TITLE + h - 6)
+        check("the program's shared pixels reach the screen", colour == FROST, m)
 
         # Keys go to the window with the focus, and there to the text box.
         for ch in "madebyui":
@@ -432,14 +442,14 @@ def test_desktop(args):
         check("typing in a toolkit text box reaches the program", m.command("cat /tmp/typed.txt", "\nmadebyui"), m)
 
         # Click its Save button (12 px from the right, 40 down, 80 x 28).
-        bx, by = x + 3 + w - 12 - 40, y + 24 + 40 + 14
+        bx, by = x + 3 + w - 12 - 40, y + TITLE + 40 + 14
         m.pointer(bx, by, screen, True)
         m.pointer(bx, by, screen, False)
         time.sleep(1)
         check("clicking a toolkit button reaches the program", m.command("cat /tmp/typed.txt", "madebyui clicked"), m)
 
         # Drag its resize corner 60 pixels right and 30 down.
-        gx, gy = x + w + 6 - 4, y + 24 + h + 3 - 4
+        gx, gy = x + w + 6 - 4, y + TITLE + h + 3 - 4
         m.pointer(gx, gy, screen, True)
         m.pointer(gx + 30, gy + 15, screen)
         m.pointer(gx + 60, gy + 30, screen)
@@ -466,7 +476,7 @@ def test_desktop(args):
         check("and the top left corner both ways", m.window("wintest ui") == (x + 10, y + 10, w - 10, h - 10), m)
         # The close box works when it is let go: somewhere else, nothing happens.
         x, y, w, h = x + 10, y + 10, w - 10, h - 10
-        bx, by = x + w + 6 - 16 - 5 + 2, y + 6
+        bx, by = x + w + 6 - 16 - 5 + 2, y + 9
         m.pointer(bx - 60, by, screen)
         plain = m.screen_pixel(bx, by)
         m.pointer(bx + 9, by + 7, screen)
@@ -527,7 +537,7 @@ def test_terminal(args):
         if win is None:
             return
         x, y, w, h = win
-        check("in the console's colours", m.screen_pixel(x + 3 + w - 40, y + 24 + 200) == (30, 58, 138), m)
+        check("in the desktop's colours", m.screen_pixel(x + 3 + w - 40, y + TITLE + 200) == MIDNIGHT, m)
 
         m.keys("mkdir /tmp/one\n")
         m.key("up")                                  # the line again
@@ -560,7 +570,7 @@ def test_terminal(args):
         m.control("l")                               # a clear screen: it prints on the second row
         m.keys("echo copyme\n")
         time.sleep(1)
-        screen, cx, cy = (1280, 800), x + 3 + 8 * 3, y + 24 + 16 * 1 + 8     # what echo printed
+        screen, cx, cy = (1280, 800), x + 3 + 8 * 3, y + TITLE + 16 * 1 + 8     # what echo printed
         for _ in range(2):
             m.pointer(cx, cy, screen, True)
             m.pointer(cx, cy, screen, False)
@@ -575,7 +585,7 @@ def test_terminal(args):
         # The wheel looks back: the note about that is at the bottom right.
         m.keys("ls /bin\n")
         time.sleep(1)
-        note = (x + 3 + w - 4, y + 24 + h - 15)
+        note = (x + 3 + w - 4, y + TITLE + h - 15)
         before = m.screen_pixel(*note)
         m.pointer(x + 100, y + 100, screen)
         m.wheel(-2)
@@ -620,8 +630,8 @@ def test_widgets(args):
         time.sleep(1.5)
         m.command("windows move Widgets 300 100", "root:")
         time.sleep(0.5)
-        screen, x, y = (1280, 800), 300 + 3, 100 + 24
-        accent = (37, 99, 235)
+        screen, x, y = (1280, 800), 300 + 3, 100 + TITLE
+        accent = ACCENT
         check("the window with all widgets opens", m.window("Widgets") is not None, m)
 
         def click(at_x, at_y):
@@ -702,7 +712,7 @@ def test_windows(args):
         time.sleep(1.5)
         screen = (1280, 800)
         name, own = "wintest ui", (300, 200, 360, 120)
-        full, left, right = (0, 28, 1274, 745), (0, 28, 634, 745), (640, 28, 634, 745)
+        full, left, right = (0, 28, 1274, 739), (0, 28, 634, 739), (640, 28, 634, 739)
         m.command('windows move 4 300 200', "root:")
 
         def now():
@@ -740,7 +750,7 @@ def test_windows(args):
         drag((640, 40), (640, 60), (640, 200), (640, 300))
         at = now()
         check("dragging it away gives its own size, under the pointer",
-              at is not None and at[2:] == own[2:] and at[0] < 640 < at[0] + w and at[1] < 300 < at[1] + 24, m)
+              at is not None and at[2:] == own[2:] and at[0] < 640 < at[0] + w and at[1] < 300 < at[1] + TITLE, m)
         x, y, w, h = at
         drag((x + 100, y + 12), (x + 80, y + 12), (200, 400), (0, 400))
         check("dragged to the left edge, it fills that half", now() == left, m)
@@ -749,18 +759,19 @@ def test_windows(args):
         m.combo("meta_l", "right")
         check("and to the right half", now() == right, m)
         m.combo("meta_l", "up")
-        check("and to a quarter", now() == (640, 28, 634, 359), m)
+        check("and to a quarter", now() == (640, 28, 634, 353), m)
         m.combo("meta_l", "up")
         check("and to the whole screen", now() == full, m)
         m.combo("meta_l", "down")
         check("and back again", now() == at, m)
-        check("the menu did not open meanwhile", m.screen_pixel(4, 100) != (71, 85, 105), m)
+        check("the menu did not open meanwhile", m.screen_pixel(*MENU_LINE) != ACCENT, m)
         m.command('windows move 4 300 200', "root:")
-        m.pointer(300 + 366 - 2, 200 + 147 - 2, screen, True)
-        m.pointer(300 + 366 + 58, 200 + 147 + 38, screen)
+        check("the windows command moves it", now() == own, m)      # before the mouse goes there
+        m.pointer(300 + 366 - 2, 200 + 153 - 2, screen, True)
+        m.pointer(300 + 366 + 58, 200 + 153 + 38, screen)
         check("a window follows while its corner is dragged", now() == (300, 200, 420, 160), m)
-        m.pointer(300 + 366 - 2, 200 + 147 - 2, screen)
-        m.pointer(300 + 366 - 2, 200 + 147 - 2, screen, False)
+        m.pointer(300 + 366 - 2, 200 + 153 - 2, screen)
+        m.pointer(300 + 366 - 2, 200 + 153 - 2, screen, False)
         check("and back", now() == own, m)
 
         m.combo("alt", "tab")
@@ -772,7 +783,7 @@ def test_windows(args):
         m.combo("meta_l", "d")
         check("and the windows again", focus() == name, m)
         m.combo("meta_l", "2")
-        check("another workspace is empty", focus() is None and m.screen_pixel(500, 250) != (241, 245, 249), m)
+        check("another workspace is empty", focus() is None and m.screen_pixel(500, 250) != FROST, m)
         m.combo("ctrl", "alt", "t")
         time.sleep(1.5)
         check("Ctrl+Alt+T opens a terminal there", focus() == "Terminal" and b", workspace 2 (focus)" in m.out, m)
@@ -782,6 +793,27 @@ def test_windows(args):
         check("a click on the bar goes back to the first", focus() == name, m)
         m.combo("meta_l", "shift", "3")
         check("a window can be sent to another one", focus() == "Terminal" and b", workspace 3" in m.out, m)
+
+        # Shadows and glass mix with what is under them: after many small changes
+        # the screen must look as if it was drawn at once. (The clock is further right.)
+        def looks(terminal_at=None):
+            if terminal_at:
+                m.command("windows move Terminal %d %d" % terminal_at, "root:")
+            time.sleep(1)
+            return m.screen_part(0, 0, 1000, 800)
+
+        m.pointer(990, 790, screen)
+        before = looks((100, 60))
+        moved = looks((330, 200))
+        check("a window that moves leaves nothing behind", moved != before and looks((100, 60)) == before, m)
+        m.key("meta_l")
+        opened = looks()
+        under = looks((130, 90))
+        m.key("esc")
+        m.key("meta_l")
+        check("glass shows what moves under it", under != opened and looks() == under, m)
+        m.key("esc")
+        check("and closing it leaves nothing", looks((100, 60)) == before, m)
     finally:
         m.stop()
 
@@ -803,10 +835,10 @@ def test_drag(args):
         m.command("windows move dragtest 20 100", "root:")
         time.sleep(0.5)
         check("three windows to drag between", all(m.window(t) for t in ("Terminal", "Widgets", "dragtest")), m)
-        screen, accent = (1280, 800), (37, 99, 235)
-        wx, wy = 300 + 3, 100 + 24                    # the drawing area of Widgets,
-        tx, ty = 20 + 3, 560 + 24                     # of the terminal,
-        source = (20 + 3 + 100, 100 + 24 + 50)        # and the middle of wintest's
+        screen, accent = (1280, 800), ACCENT
+        wx, wy = 300 + 3, 100 + TITLE                    # the drawing area of Widgets,
+        tx, ty = 20 + 3, 560 + TITLE                     # of the terminal,
+        source = (20 + 3 + 100, 100 + TITLE + 50)        # and the middle of wintest's
 
         def drag(start, end, drop=True):
             """Drag; True if what the pointer carries shows that it may be dropped."""

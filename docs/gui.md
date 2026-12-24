@@ -47,8 +47,11 @@ The rules:
    they are resized, and frame pacing ([desktop.md](desktop.md#window-management-item-63)).
    Changing the resolution and several monitors need a display driver first:
    the screen today is the one framebuffer the bootloader set up.
-6. **Desktop environment:** wallpaper, taskbar, launcher, desktop icons and
-   system tray as programs, settings, then notifications.
+6. **Desktop environment**, in the Aurora design. The look is done
+   ([desktop.md](desktop.md#the-look-aurora)): colours, glass, round windows,
+   wallpaper and icons. Next: the top bar, a dock and a launcher with search as
+   programs; then quick settings, notifications, settings, animations and
+   wallpapers that change.
 7. **Applications:** the file manager and the system monitor first, then an
    editor, and last a browser.
 

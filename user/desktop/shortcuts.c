@@ -30,20 +30,25 @@ static void open_switcher(void) {
     for (int i = 0; i < n; i++) list[i] = pile[n - 1 - i];
     count = n;
     at = 0;
-    if (n > 0) damage_rect(list_rect());
+    if (n > 0) damage_rect(with_shadow(list_rect()));
 }
 
 static void close_switcher(bool choose) {
     if (count == 0) return;
-    damage_rect(list_rect());
+    damage_rect(with_shadow(list_rect()));
     count = 0;
     if (choose) show_window(list[at]);
+}
+
+bool switcher_glass(struct rect *r) {
+    *r = list_rect();
+    return count > 0;
 }
 
 void switcher_forget(const struct window *w) {
     for (int i = 0; i < count; i++) {
         if (list[i] != w) continue;
-        damage_rect(list_rect());
+        damage_rect(with_shadow(list_rect()));
         memmove(&list[i], &list[i + 1], (size_t)(count - i - 1) * sizeof(list[0]));
         count--;
         if (at > i || at == count) at--;
@@ -54,16 +59,18 @@ void switcher_forget(const struct window *w) {
 
 void draw_switcher(struct canvas *on, int ox, int oy, struct rect r) {
     struct rect l = list_rect();
-    if (count == 0 || !rect_overlaps(l, r)) return;
+    if (count == 0 || !rect_overlaps(with_shadow(l), r)) return;
     const struct theme *th = theme();
     int x = l.x - ox, y = l.y - oy, rows = (l.h - 2 * PAD) / ROW_H, first = at < rows ? 0 : at - rows + 1;
-    canvas_fill(on, x, y, l.w, l.h, th->panel_edge);
-    canvas_fill(on, x + 1, y + 1, l.w - 2, l.h - 2, th->panel);
+    draw_shadow(on, l, ox, oy);
+    if (!rect_overlaps(l, r)) return;           /* only its shadow is there */
+    draw_glass(on, l, ox, oy, GLASS_RADIUS);
+    draw_glass_edge(on, l, ox, oy, GLASS_RADIUS);
     for (int i = 0; i < rows && first + i < count; i++) {
         const struct window *w = list[first + i];
         int row = y + PAD + i * ROW_H;
         bool chosen = first + i == at;
-        if (chosen) canvas_fill(on, x + PAD, row, l.w - 2 * PAD, ROW_H, th->accent);
+        if (chosen) canvas_round(on, x + PAD, row, l.w - 2 * PAD, ROW_H, 8, th->accent, 255);
         draw_icon(on, x + PAD + 6, row + (ROW_H - 32) / 2, 32, w->icon);
         draw_text(on, x + PAD + 50, row, l.w - 2 * PAD - 60, ROW_H, w->title,
                   chosen ? th->accent_ink : w->minimised ? th->panel_dim : th->panel_ink);
@@ -148,7 +155,7 @@ bool shortcut_key(const struct input_event *e) {
             close_switcher(true);
         } else if (down && e->code == KEY_TAB) {
             at = (at + (held & INPUT_SHIFT ? count - 1 : 1)) % count;
-            damage_rect(list_rect());
+            damage_rect(with_shadow(list_rect()));
         } else if (down && e->code == KEY_ESC) {
             close_switcher(false);
         }

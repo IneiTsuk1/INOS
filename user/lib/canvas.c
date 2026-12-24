@@ -45,6 +45,36 @@ void canvas_fill_alpha(struct canvas *c, int x, int y, int w, int h, uint32_t co
     }
 }
 
+int canvas_round_cover(int x, int y, int w, int h, int radius) {
+    int from_side = x < w - 1 - x ? x : w - 1 - x, from_end = y < h - 1 - y ? y : h - 1 - y;
+    if (from_side < 0 || from_end < 0) return 0;
+    if (from_side >= radius || from_end >= radius) return 255;
+    float dx = (float)(radius - from_side) - 0.5f, dy = (float)(radius - from_end) - 0.5f;
+    float inside = (float)radius - sqrtf(dx * dx + dy * dy) + 0.5f;
+    return inside <= 0 ? 0 : inside >= 1 ? 255 : (int)(inside * 255);
+}
+
+void canvas_round(struct canvas *c, int x, int y, int w, int h, int radius, uint32_t colour, int alpha) {
+    int left = x, top = y, width = w, height = h;
+    if (radius > w / 2) radius = w / 2;
+    if (radius > h / 2) radius = h / 2;
+    if (!clip(c, &x, &y, &w, &h)) return;
+    for (int row = y; row < y + h; row++) {
+        uint32_t *p = at(c, 0, row);
+        int corner = row - top < radius || row - top >= height - radius ? radius : 0;
+        for (int col = x; col < x + w; col++) {
+            if (col == left + corner || (col == x && col > left + corner)) {    /* between the corners */
+                int end = left + width - corner < x + w ? left + width - corner : x + w;
+                if (alpha == 255) for (; col < end; col++) p[col] = colour;
+                else for (; col < end; col++) p[col] = blend(colour, p[col], (uint32_t)alpha);
+                if (col >= x + w) break;
+            }
+            int cover = canvas_round_cover(col - left, row - top, width, height, radius);
+            p[col] = blend(colour, p[col], (uint32_t)(cover * alpha / 255));
+        }
+    }
+}
+
 void canvas_line(struct canvas *c, int x0, int y0, int x1, int y1, uint32_t colour) {
     int dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
     int dy = y1 > y0 ? y0 - y1 : y1 - y0, sy = y0 < y1 ? 1 : -1;
@@ -129,6 +159,29 @@ void canvas_image(struct canvas *to, int x, int y, int w, int h, const struct ca
         for (int col = cx; col < cx + cw; col++) {
             uint32_t pixel = source[(int64_t)(col - x) * from->width / w];
             p[col] = blend(pixel, p[col], pixel >> 24);
+        }
+    }
+}
+
+/* Between two colours: `part` of 256 of the second. */
+static uint32_t between(uint32_t a, uint32_t b, uint32_t part) {
+    uint32_t red_blue = ((a & 0xFF00FF) * (256 - part) + (b & 0xFF00FF) * part) >> 8 & 0xFF00FF;
+    return red_blue | (((a & 0xFF00) * (256 - part) + (b & 0xFF00) * part) >> 8 & 0xFF00);
+}
+
+void canvas_photo(struct canvas *to, int x, int y, int w, int h, const struct canvas *from) {
+    int cx = x, cy = y, cw = w, ch = h;
+    if (w <= 0 || h <= 0 || !clip(to, &cx, &cy, &cw, &ch)) return;
+    for (int row = cy; row < cy + ch; row++) {  /* where it is in the picture, in 256ths of a pixel */
+        int64_t down = (int64_t)(row - y) * from->height * 256 / h;
+        int y0 = (int)(down >> 8), y1 = y0 + 1 < from->height ? y0 + 1 : y0;
+        const uint32_t *upper = at(from, 0, y0), *lower = at(from, 0, y1);
+        uint32_t *p = at(to, 0, row);
+        for (int col = cx; col < cx + cw; col++) {
+            int64_t across = (int64_t)(col - x) * from->width * 256 / w;
+            int x0 = (int)(across >> 8), x1 = x0 + 1 < from->width ? x0 + 1 : x0;
+            uint32_t part = (uint32_t)across & 255;
+            p[col] = between(between(upper[x0], upper[x1], part), between(lower[x0], lower[x1], part), (uint32_t)down & 255);
         }
     }
 }

@@ -214,13 +214,17 @@ void gfx_init(struct limine_framebuffer *fb) {
 
 void gfx_boot_splash(void) {
     if (!have_screen) return;
-    const char *name = "inos", *note = "Starting...";
+    const char *name = "INOS", *note = "Starting...";
     int scale = screen.height >= 600 ? 6 : 3;
     int y = (screen.height - GFX_TEXT_H * scale) / 2 - GFX_TEXT_H;
-    gfx_fill(&screen, 0, 0, screen.width, screen.height, RGB(15, 23, 42));
-    gfx_text(&screen, (screen.width - gfx_text_width(name, scale)) / 2, y, name, RGB(255, 255, 255), scale);
+    gfx_fill(&screen, 0, 0, screen.width, screen.height, RGB(16, 24, 39));       /* Midnight, as user/lib/theme.c */
+    gfx_text(&screen, (screen.width - gfx_text_width(name, scale)) / 2, y, name, RGB(237, 242, 250), scale);
+    int wide = gfx_text_width(name, scale), left = (screen.width - wide) / 2;
+    for (int i = 0; i < wide; i++) {            /* from Aurora Blue to Violet */
+        gfx_fill(&screen, left + i, y + GFX_TEXT_H * scale, 1, scale, RGB(71 + 65 * i / wide, 139 - 21 * i / wide, 222 - 5 * i / wide));
+    }
     gfx_text(&screen, (screen.width - gfx_text_width(note, 1)) / 2, y + GFX_TEXT_H * (scale + 1), note,
-             RGB(148, 163, 184), 1);
+             RGB(163, 180, 207), 1);
 }
 
 void gfx_stop(void) {

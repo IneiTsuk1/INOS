@@ -53,7 +53,7 @@ The kernel's log also goes to the terminal you started it from (serial port).
 
 inos boots to a login screen. Log in as `guest` (password `guest`) or `root`
 (password `root`); [docs/session.md](docs/session.md) says how to skip that, and
-how to choose the programs that start with the desktop. Click `inos` at the top left, or press the Windows
+how to choose the programs that start with the desktop. Click INOS at the top left, or press the Windows
 key, for the start menu: programs, the terminal, and Log out, Restart and Shut down.
 [docs/desktop.md](docs/desktop.md) says how to add a program to it, and
 [docs/gui-api.md](docs/gui-api.md) how to write one with a window.
@@ -288,6 +288,7 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 | `disk/` | Files copied onto the FAT32 disk (`disk.img`, disk 1) |
 | `tools/make_pictures.py` | Makes the BMP pictures in `root/pictures` |
 | `tools/make_disk.py` | Makes the partitioned test disks for `make test` |
+| `tools/make_wallpaper.py`, `tools/make_icons.py` | Make the desktop's wallpaper and icons, when `root.img` is built |
 | `tools/make_wav.py` | Makes the test tones put in `/sounds` on the root disk |
 | `tools/bdf_to_c.py` | Turns the downloaded BDF font into `src/font8x16.h` and `src/font8x16_more.h` (run by `get-deps.sh`) |
 | `docs/` | The system call ABI, the storage stack, drivers and hardware, and the desktop |
@@ -300,4 +301,4 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
   [boot protocol](https://github.com/Limine-Bootloader/limine-protocol), downloaded by `get-deps.sh`.
 - [Spleen](https://github.com/fcambus/spleen) 8x16 by Frederic Cambus (BSD 2-clause), downloaded and turned into `src/font8x16.h` by `get-deps.sh`.
 - [DejaVu Sans](https://dejavu-fonts.github.io/) 2.37 by the DejaVu authors, based on Bitstream Vera (free licence, in `/fonts/LICENSE` on the root disk), downloaded by `get-deps.sh`.
-- The pictures in `root/pictures` are drawn by `tools/make_pictures.py`.
+- The pictures in `root/pictures` are drawn by `tools/make_pictures.py`, the wallpaper and the icons by `tools/make_wallpaper.py` and `tools/make_icons.py`.
