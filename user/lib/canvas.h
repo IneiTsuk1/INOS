@@ -20,6 +20,10 @@ struct canvas {
 void canvas_fill(struct canvas *c, int x, int y, int w, int h, uint32_t colour);
 /* The same, letting (255 - alpha) of what is behind show through. */
 void canvas_fill_alpha(struct canvas *c, int x, int y, int w, int h, uint32_t colour, int alpha);
+/* A rectangle with round corners, `radius` pixels, and soft edges there. */
+void canvas_round(struct canvas *c, int x, int y, int w, int h, int radius, uint32_t colour, int alpha);
+/* How much of its pixel (x, y) such a rectangle covers: 0 to 255. */
+int canvas_round_cover(int x, int y, int w, int h, int radius);
 void canvas_line(struct canvas *c, int x0, int y0, int x1, int y1, uint32_t colour);
 
 /* Text (UTF-8) in the 8x16 font, each font pixel a scale x scale square.
@@ -44,6 +48,9 @@ void canvas_blit(struct canvas *to, int x, int y, const struct canvas *from);
 
 /* Draw `from` scaled to w x h, mixing by each pixel's alpha (its top byte). */
 void canvas_image(struct canvas *to, int x, int y, int w, int h, const struct canvas *from);
+
+/* The same, but smooth: for photographs. Without alpha. */
+void canvas_photo(struct canvas *to, int x, int y, int w, int h, const struct canvas *from);
 
 /* Read a 24- or 32-bit .bmp file: *out has pixels from malloc, with alpha.
    NULL, or what is wrong with it. */

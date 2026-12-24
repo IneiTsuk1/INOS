@@ -1,19 +1,22 @@
 #include "theme.h"
 #include "libc.h"
 
+/* Aurora: Midnight 101827, Frost EDF2FA, Aurora Blue 478BDE, Ice A9DDF5. */
 static const struct theme light = {
-    .face = 0xF1F5F9, .ink = 0x0F172A, .dim = 0x64748B, .edge = 0x94A3B8,
-    .accent = 0x2563EB, .accent_ink = 0xFFFFFF, .button = 0xE2E8F0, .pressed = 0xCBD5E1, .field = 0xFFFFFF,
-    .frame = 0x475569, .frame_ink = 0xFFFFFF, .close = 0xEF4444, .box = 0x64748B,
-    .panel = 0x0F172A, .panel_ink = 0xFFFFFF, .panel_dim = 0x94A3B8, .panel_edge = 0x475569,
-    .panel_low = 0x1E293B, .alert = 0xFCA5A5, .text_size = 13,
+    .face = 0xEDF2FA, .ink = 0x101827, .dim = 0x5B6B85, .edge = 0xA9B8CF,
+    .accent = 0x478BDE, .accent_ink = 0x101827, .button = 0xDFE8F5, .pressed = 0xC7D8F0, .field = 0xFFFFFF,
+    .title = 0xEDF2FA, .title_ink = 0x101827, .frame = 0xDCE4F0, .frame_ink = 0x5B6B85,
+    .close = 0xE5484D, .box = 0xC3D0E4,
+    .panel = 0x101827, .panel_ink = 0xEDF2FA, .panel_dim = 0xA3B4CF, .panel_edge = 0xA9DDF5,
+    .panel_low = 0x1B2740, .alert = 0xF9A8B0, .text_size = 13,
 };
 static const struct theme dark = {
-    .face = 0x1E293B, .ink = 0xF1F5F9, .dim = 0x94A3B8, .edge = 0x64748B,
-    .accent = 0x2563EB, .accent_ink = 0xFFFFFF, .button = 0x334155, .pressed = 0x475569, .field = 0x0F172A,
-    .frame = 0x334155, .frame_ink = 0xFFFFFF, .close = 0xEF4444, .box = 0x64748B,
-    .panel = 0x0F172A, .panel_ink = 0xFFFFFF, .panel_dim = 0x94A3B8, .panel_edge = 0x475569,
-    .panel_low = 0x1E293B, .alert = 0xFCA5A5, .text_size = 13,
+    .face = 0x182236, .ink = 0xEDF2FA, .dim = 0x9DAEC9, .edge = 0x43536F,
+    .accent = 0x478BDE, .accent_ink = 0x101827, .button = 0x26334C, .pressed = 0x35466A, .field = 0x101827,
+    .title = 0x202C45, .title_ink = 0xEDF2FA, .frame = 0x141D2F, .frame_ink = 0x9DAEC9,
+    .close = 0xE5484D, .box = 0x3D4F74,
+    .panel = 0x101827, .panel_ink = 0xEDF2FA, .panel_dim = 0xA3B4CF, .panel_edge = 0xA9DDF5,
+    .panel_low = 0x1B2740, .alert = 0xF9A8B0, .text_size = 13,
 };
 
 static struct theme now;

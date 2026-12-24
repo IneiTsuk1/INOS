@@ -13,11 +13,13 @@ import os
 import struct
 import sys
 
-WHITE, INK = (255, 255, 255), (30, 41, 59)
-SLATE, GREY, PALE = (71, 85, 105), (148, 163, 184), (226, 232, 240)
-BLUE, NAVY = (37, 99, 235), (30, 58, 138)
-RED, AMBER, GREEN = (239, 68, 68), (245, 158, 11), (34, 197, 94)
-PINK, VIOLET = (236, 72, 153), (124, 58, 237)
+WHITE, INK, FROST = (255, 255, 255), (16, 24, 39), (237, 242, 250)
+BLUE, VIOLET, ICE, MINT = (71, 139, 222), (136, 118, 217), (169, 221, 245), (113, 214, 189)
+STEEL, NIGHT, DEEP = (143, 163, 194), (45, 60, 92), (47, 104, 190)
+CORAL, ROSE = (229, 72, 77), (240, 128, 150)
+# From the top of the icon to the bottom.
+SKY, DUSK, DARK, PAPER = (ICE, BLUE), (BLUE, VIOLET), (NIGHT, INK), (WHITE, (214, 225, 242))
+SEA, WARM = (MINT, BLUE), (ROSE, CORAL)
 
 
 def box(x, y, w, h, colour, corner=0.0):
@@ -61,25 +63,34 @@ def polygon(points, colour):
     return inside, colour
 
 
+def tile(colour):
+    """What most icons stand on."""
+    return box(0.5, 0.5, 15, 15, colour, 3.8)
+
+
+# A colour may be a pair: a gradient, from the top of the icon to the bottom.
 # Later shapes are on top.
 ICONS = {
+    # The logo: a wave.
+    "inos": [arc(4.6, 9, 3.3, 2.7, 270, 360, SKY), arc(4.6, 9, 3.3, 2.7, 0, 90, SKY),
+             arc(11.2, 7.6, 3.3, 2.7, 90, 270, DUSK), disc(1.3, 9.4, 1.35, BLUE), disc(14.5, 7.2, 1.35, VIOLET)],
     # Any program without an icon of its own: a window.
-    "program": [box(1, 2, 14, 12, SLATE, 1.5), box(2, 5, 12, 8, PALE, 0.5), disc(3.2, 3.5, 0.7, WHITE)],
-    "terminal": [box(1, 2, 14, 12, GREY, 1.5), box(2, 3, 12, 10, NAVY, 0.8),
-                 line(4, 5.5, 6.5, 8, 1.3, WHITE), line(6.5, 8, 4, 10.5, 1.3, WHITE), line(8, 10.7, 11.5, 10.7, 1.3, WHITE)],
-    "clock": [disc(8, 8, 7, SLATE), disc(8, 8, 5.6, WHITE), line(8, 8, 8, 4.3, 1.3, INK), line(8, 8, 10.7, 9.4, 1.3, RED)],
-    "sketch": [box(1.5, 2.5, 11, 12, WHITE, 1), box(1.5, 13, 11, 1.5, GREY, 0.7),
-               line(3.5, 11, 6, 9, 1.2, BLUE), line(6, 9, 7.5, 11, 1.2, BLUE),
-               line(9, 9, 13.6, 2.6, 2.6, AMBER), line(8.2, 10.1, 8.4, 9.8, 1.2, INK)],
-    "bounce": [disc(5.5, 10, 4.5, BLUE), disc(11, 5, 3.8, PINK), disc(12.3, 12.3, 2.3, AMBER), disc(4, 8.5, 1.1, WHITE)],
-    "picture": [box(1, 2, 14, 12, PALE, 1), box(2, 3, 12, 10, AMBER, 0.3), disc(10.5, 6, 1.8, WHITE),
-                polygon([(2, 13), (6, 6.5), (10, 13)], VIOLET), polygon([(7, 13), (10.5, 9), (14, 13)], NAVY)],
-    "widgets": [box(1, 1, 6.3, 6.3, BLUE, 1.2), box(8.7, 1, 6.3, 6.3, GREEN, 1.2),
-                box(1, 8.7, 6.3, 6.3, AMBER, 1.2), box(8.7, 8.7, 6.3, 6.3, PINK, 1.2)],
-    "logout": [box(2, 2, 7, 12, GREY, 1), line(6, 8, 13.5, 8, 1.7, BLUE), line(10.8, 5.2, 13.7, 8, 1.7, BLUE),
-               line(10.8, 10.8, 13.7, 8, 1.7, BLUE)],
-    "restart": [arc(8, 8.3, 5, 1.9, 60, 360, GREEN), polygon([(7.6, 0.4), (12.6, 3.4), (7.6, 6.6)], GREEN)],
-    "power": [arc(8, 8.6, 5.2, 1.9, 35, 325, RED), line(8, 2.2, 8, 8, 1.9, RED)],
+    "program": [tile(PAPER), box(0.5, 0.5, 15, 15, STEEL, 3.8), box(1.2, 1.2, 13.6, 13.6, PAPER, 3.2),
+                box(3, 5.5, 10, 7, SKY, 1), disc(3.8, 3.5, 0.75, CORAL), line(6.5, 3.5, 12, 3.5, 0.9, STEEL)],
+    "terminal": [tile(STEEL), box(1, 1, 14, 14, DARK, 3.4), line(4, 5, 7, 8, 1.4, ICE), line(7, 8, 4, 11, 1.4, ICE),
+                 line(8.6, 11, 12, 11, 1.4, WHITE)],
+    "clock": [tile(DUSK), disc(8, 8, 5.4, WHITE), line(8, 8, 8, 4.8, 1.2, INK), line(8, 8, 10.4, 9.3, 1.2, CORAL)],
+    "sketch": [tile(PAPER), line(3.5, 12, 6, 9.6, 1.3, VIOLET), line(6, 9.6, 8, 12, 1.3, VIOLET),
+               line(8, 12, 11, 11.5, 1.3, VIOLET), line(8.2, 8.2, 12, 3.4, 2.7, BLUE), line(7.2, 9.5, 7.6, 9, 1.3, INK)],
+    "bounce": [tile(DARK), disc(6, 9.7, 3.3, SKY), disc(11, 5.3, 2.4, VIOLET), disc(11.7, 11.4, 1.5, MINT)],
+    "picture": [tile(SKY), disc(11, 5, 1.7, WHITE), polygon([(1.4, 13.6), (6, 6), (10.4, 13.6)], DEEP),
+                polygon([(6.4, 13.6), (10.6, 8.6), (14.6, 13.6)], VIOLET), box(2.6, 13, 10.8, 2.4, VIOLET, 0.8)],
+    "widgets": [tile(DARK), box(3, 3, 4.4, 4.4, BLUE, 1.2), box(8.6, 3, 4.4, 4.4, MINT, 1.2),
+                box(3, 8.6, 4.4, 4.4, VIOLET, 1.2), box(8.6, 8.6, 4.4, 4.4, ICE, 1.2)],
+    "logout": [tile(DUSK), box(3, 3.5, 4, 9, WHITE, 1), line(6, 8, 12.4, 8, 1.5, WHITE),
+               line(10, 5.6, 12.5, 8, 1.5, WHITE), line(10, 10.4, 12.5, 8, 1.5, WHITE), box(5.4, 5, 1.6, 6, VIOLET)],
+    "restart": [tile(SEA), arc(8, 8.4, 3.9, 1.6, 60, 360, WHITE), polygon([(7.8, 2), (11.8, 4.5), (7.8, 7)], WHITE)],
+    "power": [tile(WARM), arc(8, 8.6, 4, 1.6, 38, 322, WHITE), line(8, 3.2, 8, 7.8, 1.6, WHITE)],
 }
 
 
@@ -96,10 +107,12 @@ def draw(shapes, size):
                 py = (y + (i // fine + 0.5) / fine) * 16 / size
                 for inside, colour in reversed(shapes):
                     if inside(px, py):
+                        if isinstance(colour[0], tuple):
+                            colour = [a + (b - a) * py / 16 for a, b in zip(*colour)]
                         total = [t + c for t, c in zip(total, colour)]
                         covered += 1
                         break
-            row.append(tuple(t // max(covered, 1) for t in total) + (covered * 255 // (fine * fine),))
+            row.append(tuple(int(t / max(covered, 1)) for t in total) + (covered * 255 // (fine * fine),))
         rows.append(row)
     return rows
 

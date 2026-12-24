@@ -4,6 +4,7 @@
 #include "gui.h"
 #include "canvas.h"
 #include "font.h"
+#include "theme.h"
 
 #define W 480
 #define H 320
@@ -20,13 +21,13 @@ static struct picture p = { pixels, W, H };
 static int chosen;
 
 static void draw_bar(void) {
-    fill(&p, 0, 0, W, BAR, RGB(226, 232, 240));
+    fill(&p, 0, 0, W, BAR, theme()->face);
     for (int i = 0; i < COLOURS; i++) {
-        if (i == chosen) fill(&p, 4 + i * 36, 2, 32, 28, RGB(15, 23, 42));
+        if (i == chosen) fill(&p, 4 + i * 36, 2, 32, 28, theme()->ink);
         fill(&p, 7 + i * 36, 5, 26, 22, colours[i]);
     }
     struct canvas c = { pixels, W, H, W };
-    font_draw(&c, 232, 8, "1-6: colour   c: clear", RGB(51, 65, 85), 13);
+    font_draw(&c, 232, 8, "1-6: colour   c: clear", theme()->dim, 13);
 }
 
 static void clear(void) {

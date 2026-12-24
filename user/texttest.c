@@ -170,10 +170,10 @@ static bool themed(const char *settings, uint32_t accent, uint32_t face, int tex
 }
 
 static void test_theme(void) {
-    check("a theme's colours and size", themed("# mine\naccent = #16a34a\n\ntext_size=14\n", 0x16A34A, 0xF1F5F9, 14));
-    check("the dark one", themed("base = dark\n", 0x2563EB, 0x1E293B, 13));
+    check("a theme's colours and size", themed("# mine\naccent = #16a34a\n\ntext_size=14\n", 0x16A34A, 0xEDF2FA, 14));
+    check("the dark one", themed("base = dark\n", 0x478BDE, 0x182236, 13));
     check("mistakes in it are passed over", themed("accent = red\naccent = #12\ntext_size = 900\nwhat\n = \nnope = #000000\n",
-                                                   0x2563EB, 0xF1F5F9, 13));
+                                                   0x478BDE, 0xEDF2FA, 13));
 }
 
 int main(void) {

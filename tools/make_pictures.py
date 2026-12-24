@@ -2,8 +2,7 @@
 
     python3 make_pictures.py OUTDIR
 
-writes sunset.bmp (480 x 300, 24-bit), wallpaper.bmp (the same scene at
-640 x 400) and badge.bmp (128 x 128, 32-bit with an alpha channel, using
+writes sunset.bmp (480 x 300, 24-bit) and badge.bmp (128 x 128, 32-bit with an alpha channel, using
 BI_BITFIELDS and a version 4 info header). Everything is drawn with maths,
 so the pictures are our own and free to use.
 """
@@ -48,8 +47,7 @@ def sunset(x,y):
     c = mix((180,100,90),(30,24,60),t**0.7)
     if abs(x-sunx) < sunr*(1.2-t*0.6) and int(y/K*1.7)%5 < 2: c = mix(c,(255,210,140),0.7*(1-t))
     return tuple(clamp(v) for v in c)
-bmp24(f'{out}/'+('wallpaper.bmp' if K!=1 else 'sunset.bmp'), W, H, sunset)
-if K!=1: sys.exit()
+bmp24(f'{out}/sunset.bmp', W, H, sunset)
 S=128
 def logo(x,y):
     cx=cy=S/2; d=math.hypot(x+0.5-cx,y+0.5-cy)
@@ -66,8 +64,3 @@ def logo(x,y):
     col = tuple(v*a/A for v in c)              # shadow is black
     return (clamp(col[0]),clamp(col[1]),clamp(col[2]),clamp(A*255))
 bmp32a(f'{out}/badge.bmp', S, S, logo)
-
-if len(sys.argv) == 2:
-    # No scale given: also make the wallpaper by running again at 4/3 size.
-    import subprocess
-    subprocess.run([sys.executable, __file__, out, '1.3333334'], check=True)

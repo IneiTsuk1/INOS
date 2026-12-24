@@ -131,7 +131,7 @@ void draw_drag(struct canvas *on, int ox, int oy, struct rect r) {
     struct rect l = label_rect();
     if (!drag.on || !rect_overlaps(l, r)) return;
     const struct theme *th = theme();
-    canvas_fill(on, l.x - ox, l.y - oy, l.w, l.h, drag.yes ? th->accent : th->panel_edge);
-    canvas_fill(on, l.x - ox + 1, l.y - oy + 1, l.w - 2, l.h - 2, drag.yes ? th->accent : th->panel);
+    canvas_round(on, l.x - ox, l.y - oy, l.w, l.h, 8, drag.yes ? th->accent : th->panel_dim, 255);
+    canvas_round(on, l.x - ox + 1, l.y - oy + 1, l.w - 2, l.h - 2, 7, drag.yes ? th->accent : th->panel, 255);
     draw_text(on, l.x - ox + 10, l.y - oy, l.w - 20, l.h, drag.label, drag.yes ? th->accent_ink : th->panel_dim);
 }

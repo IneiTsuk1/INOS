@@ -21,15 +21,17 @@
     X(button)                                                                \
     X(pressed)          /* a button held down, a line chosen but idle     */ \
     X(field)            /* where one types, and lists                     */ \
-    X(frame)            /* the frame of a window without the keys         */ \
-    X(frame_ink)        /* titles                                         */ \
+    X(title)            /* the frame of the window with the keys          */ \
+    X(title_ink)        /* its title                                      */ \
+    X(frame)            /* the frame of any other window                  */ \
+    X(frame_ink)                                                             \
     X(close)            /* the close box                                  */ \
-    X(box)              /* the other boxes on a title bar                 */ \
-    X(panel)            /* the start menu, and small dark windows         */ \
+    X(box)              /* the other boxes, with the pointer on them      */ \
+    X(panel)            /* glass is tinted with this; small dark windows  */ \
     X(panel_ink)                                                             \
     X(panel_dim)                                                             \
-    X(panel_edge)                                                            \
-    X(panel_low)        /* a minimised window's button on the taskbar     */ \
+    X(panel_edge)       /* the light along the edge of glass              */ \
+    X(panel_low)        /* a dark window's lower parts                    */ \
     X(alert)            /* what went wrong, on the taskbar                */
 
 struct theme {

@@ -11,6 +11,7 @@
      compose.c   what changed on the screen, and drawing it again
      input.c     the mouse and the keyboard
      shortcuts.c the desktop's own keys, and the window switcher
+     glass.c     blurred glass, and shadows
      icons.c     the pictures in /icons
      drag.c      what is dragged from one window to another
      clipboard.c what was copied
@@ -26,9 +27,13 @@
 #include "font.h"
 #include "theme.h"
 
-#define TITLE_H    24               /* the title bar, above the drawing area   */
+#define TITLE_H    30               /* the title bar, above the drawing area   */
 #define BORDER     3                /* the frame on the other three sides      */
-#define SHADOW     6                /* how far the shadow reaches right and down */
+#define RADIUS     10               /* of a window's corners. No more: the drawing area's
+                                       corners must stay inside the frame's */
+#define GLASS_RADIUS 10             /* and of the menu's and the switcher's */
+#define SHADOW     14               /* how far a shadow reaches, */
+#define SHADOW_DOWN 4               /* from this much below what casts it */
 #define BOX_SIZE   16               /* the title bar's boxes */
 #define BOX_GAP    5                /* between them, and from the edge */
 #define GRIP       14               /* the resize corner drawn at the bottom right;
@@ -192,6 +197,18 @@ void shortcut_mouse(int buttons);
 void switcher_forget(const struct window *w);
 void draw_switcher(struct canvas *on, int ox, int oy, struct rect r);
 
+/* The switcher, if it is open; the same as menu_glass. */
+bool switcher_glass(struct rect *r);
+
+/* ---- glass.c ------------------------------------------------------------------------ */
+
+/* Glass over what is on the canvas now, all of it at once: see
+   grow_over_glass. Then the light along its edge. */
+void draw_glass(struct canvas *on, struct rect r, int ox, int oy, int radius);
+void draw_glass_edge(struct canvas *on, struct rect r, int ox, int oy, int radius);
+struct rect with_shadow(struct rect r);
+void draw_shadow(struct canvas *on, struct rect r, int ox, int oy);
+
 /* ---- icons.c ------------------------------------------------------------------------ */
 
 /* 16 or 32 pixels. An unknown name gives the icon that stands for any program. */
@@ -216,6 +233,7 @@ void draw_menu(struct canvas *on, int ox, int oy, struct rect r);
 void damage_bar(void);
 void start_terminal(void);
 bool menu_is_open(void);
+bool menu_glass(struct rect *r);     /* where its glass is; false: it is closed */
 void menu_key(int key);
 /* The menu's share of the mouse: true if no window may see it. `busy`: a
    window has the mouse. */

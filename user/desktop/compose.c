@@ -64,8 +64,7 @@ void add_damage(int x, int y, int w, int h) {
 }
 
 void damage_window(const struct window *w) {
-    struct rect f = frame_rect(w);
-    add_damage(f.x, f.y, f.w + SHADOW, f.h + SHADOW);
+    damage_rect(with_shadow(frame_rect(w)));
 }
 
 void damage_outline(void) {
@@ -79,6 +78,25 @@ void damage_outline(void) {
 
 bool have_damage(void) {
     return damage_count > 0;
+}
+
+/* A piece of glass is drawn whole or not at all: its blur needs everything
+   under it. So what overlaps one grows to hold it. */
+static void grow_over_glass(void) {
+    struct rect glass[2];
+    int n = 0;
+    if (menu_glass(&glass[n]) && clip(&glass[n])) n++;
+    if (switcher_glass(&glass[n]) && clip(&glass[n])) n++;
+    for (int i = 0; i < damage_count; i++) {
+        for (int j = 0; j < n; j++) {
+            if (!rect_overlaps(damage[i], glass[j]) || rect_contains(damage[i], glass[j])) continue;
+            struct rect both = rect_union(damage[i], glass[j]);
+            damage[i] = damage[--damage_count];
+            damage_rect(both);
+            i = -1;                             /* that may have moved any of them */
+            break;
+        }
+    }
 }
 
 /* ---- Drawing: wallpaper, taskbar, then windows from the bottom up -------------------- */
@@ -137,10 +155,7 @@ static void compose(struct rect r) {
         one_copy++;
     }
     for (struct window *w = next; w; w = w->next) {
-        struct rect f = frame_rect(w);
-        f.w += SHADOW;
-        f.h += SHADOW;
-        if (!hidden(w) && rect_overlaps(f, r)) draw_window(&view, w, r.x, r.y);
+        if (!hidden(w) && rect_overlaps(with_shadow(frame_rect(w)), r)) draw_window(&view, w, r.x, r.y);
     }
     if (outline.w > 0 && rect_overlaps(outline, r)) draw_outline(&view, r.x, r.y);
     draw_menu(&view, r.x, r.y, r);
@@ -190,6 +205,7 @@ void compose_all(void) {
     int64_t start = now_us();
     uint64_t pixels = 0;
     next_second(start);
+    grow_over_glass();
     for (int i = 0; i < damage_count; i++) {
         compose(damage[i]);
         pixels += (uint64_t)area(damage[i]);
@@ -220,10 +236,19 @@ bool compose_start(int display, const struct display_info *info) {
     if (problem) {
         fprintf(stderr, "desktop: %s: %s\n", WALLPAPER, problem);
     } else {
-        canvas_image(&background, 0, 0, background.width, background.height, &picture);
+        /* As large as it takes to fill the screen: what is too much hangs over. */
+        int w = background.width, h = (int)((int64_t)w * picture.height / picture.width);
+        if (h < background.height) {
+            h = background.height;
+            w = (int)((int64_t)h * picture.width / picture.height);
+        }
+        canvas_photo(&background, (background.width - w) / 2, (background.height - h) / 2, w, h, &picture);
         free(picture.pixels);
     }
-    if (!login_screen) canvas_fill_alpha(&background, 0, 0, background.width, TOP_BAR, RGB(0, 0, 0), 150);
+    if (!login_screen) {                        /* the bar is glass, but nothing under it moves */
+        draw_glass(&background, (struct rect){ 0, 0, background.width, TOP_BAR }, 0, 0, 0);
+        canvas_fill_alpha(&background, 0, TOP_BAR - 1, background.width, 1, theme()->panel_edge, 60);
+    }
     second_start = now_us();
     add_damage(0, 0, screen.width, screen.height);
     return true;

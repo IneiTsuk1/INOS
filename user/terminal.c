@@ -32,7 +32,7 @@ static const uint32_t palette[18] = {
     RGB(59, 130, 246), RGB(192, 38, 211), RGB(8, 145, 178), RGB(203, 213, 225),
     RGB(100, 116, 139), RGB(248, 113, 113), RGB(134, 239, 172), RGB(253, 224, 71),
     RGB(147, 197, 253), RGB(240, 171, 252), RGB(103, 232, 249), RGB(255, 255, 255),
-    RGB(229, 231, 235), RGB(30, 58, 138),       /* as the text console */
+    RGB(237, 242, 250), RGB(16, 24, 39),        /* Frost on Midnight */
 };
 
 static int window, master;

@@ -26,6 +26,7 @@ The session manager starts it for each user who logs in, and as that user
 | `compose.c` | What changed on the screen, and drawing it again |
 | `input.c` | The mouse and the keyboard |
 | `shortcuts.c` | The desktop's own keys, and the window switcher |
+| `glass.c` | Blurred glass, and shadows |
 | `icons.c` | The pictures in `/icons` |
 | `drag.c` | What is dragged from one window to another |
 | `clipboard.c` | What was copied |
@@ -59,7 +60,7 @@ screen, `desktop USER` straight as that user (that shell is root's anyway).
 
 ## The start menu
 
-The `inos` button or the Windows key (PS/2 or USB) opens it. The mouse works,
+The INOS button or the Windows key (PS/2 or USB) opens it. The mouse works,
 and so do the up and down arrows, Enter and Esc. The programs come from
 [`/etc/desktop.menu`](../root/etc/desktop.menu), read when the desktop starts:
 
@@ -112,6 +113,8 @@ draws when something changed, and only the rectangles that changed:
   A program redrawing its own window costs exactly the pixels it changed.
 - Windows that do not overlap a rectangle are skipped. The resize outline
   damages only its four edges.
+- A blur needs everything under the glass, so a rectangle that overlaps
+  the open menu or the switcher grows to hold all of it.
 - Rows are copied with `memcpy` into the display's picture, and
   `display_present` copies the changed parts to the write-combining
   framebuffer (item 48).
@@ -180,7 +183,7 @@ The memory is reference-counted: the last mapping to go frees it.
   it back. Clicking the button of the window with the keys minimises it.
   Clicking any other button brings that window to the front.
 - **Focus:** the top window that is not minimised gets the keys, and its
-  frame is blue. Programs are told with `EVENT_FOCUS` (`key` 1 or 0).
+  title is dark on a brighter frame with a blue line around it. Programs are told with `EVENT_FOCUS` (`key` 1 or 0).
   Typing on the serial console always goes to the kernel's shell.
 - **From a shell** (the terminal's or the kernel's):
   - `windows` lists the windows (size, resizable, minimised, focus).
@@ -244,6 +247,30 @@ character.
 `get-deps.sh` downloads both fonts. If you already have a checkout, run it
 again. There is no keyboard layout for accents yet, so for now they come from
 files and programs, not from keys.
+
+## The look: Aurora
+
+| Colour | | Used for |
+| --- | --- | --- |
+| Midnight | `#101827` | Dark backgrounds, the tint of glass, text on light ones |
+| Frost | `#EDF2FA` | Light backgrounds, text on dark ones |
+| Aurora Blue | `#478BDE` | What has the keys, and what is chosen |
+| Violet | `#8876D9` | Icons and the wallpaper |
+| Ice | `#A9DDF5` | The light along the edge of glass |
+| Mint | `#71D6BD` | Icons and the wallpaper |
+
+- **Glass** (`user/desktop/glass.c`) is only for what floats above the windows:
+  the taskbar, the start menu and the switcher. It is a blur of what is behind it,
+  with a tint, a faint reflection along the top, and light along the edge. What
+  programs draw, and their frames, are solid: that must stay easy to read.
+- **The blur** works on squares of 4x4 pixels, and looks at nothing outside the
+  glass. The taskbar's is made once, when the desktop starts, because only the
+  wallpaper is ever under it.
+- **Windows** have round corners and a soft shadow, but not while they fill the
+  screen. Programs need not know: the drawing area fits inside the corners.
+- **The wallpaper** is drawn by `tools/make_wallpaper.py` when the disk is built,
+  and scaled to fill the screen. `/pictures/wallpaper.bmp` can be replaced by any
+  24- or 32-bit `.bmp` file.
 
 ## Themes
 
