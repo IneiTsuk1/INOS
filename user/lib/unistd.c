@@ -209,6 +209,7 @@ int sysinfo(struct sysinfo *out) { return (int)CALL1(SYS_SYSINFO, out); }
 ssize_t getrandom(void *buffer, size_t length, unsigned flags) {
     return CALL3(SYS_GETRANDOM, buffer, length, flags);
 }
+int statvfs(const char *path, struct statvfs *out) { return (int)CALL2(SYS_STATVFS, path, out); }
 int reboot(int command) { return (int)CALL1(SYS_REBOOT, (long)(unsigned)command); }
 
 /* ---- Memory ---- */

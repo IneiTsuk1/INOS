@@ -108,6 +108,8 @@ entry, so it returns `ENOSYS`.
 | 30 | `ftruncate(fd, len)` | partial | Only to 0, or to the current size |
 | 31 | `poll(fds, n, timeout)` | yes | Up to 64 descriptors. `POLLIN`, `POLLOUT`, and `POLLERR`, `POLLHUP`, `POLLNVAL` always. Timeout in ms: 0 just looks, -1 waits for ever. A signal gives `EINTR`. Pipes wake a poll at once; sockets and the keyboard are looked at every 10 ms. Files are always ready; windows never (use `event`) |
 | 32 | `ioctl(fd, request, arg)` | partial | For terminals; anything else gives `ENOTTY`. `TCGETS` and `TCSETS` (`tcgetattr`, `tcsetattr`): on the text console only `ECHO` counts; a pseudo-terminal has `ICANON`, `ECHO`, `ECHONL`, `ISIG`, `ICRNL`, `OPOST` and `ONLCR`. `TIOCGWINSZ`: its size in characters. For pseudo-terminals also `TIOCSWINSZ` (sends `SIGWINCH`) and `TIOCSCTTY` (a session leader's group gets its signals) |
+| 33 | `statvfs(path, st)` | yes | How full a file system is. `f_bavail` is `f_bfree`; `f_blocks` is 0 for one that does not count, such as `/proc`. FAT counts its free clusters the first time |
+| 34, 35 | `mount(source, path, type)`, `umount(path)` | inos's own | Root only, with every right (`EPERM`). `source` is a disk's name (`vda1`) or `tmpfs`; `type` may be `NULL`. `EBUSY` for a disk that is mounted, a place that is taken, or an unmount while files are open; `ENODEV`, `EINVAL` for no known file system |
 
 A process can have 32 descriptors open (`RLIMIT_NOFILE`). Its threads share
 them: a call that uses a descriptor holds a reference to its open file
@@ -268,7 +270,7 @@ accounts.
 | 134 | `clock_nanosleep` | partial | As `nanosleep`. Also takes `TIMER_ABSTIME` |
 | 135 | `sysinfo(info)` | yes | Uptime, RAM, threads and CPUs |
 | 136 | `getrandom(buf, n, flags)` | yes | RDRAND when the CPU has it. At most 256 bytes per call |
-| 137 | `reboot(cmd)` | yes | `RB_AUTOBOOT` or `RB_POWER_OFF`, for root only |
+| 137 | `reboot(cmd)` | yes | `RB_AUTOBOOT` or `RB_POWER_OFF`, for root only. inos adds `RB_SOON_OFF` and `RB_SOON_RESTART`: only announce it, so that the screen shows a picture when the desktop goes |
 
 ### Shared memory
 
@@ -293,6 +295,8 @@ The shell's `shm` lists the objects and the shared file mappings.
 | # | Call | Status | Notes |
 | --- | --- | --- | --- |
 | 150-157 | `socket`, `bind`, `listen`, `accept`, `connect`, `sendto`, `recvfrom`, `socktimeout` | partial | Still in their step-51 forms: `socket(SOCKET_TCP or SOCKET_UDP)`, ports and `struct net_address` instead of `struct sockaddr_in`. They now go through the table and return `-errno` |
+| 158 | `ping(ip, ms, &ttl)` | inos's own | One ICMP echo: the round trip in microseconds. `ETIMEDOUT` after `ms` (at most 5000), `ENODEV` without a card, `ENOTCONN` without an address, `EPERM` for an app without the network |
+| 159 | `net_renew()` | inos's own | Ask DHCP for an address again. Root only |
 
 **Next:** the POSIX shapes (`socket(AF_INET, SOCK_STREAM, 0)`, `struct
 sockaddr_in`, `send`, `recv`, `shutdown`, `getsockopt`, `setsockopt`,
@@ -322,5 +326,6 @@ They give `ENOSYS`, and will not be used again.
   `run threadtest` the threads.
 - `proctest`, `sigtest`, `mmaptest` and `fattest` cover files, pipes, signals
   and paging.
+- `run admintest` covers `statvfs`, `mount`, `umount`, `ping` and `net_renew`.
 - `make test` runs all of them in QEMU.
 - `syscalls` in the shell shows what every program has called so far.

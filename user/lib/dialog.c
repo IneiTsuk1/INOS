@@ -97,6 +97,15 @@ bool dialog_input(struct ui *owner, const char *title, const char *text, char *v
     return true;
 }
 
+bool dialog_password(struct ui *owner, const char *title, const char *text, char *password, size_t size) {
+    struct ui_widget box = UI_TEXTBOX_INIT;
+    box.secret = true;
+    bool ok = question(owner, title, text, &box, (const char *const[]){ "Cancel", "OK" }, 2, 1) == 1;
+    if (ok) snprintf(password, size, "%s", box.text);
+    memset(box.text, 0, sizeof(box.text));
+    return ok;
+}
+
 /* ---- Files ----------------------------------------------------------------------------- */
 
 #define FILES_W 480

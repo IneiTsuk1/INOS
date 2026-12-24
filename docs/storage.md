@@ -122,7 +122,7 @@ deleted fails cleanly instead of reading freed memory.
 
 ### /proc (item 47)
 
-`meminfo`, `stat`, `tasks`, `uptime`, `cpuinfo`, `mounts`, `disks`, `interrupts`, `locks`,
+`meminfo`, `stat`, `tasks`, `volumes`, `uptime`, `cpuinfo`, `mounts`, `disks`, `interrupts`, `locks`,
 `threads`, `cache`, and a directory per thread with `status`; `self` is the
 caller. A file's text is made when it is read, by running the same
 printing functions the shell commands use, with the output caught in
@@ -139,6 +139,8 @@ memory (`print_into_start`).
   reader-writer lock, taken shared by every call and alone by
   `mount`/`umount`. Lock order: table, then one mount (a listing may also
   take a mount inside the one it lists: parent before child).
+- A small mutex guards the table's own fields, so that `/proc/mounts` and `/proc/volumes`, which are read with the
+  table held shared already, do not take it a second time: that waited for ever if a `mount` got in line in between.
 - A node kept beyond one call (an open file, a mapped program, a shared
   mapping, the swap file) holds its mount (`vfs_hold`/`vfs_release`), and
   `umount` refuses while any is held, or while another mount sits inside.
@@ -159,6 +161,8 @@ memory (`print_into_start`).
 | `cache [writeback on\|off]` | cache figures; write-back or write-through |
 | `sector [DEV] N`, `write [DEV] N TEXT` | show or overwrite one sector (ata0 if no DEV) |
 | `run diskbench DIR [MiB]` | time writing and reading a big file |
+
+Programs have `/bin/mount` and `/bin/umount` (system calls 34 and 35), and people the Disks app ([apps.md](apps.md#disks)).
 
 ## Testing in QEMU
 

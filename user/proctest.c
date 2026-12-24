@@ -168,6 +168,44 @@ static void test_files(void) {
     chdir(cwd);
 }
 
+/* A file in /proc is made when it is read: all of it is there, also when it
+   grew or shrank since it was opened. */
+static void test_proc(void) {
+    static char text[65536];
+    char last[32];
+    int fds[2], ids[3], status, found = 0;
+    printf("Files in /proc:\n");
+    int fd = open("/proc/tasks", O_RDONLY);
+    if (fd < 0 || pipe(fds) < 0) {
+        check(false, "open /proc/tasks");
+        return;
+    }
+    for (int i = 0; i < 3; i++) {               /* three lines more than when it was opened */
+        ids[i] = fork();
+        if (ids[i] == 0) {
+            char c;
+            close(fds[1]);
+            read(fds[0], &c, 1);                /* until we close our end */
+            _exit(0);
+        }
+    }
+    int more = open("/proc/tasks", O_RDONLY);
+    ssize_t n = read(fd, text, sizeof(text) - 1);
+    text[n > 0 ? n : 0] = '\0';
+    for (int i = 0; i < 3; i++) {
+        snprintf(last, sizeof(last), "\n%d ", ids[i]);
+        found += strstr(text, last) != NULL;
+    }
+    check(found == 3 && text[n - 1] == '\n', "it grew: all of it is read");
+    close(fds[1]);
+    close(fds[0]);
+    for (int i = 0; i < 3; i++) waitpid(ids[i], &status, 0);
+    ssize_t less = read(more, text, sizeof(text) - 1);
+    check(less > 0 && less < n && text[less - 1] == '\n', "it shrank: no more than there is");
+    close(fd);
+    close(more);
+}
+
 int main(void) {
     char arguments[64];
     args(arguments, sizeof(arguments));
@@ -187,6 +225,7 @@ int main(void) {
     test_processes();
     test_pipes();
     test_files();
+    test_proc();
     printf("proctest: %d failure%s\n", failures, failures == 1 ? "" : "s");
     return failures;
 }

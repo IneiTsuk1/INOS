@@ -1,7 +1,7 @@
 # What init (user/init.c) runs in the background, one a line:
 #   NAME = WHEN PROGRAM [ARGUMENTS]
-# WHEN is boot (with the machine), desktop (the same, but not after a boot to
-# the text console) or manual (when `service start NAME` asks). One that
+# WHEN is boot (with the machine), desktop (the same, but not in
+# recovery mode) or manual (when `service start NAME` asks). One that
 # crashes is started again. `service` lists them.
 session = desktop /bin/session
 httpd = manual /bin/httpd

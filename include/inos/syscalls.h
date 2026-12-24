@@ -48,6 +48,9 @@ enum syscall_number {
     SYS_FTRUNCATE   = 30,
     SYS_POLL        = 31,
     SYS_IOCTL       = 32,   /* only the terminal's requests (inos/abi.h) */
+    SYS_STATVFS     = 33,   /* how full the file system that holds a path is */
+    SYS_MOUNT       = 34,   /* root only, as umount                          */
+    SYS_UMOUNT      = 35,
 
     /* Processes (40-69) */
     SYS_EXIT        = 40,
@@ -128,6 +131,8 @@ enum syscall_number {
     SYS_SENDTO      = 155,
     SYS_RECVFROM    = 156,
     SYS_SOCKTIMEOUT = 157,
+    SYS_PING        = 158,  /* one ICMP echo, and how long the answer took   */
+    SYS_NET_RENEW   = 159,  /* ask DHCP for an address again (root only)     */
 
     /* IPC (180-199) */
     SYS_SHM_OPEN    = 180,

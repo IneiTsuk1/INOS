@@ -59,13 +59,14 @@ key, for the launcher: type to search for a program, or for Log out, Restart and
 [docs/desktop.md](docs/desktop.md) says how to add a program to it, and
 [docs/gui-api.md](docs/gui-api.md) how to write one with a window.
 
-To boot to the shell on the whole screen instead, press a key in the first two
-seconds and pick `inos (text console)`. inos goes there by itself when it
+If the desktop does not start, press a key in the first two seconds and pick
+`INOS (recovery mode)`: the kernel's messages and root's shell on the whole
+screen. `recovery` there lists the repairs. inos goes there by itself when it
 finds no root file system.
 
 On the desktop:
 
-- Terminal in the dock or the launcher opens a shell, `/bin/sh`: `ls /bin` lists the
+- Nothing needs a command line, but there is one: Terminal in the launcher (or Ctrl+Alt+T) opens a shell, `/bin/sh`: `ls /bin` lists the
   programs. Pipelines such as `ls /bin | sort -r | head -n 3`, `if`, `for`,
   functions and `$(...)` work, and so do history, Tab and Ctrl+R.
 - Drag windows by their title bars, resize
@@ -80,8 +81,8 @@ On the desktop:
 - In the terminal, `sketch &` and `bounce &` start programs that open their
   own windows.
 
-The kernel has a shell too, with many more commands. It is on the text console
-(Text console in root's launcher) and on the serial port, which is the terminal
+The kernel has a shell too, with many more commands. It is on the screen in
+recovery mode, and always on the serial port, which is the terminal
 that you started QEMU from. At its `root:/home>` prompt:
 
 - `help` lists every command, and `man COMMAND` explains one.

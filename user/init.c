@@ -7,7 +7,7 @@
 
    One line of /etc/services: NAME = WHEN PROGRAM [ARGUMENTS]
      WHEN  boot      start it with the machine
-           desktop   the same, but not after a boot to the text console
+           desktop   the same, but not in recovery mode
            manual    only when `service start NAME` asks                    */
 #include "libc.h"
 #include "poll.h"
@@ -186,6 +186,7 @@ static void stop_service(struct service *s) {
 
 static void power_down(bool restart) {
     fprintf(stderr, "init: ending every service\n");
+    reboot(restart ? RB_SOON_RESTART : RB_SOON_OFF);            /* a picture when the desktop is gone, no text */
     for (int i = service_count - 1; i >= 0; i--) stop_service(&services[i]);
     reboot(restart ? RB_AUTOBOOT : RB_POWER_OFF);               /* syncs the disks */
     fprintf(stderr, "init: the machine did not %s: %s\n", restart ? "restart" : "switch off", strerror(errno));

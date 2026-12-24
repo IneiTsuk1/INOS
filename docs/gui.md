@@ -57,7 +57,7 @@ The rules:
    Bluetooth and brightness, which need drivers.
 7. **Applications** (started, [apps.md](apps.md)): apps are packages with a manifest and
    permissions. Files, the Text Editor, the Image Viewer, the Calculator, the
-   System Monitor and Applications, which installs and removes them, are done. So is the Web Browser, for `http` pages; `https` needs encryption first.
+   System Monitor, Disks, Network and Applications, which installs and removes them, are done. So is the Web Browser, for `http` pages; `https` needs encryption first.
 
 The foundation comes after the display server because the clipboard, drag
 and drop, focus and decorations all live in it.

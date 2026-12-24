@@ -270,6 +270,10 @@ struct sysinfo {
 
 #define RB_AUTOBOOT    0x01234567   /* reboot: restart                       */
 #define RB_POWER_OFF   0x4321FEDC   /* switch off (ACPI)                     */
+/* inos: one of those comes when the programs have ended. The screen then keeps
+   a picture that says so when the desktop goes, instead of the text console. */
+#define RB_SOON_OFF     0x1A05000F
+#define RB_SOON_RESTART 0x1A050001
 
 /* ---- inos's own calls ------------------------------------------------------ */
 
@@ -340,12 +344,24 @@ struct syscall_stat {
     uint64_t tsc;               /* time spent in the call, in TSC ticks */
 };
 
+/* statvfs: how full a file system is. */
+struct statvfs {
+    uint64_t f_bsize;           /* the size of a block, in bytes */
+    uint64_t f_frsize;          /* what the next three count in: the same */
+    uint64_t f_blocks;          /* all of them; 0 if it does not count (/proc) */
+    uint64_t f_bfree, f_bavail; /* free ones */
+    uint64_t f_flag;            /* ST_RDONLY */
+    uint64_t f_namemax;
+};
+#define ST_RDONLY 1
+
 /* An IPv4 address and port, as the socket calls take them for now. */
 struct net_address {
     uint32_t ip;                /* 10.0.2.15 is 0x0A00020F */
     uint16_t port;
     uint16_t unused;
 };
+#define PING_MAX_MS 5000        /* the longest that ping waits */
 #define SOCKET_TCP 1
 #define SOCKET_UDP 2
 

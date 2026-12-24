@@ -19,6 +19,9 @@ bool dialog_confirm(struct ui *owner, const char *title, const char *text, const
 /* A line of text. `value` has what is there at first. */
 bool dialog_input(struct ui *owner, const char *title, const char *text, char *value, size_t size);
 
+/* The same for a password: it shows stars. Wipe `password` after use. */
+bool dialog_password(struct ui *owner, const char *title, const char *text, char *password, size_t size);
+
 /* Choose a file that is there, or a name to save as (this asks before
    something is replaced). `path` (PATH_MAX bytes) has the file or
    directory to begin at, or "" for the current one; and then the answer,
