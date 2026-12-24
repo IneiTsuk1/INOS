@@ -116,7 +116,7 @@ static void draw_window(struct canvas *on, const struct window *w, int ox, int o
     struct rect c = content_rect(w);
     draw_frame(on, w, ox, oy);
     canvas_blit(on, c.x - ox, c.y - oy, &w->content);
-    draw_grip(on, w, ox, oy);
+    draw_over_content(on, w, ox, oy);
 }
 
 static void draw_outline(struct canvas *on, int ox, int oy) {
@@ -137,7 +137,6 @@ static void compose(struct rect r) {
     struct canvas view = canvas_part(&screen, r.x, r.y, r.w, r.h);
     struct window *start = NULL;                /* the top window covering all of r */
     for (struct window *w = bottom; w; w = w->next) {
-        /* Not its corner: the resize grip is drawn over the pixels. */
         if (!hidden(w) && rect_contains(content_rect(w), r)) start = w;
     }
     struct window *next = start ? start : bottom;       /* the first to draw whole */
@@ -146,7 +145,7 @@ static void compose(struct rect r) {
         canvas_blit(&view, 0, 0, &wallpaper);
         draw_shell(&view, r.x, r.y, r.y < TOP_BAR);
     } else {
-        if (!(start->resizable && rect_overlaps(grip_rect(start), r))) {
+        if (!over_content(start, r)) {
             struct rect c = content_rect(start);
             struct canvas part = canvas_part(&start->content, r.x - c.x, r.y - c.y, r.w, r.h);
             canvas_blit(&view, 0, 0, &part);

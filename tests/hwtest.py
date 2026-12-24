@@ -794,6 +794,15 @@ def test_windows(args):
         m.combo("meta_l", "shift", "3")
         check("a window can be sent to another one", focus() == "Terminal" and b", workspace 3" in m.out, m)
 
+        # The border is as thick around the bottom corners as beside them.
+        m.command("windows move Terminal 100 60", "root:")
+        time.sleep(1)
+        x, y, w, h = m.window("Terminal")
+        low, right = y + TITLE + h, x + 3 + w                    # just outside the drawing area
+        inside = [m.screen_pixel(*at) for at in ((x + 3, low - 1), (right - 1, low - 1))]
+        beside = [m.screen_pixel(*at) for at in ((x + 20, low + 1), (right - 20, low + 1))]
+        check("the drawing area's bottom corners are round too", inside == beside and MIDNIGHT not in inside, m)
+
         # Shadows and glass mix with what is under them: after many small changes
         # the screen must look as if it was drawn at once. (The clock is further right.)
         def looks(terminal_at=None):

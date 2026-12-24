@@ -267,7 +267,9 @@ files and programs, not from keys.
   glass. The taskbar's is made once, when the desktop starts, because only the
   wallpaper is ever under it.
 - **Windows** have round corners and a soft shadow, but not while they fill the
-  screen. Programs need not know: the drawing area fits inside the corners.
+  screen. The drawing area's bottom corners
+  are cut round as well, so programs should keep nothing important in the last
+  7 pixels there.
 - **The wallpaper** is drawn by `tools/make_wallpaper.py` when the disk is built,
   and scaled to fill the screen. `/pictures/wallpaper.bmp` can be replaced by any
   24- or 32-bit `.bmp` file.
