@@ -1,11 +1,13 @@
 /* topbar: the bar along the top of the desktop. At the left the button for
-   the launcher and the title of the window with the keys, or what went wrong;
-   in the middle the date and time; at the right the workspaces. The desktop
+   the launcher and the title of the window with the keys; in the middle the
+   date and time; at the right the workspaces and the button for quick
+   settings, with a dot when there is a new notification. The desktop
    starts it (user/desktop/shell.c), and puts glass under it. */
 #include "libc.h"
 #include "font.h"
 #include "icon.h"
 #include "panel.h"
+#include "settings.h"
 #include "theme.h"
 
 #define H           28              /* as TOP_BAR in user/desktop/desktop.h */
@@ -14,28 +16,32 @@
 #define BUTTON_X    4
 #define BUTTON_W    62
 #define TITLE_X     80
+#define QUICK_W     50
+#define QUICK       (WORKSPACES + 1)    /* its button's number */
+#define BUTTONS     (WORKSPACES + 2)
 #define RESTING     30              /* of 255: how bright a button is */
 
 static int bar, width;
 static struct canvas canvas;
 
 /* What it shows. */
-static char title[DISPLAY_ICON_AT], notice[DISPLAY_TEXT_MAX], when[32];
-static bool used[WORKSPACES], launcher;
+static char title[DISPLAY_ICON_AT], when[32];
+static bool used[WORKSPACES];
+static int shows;                   /* LIST_LAUNCHER ... */
 static int workspace;
-static int under = -1;              /* the pointer is on: 0 the launcher's button, 1 to 4 a workspace */
+static int under = -1;              /* the pointer is on: 0 the launcher's button, 1 to 4 a workspace, or QUICK */
 
 static int button_x(int i) {
-    return i == 0 ? BUTTON_X : width - 4 - (WORKSPACES + 1 - i) * WORKSPACE_W;
+    return i == 0 ? BUTTON_X : i == QUICK ? width - 4 - QUICK_W : width - 10 - QUICK_W - (QUICK - i) * WORKSPACE_W;
 }
 
 static int button_w(int i) {
-    return i == 0 ? BUTTON_W : WORKSPACE_W - 3;
+    return i == 0 ? BUTTON_W : i == QUICK ? QUICK_W : WORKSPACE_W - 3;
 }
 
 static int button_at(int x) {
-    for (int i = 0; i <= WORKSPACES; i++) if (x >= button_x(i) && x < button_x(i) + button_w(i)) return i;
-    return x < BUTTON_X ? 0 : -1;           /* the corner of the screen is easy to hit */
+    for (int i = 0; i < BUTTONS; i++) if (x >= button_x(i) && x < button_x(i) + button_w(i)) return i;
+    return x < BUTTON_X ? 0 : x >= width - 4 ? QUICK : -1;      /* the corners of the screen are easy to hit */
 }
 
 static void write_text(int x, int most, const char *s, uint32_t colour) {
@@ -43,15 +49,21 @@ static void write_text(int x, int most, const char *s, uint32_t colour) {
     font_draw_in(&canvas, x, (H - font_height(size)) / 2, most, s, colour, size);
 }
 
+static void draw_button(int i, bool open) {
+    const struct theme *th = theme();
+    int x = button_x(i), w = button_w(i);
+    canvas_round(&canvas, x, 4, w, H - 8, 6, th->panel_edge, open ? 80 : under == i ? 60 : RESTING);
+    if (open) canvas_round(&canvas, x + 8, H - 6, w - 16, 2, 1, th->accent, 255);
+}
+
 static void draw(void) {
     const struct theme *th = theme();
     int middle = (width - font_width(when, th->text_size)) / 2;
     canvas_clear(&canvas, 0, 0, width, H);
-    canvas_round(&canvas, BUTTON_X, 4, BUTTON_W, H - 8, 6, th->panel_edge, launcher ? 80 : under == 0 ? 60 : RESTING);
-    if (launcher) canvas_round(&canvas, BUTTON_X + 8, H - 6, BUTTON_W - 16, 2, 1, th->accent, 255);
+    draw_button(0, shows & LIST_LAUNCHER);
     icon_draw(&canvas, BUTTON_X + 5, (H - 16) / 2, 16, "inos");
     write_text(BUTTON_X + 25, BUTTON_W - 26, "INOS", th->panel_ink);
-    write_text(TITLE_X, middle - TITLE_X - 20, notice[0] ? notice : title, notice[0] ? th->alert : th->panel_dim);
+    write_text(TITLE_X, middle - TITLE_X - 20, title, th->panel_dim);
     write_text(middle, width, when, th->panel_ink);
     for (int i = 1; i <= WORKSPACES; i++) {     /* brighter if there are windows on it */
         char number[2] = { (char)('0' + i), '\0' };
@@ -61,6 +73,11 @@ static void draw(void) {
         write_text(button_x(i) + (button_w(i) - font_width(number, th->text_size)) / 2, WORKSPACE_W, number,
              here ? th->accent_ink : used[i - 1] ? th->panel_ink : th->panel_dim);
     }
+    int x = button_x(QUICK), level = volume_get();
+    draw_button(QUICK, shows & LIST_QUICK);
+    icon_draw(&canvas, x + 6, (H - 16) / 2, 16, level > 0 ? "sound" : "sound-off");
+    icon_draw(&canvas, x + QUICK_W - 22, (H - 16) / 2, 16, setting_is_on(DESKTOP_FILE, "quiet", false) ? "quiet" : "bell");
+    if (shows & LIST_NEWS) canvas_round(&canvas, x + QUICK_W - 11, 6, 7, 7, 4, th->accent, 255);
     window_update(bar, 0, 0, width, H);
 }
 
@@ -71,26 +88,19 @@ static void each_window(const struct display_message *m, void *context) {
     if (m->flags & DISPLAY_FOCUSED) snprintf(title, sizeof(title), "%s", m->text);
 }
 
-static void keep_notice(const struct display_message *m, void *context) {
-    (void)context;
-    if (m->type == DISPLAY_LINE) snprintf(notice, sizeof(notice), "%s", m->text);
-}
-
 static void look(void) {
     struct display_message m = { .type = DISPLAY_LIST };
-    title[0] = notice[0] = '\0';
+    title[0] = '\0';
     memset(used, 0, sizeof(used));
     if (panel_ask(bar, &m, each_window, NULL) == 0) {
         workspace = m.key;
-        launcher = m.flags & 1;
+        shows = m.flags;
     }
-    m = (struct display_message){ .type = DISPLAY_NOTICE };
-    panel_ask(bar, &m, keep_notice, NULL);
 }
 
 static void click(int button) {
-    struct display_message m = { .type = DISPLAY_LAUNCHER, .key = 2 };
-    if (button > 0) m = (struct display_message){ .type = DISPLAY_WORKSPACE, .key = button - 1 };
+    struct display_message m = { .type = DISPLAY_SHOW, .id = button == QUICK ? PANEL_QUICK : PANEL_LAUNCHER, .key = 2 };
+    if (button > 0 && button <= WORKSPACES) m = (struct display_message){ .type = DISPLAY_WORKSPACE, .key = button - 1 };
     if (button >= 0) panel_ask(bar, &m, NULL, NULL);
 }
 
@@ -129,10 +139,8 @@ int main(void) {
         if (got < 0) return 1;
         if (got == 0) continue;
         if (e.type == EVENT_CLOSE) return 0;
-        if (e.type == PANEL_CHANGED) {
-            look();
-            changed = true;
-        }
+        if (e.type == PANEL_CHANGED) look();
+        if (e.type == PANEL_CHANGED || e.type == EVENT_THEME) changed = true;
         int at = e.type == EVENT_MOUSE ? button_at(e.x) : e.type == PANEL_LEAVE ? -1 : under;
         if (at != under) changed = true;
         under = at;

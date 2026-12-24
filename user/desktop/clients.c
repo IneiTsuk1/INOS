@@ -53,7 +53,7 @@ void send_event(struct window *w, struct window_event e) {
     /* A program that is behind needs only the newest position and size. */
     bool newer = last && last->type == e.type &&
                  ((e.type == EVENT_MOUSE && last->buttons == e.buttons) || e.type == EVENT_RESIZE ||
-                  e.type == EVENT_DRAG || e.type == PANEL_CHANGED);
+                  e.type == EVENT_DRAG || e.type == EVENT_THEME || e.type == PANEL_CHANGED);
     /* The last places are for what a program must not miss. */
     bool small = e.type == EVENT_KEY || e.type == EVENT_MOUSE || e.type == EVENT_WHEEL || e.type == EVENT_PASTE ||
                  e.type == EVENT_DRAG;
@@ -164,16 +164,22 @@ static int panel_request(struct client *c, struct display_message *m, struct dis
         done->width = screen.width;
         done->height = screen.height;
         return 0;
-    case DISPLAY_LAUNCHER:
-        show_launcher(m->key == 2 ? !launcher_shows() : m->key == 1);
+    case DISPLAY_SHOW:
+        if (m->id < PANEL_LAUNCHER || m->id >= PANELS) return EINVAL;
+        show_panel(m->id, m->key == 2 ? !panel_shows(m->id) : m->key == 1);
         return 0;
     case DISPLAY_START:
-        show_launcher(false);
+        hide_popups();
         start_command(m->text);
         return 0;
-    case DISPLAY_NOTICE:
-        snprintf(line.text, sizeof(line.text), "%s", current_notice());
-        return line.text[0] == '\0' || reply(c, &line) ? 0 : EPIPE;
+    case DISPLAY_NOTICES:
+        for (int i = 0; notice_get(i, &line); i++) if (!reply(c, &line)) return EPIPE;
+        return 0;
+    case DISPLAY_DISMISS:
+        return notice_dismiss(m->id, m->key == 1) || m->id == 0 ? 0 : ENOENT;
+    case DISPLAY_SETTINGS:
+        settings_reload();
+        return 0;
     case DISPLAY_PANELS:
         for (int i = 0; panel_line(i, line.text, sizeof(line.text)); i++) if (!reply(c, &line)) return EPIPE;
         return 0;
@@ -208,7 +214,8 @@ static bool manage(struct client *c, struct display_message *m) {
             if (!reply(c, &one)) return false;
         }
         done.key = workspace;
-        done.flags = launcher_shows();
+        done.flags = (panel_shows(PANEL_LAUNCHER) ? LIST_LAUNCHER : 0) | (panel_shows(PANEL_QUICK) ? LIST_QUICK : 0) |
+                     (notices_unseen() ? LIST_NEWS : 0);
     } else if (m->type >= DISPLAY_SCREEN) {
         done.error = panel_request(c, m, &done);
     } else if (m->type == DISPLAY_STATS) {
@@ -264,6 +271,11 @@ static bool handle_message(struct client *c, struct display_message *m, int fd) 
     if (m->type == DISPLAY_OPEN) return open_window(c, m, fd);
     if (m->type == DISPLAY_PANEL) return may_manage(c) && open_window(c, m, fd);
     if (m->type >= DISPLAY_LIST) return manage(c, m);
+    if (m->type == DISPLAY_NOTIFY) {
+        struct channel_peer who;
+        if (may_manage(c) && channel_peer(c->channel, &who) == 0) notice_add(who.pid, m->text);
+        return true;
+    }
     if (c->window == NULL) return false;
     if (c->is_panel) return panel_message(c, m, fd);
     if (m->type == DISPLAY_UPDATE) {

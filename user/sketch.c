@@ -58,6 +58,10 @@ int main(void) {
                 draw_bar();
                 changed = true;
             }
+            if (e.type == EVENT_THEME) {
+                draw_bar();
+                changed = true;
+            }
             if (e.type == EVENT_MOUSE) {
                 bool pressed = (e.buttons & MOUSE_LEFT) && !(last_buttons & MOUSE_LEFT);
                 if (pressed && e.y < BAR) {

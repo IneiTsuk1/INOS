@@ -3,9 +3,9 @@
    the same on every keyboard layout. */
 #include "desktop.h"
 
-enum { KEY_1 = 0x1E, KEY_4 = 0x21, KEY_D = 0x07, KEY_T = 0x17, KEY_ESC = 0x29, KEY_TAB = 0x2B, KEY_F4 = 0x3D,
-       ARROW_RIGHT = 0x4F, ARROW_LEFT = 0x50, ARROW_DOWN = 0x51, ARROW_UP = 0x52, LEFT_WINDOWS = 0xE3,
-       RIGHT_WINDOWS = 0xE7 };
+enum { KEY_1 = 0x1E, KEY_4 = 0x21, KEY_A = 0x04, KEY_D = 0x07, KEY_I = 0x0C, KEY_T = 0x17, KEY_ESC = 0x29,
+       KEY_TAB = 0x2B, KEY_F4 = 0x3D, ARROW_RIGHT = 0x4F, ARROW_LEFT = 0x50, ARROW_DOWN = 0x51, ARROW_UP = 0x52,
+       LEFT_WINDOWS = 0xE3, RIGHT_WINDOWS = 0xE7 };
 
 /* ---- The window switcher ----------------------------------------------------------- */
 
@@ -131,7 +131,7 @@ void shortcut_mouse(int buttons) {
     close_switcher(false);
 }
 
-static bool windows_key(uint32_t code, bool shift) {
+static bool windows_key(uint32_t code, bool shift, bool quick) {
     if (code >= ARROW_RIGHT && code <= ARROW_UP) {
         arrange(code);
     } else if (code >= KEY_1 && code < KEY_1 + WORKSPACES) {
@@ -139,6 +139,11 @@ static bool windows_key(uint32_t code, bool shift) {
         else if (focus) move_to_workspace(focus, (int)(code - KEY_1));
     } else if (code == KEY_D) {
         show_desktop();
+    } else if (code == KEY_A) {
+        show_panel(PANEL_QUICK, !quick);
+    } else if (code == KEY_I) {
+        char settings[] = "settings";
+        start_command(settings);
     }
     return true;                                /* the others mean nothing yet: no program gets them */
 }
@@ -149,7 +154,7 @@ bool shortcut_key(const struct input_event *e) {
     if (e->code == LEFT_WINDOWS || e->code == RIGHT_WINDOWS) {
         /* On its own it opens the menu, when it is let go. */
         if (e->state == INPUT_PRESSED) windows_alone = true;
-        if (!down && windows_alone) show_launcher(!launcher_shows());
+        if (!down && windows_alone) show_panel(PANEL_LAUNCHER, !panel_shows(PANEL_LAUNCHER));
         if (!down) windows_alone = false;
         return true;
     }
@@ -167,11 +172,12 @@ bool shortcut_key(const struct input_event *e) {
     }
     if (!down) return false;
     if (held & INPUT_WINDOWS) {
-        show_launcher(false);
-        return windows_key(e->code, held & INPUT_SHIFT);
+        bool quick = panel_shows(PANEL_QUICK);
+        hide_popups();
+        return windows_key(e->code, held & INPUT_SHIFT, quick);
     }
     if ((held & ~INPUT_SHIFT) == INPUT_ALT && e->code == KEY_TAB) {
-        show_launcher(false);
+        hide_popups();
         open_switcher();
         if (count > 0) at = held & INPUT_SHIFT ? count - 1 : count > 1;
         /* If the top one is minimised too, the first is the one to go to. */

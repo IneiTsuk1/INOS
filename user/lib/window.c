@@ -7,6 +7,7 @@
 #include "gui.h"
 #include "poll.h"
 #include "sys/mman.h"
+#include "theme.h"
 
 extern int __argc;                  /* inos.c */
 extern char **__argv;
@@ -347,7 +348,7 @@ int panel_ask(int window, struct display_message *m, void (*each)(const struct d
     }
 }
 
-int window_event(int window, struct window_event *e, uint64_t ms) {
+static int next_event(int window, struct window_event *e, uint64_t ms) {
     struct client_window *w = get(window);
     if (w == NULL) return -1;
     if (w->later_count > 0) {
@@ -378,4 +379,22 @@ int window_event(int window, struct window_event *e, uint64_t ms) {
     *e = (struct window_event){ .type = m.event, .key = m.key, .x = m.x, .y = m.y, .buttons = m.buttons,
                                 .wheel = m.wheel, .modifiers = m.modifiers, .kind = m.kind };
     return 1;
+}
+
+int window_event(int window, struct window_event *e, uint64_t ms) {
+    int got = next_event(window, e, ms);
+    if (got == 1 && e->type == EVENT_THEME) theme_reload();
+    return got;
+}
+
+int notify(const char *title, const char *text, const char *icon) {
+    struct display_message m = { .type = DISPLAY_NOTIFY, .version = DISPLAY_VERSION };
+    snprintf(m.text, NOTICE_TEXT_AT, "%s", title);
+    snprintf(m.text + NOTICE_TEXT_AT, NOTICE_ICON_AT - NOTICE_TEXT_AT, "%s", text);
+    snprintf(m.text + NOTICE_ICON_AT, sizeof(m.text) - NOTICE_ICON_AT, "%s", icon);
+    int desktop = channel_connect(DISPLAY_CHANNEL);
+    if (desktop < 0) return -1;
+    int result = send_message(desktop, &m, -1);
+    close(desktop);
+    return result;
 }

@@ -39,11 +39,15 @@ int main(int argc, char **argv) {
         return 1;
     }
     struct canvas c = { pixels, w + 2 * EDGE, h + 2 * EDGE, w + 2 * EDGE };
-    canvas_fill(&c, 0, 0, c.width, c.height, theme()->face);
-    canvas_image(&c, EDGE, EDGE, w, h, &picture);
-    free(picture.pixels);
-    window_update(window, 0, 0, c.width, c.height);
-    struct window_event e = { 0 };
-    while (e.type != EVENT_CLOSE) if (window_event(window, &e, 60000) < 0) return 1;
+    struct window_event e = { .type = EVENT_THEME };
+    while (e.type != EVENT_CLOSE) {
+        if (e.type == EVENT_THEME) {
+            canvas_fill(&c, 0, 0, c.width, c.height, theme()->face);
+            canvas_image(&c, EDGE, EDGE, w, h, &picture);
+            window_update(window, 0, 0, c.width, c.height);
+        }
+        e.type = 0;
+        if (window_event(window, &e, 60000) < 0) return 1;
+    }
     return 0;
 }

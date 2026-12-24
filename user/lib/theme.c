@@ -57,8 +57,13 @@ static void read_theme(const char *path) {
     fclose(f);
 }
 
+static bool ready;
+
+void theme_reload(void) {
+    ready = false;
+}
+
 const struct theme *theme(void) {
-    static bool ready;
     if (!ready) {
         char own[128];
         const char *home = getenv("HOME");

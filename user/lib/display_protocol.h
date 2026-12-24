@@ -10,8 +10,9 @@
    against shrinking, and sends along: width * height of 0x00RRGGBB, row
    after row. They never pass through the server's channel.
 
-   This is version 2 (1 had no DISPLAY_ICON and DISPLAY_FRAME), and programs that are already built speak it, so what
-   is here never changes: not a number, not the place of a field, not the
+   This is version 3 (1 had no DISPLAY_ICON and DISPLAY_FRAME, 2 no
+   DISPLAY_NOTIFY and EVENT_THEME), and programs that are already built
+   speak it, so what is here never changes: not a number, not the place of a field, not the
    size of the message (user/apitest.c checks that). What is new gets a new
    number or one of the spare fields, and a new DISPLAY_VERSION. A program
    says its version when it opens a window; the server speaks every version
@@ -21,7 +22,7 @@
 #include <stdint.h>
 
 #define DISPLAY_CHANNEL "/display"
-#define DISPLAY_VERSION  2
+#define DISPLAY_VERSION  3
 #define DISPLAY_TEXT_MAX 120
 #define DISPLAY_MAX_SIDE 4096           /* a window's largest width or height */
 #define CLIPBOARD_MAX    (1 << 20)      /* bytes; and in a drag */
@@ -45,6 +46,11 @@ enum display_message_type {
     /* Since version 2 */
     DISPLAY_ICON   = 9,     /* text: its name in /icons                      */
     DISPLAY_FRAME  = 10,    /* asks for EVENT_FRAME                          */
+    /* Since version 3 */
+    DISPLAY_NOTIFY = 11,    /* a notification, from a program of the user's or root's,
+                               with or without a window. text: its title, from
+                               NOTICE_TEXT_AT on what it says, and from NOTICE_ICON_AT
+                               on its icon's name                            */
 
     /* To a program */
     DISPLAY_OPENED = 50,    /* the answer to DISPLAY_OPEN: error, or the window's
@@ -69,31 +75,44 @@ enum display_message_type {
     DISPLAY_WORKSPACE  = 108,   /* key: 0 to 3; id: this window goes there, or 0: show it */
 
     /* For the desktop's own panels (panel.h) */
-    DISPLAY_PANEL      = 110,   /* the bar, dock or launcher: key, which; width, height; y:
+    DISPLAY_PANEL      = 110,   /* one of the panels: key, which; width, height; y:
                                    so many rows at the top have no glass under them.
                                    Carries the pixels, with alpha in the top byte: they
                                    show from the next DISPLAY_UPDATE. So do those of
                                    DISPLAY_RESIZE. The answer is a DISPLAY_OPENED    */
     DISPLAY_SCREEN     = 111,   /* DISPLAY_DONE has its width and height          */
-    DISPLAY_LAUNCHER   = 112,   /* key: 0 hide it, 1 show it, 2 the other one     */
+    DISPLAY_SHOW       = 112,   /* id: PANEL_LAUNCHER, PANEL_QUICK or PANEL_TOAST; key: 0
+                                   hide it, 1 show it, 2 the other one            */
     DISPLAY_START      = 113,   /* text: a program and its arguments              */
-    DISPLAY_NOTICE     = 114,   /* gives a DISPLAY_LINE if there is something to say */
+    DISPLAY_NOTICES    = 114,   /* gives a DISPLAY_LINE for each notification, newest
+                                   first: id; x: how many seconds ago; text as in
+                                   DISPLAY_NOTIFY                                 */
     DISPLAY_SESSION    = 115,   /* key: how to end, from session.h                */
     DISPLAY_PANELS     = 116,   /* gives a DISPLAY_LINE for each, for tests       */
+    DISPLAY_DISMISS    = 117,   /* id: forget this notification, or 0: all; key 1: and
+                                   show the window of who sent it                 */
+    DISPLAY_SETTINGS   = 118,   /* the user's settings changed (settings.h)       */
 
     DISPLAY_WINDOW     = 150,   /* id, x, y, width, height, flags, key: workspace, kind:
                                    the window it is a dialog of, or 0, text: the title,
                                    and from DISPLAY_ICON_AT on its icon           */
     DISPLAY_LINE       = 151,   /* text                                           */
     DISPLAY_DONE       = 152,   /* error. After DISPLAY_LIST also key: the workspace that
-                                   shows, and flags: 1 if the launcher does       */
+                                   shows, and flags: LIST_LAUNCHER ...            */
 };
 
 #define DISPLAY_ICON_AT 64              /* a title is shorter */
+#define NOTICE_TEXT_AT  32
+#define NOTICE_ICON_AT  104
+
+/* After DISPLAY_LIST: what shows, or waits */
+#define LIST_LAUNCHER 1
+#define LIST_QUICK    2
+#define LIST_NEWS     4                 /* a notification that quick settings have not shown yet */
 
 /* Panels, and the events that only they get */
-enum { PANEL_BAR, PANEL_DOCK, PANEL_LAUNCHER, PANELS };
-#define PANEL_CHANGED 100               /* a window, the workspace, the notice or the launcher:
+enum { PANEL_BAR, PANEL_DOCK, PANEL_LAUNCHER, PANEL_QUICK, PANEL_TOAST, PANELS };
+#define PANEL_CHANGED 100               /* a window, the workspace, a notification or a panel:
                                            ask for the list again                 */
 #define PANEL_LEAVE   101               /* the pointer is no longer over it       */
 
