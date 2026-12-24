@@ -63,6 +63,10 @@ void canvas_image(struct canvas *to, int x, int y, int w, int h, const struct ca
 /* The same, but smooth: for photographs. Without alpha. */
 void canvas_photo(struct canvas *to, int x, int y, int w, int h, const struct canvas *from);
 
+/* A smaller copy, each pixel the mean of those it covers. Its pixels are from
+   malloc; NULL if there is not enough memory. */
+struct canvas canvas_shrink(const struct canvas *from, int width, int height);
+
 /* Read a 24- or 32-bit .bmp file: *out has pixels from malloc, with alpha.
    NULL, or what is wrong with it. */
 const char *bmp_load(const char *path, struct canvas *out);

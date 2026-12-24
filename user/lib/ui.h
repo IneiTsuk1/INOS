@@ -42,7 +42,8 @@
 #define UI_MENU_BAR_H  22          /* the menu bar's height, when there is one */
 #define UI_LINE_H      18          /* one line of a list */
 
-enum ui_kind { UI_LABEL, UI_BUTTON, UI_TEXTBOX, UI_LIST, UI_CHECKBOX, UI_RADIO, UI_SLIDER, UI_PROGRESS, UI_TEXTAREA, UI_ICONS };
+enum ui_kind { UI_LABEL, UI_BUTTON, UI_TEXTBOX, UI_LIST, UI_CHECKBOX, UI_RADIO, UI_SLIDER, UI_PROGRESS, UI_TEXTAREA, UI_ICONS,
+               UI_DRAWING };
 
 /* How UI_ICONS shows its items. */
 enum ui_view {
@@ -50,6 +51,8 @@ enum ui_view {
     UI_VIEW_ROWS,                  /* a line each: a small icon, the name, and `notes` */
     UI_VIEW_SIDE,                  /* the places at the side of a window: no box */
 };
+
+struct canvas;
 
 struct ui_widget {
     enum ui_kind kind;
@@ -67,7 +70,8 @@ struct ui_widget {
     const char *icon;              /* buttons: a small icon in the place of the label */
     enum ui_view view;             /* icons: */
     const char *const *icons;      /* the name of each item's icon (icon.h) */
-    const char *const *notes;      /* rows: what stands at the right of each; or NULL */
+    const char *const *notes;      /* rows: what stands at the right of each; or NULL.
+                                      A '\t' in it starts the next of equal columns */
     bool *marks;                   /* `count` of them: several can be chosen; or NULL */
     bool pressed;                  /* a button held down */
     int value, min, max;           /* sliders and progress bars; check boxes and radio
@@ -75,6 +79,7 @@ struct ui_widget {
     int group;                     /* radio buttons: only one with this number is on */
     int drops;                     /* what can be dropped on it: DRAG_TEXT | DRAG_FILES */
     int drop_at;                   /* text: something is over it, and would go to this place + 1 */
+    void (*draw)(struct canvas *c, const struct ui_widget *w);     /* drawings: draw it, all of `c` */
     bool draggable;                /* lists: a line can be dragged away */
     bool secret;                   /* text boxes: show stars, for a password */
     bool read_only;                /* text: it can be selected and copied, not changed */
@@ -94,6 +99,9 @@ struct ui_widget {
 #define UI_ICON_BUTTON_INIT(name, text) { .kind = UI_BUTTON, .icon = (name), .label = (text) }
 #define UI_ICONS_INIT(how)              { .kind = UI_ICONS, .view = (how), .selected = -1 }
 #define UI_TEXTAREA_INIT                { .kind = UI_TEXTAREA, .want_x = -1 }
+
+/* The program draws this one itself (canvas.h), and gets UI_PULLED, UI_WHEEL and UI_KEY for it. */
+#define UI_DRAWING_INIT(how)            { .kind = UI_DRAWING, .draw = (how) }
 
 /* A menu on the menu bar: a title, and items; each item has a number
    the program chose, which ui_wait gives back when it is picked. */
@@ -151,6 +159,9 @@ enum ui_action_kind {
                                       ui_popup shows a menu there */
     UI_PASTED,                     /* the answer to clipboard_ask, when no text has the keys:
                                       clipboard_take(ui.window, ...) */
+    UI_PULLED,                     /* the mouse moved with its button down on a drawing: by `x`, `y` */
+    UI_WHEEL,                      /* the wheel, `id` steps (down: more than 0), with the pointer
+                                      at `x`, `y` of a drawing */
 };
 
 struct ui_action {
@@ -158,6 +169,7 @@ struct ui_action {
     struct ui_widget *widget;
     int id, key;
     int modifiers;                 /* with UI_KEY and UI_DROPPED: INPUT_SHIFT, INPUT_CTRL ... */
+    int x, y;
 };
 
 /* Open a window (flags: WINDOW_RESIZABLE) and map its pixels. -1 if

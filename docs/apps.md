@@ -128,9 +128,30 @@ It has the permission `all`, because what it starts would otherwise have its lim
 redo; Ctrl+F finds and replaces, in small letters or capitals. It asks before a changed text goes, and before it
 writes over a file that another program changed.
 
+## Image Viewer
+
+`user/apps/imageviewer`: .bmp pictures. The arrows (or Page Up and Down) show the others in the folder; the wheel, + and -
+zoom; 0 fits it in the window, 1 is a pixel for a pixel; drag to move it; R turns what is shown, not the file.
+
+## Calculator
+
+`user/apps/calculator`: type a sum, or use the buttons. It knows `+ - * / ^ % !`, brackets, `pi`, `e`, `ans` (the
+answer before), and `sqrt sin cos tan asin acos atan exp ln log abs`, in radians or degrees. A double click in the
+list takes an answer from there. It asks for no permission. `app run calculator 2*3` prints the answer, without a window.
+
+## System Monitor
+
+`user/apps/systemmonitor`: how busy the processors and the memory were in the last two minutes, and the programs, kernel
+threads or services. Percentages are of all processors together. Delete ends a program, after a question; guest can only end its own.
+It reads `/proc/stat` and `/proc/tasks`, which are made for programs:
+
+- `stat`: `now` and each CPU's `idle` time, in microseconds.
+- `tasks`: a line for each thread: id, process (0: the kernel's), parent, user, state, CPU, nice, CPU time in microseconds, memory in
+  kB, and the name.
+
 ## Tests
 
 - `run apptest` (self-test): each right that `deny` takes, manifests, and installing,
   updating and removing as guest, with broken and hostile packages. `run apptest desktop`: what the desktop refuses an app.
 - `tests/hwtest.py`, apps: Files and the Text Editor with the mouse and the keys, and an app installed while the
-  desktop runs.
+  desktop runs. Small apps: the calculator, the image viewer and the system monitor.

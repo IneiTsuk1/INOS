@@ -1584,6 +1584,10 @@ int thread_snapshot(struct thread_info *out, int max) {
             i->parent = t->parent_id;
             i->group = t->address_space ? t->group : 0;
             i->program = t->address_space != 0;
+            const struct thread *p = thread_process(t);
+            i->process = p->id;
+            i->uid = p->euid;
+            i->pages = t->address_space ? p->resident_pages : 0;
         }
         t = t->next;
     } while (t != first);
