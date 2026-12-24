@@ -1,5 +1,5 @@
 /* shutdown [-r]: end every program, sync the disks, and switch the machine
-   off, or restart it with -r. Root only: on the desktop, the start menu
+   off, or restart it with -r. Root only: on the desktop, the launcher
    does it for everyone. */
 #include "libc.h"
 #include "service.h"

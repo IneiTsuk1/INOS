@@ -13,6 +13,8 @@ static int damage_count;
 struct counters { uint64_t frames, rects, pixels, us, max_us; };
 static struct counters total, this_second, last_second;
 static int64_t second_start;
+static int drawn_rects;             /* in this frame */
+static uint64_t drawn_pixels;
 static uint64_t one_copy;           /* rectangles inside one window's drawing area */
 
 /* ---- What changed ------------------------------------------------------------------ */
@@ -80,26 +82,7 @@ bool have_damage(void) {
     return damage_count > 0;
 }
 
-/* A piece of glass is drawn whole or not at all: its blur needs everything
-   under it. So what overlaps one grows to hold it. */
-static void grow_over_glass(void) {
-    struct rect glass[2];
-    int n = 0;
-    if (menu_glass(&glass[n]) && clip(&glass[n])) n++;
-    if (switcher_glass(&glass[n]) && clip(&glass[n])) n++;
-    for (int i = 0; i < damage_count; i++) {
-        for (int j = 0; j < n; j++) {
-            if (!rect_overlaps(damage[i], glass[j]) || rect_contains(damage[i], glass[j])) continue;
-            struct rect both = rect_union(damage[i], glass[j]);
-            damage[i] = damage[--damage_count];
-            damage_rect(both);
-            i = -1;                             /* that may have moved any of them */
-            break;
-        }
-    }
-}
-
-/* ---- Drawing: wallpaper, taskbar, then windows from the bottom up -------------------- */
+/* ---- Drawing: wallpaper, bar, then windows from the bottom up -------------------- */
 
 void draw_text(struct canvas *on, int x, int y, int width, int h, const char *text, uint32_t colour) {
     int size = theme()->text_size;
@@ -134,6 +117,8 @@ static void draw_outline(struct canvas *on, int ox, int oy) {
    wholly below a drawing area that covers r are skipped: a program that
    redraws its own window costs one copy. */
 static void compose(struct rect r) {
+    drawn_rects++;
+    drawn_pixels += (uint64_t)area(r);
     struct canvas view = canvas_part(&screen, r.x, r.y, r.w, r.h);
     struct window *start = NULL;                /* the top window covering all of r */
     for (struct window *w = bottom; w; w = w->next) {
@@ -143,7 +128,7 @@ static void compose(struct rect r) {
     if (start == NULL) {
         struct canvas wallpaper = canvas_part(&background, r.x, r.y, r.w, r.h);
         canvas_blit(&view, 0, 0, &wallpaper);
-        draw_shell(&view, r.x, r.y, r.y < TOP_BAR);
+        if (r.y < TOP_BAR) draw_bar(&view, r.x, r.y);
     } else {
         if (!over_content(start, r)) {
             struct rect c = content_rect(start);
@@ -157,10 +142,49 @@ static void compose(struct rect r) {
         if (!hidden(w) && rect_overlaps(with_shadow(frame_rect(w)), r)) draw_window(&view, w, r.x, r.y);
     }
     if (outline.w > 0 && rect_overlaps(outline, r)) draw_outline(&view, r.x, r.y);
-    draw_menu(&view, r.x, r.y, r);
+    draw_panels(&view, r.x, r.y, r);
     draw_switcher(&view, r.x, r.y, r);
     draw_drag(&view, r.x, r.y, r);
     display_present(display_fd, r.x, r.y, r.w, r.h);
+}
+
+/* The glass that shows now, and which of it has to be drawn again. */
+static struct rect glass[MAX_GLASS];
+static bool glass_due[MAX_GLASS];
+static int glass_count;
+
+static void find_glass(void) {
+    glass_count = panel_glass(glass);
+    if (switcher_glass(&glass[glass_count])) glass_count++;
+    for (int i = 0; i < glass_count; i++) if (!clip(&glass[i])) glass[i--] = glass[--glass_count];
+    for (int i = 0; i < glass_count; i++) {     /* pieces that overlap are one */
+        for (int j = i + 1; j < glass_count; j++) {
+            if (!rect_overlaps(glass[i], glass[j])) continue;
+            glass[i] = rect_union(glass[i], glass[j]);
+            glass[j] = glass[--glass_count];
+            i = -1;
+            break;
+        }
+    }
+    memset(glass_due, 0, sizeof(glass_due));
+}
+
+/* Draw r again, but not a part of a piece of glass: the blur needs everything
+   under it. That piece is drawn whole, once, at the end, and r goes around it. */
+static void compose_around(struct rect r) {
+    if (r.w <= 0 || r.h <= 0) return;
+    for (int i = 0; i < glass_count; i++) {
+        struct rect g = glass[i];
+        if (!rect_overlaps(r, g) || rect_contains(r, g)) continue;
+        glass_due[i] = true;
+        int top = r.y > g.y ? r.y : g.y, low = r.y + r.h < g.y + g.h ? r.y + r.h : g.y + g.h;
+        compose_around((struct rect){ r.x, r.y, r.w, top - r.y });
+        compose_around((struct rect){ r.x, low, r.w, r.y + r.h - low });
+        compose_around((struct rect){ r.x, top, g.x - r.x, low - top });
+        compose_around((struct rect){ g.x + g.w, top, r.x + r.w - g.x - g.w, low - top });
+        return;
+    }
+    compose(r);
 }
 
 /* ---- Counting ------------------------------------------------------------------------ */
@@ -202,16 +226,15 @@ int stats_line(int line, char *out, size_t size) {
 
 void compose_all(void) {
     int64_t start = now_us();
-    uint64_t pixels = 0;
     next_second(start);
-    grow_over_glass();
-    for (int i = 0; i < damage_count; i++) {
-        compose(damage[i]);
-        pixels += (uint64_t)area(damage[i]);
-    }
+    find_glass();
+    drawn_rects = 0;
+    drawn_pixels = 0;
+    for (int i = 0; i < damage_count; i++) compose_around(damage[i]);
+    for (int i = 0; i < glass_count; i++) if (glass_due[i]) compose(glass[i]);
     uint64_t took = (uint64_t)(now_us() - start);
-    count(&total, damage_count, pixels, took);
-    count(&this_second, damage_count, pixels, took);
+    count(&total, drawn_rects, drawn_pixels, took);
+    count(&this_second, drawn_rects, drawn_pixels, took);
     damage_count = 0;
 }
 
@@ -245,7 +268,7 @@ bool compose_start(int display, const struct display_info *info) {
         free(picture.pixels);
     }
     if (!login_screen) {                        /* the bar is glass, but nothing under it moves */
-        draw_glass(&background, (struct rect){ 0, 0, background.width, TOP_BAR }, 0, 0, 0);
+        draw_glass(&background, (struct rect){ 0, 0, background.width, TOP_BAR }, 0, 0, 0, TINT);
         canvas_fill_alpha(&background, 0, TOP_BAR - 1, background.width, 1, theme()->panel_edge, 60);
     }
     second_start = now_us();

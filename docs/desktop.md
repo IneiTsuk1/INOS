@@ -12,7 +12,7 @@ The session manager starts it for each user who logs in, and as that user
                         |  one channel for each window (display_protocol.h),
                         |  and the window's pixels in shared memory
  display server   /bin/desktop (user/desktop): windows, damage, focus,
-                        |  taskbar, start menu, moving, resizing, minimising
+                        |  moving, resizing, minimising, the glass
                         |  display_present, display_cursor, struct input_event
  kernel           display.c -> gfx.c -> framebuffer (write-combining)
 ```
@@ -27,10 +27,10 @@ The session manager starts it for each user who logs in, and as that user
 | `input.c` | The mouse and the keyboard |
 | `shortcuts.c` | The desktop's own keys, and the window switcher |
 | `glass.c` | Blurred glass, and shadows |
-| `icons.c` | The pictures in `/icons` |
+| `panels.c` | Where the bar, the dock and the launcher are, and their mouse and keys |
 | `drag.c` | What is dragged from one window to another |
 | `clipboard.c` | What was copied |
-| `shell.c` | The taskbar, the start menu, and starting programs |
+| `shell.c` | Starting programs, and the panels again when they end |
 
 ## Booting to the desktop
 
@@ -47,7 +47,7 @@ The login screen is the first thing people see, and then their desktop
 - **Quiet boot:** the boot menu is hidden (`quiet: yes`); a key in the first
   2 seconds shows it. The console starts paused and `gfx_boot_splash` draws a
   picture. The messages still go to the serial port, and are kept: leave the
-  desktop (`Text console` in the start menu) and scroll back with Page Up.
+  desktop (`Text console` in root's launcher) and scroll back with Page Up.
 - **When there is no desktop:** without a root file system, or if the desktop
   cannot start, the console takes the screen and shows the messages.
 - **Kernel panics:** `console_take_over` stops all other drawing and puts the
@@ -58,24 +58,43 @@ The login screen is the first thing people see, and then their desktop
 gives back the text console. It also starts them: `desktop` with the login
 screen, `desktop USER` straight as that user (that shell is root's anyway).
 
-## The start menu
+## The bar, the dock and the launcher
 
-The INOS button or the Windows key (PS/2 or USB) opens it. The mouse works,
-and so do the up and down arrows, Enter and Esc. The programs come from
-[`/etc/desktop.menu`](../root/etc/desktop.menu), read when the desktop starts:
+Three programs that the desktop starts, as the user who logged in. If one ends,
+it is started again (unless it ends three times within 5 seconds of starting), and the
+windows and shortcuts work without it.
+
+- **The bar** (`user/topbar.c`), along the top: the INOS button for the launcher,
+  the title of the window with the keys, the date and time, and the four
+  workspaces. If a program cannot start or crashes, the bar says so for 6 seconds.
+- **The dock** (`user/dock.c`), at the bottom: a button for the launcher, the
+  programs in [`/etc/dock`](../root/etc/dock), and after a line the other open windows
+  of this workspace. A mark shows what is open, a longer blue one what has the
+  keys. A click starts the program, brings its window to the front, or minimises it;
+  with several windows, each click shows the next. Windows that fill the screen or a
+  part of it end above the dock; others can go under it.
+- **The launcher** (`user/launcher.c`): the INOS button, the first button in the
+  dock or the Windows key (PS/2 or USB) opens it. Type to search, choose with the
+  arrows or the mouse, Enter starts, Esc clears the search and then closes. At the
+  left are Log out, Restart, Shut down, and for root Text console; the search
+  finds those too.
+
+The launcher's programs come from [`/etc/desktop.menu`](../root/etc/desktop.menu). Both
+files are read when the desktop starts, and have one program a line:
 
 ```
 Label = program arguments
 ```
 
-Programs that are not on the disk are left out. The desktop's own entries
-(Terminal, Clock, Log out, Restart, Shut down, and for root Text console)
-follow them. "Terminal"
-opens a new one each time; "Clock" brings back the one there is. If a program
-cannot start, the bar at the top says so.
+Programs that are not on the disk are left out. Terminal and Clock are always
+in the launcher; "Clock" brings back the one there is.
 
-Programs from the menu run as the user who logged in. If one crashes, the bar
-at the top says so.
+**How they work:** a panel is a window without a frame (`user/lib/panel.h`), whose
+pixels have alpha. The server puts glass under them, because only it knows what is
+behind. When a window, the workspace or the notice changes, it sends `PANEL_CHANGED`,
+and the panel asks for the list again. It only takes panels, and their requests,
+from root's programs and those of the user whose desktop it is.
+`windows panels` shows where they are.
 
 ## The terminal
 
@@ -113,8 +132,9 @@ draws when something changed, and only the rectangles that changed:
   A program redrawing its own window costs exactly the pixels it changed.
 - Windows that do not overlap a rectangle are skipped. The resize outline
   damages only its four edges.
-- A blur needs everything under the glass, so a rectangle that overlaps
-  the open menu or the switcher grows to hold all of it.
+- A blur needs everything under the glass. So a rectangle that overlaps the dock,
+  the launcher or the switcher goes around it, and that piece of glass is
+  drawn whole, once, at the end.
 - Rows are copied with `memcpy` into the display's picture, and
   `display_present` copies the changed parts to the write-combining
   framebuffer (item 48).
@@ -173,15 +193,13 @@ The memory is reference-counted: the last mapping to go frees it.
   outline shows where it will go.
 - **In one step:** a window that gets a new place and size keeps the old ones
   until its program has drawn the new size.
-- **Workspaces:** there are four, with a button each at the right of the taskbar.
-  The taskbar shows the windows of the one you see. A window goes to another
+- **Workspaces:** there are four, with a button each at the right of the bar.
+  The dock shows the windows of the one you see. A window goes to another
   with its dialogs.
 - **Icons:** a window has the icon in `/icons` with its program's name, or the
   one that `window_icon` chooses. `tools/make_icons.py` draws them.
-- **Minimising:** the `_` box hides a window. Its button on the taskbar
-  (the top bar, one button per window, in the order they opened) brings
-  it back. Clicking the button of the window with the keys minimises it.
-  Clicking any other button brings that window to the front.
+- **Minimising:** the `_` box hides a window. Its place in the dock brings it
+  back, and minimises the window with the keys.
 - **Focus:** the top window that is not minimised gets the keys, and its
   title is dark on a brighter frame with a blue line around it. Programs are told with `EVENT_FOCUS` (`key` 1 or 0).
   Typing on the serial console always goes to the kernel's shell.
@@ -195,7 +213,7 @@ The memory is reference-counted: the last mapping to go frees it.
 
 | Keys | What they do |
 | --- | --- |
-| Windows key | The start menu |
+| Windows key | The launcher |
 | Alt+Tab, Alt+Shift+Tab | Choose a window: hold Alt, and let go on the one you want. Esc: none |
 | Alt+F4 | Close the window |
 | Windows+Up | Maximise; from a half, a quarter |
@@ -226,7 +244,7 @@ character.
 
 | Font | Used for | From |
 | --- | --- | --- |
-| DejaVu Sans, `/fonts/DejaVuSans.ttf` | Window titles, the taskbar, the start menu, the toolkit, the login screen | `user/lib/font.c` |
+| DejaVu Sans, `/fonts/DejaVuSans.ttf` | Window titles, the bar, the dock, the launcher, the toolkit, the login screen | `user/lib/font.c` |
 | Spleen 8x16 | The kernel's console, the terminal, `text` in `gui.h` | `src/font8x16.h`, and `src/font8x16_more.h` for what is beyond ASCII |
 
 `user/lib/font.h` draws a TrueType font at any size, with soft edges:
@@ -260,11 +278,11 @@ files and programs, not from keys.
 | Mint | `#71D6BD` | Icons and the wallpaper |
 
 - **Glass** (`user/desktop/glass.c`) is only for what floats above the windows:
-  the taskbar, the start menu and the switcher. It is a blur of what is behind it,
+  the bar, the dock, the launcher and the switcher. It is a blur of what is behind it,
   with a tint, a faint reflection along the top, and light along the edge. What
   programs draw, and their frames, are solid: that must stay easy to read.
 - **The blur** works on squares of 4x4 pixels, and looks at nothing outside the
-  glass. The taskbar's is made once, when the desktop starts, because only the
+  glass. The bar's is made once, when the desktop starts, because only the
   wallpaper is ever under it.
 - **Windows** have round corners and a soft shadow, but not while they fill the
   screen. The drawing area's bottom corners
@@ -276,7 +294,7 @@ files and programs, not from keys.
 
 ## Themes
 
-The toolkit, window frames, taskbar, start menu, clock and login screen take
+The toolkit, window frames, bar, dock, launcher, clock and login screen take
 their colours and text size from one place, `user/lib/theme.h`. `/etc/theme` is for
 everyone, and `.theme` in a home directory changes it for one user:
 
@@ -293,7 +311,7 @@ log out and in again to see a change. The login screen only uses `/etc/theme`.
 ## The toolkit (item 65)
 
 `user/lib/ui.h` draws widgets into the window's shared pixels, and each change
-shows only that widget. `/bin/widgets` ("Widgets" in the start menu) has every
+shows only that widget. `/bin/widgets` ("Widgets" in the launcher) has every
 one of them, and its source is the example to copy from.
 
 | Widget | What it does |
@@ -387,7 +405,7 @@ Files can be dropped now, but no program offers them yet: the file manager
     `windows` command, including a program that accepts `EVENT_RESIZE`;
   - checks `gfx stats`.
 - **`tests/hwtest.py`, boot:** the splash, the login screen, logging in, the
-  start menu with the mouse and with keys, and Shut down.
+  launcher with the mouse, the arrows and the search, the dock, and Shut down.
 - **`tests/hwtest.py`, windows:** drives the desktop with QEMU's absolute pointer
   and keys, and checks the screen with `screendump`:
   - a toolkit window's pixels reach the screen;
@@ -395,7 +413,7 @@ Files can be dropped now, but no program offers them yet: the file manager
   - dragging its corners and an edge resizes it;
   - the boxes light up, and a press on the close box can be taken back;
   - Backspace in a text box takes away a whole "ï";
-  - the minimise box and the taskbar work.
+  - the minimise box and the dock work.
 - **`tests/hwtest.py`, terminal:** typing, history, Ctrl+C and Ctrl+D in the
   terminal, copy and paste, the wheel, resizing it and closing it.
 - **`tests/hwtest.py`, widgets:** `/bin/widgets` with the mouse, the keys and the

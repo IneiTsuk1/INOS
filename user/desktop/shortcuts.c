@@ -45,6 +45,10 @@ bool switcher_glass(struct rect *r) {
     return count > 0;
 }
 
+void switcher_close(void) {
+    close_switcher(false);
+}
+
 void switcher_forget(const struct window *w) {
     for (int i = 0; i < count; i++) {
         if (list[i] != w) continue;
@@ -64,14 +68,14 @@ void draw_switcher(struct canvas *on, int ox, int oy, struct rect r) {
     int x = l.x - ox, y = l.y - oy, rows = (l.h - 2 * PAD) / ROW_H, first = at < rows ? 0 : at - rows + 1;
     draw_shadow(on, l, ox, oy);
     if (!rect_overlaps(l, r)) return;           /* only its shadow is there */
-    draw_glass(on, l, ox, oy, GLASS_RADIUS);
+    draw_glass(on, l, ox, oy, GLASS_RADIUS, TINT);
     draw_glass_edge(on, l, ox, oy, GLASS_RADIUS);
     for (int i = 0; i < rows && first + i < count; i++) {
         const struct window *w = list[first + i];
         int row = y + PAD + i * ROW_H;
         bool chosen = first + i == at;
         if (chosen) canvas_round(on, x + PAD, row, l.w - 2 * PAD, ROW_H, 8, th->accent, 255);
-        draw_icon(on, x + PAD + 6, row + (ROW_H - 32) / 2, 32, w->icon);
+        icon_draw(on, x + PAD + 6, row + (ROW_H - 32) / 2, 32, w->icon);
         draw_text(on, x + PAD + 50, row, l.w - 2 * PAD - 60, ROW_H, w->title,
                   chosen ? th->accent_ink : w->minimised ? th->panel_dim : th->panel_ink);
     }
@@ -145,7 +149,7 @@ bool shortcut_key(const struct input_event *e) {
     if (e->code == LEFT_WINDOWS || e->code == RIGHT_WINDOWS) {
         /* On its own it opens the menu, when it is let go. */
         if (e->state == INPUT_PRESSED) windows_alone = true;
-        if (!down && windows_alone) menu_key(KEY_MENU);
+        if (!down && windows_alone) show_launcher(!launcher_shows());
         if (!down) windows_alone = false;
         return true;
     }
@@ -163,11 +167,11 @@ bool shortcut_key(const struct input_event *e) {
     }
     if (!down) return false;
     if (held & INPUT_WINDOWS) {
-        if (menu_is_open()) menu_key(27);
+        show_launcher(false);
         return windows_key(e->code, held & INPUT_SHIFT);
     }
     if ((held & ~INPUT_SHIFT) == INPUT_ALT && e->code == KEY_TAB) {
-        if (menu_is_open()) menu_key(27);
+        show_launcher(false);
         open_switcher();
         if (count > 0) at = held & INPUT_SHIFT ? count - 1 : count > 1;
         /* If the top one is minimised too, the first is the one to go to. */

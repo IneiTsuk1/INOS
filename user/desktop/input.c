@@ -65,10 +65,7 @@ static void press(int x, int y) {
         if (part == PART_CONTENT) mouse_owner = w;
         return;
     }
-    if (w == NULL) {
-        if (y < TOP_BAR) click_taskbar(x, y);
-        return;
-    }
+    if (w == NULL) return;
     raise_window(w);                            /* a click brings it to the front */
     /* While it waits for its dialog, it can only be moved and minimised. */
     if (dialog_of(w) && part != PART_TITLE && part != PART_MINIMISE) return;
@@ -217,7 +214,10 @@ static void handle_mouse(int x, int y, int buttons, int wheel) {
         drag_mouse(x, y, buttons & MOUSE_LEFT, modifiers);
         return;
     }
-    if (!login_screen && menu_mouse(x, y, buttons, pressed, dragging || sizing || boxed || mouse_owner)) return;
+    if (panel_mouse(x, y, buttons, wheel, pressed, dragging || sizing || boxed || mouse_owner)) {
+        light_box(NULL, PART_NONE, false);
+        return;
+    }
     if (pressed) {
         press(x, y);
     } else if (!(buttons & MOUSE_LEFT)) {
@@ -264,9 +264,7 @@ void handle_input(const struct input_event *e) {
     if (e->type == INPUT_KEY && e->state != INPUT_RELEASED && e->key != 0) {
         if (drag_is_on()) {
             if (e->key == 27) drag_end(false);  /* Esc: never mind */
-        } else if (menu_is_open()) {
-            menu_key(e->key);
-        } else if (focus) {
+        } else if (!launcher_key(e->key) && focus) {
             send_event(focus, (struct window_event){ .type = EVENT_KEY, .key = e->key, .modifiers = modifiers });
         }
     }

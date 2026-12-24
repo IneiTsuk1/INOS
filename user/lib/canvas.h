@@ -17,6 +17,14 @@ struct canvas {
 #define CANVAS_TEXT_W 8             /* one character, at scale 1 */
 #define CANVAS_TEXT_H 16
 
+/* From now on, what this program draws keeps its alpha: the top byte of a
+   pixel is how solid it is, and drawing on a clear pixel leaves it partly
+   clear. For panels (panel.h), which the desktop puts on glass. */
+void canvas_keep_alpha(void);
+void canvas_clear(struct canvas *c, int x, int y, int w, int h);
+/* Put such a picture over another one. */
+void canvas_layer(struct canvas *to, int x, int y, const struct canvas *from);
+
 void canvas_fill(struct canvas *c, int x, int y, int w, int h, uint32_t colour);
 /* The same, letting (255 - alpha) of what is behind show through. */
 void canvas_fill_alpha(struct canvas *c, int x, int y, int w, int h, uint32_t colour, int alpha);

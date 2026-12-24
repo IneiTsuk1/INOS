@@ -25,6 +25,10 @@ int64_t now_us(void) {
     return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
 }
 
+bool quitting(void) {
+    return quit_at != 0;
+}
+
 void desktop_quit(int code) {
     if (quit_at) return;
     exit_code = code;
@@ -92,6 +96,7 @@ int main(int argc, char **argv) {
             }
         }
         else send_frames(now);                  /* to the hidden ones */
+        tell_panels();
         struct pollfd fds[2 + MAX_CLIENTS];
         fds[0] = (struct pollfd){ .fd = display, .events = POLLIN };
         int count = clients_poll(fds + 1);

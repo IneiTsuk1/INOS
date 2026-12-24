@@ -4,12 +4,11 @@
    Glass shows what is behind it, blurred and tinted. The blur looks at
    nothing outside the glass, so what a piece looks like depends only on the
    pixels under it. But it does depend on all of them: when one changes, the
-   whole piece is drawn again (compose.c, grow_over_glass). */
+   whole piece is drawn again (compose.c, compose_around). */
 #include "desktop.h"
 
 #define STEP  4                     /* the blur works on squares of this many pixels */
 #define REACH 3                     /* and mixes this many squares on each side, twice */
-#define TINT  178                   /* of 255 */
 #define SHEEN 34                    /* the reflection along the top, of 255 */
 
 struct sums { uint32_t red, green, blue; };
@@ -69,7 +68,7 @@ static uint32_t *blurred(const struct canvas *c, int columns, int rows) {
     return cells;
 }
 
-void draw_glass(struct canvas *on, struct rect r, int ox, int oy, int radius) {
+void draw_glass(struct canvas *on, struct rect r, int ox, int oy, int radius, int tint) {
     const struct theme *th = theme();
     int x = r.x - ox, y = r.y - oy, columns = (r.w + STEP - 1) / STEP, rows = (r.h + STEP - 1) / STEP;
     if (r.w <= 0 || r.h <= 0) return;
@@ -89,7 +88,7 @@ void draw_glass(struct canvas *on, struct rect r, int ox, int oy, int radius) {
             int n = r.w - from < 256 ? r.w - from : 256;
             struct canvas strip = { line, n, 1, n };
             canvas_photo(&strip, -from, -row, columns * STEP, rows * STEP, &small);
-            canvas_fill_alpha(&strip, 0, 0, n, 1, th->panel, TINT);
+            canvas_fill_alpha(&strip, 0, 0, n, 1, th->panel, tint);
             if (sheen) canvas_fill_alpha(&strip, 0, 0, n, 1, th->panel_edge, sheen);
             for (int i = 0; i < n; i++) {
                 int cover = corners ? canvas_round_cover(from + i, row, r.w, r.h, radius) : 255;
@@ -127,7 +126,9 @@ static int outside(int at, int start, int size) {
     return at < start ? start - at : at >= start + size ? at - (start + size - 1) : 0;
 }
 
-/* Around a rectangle with corners of RADIUS, and under those, but not under
+#define UNDER PANEL_RADIUS          /* the roundest corners */
+
+/* Around a rectangle, and under its corners, but not under
    the rest of it: it would not show. */
 void draw_shadow(struct canvas *on, struct rect r, int ox, int oy) {
     static uint8_t dark[RADIUS + SHADOW + 1][RADIUS + SHADOW + 1];
@@ -147,7 +148,7 @@ void draw_shadow(struct canvas *on, struct rect r, int ox, int oy) {
         const uint8_t *row = dark[outside(y, r.y + SHADOW_DOWN + RADIUS, r.h - 2 * RADIUS)];
         bool beside = y >= r.y && y < r.y + r.h;
         uint32_t *p = on->pixels + (size_t)(y - oy) * (size_t)on->pitch;
-        int corner = y < r.y + RADIUS || y >= r.y + r.h - RADIUS ? RADIUS : 0;
+        int corner = y < r.y + UNDER || y >= r.y + r.h - UNDER ? UNDER : 0;
         for (int x = x0; x < x1; x++) {
             if (beside && x >= r.x + corner && x < r.x + r.w - corner) x = r.x + r.w - corner;
             if (x >= x1) break;

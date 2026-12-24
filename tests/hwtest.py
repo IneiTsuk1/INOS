@@ -3,7 +3,7 @@
 the self-test): typing on the serial port, typing on the USB keyboard
 and moving the USB mouse, pressing the ACPI power button, resetting
 through the ACPI reset register, booting to the desktop and using its
-start menu, and using the desktop with the mouse
+launcher, and using the desktop with the mouse
 and keys (checking what reaches the screen with QEMU's screendump).
 
     tests/hwtest.py QEMU-ARGUMENTS...
@@ -21,7 +21,7 @@ STEP_TIMEOUT = 30
 # The desktop's looks: user/desktop/desktop.h, user/lib/theme.c.
 TITLE = 30                                           # a title bar's height
 MIDNIGHT, FROST, ACCENT = (16, 24, 39), (237, 242, 250), (71, 139, 222)
-MENU_LINE = (16, 22)                                 # under the taskbar's INOS while its menu is open
+BAR_LINE = (16, 22)                                  # under the bar's INOS while the launcher is open
 
 
 class Machine:
@@ -188,6 +188,30 @@ class Machine:
             time.sleep(1)
         return None
 
+    def panel(self, name):
+        """(x, y, width, height) of the bar, the dock or the launcher, or None:
+        it does not show."""
+        start = len(self.out)
+        self.type("windows panels\r")
+        self.read_until("\n  launcher: ", 10, start)
+        self.read_until("\nroot:", 10, len(self.out) - 1)
+        m = re.search(r"  %s: at (-?\d+),(-?\d+), (\d+) x (\d+) pixels" % name, self.out[start:].decode(errors="replace"))
+        return tuple(int(v) for v in m.groups()) if m else None
+
+    def dock_cell(self, i):
+        """Where to click for it: 0 is the launcher, then come the 4 programs in
+        /etc/dock, a line, and the other windows."""
+        x, y, w, h = self.panel("dock")
+        return x + 6 + 46 * i + (11 if i > 4 else 0) + 23, y + h // 2
+
+    def launch(self, name):
+        """Open the launcher, search for this, and press Enter on it."""
+        self.key("meta_l")
+        time.sleep(0.3)
+        self.keys(name)
+        time.sleep(0.3)
+        self.key("ret")
+
     def log_in(self, name, password=None):
         """At the login screen: type a name and a password. True once the
         user's desktop is there."""
@@ -262,7 +286,7 @@ def test_serial_and_power_button(args):
 
 def test_boot_to_desktop(args):
     """What people meet first: a quiet boot to the login screen, then a
-    user's desktop, and its start menu."""
+    user's desktop, and its launcher."""
     m = Machine(args)
     try:
         if not m.read_until("Hello from my kernel!", BOOT_TIMEOUT):
@@ -294,9 +318,14 @@ def test_boot_to_desktop(args):
         check("with its clock and picture", re.search(r"Clock: at", listing) is not None
               and re.search(r"Picture: at", listing) is not None, m)
 
-        # The start menu: 220 pixels wide under the INOS button, lines 28 high.
-        def line(i):
-            return 60, 28 + 6 + 8 + 28 * i + 14
+        # The launcher: 4 programs in a row, and at the left how to end.
+        def program(i):
+            x, y, w, h = m.panel("launcher")
+            return x + 192 + 118 * (i % 4) + 59, y + 64 + 104 * (i // 4) + 40
+
+        def ending(i):
+            x, y, w, h = m.panel("launcher")
+            return x + 60, y + h - 40 - 34 * (3 - i) + 16
 
         def click(x, y):
             m.pointer(x, y, screen, True)
@@ -305,14 +334,14 @@ def test_boot_to_desktop(args):
 
         def menu_shows():
             time.sleep(0.3)
-            return m.screen_pixel(*MENU_LINE) == ACCENT
+            return m.screen_pixel(*BAR_LINE) == ACCENT and m.panel("launcher") is not None
 
         click(30, 14)
-        check("clicking inos opens the start menu", menu_shows(), m)
+        check("clicking INOS opens the launcher", menu_shows(), m)
         click(700, 600)
         check("clicking elsewhere closes it", not menu_shows(), m)
         click(30, 14)
-        click(*line(0))
+        click(*program(0))
         check("choosing a program starts it", m.window("Sketch") is not None, m)
         check("choosing it closes the menu", not menu_shows(), m)
         m.key("meta_l")
@@ -321,21 +350,49 @@ def test_boot_to_desktop(args):
         check("Esc closes it", not menu_shows(), m)
         m.key("meta_l")
         m.key("down")
-        m.key("down")
+        m.key("right")
         m.key("ret")
         check("the arrow keys and Enter start a program", m.window("Bounce") is not None, m)
+        m.key("meta_l")
+        m.keys("wid")
+        time.sleep(0.3)
+        m.key("ret")
+        check("typing searches, and Enter starts what is found", m.window("Widgets") is not None, m)
         click(30, 14)
-        click(*line(3))
-        time.sleep(1)
-        check("Terminal in the menu opens a terminal", m.command("windows", "(focus)")
+        click(*program(3))
+        m.window("Terminal")                         # wait until it is there
+        check("Terminal in the launcher opens a terminal", m.command("windows", "(focus)")
               and re.search(r"Terminal: at [^\n]*\(focus\)", m.out.decode(errors="replace")) is not None, m)
         m.keys("mkdir /tmp/typed\n")
         time.sleep(1)
         check("and what is typed goes to its shell", m.command("ls /tmp", "typed"), m)
         check("which is the user's, not root's", m.command("run ls -l /tmp", "guest"), m)
+        # The dock: a click starts a program, and the next ones hide and show it.
+        def widgets():
+            start = len(m.out)
+            time.sleep(0.7)
+            m.command("windows", "root:")
+            m.read_until("\nroot:", 5, start + 8)
+            found = re.search(r"Widgets: at [^\n]*", m.out[start:].decode(errors="replace"))
+            return found.group(0) if found else ""
+
+        m.command("windows raise Widgets", "root:")
+        time.sleep(0.5)
+        click(*m.dock_cell(4))
+        check("the dock minimises the window with the keys", "minimised" in widgets(), m)
+        click(*m.dock_cell(4))
+        check("and brings it back", "(focus)" in widgets(), m)
+        m.command("windows workspace 2", "root:")
+        time.sleep(0.5)
+        click(*m.dock_cell(4))
+        time.sleep(1.5)
+        start = len(m.out)
+        m.command("windows", "root:")
+        m.read_until("\nroot:", 5, start + 8)
+        check("where there is none it starts one", m.out[start:].count(b"Widgets: at") == 2, m)
         click(30, 14)
-        m.pointer(*line(7), screen, True)            # no letting go: the machine is off by then
-        check("Shut down in the menu switches the machine off", m.wait_exit() == 0, m)
+        m.pointer(*ending(2), screen, True)            # no letting go: the machine is off by then
+        check("Shut down in the launcher switches the machine off", m.wait_exit() == 0, m)
     finally:
         m.stop()
 
@@ -489,22 +546,23 @@ def test_desktop(args):
         time.sleep(1)
         check("a press on the close box can be taken back", m.window("wintest ui", 1) == (x, y, w, h), m)
 
-        # Minimise the clock with its box, then bring it back from the taskbar.
+        # Minimise the clock with its box, then bring it back from the dock.
         cx, cy, cw, ch = m.window("Clock")
         m.pointer(cx + cw + 6 - 16 - 5 - 16 - 5 + 8, cy + 12, screen, True)
         m.pointer(cx + cw + 6 - 16 - 5 - 16 - 5 + 8, cy + 12, screen, False)
         time.sleep(0.5)
         check("the minimise box minimises", m.command("windows", "Clock: at %d,%d, %d x %d pixels, minimised" % (cx, cy, cw, ch)), m)
-        # The taskbar: buttons in the order the windows opened; the clock and the picture start together).
+        # The dock: windows in the order they opened; the clock and the picture start together.
         clock = 0 if re.search(r"1  Clock: at", m.out.decode(errors="replace")) else 1
-        m.pointer(72 + clock * (132 + 6) + 30, 14, screen, True)
-        m.pointer(72 + clock * (132 + 6) + 30, 14, screen, False)
+        cell = m.dock_cell(5 + clock)
+        m.pointer(*cell, screen, True)
+        m.pointer(*cell, screen, False)
         time.sleep(0.5)
         start = len(m.out)
         m.command("windows", "root:")
         m.read_until("\nroot:", 5, start + 5)
         listing = m.out[start:].decode(errors="replace")
-        check("its taskbar button brings it back", "Clock: at" in listing and "minimised" not in listing, m)
+        check("its place in the dock brings it back", "Clock: at" in listing and "minimised" not in listing, m)
         check("the compositor counts its frames", m.command("gfx stats", "frames in the last second"), m)
 
         # A text box with "naïve" in it: to the left, twice, and the ï goes.
@@ -712,7 +770,7 @@ def test_windows(args):
         time.sleep(1.5)
         screen = (1280, 800)
         name, own = "wintest ui", (300, 200, 360, 120)
-        full, left, right = (0, 28, 1274, 739), (0, 28, 634, 739), (640, 28, 634, 739)
+        full, left, right = (0, 28, 1274, 671), (0, 28, 634, 671), (640, 28, 634, 671)     # the dock is below
         m.command('windows move 4 300 200', "root:")
 
         def now():
@@ -759,12 +817,12 @@ def test_windows(args):
         m.combo("meta_l", "right")
         check("and to the right half", now() == right, m)
         m.combo("meta_l", "up")
-        check("and to a quarter", now() == (640, 28, 634, 353), m)
+        check("and to a quarter", now() == (640, 28, 634, 319), m)
         m.combo("meta_l", "up")
         check("and to the whole screen", now() == full, m)
         m.combo("meta_l", "down")
         check("and back again", now() == at, m)
-        check("the menu did not open meanwhile", m.screen_pixel(*MENU_LINE) != ACCENT, m)
+        check("the launcher did not open meanwhile", m.screen_pixel(*BAR_LINE) != ACCENT, m)
         m.command('windows move 4 300 200', "root:")
         check("the windows command moves it", now() == own, m)      # before the mouse goes there
         m.pointer(300 + 366 - 2, 200 + 153 - 2, screen, True)
@@ -813,7 +871,11 @@ def test_windows(args):
 
         m.pointer(990, 790, screen)
         before = looks((100, 60))
-        moved = looks((330, 200))
+        moved = looks((330, 340))                    # partly under the dock
+        m.combo("meta_l", "2")
+        time.sleep(0.5)
+        m.combo("meta_l", "1")
+        check("the dock's glass shows it as if drawn at once", looks() == moved, m)
         check("a window that moves leaves nothing behind", moved != before and looks((100, 60)) == before, m)
         m.key("meta_l")
         opened = looks()
@@ -929,12 +991,6 @@ def test_session(args):
     def console_shows():
         return m.screen_pixel(1277, 797) == (30, 58, 138)
 
-    def menu(line):
-        m.key("meta_l")
-        for _ in range(line + 1):
-            m.key("down")
-        m.key("ret")
-
     try:
         if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
             check("boots to the shell (session test)", False, m)
@@ -945,6 +1001,13 @@ def test_session(args):
         check("a killed login screen comes back", process("greeter") is not None, m)
         check("guest logs in", m.log_in("guest"), m)
         m.command("ps -l", "root:")
+
+        for name in ("topbar", "dock", "launcher"):
+            old = process(name)
+            m.command("kill %s" % old, "root:")
+            time.sleep(1)
+            check("a killed %s starts again" % name, old is not None and process(name) not in (None, old), m)
+        check("and is there", m.panel("bar") is not None and m.panel("dock") is not None, m)
 
         # The desktop is a program: if it dies, it starts again.
         old = process("desktop")
@@ -965,7 +1028,7 @@ def test_session(args):
         time.sleep(1)
         check("where another user's program gets no window", m.window("Sketch", 1) is None, m)
         check("root logs in", m.log_in("root"), m)
-        menu(5)
+        m.launch("log")
         check("Log out goes back to the login screen", m.window("Log in", 10) is not None, m)
         check("and the programs have ended", process("clock") is None, m)
 
@@ -975,7 +1038,7 @@ def test_session(args):
         check("init starts a killed session manager again",
               process("session") not in (None, old) and m.window("Log in", 10) is not None, m)
         check("root logs in again", m.log_in("root"), m)
-        menu(8)
+        m.launch("text")
         time.sleep(3)
         check("Text console, for root, gives the console back", console_shows(), m)
         check("and init does not start it again", m.command("service", "session    desktop  done"), m)
@@ -990,18 +1053,19 @@ def test_session(args):
 
 
 def test_restart(args):
-    """Restart in the start menu closes everything first."""
+    """Restart in the launcher closes everything first."""
     m = Machine(args)
     try:
         if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT) or not m.log_in("guest"):
             check("guest logs in (restart test)", False, m)
             return
         m.key("meta_l")
-        for _ in range(7):
-            m.key("down")
+        time.sleep(0.3)
+        m.keys("restart")
+        time.sleep(0.3)
         m.qmp_command("input-send-event", {"events": [      # no letting go: the machine may be off by then
             {"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": "ret"}}}]})
-        check("Restart in the menu ends the services", m.read_until("init: ending every service", 15), m)
+        check("Restart in the launcher ends the services", m.read_until("init: ending every service", 15), m)
         # With -no-reboot, QEMU ends when the machine resets.
         check("and restarts the machine", m.wait_exit() == 0, m)
     finally:

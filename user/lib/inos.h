@@ -73,7 +73,7 @@ int window_create(int width, int height, const char *title, int flags);
 /* The same with the frame's top left corner at (x, y), if it fits there. */
 int window_create_at(int x, int y, int width, int height, const char *title, int flags);
 /* A window that belongs to another of ours, `owner`: it opens in the middle
-   of that, stays above it, and has no button of its own on the taskbar.
+   of that, stays above it, and has no place of its own in the dock.
    Until it closes, the owner gets no keys and no mouse. One at a time. */
 int window_dialog(int owner, int width, int height, const char *title, int flags);
 int window_draw(int window, const uint32_t *pixels);
@@ -88,7 +88,7 @@ void window_unmap(uint32_t *pixels, int width, int height);
 int window_update(int window, int x, int y, int width, int height);
 int window_resize(int window, int width, int height);
 int window_title(int window, const char *title);        /* a new one */
-/* The icon in the title bar and on the taskbar, by its name in /icons. A
+/* The icon in the title bar and in the dock, by its name in /icons. A
    window starts with the one that has its program's name. */
 int window_icon(int window, const char *name);
 /* For moving pictures: ask for one EVENT_FRAME, which comes when the desktop

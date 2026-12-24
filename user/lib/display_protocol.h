@@ -68,10 +68,34 @@ enum display_message_type {
                                    3 the right half, 4 to 7 the quarters          */
     DISPLAY_WORKSPACE  = 108,   /* key: 0 to 3; id: this window goes there, or 0: show it */
 
-    DISPLAY_WINDOW     = 150,   /* id, x, y, width, height, flags, text, key: workspace */
+    /* For the desktop's own panels (panel.h) */
+    DISPLAY_PANEL      = 110,   /* the bar, dock or launcher: key, which; width, height; y:
+                                   so many rows at the top have no glass under them.
+                                   Carries the pixels, with alpha in the top byte: they
+                                   show from the next DISPLAY_UPDATE. So do those of
+                                   DISPLAY_RESIZE. The answer is a DISPLAY_OPENED    */
+    DISPLAY_SCREEN     = 111,   /* DISPLAY_DONE has its width and height          */
+    DISPLAY_LAUNCHER   = 112,   /* key: 0 hide it, 1 show it, 2 the other one     */
+    DISPLAY_START      = 113,   /* text: a program and its arguments              */
+    DISPLAY_NOTICE     = 114,   /* gives a DISPLAY_LINE if there is something to say */
+    DISPLAY_SESSION    = 115,   /* key: how to end, from session.h                */
+    DISPLAY_PANELS     = 116,   /* gives a DISPLAY_LINE for each, for tests       */
+
+    DISPLAY_WINDOW     = 150,   /* id, x, y, width, height, flags, key: workspace, kind:
+                                   the window it is a dialog of, or 0, text: the title,
+                                   and from DISPLAY_ICON_AT on its icon           */
     DISPLAY_LINE       = 151,   /* text                                           */
-    DISPLAY_DONE       = 152,   /* error                                          */
+    DISPLAY_DONE       = 152,   /* error. After DISPLAY_LIST also key: the workspace that
+                                   shows, and flags: 1 if the launcher does       */
 };
+
+#define DISPLAY_ICON_AT 64              /* a title is shorter */
+
+/* Panels, and the events that only they get */
+enum { PANEL_BAR, PANEL_DOCK, PANEL_LAUNCHER, PANELS };
+#define PANEL_CHANGED 100               /* a window, the workspace, the notice or the launcher:
+                                           ask for the list again                 */
+#define PANEL_LEAVE   101               /* the pointer is no longer over it       */
 
 /* flags, besides those of inos.h: WINDOW_RESIZABLE (1), WINDOW_BEHIND (2),
    WINDOW_DIALOG (4) */

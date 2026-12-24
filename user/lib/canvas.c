@@ -16,12 +16,24 @@ static uint32_t *at(const struct canvas *c, int x, int y) {
     return c->pixels + (size_t)y * (size_t)c->pitch + x;
 }
 
+static uint32_t solid;              /* 0, or the alpha of a solid pixel if we keep it */
+
+void canvas_keep_alpha(void) {
+    solid = 0xFF000000;
+}
+
 void canvas_fill(struct canvas *c, int x, int y, int w, int h, uint32_t colour) {
     if (!clip(c, &x, &y, &w, &h)) return;
+    colour |= solid;
     for (int row = y; row < y + h; row++) {
         uint32_t *p = at(c, x, row);
         for (int i = 0; i < w; i++) p[i] = colour;
     }
+}
+
+void canvas_clear(struct canvas *c, int x, int y, int w, int h) {
+    if (!clip(c, &x, &y, &w, &h)) return;
+    for (int row = y; row < y + h; row++) memset(at(c, x, row), 0, (size_t)w * 4);
 }
 
 /* `alpha` parts of `over` and 255 - alpha of `under`, rounded. */
@@ -29,10 +41,20 @@ static uint32_t mix(uint32_t over, uint32_t under, uint32_t alpha) {
     return (over * alpha + under * (255 - alpha) + 127) / 255;
 }
 
+/* The same on a pixel that is itself partly clear. */
+static uint32_t blend_clear(uint32_t over, uint32_t under, uint32_t alpha) {
+    uint32_t below = (under >> 24) * (255 - alpha), all = alpha * 255 + below, result = (all + 127) / 255 << 24;
+    for (int shift = 0; shift < 24; shift += 8) {
+        result |= ((over >> shift & 0xFF) * alpha * 255 + (under >> shift & 0xFF) * below + all / 2) / all << shift;
+    }
+    return result;
+}
+
 static uint32_t blend(uint32_t over, uint32_t under, uint32_t alpha) {
-    if (alpha == 255) return over & 0xFFFFFF;
+    if (alpha == 255) return (over & 0xFFFFFF) | solid;
     if (alpha == 0) return under;
-    return mix(over >> 16 & 0xFF, under >> 16 & 0xFF, alpha) << 16 |
+    if (solid && under >> 24 != 255) return blend_clear(over, under, alpha);
+    return solid | mix(over >> 16 & 0xFF, under >> 16 & 0xFF, alpha) << 16 |
            mix(over >> 8 & 0xFF, under >> 8 & 0xFF, alpha) << 8 |
            mix(over & 0xFF, under & 0xFF, alpha);
 }
@@ -65,7 +87,7 @@ void canvas_round(struct canvas *c, int x, int y, int w, int h, int radius, uint
         for (int col = x; col < x + w; col++) {
             if (col == left + corner || (col == x && col > left + corner)) {    /* between the corners */
                 int end = left + width - corner < x + w ? left + width - corner : x + w;
-                if (alpha == 255) for (; col < end; col++) p[col] = colour;
+                if (alpha == 255) for (; col < end; col++) p[col] = colour | solid;
                 else for (; col < end; col++) p[col] = blend(colour, p[col], (uint32_t)alpha);
                 if (col >= x + w) break;
             }
@@ -80,7 +102,7 @@ void canvas_line(struct canvas *c, int x0, int y0, int x1, int y1, uint32_t colo
     int dy = y1 > y0 ? y0 - y1 : y1 - y0, sy = y0 < y1 ? 1 : -1;
     int error = dx + dy;
     for (;;) {                                  /* Bresenham's line */
-        if (x0 >= 0 && y0 >= 0 && x0 < c->width && y0 < c->height) *at(c, x0, y0) = colour;
+        if (x0 >= 0 && y0 >= 0 && x0 < c->width && y0 < c->height) *at(c, x0, y0) = colour | solid;
         if (x0 == x1 && y0 == y1) break;
         int twice = 2 * error;
         if (twice >= dy) { error += dy; x0 += sx; }
@@ -122,7 +144,7 @@ void canvas_glyph(struct canvas *c, int x, int y, int character, uint32_t colour
     const uint8_t *glyph = glyph_of(character);
     for (int gy = 0; gy < CANVAS_TEXT_H; gy++) {
         uint32_t *p = at(c, x, y + gy);
-        for (int gx = 0; gx < CANVAS_TEXT_W; gx++) p[gx] = (glyph[gy] << gx) & 0x80 ? colour : behind;
+        for (int gx = 0; gx < CANVAS_TEXT_W; gx++) p[gx] = (glyph[gy] << gx) & 0x80 ? colour | solid : behind | solid;
     }
 }
 
@@ -146,6 +168,16 @@ void canvas_blit(struct canvas *to, int x, int y, const struct canvas *from) {
     if (!clip(to, &x, &y, &w, &h)) return;
     for (int row = 0; row < h; row++) {
         memcpy(at(to, x, y + row), at(from, x - left, y - top + row), (size_t)w * 4);
+    }
+}
+
+void canvas_layer(struct canvas *to, int x, int y, const struct canvas *from) {
+    int left = x, top = y, w = from->width, h = from->height;
+    if (!clip(to, &x, &y, &w, &h)) return;
+    for (int row = y; row < y + h; row++) {
+        const uint32_t *source = at(from, x - left, row - top);
+        uint32_t *p = at(to, x, row);
+        for (int i = 0; i < w; i++) if (source[i] >> 24) p[i] = blend(source[i], p[i], source[i] >> 24);
     }
 }
 

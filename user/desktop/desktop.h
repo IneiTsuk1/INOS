@@ -1,8 +1,7 @@
 /* The display server (/bin/desktop): the session manager (user/session.c)
    lends it the screen, the keyboard and the mouse, and runs it as the user
-   who logged in. It manages every program's windows, and draws them all. It also
-   draws the taskbar and the start menu, until those are programs of their
-   own (docs/gui.md).
+   who logged in. It manages every program's windows, and draws them all. The
+   bar, the dock and the launcher are programs too, on glass that it draws.
 
      main.c      starting, waiting for something to happen, stopping
      clients.c   the programs' channels: display_protocol.h
@@ -12,10 +11,10 @@
      input.c     the mouse and the keyboard
      shortcuts.c the desktop's own keys, and the window switcher
      glass.c     blurred glass, and shadows
-     icons.c     the pictures in /icons
+     panels.c    the bar, the dock and the launcher
      drag.c      what is dragged from one window to another
      clipboard.c what was copied
-     shell.c     the taskbar, the start menu, and starting programs
+     shell.c     starting programs, and the panels again when they end
 
    One thread, which never waits for a program: a program that hangs only
    stops its own window. */
@@ -25,13 +24,15 @@
 #include "canvas.h"
 #include "display_protocol.h"
 #include "font.h"
+#include "icon.h"
 #include "theme.h"
 
 #define TITLE_H    30               /* the title bar, above the drawing area   */
 #define BORDER     3                /* the frame on the other three sides      */
 #define RADIUS     10               /* of a window's corners */
 #define INNER_RADIUS (RADIUS - BORDER)      /* and of its drawing area's, at the bottom */
-#define GLASS_RADIUS 10             /* and of the menu's and the switcher's */
+#define GLASS_RADIUS 10             /* and of the switcher's, */
+#define PANEL_RADIUS 16             /* and of the dock's and the launcher's */
 #define SHADOW     14               /* how far a shadow reaches, */
 #define SHADOW_DOWN 4               /* from this much below what casts it */
 #define BOX_SIZE   16               /* the title bar's boxes */
@@ -44,6 +45,7 @@
 #define TOP_BAR    28               /* the bar along the top of the desktop    */
 #define WORKSPACES 4
 #define ICON_NAME  32
+#define MAX_GLASS  3                /* over the windows: the dock, the launcher and the switcher */
 
 struct rect { int x, y, w, h; };
 
@@ -122,6 +124,7 @@ bool request_resize(struct window *w, int width, int height);
 bool request_frame(struct window *w, struct rect frame, bool keep_right, bool keep_bottom);
 struct rect zone_rect(enum zone zone);
 bool place_window(struct window *w, enum zone zone);
+void work_area_changed(void);                   /* the dock came, went or grew */
 
 /* ---- frames.c -------------------------------------------------------------------- */
 
@@ -199,22 +202,20 @@ void shortcut_mouse(int buttons);
 void switcher_forget(const struct window *w);
 void draw_switcher(struct canvas *on, int ox, int oy, struct rect r);
 
-/* The switcher, if it is open; the same as menu_glass. */
-bool switcher_glass(struct rect *r);
+bool switcher_glass(struct rect *r);            /* where it is; false: it is closed */
+void switcher_close(void);
 
 /* ---- glass.c ------------------------------------------------------------------------ */
 
+#define TINT       178              /* of 255: how little of what is behind it shows */
+#define TINT_LARGE 214              /* where there is much to read on it */
+
 /* Glass over what is on the canvas now, all of it at once: see
-   grow_over_glass. Then the light along its edge. */
-void draw_glass(struct canvas *on, struct rect r, int ox, int oy, int radius);
+   compose_around. Then the light along its edge. */
+void draw_glass(struct canvas *on, struct rect r, int ox, int oy, int radius, int tint);
 void draw_glass_edge(struct canvas *on, struct rect r, int ox, int oy, int radius);
 struct rect with_shadow(struct rect r);
 void draw_shadow(struct canvas *on, struct rect r, int ox, int oy);
-
-/* ---- icons.c ------------------------------------------------------------------------ */
-
-/* 16 or 32 pixels. An unknown name gives the icon that stands for any program. */
-void draw_icon(struct canvas *on, int x, int y, int size, const char *name);
 
 /* ---- drag.c ------------------------------------------------------------------------ */
 
@@ -227,20 +228,35 @@ void drag_answer(const struct window *w, int step, bool yes);
 void drag_forget(const struct window *w);       /* it is going */
 void draw_drag(struct canvas *on, int ox, int oy, struct rect r);
 
+/* ---- panels.c ----------------------------------------------------------------------- */
+
+/* A program wants to be the panel m->key. What it draws is in the window we
+   give back, which is not one of the pile. NULL (errno) if it cannot be. */
+struct window *panel_add(int channel, const struct display_message *m, uint32_t *pixels);
+void panel_remove(struct window *w);
+bool panel_pixels(struct window *w, uint32_t *pixels, int width, int height);  /* for the next update */
+void panel_update(struct window *w, struct rect part);
+int work_bottom(void);              /* windows that fill the screen end here, above the dock */
+bool launcher_shows(void);
+void show_launcher(bool show);
+bool launcher_key(int key);         /* false: it is not open, and the key is for a window */
+/* The panels' share of the mouse: true if no window may see it. `busy`: a
+   window has the mouse. */
+bool panel_mouse(int x, int y, int buttons, int wheel, bool pressed, bool busy);
+void windows_changed(void);         /* or what else the panels show: they will be told */
+void tell_panels(void);
+int panel_line(int line, char *out, size_t size);       /* 0: there is no such line */
+int panel_glass(struct rect *out);  /* where glass is over the windows: how many, at most 2 */
+void draw_bar(struct canvas *on, int ox, int oy);
+void draw_panels(struct canvas *on, int ox, int oy, struct rect r);
+
 /* ---- shell.c ---------------------------------------------------------------------- */
 
 void shell_start(bool after_crash);
-void draw_shell(struct canvas *on, int ox, int oy, bool bar);
-void draw_menu(struct canvas *on, int ox, int oy, struct rect r);
-void damage_bar(void);
+void start_command(char *line);     /* "program arguments"; it is changed */
 void start_terminal(void);
-bool menu_is_open(void);
-bool menu_glass(struct rect *r);     /* where its glass is; false: it is closed */
-void menu_key(int key);
-/* The menu's share of the mouse: true if no window may see it. `busy`: a
-   window has the mouse. */
-bool menu_mouse(int x, int y, int buttons, bool pressed, bool busy);
-void click_taskbar(int x, int y);
+void show_notice(const char *format, ...) __attribute__((format(printf, 1, 2)));
+const char *current_notice(void);   /* "": there is none */
 /* Programs that ended, and a notice whose time is up: when to call it
    next, in ms, or -1. */
 int shell_tick(void);
@@ -248,5 +264,6 @@ int shell_tick(void);
 /* ---- main.c ------------------------------------------------------------------------ */
 
 int64_t now_us(void);
+bool quitting(void);
 void desktop_quit(int code);        /* close every window, then end with this exit code */
-extern bool login_screen;           /* only the login window: no taskbar, no menu, no boxes */
+extern bool login_screen;           /* only the login window: no panels, no boxes */

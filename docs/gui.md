@@ -21,7 +21,7 @@ The rules:
 - Applications talk only to the display server, through the library. A
   program draws in shared memory, so its pixels are never copied through a
   system call.
-- The taskbar and launcher are clients of the display server too, so they can
+- The bar, dock and launcher are clients of the display server too, so they can
   be changed or replaced without touching it.
 
 ## Stages
@@ -31,8 +31,8 @@ The rules:
 2. **Display server** (done): `/bin/desktop` does what the kernel's window
    manager did: windows, stacking, focus, moving, resizing, minimising,
    damage. The library's window calls kept their shapes, so programs did not
-   change. The terminal is a program, on a pseudo-terminal. The taskbar and
-   the start menu are still drawn by the server, until stage 6.
+   change. The terminal is a program, on a pseudo-terminal. The bar, the
+   dock and the launcher followed in stage 6.
 3. **Init and session manager** (done): the kernel starts `/bin/init`, which
    runs the background services and the session manager. That shows the login
    screen, and runs the desktop as the user who logged in. Crashed desktops and
@@ -49,8 +49,8 @@ The rules:
    the screen today is the one framebuffer the bootloader set up.
 6. **Desktop environment**, in the Aurora design. The look is done
    ([desktop.md](desktop.md#the-look-aurora)): colours, glass, round windows,
-   wallpaper and icons. Next: the top bar, a dock and a launcher with search as
-   programs; then quick settings, notifications, settings, animations and
+   wallpaper and icons. So are the top bar, the dock and the launcher with search,
+   as programs ([desktop.md](desktop.md#the-bar-the-dock-and-the-launcher)). Next: quick settings, notifications, settings, animations and
    wallpapers that change.
 7. **Applications:** the file manager and the system monitor first, then an
    editor, and last a browser.

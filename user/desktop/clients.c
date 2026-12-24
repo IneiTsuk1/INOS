@@ -1,9 +1,12 @@
 #include "desktop.h"
+#include "session.h"
 
-/* A connected program. It has a window once it has sent DISPLAY_OPEN. */
+/* A connected program. It has a window once it has sent DISPLAY_OPEN, or one
+   that is not in the pile (panels.c) after DISPLAY_PANEL. */
 struct client {
     int channel;                    /* -1: a free entry */
     struct window *window;
+    bool is_panel;
 };
 static struct client clients[MAX_CLIENTS];
 static int listener = -1;
@@ -50,7 +53,7 @@ void send_event(struct window *w, struct window_event e) {
     /* A program that is behind needs only the newest position and size. */
     bool newer = last && last->type == e.type &&
                  ((e.type == EVENT_MOUSE && last->buttons == e.buttons) || e.type == EVENT_RESIZE ||
-                  e.type == EVENT_DRAG);
+                  e.type == EVENT_DRAG || e.type == PANEL_CHANGED);
     /* The last places are for what a program must not miss. */
     bool small = e.type == EVENT_KEY || e.type == EVENT_MOUSE || e.type == EVENT_WHEEL || e.type == EVENT_PASTE ||
                  e.type == EVENT_DRAG;
@@ -117,13 +120,15 @@ static bool open_window(struct client *c, struct display_message *m, int fd) {
     }
     uint32_t *pixels = c->window || m->version < 1 ? NULL : map_pixels(fd, m->width, m->height);
     if (pixels) {
-        c->window = window_add(c->channel, m, pixels);
+        errno = ENOMEM;
+        c->is_panel = m->type == DISPLAY_PANEL;
+        c->window = c->is_panel ? panel_add(c->channel, m, pixels) : window_add(c->channel, m, pixels);
         if (c->window) {
             answer.error = 0;
             answer.id = c->window->id;
         } else {
+            answer.error = errno;
             munmap(pixels, (size_t)m->width * (size_t)m->height * 4);
-            answer.error = ENOMEM;
         }
     }
     if (!reply(c, &answer)) return false;
@@ -141,16 +146,54 @@ static void update_part(struct window *w, const struct display_message *m) {
     if (y0 < 0) y0 = 0;
     if (x1 > w->content.width) x1 = w->content.width;
     if (y1 > w->content.height) y1 = w->content.height;
-    if (hidden(w) || x1 <= x0 || y1 <= y0) return;
+    if (x1 <= x0 || y1 <= y0 || hidden(w)) return;
     add_damage(w->x + BORDER + (int)x0, w->y + TITLE_H + (int)y0, (int)(x1 - x0), (int)(y1 - y0));
 }
 
-/* The windows command: for root, and for the user whose desktop this is. */
-static bool manage(struct client *c, const struct display_message *m) {
+/* For root, and for the user whose desktop this is. */
+static bool may_manage(const struct client *c) {
     struct channel_peer who;
+    return channel_peer(c->channel, &who) == 0 && (who.uid == 0 || who.uid == geteuid());
+}
+
+/* What the panels ask, besides the list. An errno value, or 0. */
+static int panel_request(struct client *c, struct display_message *m, struct display_message *done) {
+    struct display_message line = { .type = DISPLAY_LINE };
+    switch (m->type) {
+    case DISPLAY_SCREEN:
+        done->width = screen.width;
+        done->height = screen.height;
+        return 0;
+    case DISPLAY_LAUNCHER:
+        show_launcher(m->key == 2 ? !launcher_shows() : m->key == 1);
+        return 0;
+    case DISPLAY_START:
+        show_launcher(false);
+        start_command(m->text);
+        return 0;
+    case DISPLAY_NOTICE:
+        snprintf(line.text, sizeof(line.text), "%s", current_notice());
+        return line.text[0] == '\0' || reply(c, &line) ? 0 : EPIPE;
+    case DISPLAY_PANELS:
+        for (int i = 0; panel_line(i, line.text, sizeof(line.text)); i++) if (!reply(c, &line)) return EPIPE;
+        return 0;
+    case DISPLAY_SESSION:
+        if (m->key != SESSION_DONE && m->key != SESSION_RESTART && m->key != SESSION_SHUT_DOWN &&
+            m->key != SESSION_TEXT_CONSOLE) return EINVAL;
+        if (m->key == SESSION_TEXT_CONSOLE && geteuid() != 0) return EPERM;     /* it is a root shell */
+        desktop_quit(m->key);                   /* the session manager does it once every window is closed */
+        return 0;
+    }
+    return EINVAL;
+}
+
+/* The windows command, and the panels. */
+static bool manage(struct client *c, struct display_message *m) {
     struct display_message done = { .type = DISPLAY_DONE };
     struct window *w = window_with_id(m->id);
-    if (channel_peer(c->channel, &who) < 0 || (who.uid != 0 && who.uid != geteuid())) {
+    if (login_screen && m->type >= DISPLAY_PANEL) {
+        done.error = EPERM;
+    } else if (!may_manage(c)) {
         done.error = EPERM;
     } else if (m->type == DISPLAY_LIST) {
         for (w = bottom; w; w = w->next) {
@@ -159,10 +202,15 @@ static bool manage(struct client *c, const struct display_message *m) {
                 .width = w->content.width, .height = w->content.height,
                 .flags = (w->resizable ? WINDOW_RESIZABLE : 0) | (w->minimised ? DISPLAY_MINIMISED : 0) |
                          (w == focus ? DISPLAY_FOCUSED : 0) | (w->zone == ZONE_FULL ? DISPLAY_MAXIMISED : 0),
-                .key = w->workspace };
-            snprintf(one.text, sizeof(one.text), "%s", w->title);
+                .key = w->workspace, .kind = w->owner ? w->owner->id : 0 };
+            snprintf(one.text, DISPLAY_ICON_AT, "%s", w->title);
+            snprintf(one.text + DISPLAY_ICON_AT, sizeof(one.text) - DISPLAY_ICON_AT, "%s", w->icon);
             if (!reply(c, &one)) return false;
         }
+        done.key = workspace;
+        done.flags = launcher_shows();
+    } else if (m->type >= DISPLAY_SCREEN) {
+        done.error = panel_request(c, m, &done);
     } else if (m->type == DISPLAY_STATS) {
         struct display_message line = { .type = DISPLAY_LINE };
         for (int i = 0; stats_line(i, line.text, sizeof(line.text)); i++) if (!reply(c, &line)) return false;
@@ -198,11 +246,26 @@ static bool manage(struct client *c, const struct display_message *m) {
     return reply(c, &done);
 }
 
+/* The few messages that a panel's window understands. */
+static bool panel_message(struct client *c, const struct display_message *m, int fd) {
+    if (m->type == DISPLAY_UPDATE) {
+        panel_update(c->window, (struct rect){ m->x, m->y, m->width, m->height });
+        return true;
+    }
+    if (m->type != DISPLAY_RESIZE) return false;
+    uint32_t *pixels = map_pixels(fd, m->width, m->height);
+    if (pixels && panel_pixels(c->window, pixels, m->width, m->height)) return true;
+    if (pixels) munmap(pixels, (size_t)m->width * (size_t)m->height * 4);
+    return false;
+}
+
 /* False if the program broke the protocol: its channel is closed. */
 static bool handle_message(struct client *c, struct display_message *m, int fd) {
     if (m->type == DISPLAY_OPEN) return open_window(c, m, fd);
+    if (m->type == DISPLAY_PANEL) return may_manage(c) && open_window(c, m, fd);
     if (m->type >= DISPLAY_LIST) return manage(c, m);
     if (c->window == NULL) return false;
+    if (c->is_panel) return panel_message(c, m, fd);
     if (m->type == DISPLAY_UPDATE) {
         update_part(c->window, m);
         return true;
@@ -227,7 +290,7 @@ static bool handle_message(struct client *c, struct display_message *m, int fd) 
     if (m->type == DISPLAY_ICON) {
         snprintf(c->window->icon, sizeof(c->window->icon), "%s", m->text);
         damage_frame(c->window);
-        damage_bar();
+        windows_changed();
         return true;
     }
     if (m->type == DISPLAY_FRAME) {
@@ -246,10 +309,12 @@ static bool handle_message(struct client *c, struct display_message *m, int fd) 
 }
 
 static void drop_client(struct client *c) {
-    if (c->window) window_remove(c->window);
+    if (c->window && c->is_panel) panel_remove(c->window);
+    else if (c->window) window_remove(c->window);
     close(c->channel);
     c->channel = -1;
     c->window = NULL;
+    c->is_panel = false;
 }
 
 static void read_client(struct client *c) {
@@ -284,7 +349,7 @@ static void accept_clients(void) {
         if (channel < 0) return;
         struct client *c = NULL;
         for (int i = 0; i < MAX_CLIENTS && c == NULL; i++) if (clients[i].channel < 0) c = &clients[i];
-        if (c && welcome(channel) && fcntl(channel, F_SETFL, O_NONBLOCK) == 0) *c = (struct client){ channel, NULL };
+        if (c && welcome(channel) && fcntl(channel, F_SETFL, O_NONBLOCK) == 0) *c = (struct client){ .channel = channel };
         else close(channel);                    /* the program sees it closed */
     }
 }
