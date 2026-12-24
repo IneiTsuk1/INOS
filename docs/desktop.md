@@ -27,7 +27,10 @@ The session manager starts it for each user who logs in, and as that user
 | `input.c` | The mouse and the keyboard |
 | `shortcuts.c` | The desktop's own keys, and the window switcher |
 | `glass.c` | Blurred glass, and shadows |
-| `panels.c` | Where the bar, the dock and the launcher are, and their mouse and keys |
+| `panels.c` | Where the bar, the dock and the other panels are, and their mouse and keys |
+| `animate.c` | Fading in and out |
+| `wallpaper.c` | The picture behind everything, by the time of day |
+| `notices.c` | The notifications |
 | `drag.c` | What is dragged from one window to another |
 | `clipboard.c` | What was copied |
 | `shell.c` | Starting programs, and the panels again when they end |
@@ -60,13 +63,14 @@ screen, `desktop USER` straight as that user (that shell is root's anyway).
 
 ## The bar, the dock and the launcher
 
-Three programs that the desktop starts, as the user who logged in. If one ends,
+Programs that the desktop starts, as the user who logged in. If one ends,
 it is started again (unless it ends three times within 5 seconds of starting), and the
 windows and shortcuts work without it.
 
 - **The bar** (`user/topbar.c`), along the top: the INOS button for the launcher,
   the title of the window with the keys, the date and time, and the four
-  workspaces. If a program cannot start or crashes, the bar says so for 6 seconds.
+  workspaces. At the right is the button for quick settings, with a dot while
+  there is a notification that you have not seen.
 - **The dock** (`user/dock.c`), at the bottom: a button for the launcher, the
   programs in [`/etc/dock`](../root/etc/dock), and after a line the other open windows
   of this workspace. A mark shows what is open, a longer blue one what has the
@@ -95,6 +99,49 @@ behind. When a window, the workspace or the notice changes, it sends `PANEL_CHAN
 and the panel asks for the list again. It only takes panels, and their requests,
 from root's programs and those of the user whose desktop it is.
 `windows panels` shows where they are.
+
+## Quick settings, notifications and Settings
+
+- **Quick settings** (`user/quick.c`): the button at the right of the bar, or
+  Windows+A. Dark colours, quiet, and animations on or off; the volume; the
+  machine's address; and the newest notifications. A click on one shows the window
+  of the program that sent it, and forgets it.
+- **Notifications** (`user/toast.c`): a new one pops up at the top right for 6
+  seconds, unless Quiet is on. The desktop says there when a program
+  crashes or cannot start. Any program of the user's or root's can send one with
+  `notify(title, text, icon)`, also without a window. The server keeps the newest 20.
+- **Settings** (`user/settings.c`): in the launcher, in quick settings, or
+  Windows+I. Light or dark, the accent colour, the text size, animations, the
+  wallpaper, the volume, quiet, and what the machine is.
+
+What you choose is saved in two text files in your home directory, which can be
+edited by hand too: `.theme` ([below](#themes)) and `.desktop`. What they do not
+say comes from [`/etc/theme`](../root/etc/theme) and [`/etc/desktop`](../root/etc/desktop):
+
+```
+wallpaper = dynamic      by the time of day, or the path of a .bmp file
+animations = on
+quiet = off
+volume = 100
+```
+
+**How a change reaches everyone** (`user/lib/settings.h`): the program that changed
+something writes the file and sends `DISPLAY_SETTINGS`. The server reads the files
+again and sends `EVENT_THEME` to every window. `window_event` reads the theme
+again when that comes, so a program only has to draw; `ui_wait` does that too.
+
+**The volume** is `/dev/volume`, 0 to 100. It works on the samples
+(`src/sound.c`), so it is the same with every sound card. Quick settings set it to the saved
+value when the desktop starts.
+
+**The wallpaper** is night, aurora at dawn and dusk, or day, and goes from one to
+the next in 12 steps. `tools/make_wallpaper.py` makes all three; they are in
+`/pictures/wallpapers`, where Settings finds any other .bmp file too.
+
+**Animations:** windows fade in 0.15 seconds when they open, close, are minimised
+or come back; panels also move a little. Only the picture fades: a window that opens has
+the mouse and the keys at once, and one that closed is gone. What still shows
+of it is a copy.
 
 ## The terminal
 
@@ -214,6 +261,8 @@ The memory is reference-counted: the last mapping to go frees it.
 | Keys | What they do |
 | --- | --- |
 | Windows key | The launcher |
+| Windows+A | Quick settings |
+| Windows+I | Settings |
 | Alt+Tab, Alt+Shift+Tab | Choose a window: hold Alt, and let go on the one you want. Esc: none |
 | Alt+F4 | Close the window |
 | Windows+Up | Maximise; from a half, a quarter |
@@ -423,3 +472,6 @@ Files can be dropped now, but no program offers them yet: the file manager
 - **`tests/hwtest.py`, drag:** text within a text area, a line of a list, the
   terminal's text, a window that refuses, Esc, and a file dropped on a program and
   on the terminal.
+- **`tests/hwtest.py`, settings:** Settings and quick settings change the colours, the
+  accent and the wallpaper, and save them; a notification pops up, or not while it is
+  quiet; windows fade, or not.

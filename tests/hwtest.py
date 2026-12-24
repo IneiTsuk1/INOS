@@ -189,11 +189,11 @@ class Machine:
         return None
 
     def panel(self, name):
-        """(x, y, width, height) of the bar, the dock or the launcher, or None:
+        """(x, y, width, height) of the bar, the dock or another panel, or None:
         it does not show."""
         start = len(self.out)
         self.type("windows panels\r")
-        self.read_until("\n  launcher: ", 10, start)
+        self.read_until("\n  toast: ", 10, start)
         self.read_until("\nroot:", 10, len(self.out) - 1)
         m = re.search(r"  %s: at (-?\d+),(-?\d+), (\d+) x (\d+) pixels" % name, self.out[start:].decode(errors="replace"))
         return tuple(int(v) for v in m.groups()) if m else None
@@ -203,6 +203,14 @@ class Machine:
         /etc/dock, a line, and the other windows."""
         x, y, w, h = self.panel("dock")
         return x + 6 + 46 * i + (11 if i > 4 else 0) + 23, y + h // 2
+
+    def process(self, name):
+        """Its number, or None if there is none."""
+        start = len(self.out)
+        self.command("ps", "powerbtn")
+        self.read_until("\nroot:", 5, start + 8)
+        ids = re.findall(rb"\n +(\d+) [^\n]*  %s\r?(?=\n)" % name.encode(), self.out[start:])
+        return ids[-1].decode() if ids else None
 
     def launch(self, name):
         """Open the launcher, search for this, and press Enter on it."""
@@ -359,7 +367,7 @@ def test_boot_to_desktop(args):
         m.key("ret")
         check("typing searches, and Enter starts what is found", m.window("Widgets") is not None, m)
         click(30, 14)
-        click(*program(3))
+        click(*program(4))
         m.window("Terminal")                         # wait until it is there
         check("Terminal in the launcher opens a terminal", m.command("windows", "(focus)")
               and re.search(r"Terminal: at [^\n]*\(focus\)", m.out.decode(errors="replace")) is not None, m)
@@ -847,7 +855,7 @@ def test_windows(args):
         check("Ctrl+Alt+T opens a terminal there", focus() == "Terminal" and b", workspace 2 (focus)" in m.out, m)
         m.combo("alt", "f4")
         check("Alt+F4 closes it", focus() is None, m)
-        click(1280 - 4 - 4 * 22 + 8, 14)
+        click(1280 - 60 - 4 * 22 + 8, 14)          # left of the button for quick settings
         check("a click on the bar goes back to the first", focus() == name, m)
         m.combo("meta_l", "shift", "3")
         check("a window can be sent to another one", focus() == "Terminal" and b", workspace 3" in m.out, m)
@@ -976,17 +984,117 @@ def test_drag(args):
         m.stop()
 
 
+def test_settings(args):
+    """Quick settings, notifications, the Settings program, and what they
+    change: every program shows it at once, and it is saved."""
+    m = Machine(args)
+    screen = (1280, 800)
+
+    def click(x, y):
+        m.pointer(x, y, screen, True)
+        m.pointer(x, y, screen, False)
+        time.sleep(0.5)
+
+    def frames():
+        start = len(m.out)
+        m.command("windows stats", "inside one window")
+        return int(re.search(r"in all: (\d+) frames", m.out[start:].decode(errors="replace")).group(1))
+
+    def saved(file, line):
+        return m.command("cat /home/guest/%s" % file, "\n" + line, 5)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT) or not m.log_in("guest"):
+            check("guest logs in (settings test)", False, m)
+            return
+        m.combo("meta_l", "i")
+        place = m.window("Settings")
+        check("Windows+I opens Settings", place is not None, m)
+        if place is None:
+            return
+        x, y = place[0] + 3, place[1] + TITLE
+        cx, cy, cw, ch = m.window("Picture")
+        beside = (cx + 3 + 8, cy + TITLE + 30)          # the picture's edge, in the window colour
+        check("the windows are light", m.screen_pixel(*beside) == FROST, m)
+        click(x + 182 + 190 + 8, y + 59)
+        dark = (24, 34, 54)
+        check("Dark makes it dark, and other programs' windows too",
+              m.screen_pixel(x + 400, y + 350) == dark and m.screen_pixel(*beside) == dark, m)
+        check("and is saved", saved(".theme", "base = dark"), m)
+        click(x + 182 + 90 + 8, y + 95 + 28)            # Mint
+        check("the accent is another colour", m.screen_pixel(1135, 8) == (79, 191, 159), m)
+
+        sky = (20, 100)
+        before = m.screen_pixel(*sky)
+        click(x + 60, y + 14 + 18 + 9)                  # the Wallpaper page
+        click(x + 182 + 100, y + 94 + 3 * 18 + 9)       # Night
+        night = m.screen_pixel(*sky)
+        check("another wallpaper", night != before and sum(night) < 160, m)
+
+        m.combo("meta_l", "a")
+        time.sleep(0.6)
+        quick = m.panel("quick")
+        check("Windows+A opens quick settings", quick is not None, m)
+        m.keys("x")                                     # nothing that a window should get
+        m.key("esc")
+        time.sleep(0.5)
+        check("and Esc closes them", m.panel("quick") is None, m)
+        click(1250, 14)
+        quick = m.panel("quick")
+        check("so does the button on the bar", quick is not None, m)
+        click(quick[0] + 60, quick[1] + 40)
+        check("light again, from there", m.screen_pixel(x + 400, y + 350) == FROST and saved(".theme", "base = light"), m)
+        click(quick[0] + 42 + 121, quick[1] + 99)       # the middle of the volume
+        check("the volume is a slider", saved(".desktop", "volume = 50") and m.command("sound", "volume 50"), m)
+        click(600, 100)
+        check("a click elsewhere closes them", m.panel("quick") is None, m)
+
+        def send_one():
+            click(x + 60, y + 14 + 3 * 18 + 9)          # the Notifications page
+            click(x + 182 + 50, y + 98)
+        send_one()
+        toast = m.panel("toast")
+        check("a notification pops up", toast is not None and toast[1] == 36, m)
+        time.sleep(6.5)
+        check("and goes by itself", m.panel("toast") is None, m)
+        click(1250, 14)
+        taller = m.panel("quick")
+        check("quick settings keep it", taller is not None and taller[3] > quick[3], m)
+        click(quick[0] + 180, quick[1] + 40)            # Quiet
+        check("Quiet is saved", saved(".desktop", "quiet = on"), m)
+        click(quick[0] + 300, quick[1] + 159)           # Clear
+        cleared = m.panel("quick")
+        check("Clear forgets them", cleared is not None and cleared[3] == quick[3], m)
+        m.key("esc")
+        send_one()
+        check("while it is quiet nothing pops up", m.panel("toast") is None, m)
+
+        def moves():
+            """Frames drawn while a window goes and comes back."""
+            before = frames()
+            m.command("windows minimise Picture", "root:")
+            time.sleep(0.5)
+            m.command("windows raise Picture", "root:")
+            time.sleep(0.5)
+            return frames() - before
+        fading = moves()
+        click(1250, 14)
+        click(quick[0] + 290, quick[1] + 40)            # Animations
+        m.key("esc")
+        time.sleep(0.5)
+        plain = moves()
+        check("windows fade, unless animations are off", fading >= plain + 5, m)
+
+        m.command("kill %s" % m.process("quick"), "root:")
+        time.sleep(1)
+        click(1250, 14)
+        check("quick settings start again when they end", m.panel("quick") is not None, m)
+    finally:
+        m.stop()
+
+
 def test_session(args):
     """init and the session manager: crashes, logging out, restarting."""
     m = Machine(args)
-
-    def process(name):
-        """Its number, or None if there is none."""
-        start = len(m.out)
-        m.command("ps", "powerbtn")
-        m.read_until("\nroot:", 5, start + 8)
-        ids = re.findall(rb"\n +(\d+) [^\n]*  %s\r?(?=\n)" % name.encode(), m.out[start:])
-        return ids[-1].decode() if ids else None
 
     def console_shows():
         return m.screen_pixel(1277, 797) == (30, 58, 138)
@@ -996,33 +1104,33 @@ def test_session(args):
             check("boots to the shell (session test)", False, m)
             return
         check("init runs the session manager", m.command("service", "session    desktop  running"), m)
-        m.command("kill %s" % process("greeter"), "root:")
+        m.command("kill %s" % m.process("greeter"), "root:")
         time.sleep(2)
-        check("a killed login screen comes back", process("greeter") is not None, m)
+        check("a killed login screen comes back", m.process("greeter") is not None, m)
         check("guest logs in", m.log_in("guest"), m)
         m.command("ps -l", "root:")
 
         for name in ("topbar", "dock", "launcher"):
-            old = process(name)
+            old = m.process(name)
             m.command("kill %s" % old, "root:")
             time.sleep(1)
-            check("a killed %s starts again" % name, old is not None and process(name) not in (None, old), m)
+            check("a killed %s starts again" % name, old is not None and m.process(name) not in (None, old), m)
         check("and is there", m.panel("bar") is not None and m.panel("dock") is not None, m)
 
         # The desktop is a program: if it dies, it starts again.
-        old = process("desktop")
+        old = m.process("desktop")
         m.command("kill %s" % old, "the desktop crashed")
         check("a killed desktop starts again, with its programs", m.window("Clock", 10) is not None, m)
-        check("as a new process", process("desktop") not in (None, old), m)
+        check("as a new process", m.process("desktop") not in (None, old), m)
         check("and the same user's", m.window("Log in", 1) is None, m)
         for _ in range(2):
-            m.command("kill %s" % process("desktop"), "the desktop crashed")
+            m.command("kill %s" % m.process("desktop"), "the desktop crashed")
             time.sleep(2.5)
         check("one that keeps crashing ends in the login screen", m.window("Log in", 10) is not None, m)
 
         # A program that somebody left running cannot open a window there.
         check("a login screen that keeps crashing: not after two", all([
-            m.command("kill %s" % process("greeter"), "the login screen crashed") and time.sleep(2.5) is None
+            m.command("kill %s" % m.process("greeter"), "the login screen crashed") and time.sleep(2.5) is None
             for _ in range(2)]) and m.window("Log in", 10) is not None, m)
         m.command("run su -c sketch guest", "root:")
         time.sleep(1)
@@ -1030,13 +1138,13 @@ def test_session(args):
         check("root logs in", m.log_in("root"), m)
         m.launch("log")
         check("Log out goes back to the login screen", m.window("Log in", 10) is not None, m)
-        check("and the programs have ended", process("clock") is None, m)
+        check("and the programs have ended", m.process("clock") is None, m)
 
-        old = process("session")
+        old = m.process("session")
         m.command("kill %s" % old, "starting it again")
         time.sleep(4)
         check("init starts a killed session manager again",
-              process("session") not in (None, old) and m.window("Log in", 10) is not None, m)
+              m.process("session") not in (None, old) and m.window("Log in", 10) is not None, m)
         check("root logs in again", m.log_in("root"), m)
         m.launch("text")
         time.sleep(3)
@@ -1044,9 +1152,9 @@ def test_session(args):
         check("and init does not start it again", m.command("service", "session    desktop  done"), m)
         m.command("desktop", "root:")
         check("until somebody asks", m.window("Log in", 10) is not None, m)
-        m.command("kill %s" % process("init"), "ended by signal 9")
+        m.command("kill %s" % m.process("init"), "ended by signal 9")
         time.sleep(4)
-        check("without init the text console comes back", console_shows() and process("session") is None, m)
+        check("without init the text console comes back", console_shows() and m.process("session") is None, m)
         check("and the machine still switches off", m.command("shutdown", "Switching off.") and m.wait_exit() == 0, m)
     finally:
         m.stop()
@@ -1083,6 +1191,7 @@ def main():
     test_widgets(args)
     test_windows(args)
     test_drag(args)
+    test_settings(args)
     test_session(args)
     test_restart(args)
     passed = sum(results)

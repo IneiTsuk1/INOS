@@ -1,15 +1,18 @@
-/* The bar, the dock and the launcher. Each is a program (user/topbar.c,
-   dock.c, launcher.c) that draws what is on it, with alpha; we put the glass
+/* The bar, the dock, the launcher, quick settings and the notification that
+   pops up. Each is a program (user/topbar.c, dock.c ...) that draws what is on it, with alpha; we put the glass
    under it, and decide where it is and when it gets the mouse and the keys.
    They are not in the pile of windows: the bar is below all of them, the
-   other two above. Without them the desktop still works, with the keys. */
+   others above. Without them the desktop still works, with the keys. */
 #include "desktop.h"
 
-#define DOCK_GAP  8                 /* around the dock's glass */
+#define DOCK_GAP  8                 /* around the dock's glass, and the one at the top right */
+#define LIFT      12                /* so far it moves while it fades in */
 
 struct panel {
     struct window w;                /* its content, and its events */
     bool there, visible;
+    int shown;                      /* of 255: on its way to 255, or 0 if it is not visible */
+    bool open;                      /* its program was told that it shows */
     int clear, next_clear;          /* rows at the top without glass, which the mouse goes
                                        through: now, and from the first update on */
     struct canvas next;             /* what DISPLAY_UPDATE will show; no pixels: nothing new */
@@ -24,12 +27,24 @@ static struct panel *panel_of(const struct window *w) {
     return NULL;
 }
 
-/* All of it, also the rows without glass. */
-static struct rect rect_of(const struct panel *p) {
+/* All of it, also the rows without glass, when nothing moves. */
+static struct rect place_of(const struct panel *p) {
     int w = p->w.content.width, h = p->w.content.height;
     struct rect r = { (screen.width - w) / 2, 0, w, h };
     if (p == &panels[PANEL_DOCK]) r.y = screen.height - DOCK_GAP - h;
     if (p == &panels[PANEL_LAUNCHER]) r.y = TOP_BAR + (work_bottom() - TOP_BAR - h) / 2;
+    if (p == &panels[PANEL_QUICK] || p == &panels[PANEL_TOAST]) {
+        r.x = screen.width - DOCK_GAP - w;
+        r.y = TOP_BAR + DOCK_GAP;
+    }
+    return r;
+}
+
+/* Where it is now. */
+static struct rect rect_of(const struct panel *p) {
+    struct rect r = place_of(p);
+    int lift = LIFT * (255 - p->shown) / 255;
+    r.y += p == &panels[PANEL_DOCK] ? lift : -lift;
     return r;
 }
 
@@ -39,7 +54,7 @@ static struct rect glass_of(const struct panel *p) {
 }
 
 static void damage_panel(const struct panel *p) {
-    if (!p->visible) return;
+    if (p->shown == 0) return;
     if (p == &panels[PANEL_BAR]) damage_rect(rect_of(p));
     else damage_rect(rect_union(rect_of(p), with_shadow(glass_of(p))));
 }
@@ -104,42 +119,84 @@ void panel_update(struct window *w, struct rect part) {
         p->w.content = p->next;
         p->clear = p->next_clear;
         p->next.pixels = NULL;
-        if (p != &panels[PANEL_LAUNCHER]) p->visible = true;
+        if (p < &panels[PANEL_LAUNCHER] && !p->visible) {
+            p->visible = true;
+            p->shown = p == &panels[PANEL_BAR] ? 255 : fade_from();
+        }
         damage_panel(p);
         if (work_bottom() != bottom_was) work_area_changed();
         return;
     }
     struct rect r = rect_of(p), all = { 0, 0, r.w, r.h };
     if (part.x < 0 || part.y < 0 || part.w > r.w - part.x || part.h > r.h - part.y) part = all;
-    if (p->visible) add_damage(r.x + part.x, r.y + part.y, part.w, part.h);
+    if (p->shown) add_damage(r.x + part.x, r.y + part.y, part.w, part.h);
 }
 
-/* ---- The launcher ------------------------------------------------------------------- */
+/* ---- Showing and hiding them --------------------------------------------------------- */
 
-bool launcher_shows(void) {
-    return panels[PANEL_LAUNCHER].visible;
+static const char *const names[PANELS] = { "bar", "dock", "launcher", "quick", "toast" };
+
+bool panel_shows(int which) {
+    return panels[which].visible;
 }
 
-void show_launcher(bool show) {
-    struct panel *p = &panels[PANEL_LAUNCHER];
+/* Tell its program, once it no longer shows: what it draws then is for the
+   next time. */
+static void tell_open(struct panel *p, bool open) {
+    if (p->open == open) return;
+    p->open = open;
+    send_event(&p->w, (struct window_event){ .type = EVENT_FOCUS, .key = open });
+}
+
+void show_panel(int which, bool show) {
+    struct panel *p = &panels[which];
     if (p->visible == show) return;
     if (p->w.content.pixels == NULL) {
-        show_notice("The launcher is not running");
+        if (which != PANEL_TOAST) show_notice("/bin/%s is not running", names[which]);
         return;
     }
-    if (show) switcher_close();
+    if (show && which != PANEL_TOAST) {         /* one of them at a time has the keys */
+        switcher_close();
+        hide_popups();
+    }
+    if (which == PANEL_QUICK) notices_seen();
+    if (show) tell_open(p, false);              /* it was still fading out */
     damage_panel(p);
     p->visible = show;
+    if (fade_from()) p->shown = show ? 255 : 0;
     damage_panel(p);
     if (!show && held == p) held = NULL;
-    send_event(&p->w, (struct window_event){ .type = EVENT_FOCUS, .key = show });
+    if (show || p->shown == 0) tell_open(p, show);
     changed = true;
 }
 
-bool launcher_key(int key) {
-    struct panel *p = &panels[PANEL_LAUNCHER];
+void hide_popups(void) {
+    show_panel(PANEL_LAUNCHER, false);
+    show_panel(PANEL_QUICK, false);
+}
+
+bool popup_key(int key) {
+    struct panel *p = &panels[panels[PANEL_QUICK].visible ? PANEL_QUICK : PANEL_LAUNCHER];
     if (p->visible) send_event(&p->w, (struct window_event){ .type = EVENT_KEY, .key = key });
     return p->visible;
+}
+
+bool panels_moving(void) {
+    for (int i = 0; i < PANELS; i++) if (panels[i].shown != (panels[i].visible ? 255 : 0)) return true;
+    return false;
+}
+
+void panels_move(int step) {
+    for (int i = 0; i < PANELS; i++) {
+        struct panel *p = &panels[i];
+        int to = p->visible ? 255 : 0;
+        if (p->shown == to) continue;
+        damage_panel(p);
+        if (abs(to - p->shown) <= step) p->shown = to;
+        else p->shown += p->visible ? step : -step;
+        damage_panel(p);
+        if (p->shown == 0) tell_open(p, false);
+    }
 }
 
 /* ---- The mouse ------------------------------------------------------------------------ */
@@ -157,9 +214,9 @@ bool panel_mouse(int x, int y, int buttons, int wheel, bool pressed, bool busy) 
     struct panel *p = held ? held : busy ? NULL : panel_at(x, y);
     if (over && over != p) send_event(&over->w, (struct window_event){ .type = PANEL_LEAVE });
     over = p;
-    /* A click on a window or the wallpaper closes the launcher, and does what
-       it always does. The bar and the dock have a button for it. */
-    if (pressed && p == NULL) show_launcher(false);
+    /* A click on a window or the wallpaper closes them, and does what it
+       always does. The bar and the dock have buttons for them. */
+    if (pressed && p == NULL) hide_popups();
     if (p == NULL) return false;
     if (pressed) held = p;
     if (buttons == 0) held = NULL;
@@ -188,18 +245,24 @@ void tell_panels(void) {
     }
 }
 
+void tell_theme(void) {
+    for (int i = 0; i < PANELS; i++) {
+        if (panels[i].there) send_event(&panels[i].w, (struct window_event){ .type = EVENT_THEME });
+    }
+}
+
 int panel_line(int line, char *out, size_t size) {
-    static const char *const names[PANELS] = { "bar", "dock", "launcher" };
     if (line >= PANELS) return 0;
     const struct panel *p = &panels[line];
-    struct rect r = glass_of(p);
+    struct rect r = place_of(p);
     if (!p->visible) return snprintf(out, size, "  %s: %s", names[line], p->there ? "hidden" : "not running");
-    return snprintf(out, size, "  %s: at %d,%d, %d x %d pixels", names[line], r.x, r.y, r.w, r.h);
+    return snprintf(out, size, "  %s: at %d,%d, %d x %d pixels", names[line], r.x, r.y + p->clear, r.w,
+                    r.h - p->clear);
 }
 
 int panel_glass(struct rect *out) {
     int n = 0;
-    for (int i = PANEL_DOCK; i < PANELS; i++) if (panels[i].visible) out[n++] = glass_of(&panels[i]);
+    for (int i = PANEL_DOCK; i < PANELS; i++) if (panels[i].shown) out[n++] = glass_of(&panels[i]);
     return n;
 }
 
@@ -211,13 +274,15 @@ void draw_bar(struct canvas *on, int ox, int oy) {
 void draw_panels(struct canvas *on, int ox, int oy, struct rect r) {
     for (int i = PANEL_DOCK; i < PANELS; i++) {
         const struct panel *p = &panels[i];
-        if (!p->visible) continue;
+        if (p->shown == 0 || !rect_overlaps(rect_union(rect_of(p), with_shadow(glass_of(p))), r)) continue;
+        fade_begin(on, p->shown);
         struct rect all = rect_of(p), glass = glass_of(p);
         if (rect_overlaps(with_shadow(glass), r)) draw_shadow(on, glass, ox, oy);
         if (rect_overlaps(glass, r)) {
-            draw_glass(on, glass, ox, oy, PANEL_RADIUS, i == PANEL_LAUNCHER ? TINT_LARGE : TINT);
+            draw_glass(on, glass, ox, oy, PANEL_RADIUS, i == PANEL_DOCK ? TINT : TINT_LARGE);
             draw_glass_edge(on, glass, ox, oy, PANEL_RADIUS);
         }
         if (rect_overlaps(all, r)) canvas_layer(on, all.x - ox, all.y - oy, &p->w.content);
+        fade_end(on, p->shown);
     }
 }

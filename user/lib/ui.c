@@ -679,6 +679,9 @@ struct ui_action ui_wait(struct ui *ui, uint64_t ms) {
             ui->height = e.y;
             ui->open_menu = -1;
             return act(UI_RESIZED, NULL, 0);        /* the program places, then ui_draw */
+        } else if (e.type == EVENT_THEME) {
+            ui_draw(ui);
+            return act(UI_THEME, NULL, 0);
         } else if (e.type == EVENT_DRAG) {
             struct ui_widget *w = drop_target(ui, e.x, e.y, e.kind);
             show_drop(ui, w, w && is_text(w) && !(w->drops & e.kind) ? ui_text_at(w, e.x, e.y) + 1 : 0);

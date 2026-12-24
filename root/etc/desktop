@@ -1,0 +1,9 @@
+# How everyone's desktop behaves; .desktop in your home directory changes it
+# for you, and so does the Settings program. One setting a line:
+#   wallpaper = dynamic      by the time of day, or the path of a .bmp file
+#   animations = on
+#   quiet = off              on: notifications do not pop up
+#   volume = 100
+wallpaper = dynamic
+animations = on
+quiet = off

@@ -5,30 +5,17 @@
    the launcher and the dock ask for. */
 
 #define STARTUP_FILE "/etc/startup"
-#define NOTICE_US    6000000        /* how long a notice shows */
 #define QUICK_US     5000000        /* a panel that ends sooner than this ... */
 #define MOST_QUICK   3              /* ... so many times in a row is not started again */
 
-/* The bar, the dock and the launcher: started again when they end. */
+/* The panels: started again when they end. */
 static struct panel_program { const char *path; pid_t pid; int64_t since; int quick; } parts[] = {
     { .path = "/bin/topbar" }, { .path = "/bin/dock" }, { .path = "/bin/launcher" },
+    { .path = "/bin/quick" }, { .path = "/bin/toast" },
 };
 #define PARTS ((int)(sizeof(parts) / sizeof(parts[0])))
 
 /* ---- Starting programs ----------------------------------------------------------------- */
-
-static char notice[80];             /* what went wrong, on the bar */
-static int64_t notice_until;
-
-void show_notice(const char *format, ...) {
-    va_list arguments;
-    va_start(arguments, format);
-    vsnprintf(notice, sizeof(notice), format, arguments);
-    va_end(arguments);
-    fprintf(stderr, "desktop: %s\n", notice);
-    notice_until = now_us() + NOTICE_US;
-    windows_changed();
-}
 
 /* What we started, to say which one crashed. */
 static struct { pid_t pid; char name[24]; } started[MAX_CLIENTS];
@@ -56,10 +43,6 @@ static void start_part(struct panel_program *p) {
     p->pid = start_program(p->path, "");
 }
 
-const char *current_notice(void) {
-    return notice;
-}
-
 static void program_ended(pid_t pid, int status) {
     int sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
     bool crash = sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE || sig == SIGABRT;
@@ -81,15 +64,9 @@ static void program_ended(pid_t pid, int status) {
     }
 }
 
-int shell_tick(void) {
+void shell_tick(void) {
     int status;
     for (pid_t pid; (pid = waitpid(-1, &status, WNOHANG)) > 0; ) program_ended(pid, status);
-    if (notice[0] == '\0') return -1;
-    int64_t left = notice_until - now_us();
-    if (left > 0) return (int)(left / 1000) + 1;
-    notice[0] = '\0';
-    windows_changed();
-    return -1;
 }
 
 /* `text` without the spaces around it. */

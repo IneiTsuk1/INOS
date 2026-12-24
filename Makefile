@@ -107,7 +107,7 @@ test.iso: build/kernel tests/limine.conf
 	$(call make_iso,tests/limine.conf,$@)
 
 # Two disks on one IDE channel:
-#   disk 0 (master): root.img, a 32 MiB ext2 image of root/ plus the programs
+#   disk 0 (master): root.img, a 48 MiB ext2 image of root/ plus the programs
 #   disk 1 (slave):  disk.img, the 64 MiB FAT32 image of disk/ from step 12
 DISKFLAGS := -device piix3-ide,id=piix \
              -drive id=root,file=root.img,format=raw,if=none \
@@ -214,24 +214,26 @@ MKE2FS ?= mke2fs
 # item 71): it comes with mke2fs (e2fsprogs), from the same folder.
 DEBUGFS ?= $(patsubst %mke2fs,%debugfs,$(MKE2FS))
 
-# It takes a few seconds, so it is kept.
-build/wallpaper.bmp: tools/make_wallpaper.py
-	@mkdir -p build
-	python3 tools/make_wallpaper.py $@
+# They take a few seconds each, so they are kept.
+WALLPAPERS := build/wallpapers/aurora.bmp build/wallpapers/day.bmp build/wallpapers/night.bmp
+build/wallpapers/%.bmp: tools/make_wallpaper.py
+	@mkdir -p build/wallpapers
+	python3 tools/make_wallpaper.py $* $@
 
-root.img: $(ROOT_FILES) $(USER_ELFS) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf tools/make_icons.py build/wallpaper.bmp
+root.img: $(ROOT_FILES) $(USER_ELFS) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf tools/make_icons.py $(WALLPAPERS)
 	rm -rf build/root root.img
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
 	         build/root/root build/root/home/guest
 	cp -r root/. build/root/
 	for p in $(USER_PROGRAMS) desktop lua; do cp user/build/$$p.elf build/root/bin/$$p; done
 	mkdir -p build/root/sounds build/root/fonts build/root/icons
-	cp build/wallpaper.bmp build/root/pictures/
+	mkdir -p build/root/pictures/wallpapers
+	cp $(WALLPAPERS) build/root/pictures/wallpapers/
 	python3 tools/make_icons.py build/root/icons
 	cp third_party/dejavu/DejaVuSans.ttf third_party/dejavu/LICENSE build/root/fonts/
 	python3 tools/make_wav.py build/root/sounds/tone.wav 440 0.5 44100 2
 	python3 tools/make_wav.py build/root/sounds/mono.wav 660 0.3 22050 1
-	$(MKE2FS) -q -t ext2 -b 1024 -O ^dir_index -L myroot -d build/root root.img 32M
+	$(MKE2FS) -q -t ext2 -b 1024 -O ^dir_index -L myroot -d build/root root.img 48M
 	python3 tools/disk_owners.py build/root > build/owners.debugfs
 	$(DEBUGFS) -w -f build/owners.debugfs root.img > build/owners.log 2>&1
 	@if grep -q -i "error\|not found\|usage" build/owners.log; then cat build/owners.log; rm -f root.img; exit 1; fi

@@ -36,6 +36,8 @@ static uint32_t rate, channels;
 static uint8_t carry[4];        /* part of a sample frame from the last write */
 static uint32_t carry_length;
 
+static uint32_t volume = 100;   /* 0 to 100; read without the lock */
+
 /* For `sound`. */
 static uint64_t files, total_bytes, underruns;
 static uint32_t last_rate, last_channels;
@@ -181,10 +183,16 @@ static void put_frames(const uint8_t *data, uint64_t frames) {
         }
         if (!running) room = size - GAP - written;
         uint64_t n = room / 4 < frames ? room / 4 : frames;
+        /* An ear hears half of the volume as half as loud when it is squared. */
+        uint32_t set = __atomic_load_n(&volume, __ATOMIC_RELAXED);
+        int32_t gain = (int32_t)(set * set);         /* of 10000 */
         for (uint64_t i = 0; i < n; i++) {
-            uint8_t *to = driver->ring + (written % size);
-            memcpy(to, data, 2);                                   /* left */
-            memcpy(to + 2, data + (channels == 2 ? 2 : 0), 2);     /* right */
+            int16_t *to = (int16_t *)(driver->ring + written % size);
+            int16_t left, right;
+            memcpy(&left, data, 2);
+            memcpy(&right, data + (channels == 2 ? 2 : 0), 2);
+            to[0] = (int16_t)(left * gain / 10000);
+            to[1] = (int16_t)(right * gain / 10000);
             data += in_frame;
             written += 4;
         }
@@ -256,6 +264,32 @@ int64_t sound_write(uint64_t offset, const void *buffer, uint64_t length) {
     return result;
 }
 
+int64_t sound_volume_read(uint64_t offset, void *buffer, uint64_t length) {
+    char text[5];
+    uint32_t v = __atomic_load_n(&volume, __ATOMIC_RELAXED), n = 0;
+    if (v >= 100) text[n++] = '1';
+    if (v >= 10) text[n++] = (char)('0' + v / 10 % 10);
+    text[n++] = (char)('0' + v % 10);
+    text[n++] = '\n';
+    if (offset >= n) return 0;
+    if (length > n - offset) length = n - offset;
+    memcpy(buffer, text + offset, length);
+    return (int64_t)length;
+}
+
+int64_t sound_volume_write(uint64_t offset, const void *buffer, uint64_t length) {
+    const char *text = buffer;
+    uint32_t v = 0, digits = 0;
+    (void)offset;                                /* echo 50 >> /dev/volume is fine too */
+    while (digits < length && digits < 4 && text[digits] >= '0' && text[digits] <= '9') {
+        v = v * 10 + (uint32_t)(text[digits++] - '0');
+    }
+    bool more = digits < length && !(digits + 1 == length && text[digits] == '\n');
+    if (digits == 0 || more || v > 100) return -1;
+    __atomic_store_n(&volume, v, __ATOMIC_RELAXED);
+    return (int64_t)length;
+}
+
 void sound_list(void) {
     if (driver == NULL) {
         kprintf("No sound card.\n");
@@ -263,8 +297,8 @@ void sound_list(void) {
     }
     driver->list();
     mutex_lock(&lock);
-    kprintf("Sound: %s; ring %u KiB; %lu WAV files, %lu bytes written, %lu underruns\n",
-            running ? "playing" : "idle", driver->ring_size / 1024, files, total_bytes, underruns);
+    kprintf("Sound: %s; ring %u KiB; %lu WAV files, %lu bytes written, %lu underruns; volume %u\n",
+            running ? "playing" : "idle", driver->ring_size / 1024, files, total_bytes, underruns, volume);
     if (files) kprintf("Last file: %u Hz, %u channel%s, 16 bits\n", last_rate, last_channels,
                        last_channels == 1 ? "" : "s");
     mutex_unlock(&lock);

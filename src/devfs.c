@@ -10,6 +10,7 @@ struct device {
     bool (*present)(void);                       /* NULL: always there */
     int64_t (*read)(uint64_t offset, void *buffer, uint64_t length);
     int64_t (*write)(uint64_t offset, const void *buffer, uint64_t length);
+    uint64_t (*size)(void);                      /* bytes to read now; NULL: 0 */
 };
 
 /* /dev/null: reads nothing, swallows writes. /dev/zero: reads zeros. */
@@ -29,10 +30,17 @@ static int64_t zero_read(uint64_t offset, void *buffer, uint64_t length) {
     return (int64_t)length;
 }
 
+/* vfs_read gives nothing after a file's end: the text must count. */
+static uint64_t volume_size(void) {
+    char text[8];
+    return (uint64_t)sound_volume_read(0, text, sizeof(text));
+}
+
 static const struct device devices[] = {
-    { "audio", sound_present, NULL, sound_write },
-    { "null", NULL, null_read, null_write },
-    { "zero", NULL, zero_read, null_write },
+    { "audio", sound_present, NULL, sound_write, NULL },
+    { "volume", sound_present, sound_volume_read, sound_volume_write, volume_size },
+    { "null", NULL, null_read, null_write, NULL },
+    { "zero", NULL, zero_read, null_write, NULL },
 };
 #define DEVICE_COUNT (sizeof(devices) / sizeof(devices[0]))
 
@@ -55,6 +63,11 @@ static void make_node(const char *name, uint64_t id, bool directory, struct vfs_
     out->fs = &dev_dummy;
 }
 
+static void device_node(size_t i, struct vfs_node *out) {
+    make_node(devices[i].name, 2 + i, false, out);
+    if (devices[i].size) out->size = devices[i].size();
+}
+
 static const struct device *device_of(const struct vfs_node *node) {
     if (node->id < 2 || node->id - 2 >= DEVICE_COUNT) return NULL;
     return &devices[node->id - 2];
@@ -75,7 +88,7 @@ static bool devfs_lookup(const struct vfs_node *dir, const char *name, size_t le
     for (size_t i = 0; i < DEVICE_COUNT; i++) {
         if (there(&devices[i]) && strlen(devices[i].name) == length &&
             memcmp(devices[i].name, name, length) == 0) {
-            make_node(devices[i].name, 2 + i, false, out);
+            device_node(i, out);
             return true;
         }
     }
@@ -87,7 +100,7 @@ static void devfs_list(const struct vfs_node *dir, vfs_visit visit, void *contex
     struct vfs_node node;
     for (size_t i = 0; i < DEVICE_COUNT; i++) {
         if (!there(&devices[i])) continue;
-        make_node(devices[i].name, 2 + i, false, &node);
+        device_node(i, &node);
         if (!visit(&node, context)) return;
     }
 }

@@ -124,7 +124,7 @@ static void draw(void) {
 /* ---- Doing something ---------------------------------------------------------------------------- */
 
 static void hide(void) {
-    struct display_message m = { .type = DISPLAY_LAUNCHER, .key = 0 };
+    struct display_message m = { .type = DISPLAY_SHOW, .id = PANEL_LAUNCHER, .key = 0 };
     panel_ask(panel, &m, NULL, NULL);
 }
 

@@ -25,6 +25,8 @@ _Static_assert(sizeof(struct display_message) == 4 * NUMBERS, "the protocol's me
 SAME(DISPLAY_OPEN, 1); SAME(DISPLAY_UPDATE, 2); SAME(DISPLAY_RESIZE, 3); SAME(DISPLAY_COPY, 4);
 SAME(DISPLAY_PASTE, 5); SAME(DISPLAY_TITLE, 6); SAME(DISPLAY_DRAG, 7); SAME(DISPLAY_ACCEPT, 8);
 SAME(DISPLAY_ICON, 9); SAME(DISPLAY_FRAME, 10); SAME(EVENT_FRAME, 12);       /* version 2 */
+SAME(DISPLAY_NOTIFY, 11); SAME(EVENT_THEME, 13);      /* version 3 */
+SAME(NOTICE_TEXT_AT, 32); SAME(NOTICE_ICON_AT, 104);
 SAME(DISPLAY_OPENED, 50); SAME(DISPLAY_EVENT, 51);
 SAME(EVENT_KEY, 1); SAME(EVENT_MOUSE, 2); SAME(EVENT_CLOSE, 3); SAME(EVENT_RESIZE, 4); SAME(EVENT_FOCUS, 5);
 SAME(EVENT_WHEEL, 6); SAME(EVENT_PASTE, 7); SAME(EVENT_DRAG, 8); SAME(EVENT_DRAG_LEAVE, 9); SAME(EVENT_DROP, 10);
@@ -118,7 +120,29 @@ int main(void) {
     say(channel, icon, -1);
     say(channel, (int32_t[NUMBERS]){ [TYPE] = 10 }, -1);
     check("chooses its icon, and is told when to draw", hear(channel, m, 51, 12));
+
+    int newer = open_as(3, m);
+    check("a version 3 program opens a window", m[ERROR] == 0 && m[VERSION] >= 3);
+    manager = channel_connect("/display");
+    say(manager, (int32_t[NUMBERS]){ [TYPE] = 118 }, -1);               /* the settings changed */
+    check("and is told about new colours", hear(newer, m, 51, 13));
+    close(newer);
+    say(channel, (int32_t[NUMBERS]){ [TYPE] = 10 }, -1);
+    bool told = false;
+    while (hear(channel, m, 51, 0) && m[EVENT] != 12) told |= m[EVENT] > 12;
+    check("which one of version 2 does not know, and is not told", !told && m[EVENT] == 12);
     close(channel);
+    int32_t notice[NUMBERS] = { [TYPE] = 11, [VERSION] = 3 };
+    strcpy((char *)&notice[TEXT], "apitest");
+    strcpy((char *)&notice[TEXT] + 32, "without a window");
+    channel = channel_connect("/display");
+    say(channel, notice, -1);
+    close(channel);                                                     /* at once: it still arrives */
+    usleep(200000);                                                     /* the desktop may hear the manager first */
+    say(manager, (int32_t[NUMBERS]){ [TYPE] = 114 }, -1);
+    check("a notification is kept", hear(manager, m, 151, 0) && strcmp((char *)&m[TEXT], "apitest") == 0 &&
+          strcmp((char *)&m[TEXT] + 32, "without a window") == 0);
+    close(manager);
 
     close(open_as(DISPLAY_VERSION + 1, m));
     check("a newer program is told that this desktop is too old", m[ERROR] == EOPNOTSUPP && m[VERSION] == DISPLAY_VERSION);

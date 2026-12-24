@@ -5,6 +5,7 @@
 #include "heap.h"
 #include "irq.h"
 #include "mutex.h"
+#include "net.h"
 #include "pmm.h"
 #include "print.h"
 #include "string.h"
@@ -120,6 +121,17 @@ static void show_status(int pid) {
             t.program ? "program" : "kernel thread", t.cpu, t.nice, tsc_to_us(t.run_tsc));
 }
 
+/* How this machine is set up on the network; nothing if it is not. */
+static void show_net(int pid) {
+    (void)pid;
+    char text[16];
+    if (net.address == 0) return;
+    kprintf("Address: %s\n", ip_text(net.address, text));
+    kprintf("Netmask: %s\n", ip_text(net.netmask, text));
+    kprintf("Gateway: %s\n", ip_text(net.gateway, text));
+    kprintf("DNS:     %s\n", ip_text(net.dns, text));
+}
+
 struct proc_file {
     const char *name;
     void (*show)(int pid);
@@ -135,6 +147,7 @@ static const struct proc_file files[] = {
     { "locks",      show_locks },
     { "threads",    show_threads },
     { "cache",      show_cache },
+    { "net",        show_net },
 };
 #define FILE_COUNT (sizeof(files) / sizeof(files[0]))
 

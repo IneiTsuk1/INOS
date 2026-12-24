@@ -54,6 +54,9 @@ struct canvas canvas_part(const struct canvas *c, int x, int y, int w, int h);
 /* Copy all of `from` to (x, y). */
 void canvas_blit(struct canvas *to, int x, int y, const struct canvas *from);
 
+/* Make each pixel `alpha` (of 255) of the way to `other`'s, which is as large. */
+void canvas_mix(struct canvas *c, const struct canvas *other, int alpha);
+
 /* Draw `from` scaled to w x h, mixing by each pixel's alpha (its top byte). */
 void canvas_image(struct canvas *to, int x, int y, int w, int h, const struct canvas *from);
 
