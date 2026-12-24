@@ -86,7 +86,7 @@ void damage_frame(const struct window *w) {
     add_damage(f.x, f.y, f.w, TITLE_H);
     add_damage(f.x, f.y + TITLE_H, BORDER, f.h - TITLE_H);
     add_damage(f.x + f.w - BORDER, f.y + TITLE_H, BORDER, f.h - TITLE_H);
-    add_damage(f.x, f.y + f.h - BORDER, f.w, BORDER);
+    add_damage(f.x, f.y + f.h - RADIUS, f.w, RADIUS);       /* with the corners inside it */
 }
 
 static void damage_boxes(const struct window *w) {
@@ -181,10 +181,34 @@ void draw_frame(struct canvas *on, const struct window *w, int ox, int oy) {
     for (int i = 0; i < n; i++) draw_box(on, w, kinds[i], at[i].x - ox, at[i].y - oy);
 }
 
-/* The resize corner, over the drawing area: two short diagonal lines. */
-void draw_grip(struct canvas *on, const struct window *w, int ox, int oy) {
+/* The bottom corners of the drawing area, left (0) and right (1). They are
+   round too, so that the border is as thick there as everywhere else. */
+static struct rect inner_corner(const struct window *w, int right) {
+    struct rect c = content_rect(w);
+    return (struct rect){ right ? c.x + c.w - INNER_RADIUS : c.x, c.y + c.h - INNER_RADIUS, INNER_RADIUS, INNER_RADIUS };
+}
+
+bool over_content(const struct window *w, struct rect r) {
+    if (w->resizable && rect_overlaps(grip_rect(w), r)) return true;
+    return w->zone != ZONE_FULL && (rect_overlaps(inner_corner(w, 0), r) || rect_overlaps(inner_corner(w, 1), r));
+}
+
+/* What is over the drawing area: its corners, in the frame's colour, and the
+   resize corner, two short diagonal lines. */
+void draw_over_content(struct canvas *on, const struct window *w, int ox, int oy) {
+    uint32_t colour = w == focus ? theme()->title : theme()->frame;
+    struct rect c = content_rect(w);
+    for (int right = 0; right < 2 && w->zone != ZONE_FULL; right++) {
+        struct rect r = inner_corner(w, right);
+        for (int y = r.y; y < r.y + r.h; y++) {
+            for (int x = r.x; x < r.x + r.w; x++) {
+                int outside = 255 - canvas_round_cover(x - c.x, y - c.y, c.w, c.h, INNER_RADIUS);
+                if (outside) canvas_fill_alpha(on, x - ox, y - oy, 1, 1, colour, outside);
+            }
+        }
+    }
     if (!w->resizable) return;
     struct rect g = grip_rect(w);
-    int x1 = g.x + GRIP - 5 - ox, y1 = g.y + GRIP - 5 - oy;
+    int x1 = g.x + GRIP - 6 - ox, y1 = g.y + GRIP - 6 - oy;
     for (int i = 3; i <= 7; i += 4) canvas_line(on, x1 - i, y1, x1, y1 - i, theme()->dim);
 }

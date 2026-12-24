@@ -29,8 +29,8 @@
 
 #define TITLE_H    30               /* the title bar, above the drawing area   */
 #define BORDER     3                /* the frame on the other three sides      */
-#define RADIUS     10               /* of a window's corners. No more: the drawing area's
-                                       corners must stay inside the frame's */
+#define RADIUS     10               /* of a window's corners */
+#define INNER_RADIUS (RADIUS - BORDER)      /* and of its drawing area's, at the bottom */
 #define GLASS_RADIUS 10             /* and of the menu's and the switcher's */
 #define SHADOW     14               /* how far a shadow reaches, */
 #define SHADOW_DOWN 4               /* from this much below what casts it */
@@ -141,7 +141,9 @@ enum part part_at(int x, int y, struct window **w, int *edges);
 void light_box(const struct window *w, enum part box, bool held);
 void damage_frame(const struct window *w);      /* its title bar and borders only */
 void draw_frame(struct canvas *on, const struct window *w, int ox, int oy);
-void draw_grip(struct canvas *on, const struct window *w, int ox, int oy);
+/* Some of the frame lies over the drawing area: is any of that in r? */
+bool over_content(const struct window *w, struct rect r);
+void draw_over_content(struct canvas *on, const struct window *w, int ox, int oy);
 
 /* ---- clients.c ------------------------------------------------------------------- */
 
