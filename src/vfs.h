@@ -22,6 +22,14 @@
 struct vfs_ops;
 struct vfs_mount;
 
+/* How full a file system is. */
+struct vfs_usage {
+    const char *type;               /* the driver's */
+    uint32_t block_size;            /* what its files' space is counted in */
+    uint64_t blocks, free;
+    bool read_only;
+};
+
 /* One file or directory. */
 struct vfs_node {
     char name[VFS_NAME_MAX];
@@ -97,6 +105,9 @@ struct vfs_ops {
     bool (*sync)(void *fs);
     void (*unmount)(void *fs);
 
+    /* Optional: how full it is. Called as read is, so it may read the disk. */
+    bool (*usage)(void *fs, struct vfs_usage *out);
+
     /* lookup, list and read may run at the same time on one mount, as
        long as nothing changes it. Without this, every call takes the
        mount's lock alone. */
@@ -126,7 +137,12 @@ void vfs_sync(void);
 /* Print the mount table. */
 void vfs_list_mounts(void);
 
-/* Call `fn` for each mount: its path, driver type, source and instance. */
+/* How full the file system that holds `path` is. One that does not count
+   (/proc) has 0 blocks. False if there is no such path, or on a disk error. */
+bool vfs_usage(const char *path, struct vfs_usage *out);
+
+/* Call `fn` for each mount: its path, driver type, source and users. `fn`
+   may not mount or unmount; it may be called while the VFS reads a file. */
 void vfs_each_mount(void (*fn)(const char *path, const char *type, const char *source,
                                int users, void *context), void *context);
 

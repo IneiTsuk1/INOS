@@ -94,7 +94,10 @@ struct icmp_echo {
 
 static uint64_t answered;
 
-/* The one ping we are waiting for. */
+/* The one ping we are waiting for. Each has a number of its own, so that a
+   late answer to the one before is not taken for this one's. */
+static struct mutex ping_lock;
+static uint16_t ping_number;
 static struct {
     volatile bool waiting, replied;
     uint16_t sequence;
@@ -162,7 +165,7 @@ static uint64_t rdtsc(void) {
     return ((uint64_t)high << 32) | low;
 }
 
-int64_t icmp_ping(ip_addr to, uint16_t sequence, uint64_t ms, uint8_t *ttl) {
+static int64_t ping_once(ip_addr to, uint16_t sequence, uint64_t ms, uint8_t *ttl) {
     if (tsc_per_us == 0) {
         uint64_t start = rdtsc();
         thread_sleep(100);
@@ -203,4 +206,11 @@ int64_t icmp_ping(ip_addr to, uint16_t sequence, uint64_t ms, uint8_t *ttl) {
     }
     pending.waiting = false;
     return result;
+}
+
+int64_t icmp_ping(ip_addr to, uint64_t ms, uint8_t *ttl) {
+    mutex_lock(&ping_lock);
+    int64_t us = ping_once(to, ++ping_number, ms, ttl);
+    mutex_unlock(&ping_lock);
+    return us;
 }

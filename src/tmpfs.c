@@ -288,6 +288,14 @@ static bool tmpfs_setattr(struct vfs_node *node, uint16_t mode, uint32_t uid, ui
     return true;
 }
 
+static bool tmpfs_usage(void *instance, struct vfs_usage *out) {
+    const struct tmpfs *fs = instance;
+    out->block_size = 4096;
+    out->blocks = fs->limit / 4096;
+    out->free = (fs->limit - fs->used) / 4096;
+    return true;
+}
+
 const struct vfs_ops tmpfs_ops = {
     .type     = "tmpfs",
     .root     = tmpfs_root,
@@ -302,5 +310,6 @@ const struct vfs_ops tmpfs_ops = {
     .symlink  = tmpfs_symlink,
     .setattr  = tmpfs_setattr,
     .unmount  = tmpfs_unmount,
+    .usage    = tmpfs_usage,
     .shared_reads = true,       /* reads only copy; changes have the mount alone */
 };

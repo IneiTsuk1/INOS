@@ -25,7 +25,10 @@ struct fat_fs {
     /* Bumped whenever clusters are freed: a read position remembered in a
        node (item 2) is only trusted if no chain has changed since. */
     uint32_t free_generation;
+    uint32_t free_clusters;         /* or FREE_UNKNOWN, until fat_usage counts them */
 };
+
+#define FREE_UNKNOWN 0xFFFFFFFF
 
 /* A node's id: its first cluster (low 32 bits), and where its directory
    entry is (high 32 bits: sector * 16 + index), so that writes can update
@@ -423,6 +426,7 @@ void *fat_open(struct blockdev *disk) {
     fs->cluster_bytes = sectors_per_cluster * SECTOR_SIZE;
     fs->cluster_count = (sectors - fs->data_start) / sectors_per_cluster;
     fs->free_hint     = 2;
+    fs->free_clusters = FREE_UNKNOWN;
     /* The FAT may have room for fewer clusters than the data area holds. */
     if (fs->cluster_count > fat_size * (SECTOR_SIZE / 4) - 2) fs->cluster_count = fat_size * (SECTOR_SIZE / 4) - 2;
     if (!valid_cluster(fs, fs->root_cluster)) {
@@ -564,12 +568,18 @@ static bool fat_set(struct fat_fs *fs, uint32_t cluster, uint32_t value) {
     if (!valid_cluster(fs, cluster)) return false;
     uint8_t sector[SECTOR_SIZE];
     uint32_t offset = cluster * 4;
+    bool was_free = false;
     for (uint32_t copy = 0; copy < fs->fat_count; copy++) {
         uint32_t lba = fs->fat_start + copy * fs->fat_size + offset / SECTOR_SIZE;
         if (!disk_read(fs, lba, 1, sector)) return false;
         uint8_t *p = sector + offset % SECTOR_SIZE;
+        if (copy == 0) was_free = (read32(p) & 0x0FFFFFFF) == FREE_CLUSTER;
         write32(p, (read32(p) & 0xF0000000) | (value & 0x0FFFFFFF));   /* keep the top 4 bits */
         if (!disk_write(fs, lba, 1, sector)) return false;
+    }
+    if (fs->free_clusters != FREE_UNKNOWN) {
+        if (was_free && value != FREE_CLUSTER) fs->free_clusters--;
+        if (!was_free && value == FREE_CLUSTER) fs->free_clusters++;
     }
     return true;
 }
@@ -1039,6 +1049,29 @@ static bool fat_rename(const struct vfs_node *from, const char *name, size_t len
     return true;
 }
 
+/* The free clusters are counted once, when somebody asks; after that
+   fat_set keeps the number right. Nothing changes the FAT meanwhile: whoever
+   does has the mount alone. */
+static bool fat_usage(void *instance, struct vfs_usage *out) {
+    struct fat_fs *fs = instance;
+    uint32_t free = __atomic_load_n(&fs->free_clusters, __ATOMIC_RELAXED);
+    if (free == FREE_UNKNOWN) {
+        uint8_t sector[SECTOR_SIZE];
+        free = 0;
+        for (uint32_t c = 2; c < fs->cluster_count + 2; c++) {
+            uint32_t at = c % (SECTOR_SIZE / 4);
+            if ((c == 2 || at == 0) && !disk_read(fs, fs->fat_start + c / (SECTOR_SIZE / 4), 1, sector)) return false;
+            if ((read32(sector + at * 4) & 0x0FFFFFFF) == FREE_CLUSTER) free++;
+        }
+        __atomic_store_n(&fs->free_clusters, free, __ATOMIC_RELAXED);
+    }
+    out->block_size = fs->cluster_bytes;
+    out->blocks = fs->cluster_count;
+    out->free = free;
+    out->read_only = fs->read_only || blockdev_disk(fs->disk, &(uint64_t){ 0 })->read_only;
+    return true;
+}
+
 const struct vfs_ops fat_ops = {
     .type     = "fat32",
     .root     = fat_root,
@@ -1052,5 +1085,6 @@ const struct vfs_ops fat_ops = {
     .rename   = fat_rename,
     .sync     = fat_sync,
     .unmount  = fat_unmount,
+    .usage    = fat_usage,
     .shared_reads = true,       /* reads use kmalloc buffers; hints are atomic */
 };

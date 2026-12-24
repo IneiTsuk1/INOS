@@ -18,6 +18,21 @@ int64_t read_line(char *line, size_t size);
 #define STDOUT 1
 #define STDERR 2
 
+/* ---- The machine ---- */
+/* Mount disk `source` ("vda1", or "tmpfs") at `path`, or take what is there
+   away. `type` is "ext2" or "fat32", or NULL for whatever it holds. Root
+   only. 0, or -1: EBUSY while it is in use, ENODEV for no such disk, EINVAL if
+   it holds no file system that inos knows. */
+int mount(const char *source, const char *path, const char *type);
+int umount(const char *path);
+
+/* One ICMP echo to `ip` (10.0.2.2 is 0x0A000202): how long the answer took, in
+   microseconds, or -1: ETIMEDOUT after `ms`, ENODEV without a network card,
+   ENOTCONN without an address. `ttl` may be NULL. */
+int64_t ping(uint32_t ip, uint64_t ms, uint32_t *ttl);
+/* Ask the network for an address again (DHCP). Root only. */
+int net_renew(void);
+
 /* ---- Programs ---- */
 /* Start the program `request->path` as a child (a bare name is looked for
    in /bin), with its standard files from ours. Returns its id; wait for

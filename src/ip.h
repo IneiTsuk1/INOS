@@ -40,9 +40,10 @@ bool ip_send(ip_addr to, uint8_t protocol, uint8_t *frame, size_t length);
 /* A received IPv4 packet, from the net thread. */
 void ip_receive(const uint8_t *data, size_t length);
 
-/* Send one echo request (a ping) and wait up to `ms` for the reply.
+/* Send one echo request (a ping) and wait up to `ms` for the reply. One
+   at a time: another thread's waits until this is done.
    Returns the round trip in microseconds, or -1. */
-int64_t icmp_ping(ip_addr to, uint16_t sequence, uint64_t ms, uint8_t *ttl);
+int64_t icmp_ping(ip_addr to, uint64_t ms, uint8_t *ttl);
 
 /* Echo requests we answered. */
 uint64_t icmp_answered(void);
