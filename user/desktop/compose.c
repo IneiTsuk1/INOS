@@ -120,7 +120,7 @@ static void compose(struct rect r) {
     struct window *start = NULL;                /* the top window covering all of r */
     for (struct window *w = bottom; w; w = w->next) {
         /* Not its corner: the resize grip is drawn over the pixels. */
-        if (!w->minimised && rect_contains(content_rect(w), r)) start = w;
+        if (!hidden(w) && rect_contains(content_rect(w), r)) start = w;
     }
     struct window *next = start ? start : bottom;       /* the first to draw whole */
     if (start == NULL) {
@@ -140,10 +140,11 @@ static void compose(struct rect r) {
         struct rect f = frame_rect(w);
         f.w += SHADOW;
         f.h += SHADOW;
-        if (!w->minimised && rect_overlaps(f, r)) draw_window(&view, w, r.x, r.y);
+        if (!hidden(w) && rect_overlaps(f, r)) draw_window(&view, w, r.x, r.y);
     }
     if (outline.w > 0 && rect_overlaps(outline, r)) draw_outline(&view, r.x, r.y);
     draw_menu(&view, r.x, r.y, r);
+    draw_switcher(&view, r.x, r.y, r);
     draw_drag(&view, r.x, r.y, r);
     display_present(display_fd, r.x, r.y, r.w, r.h);
 }

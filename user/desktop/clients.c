@@ -69,6 +69,26 @@ void send_close(struct window *w) {
     send_event(w, (struct window_event){ .type = EVENT_CLOSE });
 }
 
+/* ---- Frames ---- */
+
+#define HIDDEN_FRAME_US 1000000     /* a window nobody sees gets one a second */
+
+bool frames_wanted(void) {
+    for (struct window *w = bottom; w; w = w->next) if (w->wants_frame && !hidden(w)) return true;
+    return false;
+}
+
+void send_frames(int64_t now) {
+    static int64_t last_hidden;
+    bool all = now - last_hidden >= HIDDEN_FRAME_US;
+    if (all) last_hidden = now;
+    for (struct window *w = bottom; w; w = w->next) {
+        if (!w->wants_frame || (hidden(w) && !all)) continue;
+        w->wants_frame = false;
+        send_event(w, (struct window_event){ .type = EVENT_FRAME });
+    }
+}
+
 /* ---- Messages, from a program ------------------------------------------------------- */
 
 static bool reply(struct client *c, const struct display_message *m) {
@@ -121,7 +141,7 @@ static void update_part(struct window *w, const struct display_message *m) {
     if (y0 < 0) y0 = 0;
     if (x1 > w->content.width) x1 = w->content.width;
     if (y1 > w->content.height) y1 = w->content.height;
-    if (w->minimised || x1 <= x0 || y1 <= y0) return;
+    if (hidden(w) || x1 <= x0 || y1 <= y0) return;
     add_damage(w->x + BORDER + (int)x0, w->y + TITLE_H + (int)y0, (int)(x1 - x0), (int)(y1 - y0));
 }
 
@@ -138,23 +158,38 @@ static bool manage(struct client *c, const struct display_message *m) {
                 .type = DISPLAY_WINDOW, .id = w->id, .x = w->x, .y = w->y,
                 .width = w->content.width, .height = w->content.height,
                 .flags = (w->resizable ? WINDOW_RESIZABLE : 0) | (w->minimised ? DISPLAY_MINIMISED : 0) |
-                         (w == focus ? DISPLAY_FOCUSED : 0) };
+                         (w == focus ? DISPLAY_FOCUSED : 0) | (w->zone == ZONE_FULL ? DISPLAY_MAXIMISED : 0),
+                .key = w->workspace };
             snprintf(one.text, sizeof(one.text), "%s", w->title);
             if (!reply(c, &one)) return false;
         }
     } else if (m->type == DISPLAY_STATS) {
         struct display_message line = { .type = DISPLAY_LINE };
         for (int i = 0; stats_line(i, line.text, sizeof(line.text)); i++) if (!reply(c, &line)) return false;
+    } else if (m->type == DISPLAY_WORKSPACE && m->id == 0) {
+        if (m->key < 0 || m->key >= WORKSPACES) done.error = EINVAL;
+        else set_workspace(m->key);
     } else if (w == NULL) {
         done.error = ENOENT;
     } else if (m->type == DISPLAY_MINIMISE) {
         set_minimised(w, true);
     } else if (m->type == DISPLAY_RESTORE || m->type == DISPLAY_RAISE) {
-        set_minimised(w, false);
-        raise_window(w);
+        if (m->type == DISPLAY_RESTORE && !w->minimised) place_window(w, ZONE_FREE);
+        show_window(w);
+    } else if (m->type == DISPLAY_PLACE) {
+        if (m->key < ZONE_FREE || m->key > ZONE_BOTTOM_RIGHT) done.error = EINVAL;
+        else if (!place_window(w, (enum zone)m->key)) done.error = ENOTSUP;
+        else show_window(w);
+    } else if (m->type == DISPLAY_WORKSPACE) {
+        if (m->key < 0 || m->key >= WORKSPACES) done.error = EINVAL;
+        else move_to_workspace(w, m->key);
     } else if (m->type == DISPLAY_MOVE) {
         if (m->x < -DISPLAY_MAX_SIDE || m->x > DISPLAY_MAX_SIDE) done.error = EINVAL;
-        else move_window(w, m->x, m->y);
+        else {
+            w->zone = ZONE_FREE;
+            w->has_goal = false;
+            move_window(w, m->x, m->y);
+        }
     } else if (m->type == DISPLAY_ASK_RESIZE) {
         if (!request_resize(w, m->width, m->height)) done.error = ENOTSUP;
     } else {
@@ -187,6 +222,16 @@ static bool handle_message(struct client *c, struct display_message *m, int fd) 
     }
     if (m->type == DISPLAY_TITLE) {
         set_title(c->window, m->text);
+        return true;
+    }
+    if (m->type == DISPLAY_ICON) {
+        snprintf(c->window->icon, sizeof(c->window->icon), "%s", m->text);
+        damage_frame(c->window);
+        damage_bar();
+        return true;
+    }
+    if (m->type == DISPLAY_FRAME) {
+        c->window->wants_frame = true;
         return true;
     }
     if (m->type == DISPLAY_DRAG) {

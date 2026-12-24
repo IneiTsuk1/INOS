@@ -10,6 +10,8 @@
      frames.c    what the desktop draws around a window, and its parts
      compose.c   what changed on the screen, and drawing it again
      input.c     the mouse and the keyboard
+     shortcuts.c the desktop's own keys, and the window switcher
+     icons.c     the pictures in /icons
      drag.c      what is dragged from one window to another
      clipboard.c what was copied
      shell.c     the taskbar, the start menu, and starting programs
@@ -35,6 +37,8 @@
 #define MIN_W      120              /* the smallest drawing area a resize gives */
 #define MIN_H      48
 #define TOP_BAR    28               /* the bar along the top of the desktop    */
+#define WORKSPACES 4
+#define ICON_NAME  32
 
 struct rect { int x, y, w, h; };
 
@@ -51,6 +55,11 @@ bool rect_has(struct rect r, int x, int y);
 
 #define EVENT_QUEUE 64
 
+/* Where a window is: where the user put it, or a part of the screen that it
+   fills. */
+enum zone { ZONE_FREE, ZONE_FULL, ZONE_LEFT, ZONE_RIGHT, ZONE_TOP_LEFT, ZONE_TOP_RIGHT, ZONE_BOTTOM_LEFT,
+            ZONE_BOTTOM_RIGHT };
+
 struct window {
     int id;
     int channel;                    /* to its program */
@@ -62,15 +71,27 @@ struct window {
     bool close_sent;
     struct window_event events[EVENT_QUEUE];    /* not sent yet: the program is behind */
     int event_count;
-    int keep_right, keep_bottom;    /* where that edge of the frame stays when the
-                                       program has its new size; -1: the other one does */
+    char icon[ICON_NAME];
+    int workspace;
+    bool swept;                     /* Win+D minimised it */
+    enum zone zone;
+    struct rect free;               /* its frame before it went to that zone */
+    /* A new size takes effect when the program has drawn it. Until then: */
+    bool asked;                     /* it has not answered yet */
+    bool has_goal;                  /* where the frame goes: */
+    struct rect goal;
+    bool goal_right, goal_bottom;   /* these edges stay, if it takes another size */
+    bool wants_frame;               /* send EVENT_FRAME after the next one */
     int drop_fd, drop_length;       /* what EVENT_DROP, still waiting, brings; -1: none */
     struct window *owner;           /* a dialog: the window it belongs to, just below it */
     struct window *next;            /* the window just above this one */
 };
 
 extern struct window *bottom;       /* the pile, bottom window first */
-extern struct window *focus;        /* the top one that is not minimised: it has the keys */
+extern struct window *focus;        /* the top one that is not hidden: it has the keys */
+extern int workspace;               /* the one that shows, from 0 */
+
+bool hidden(const struct window *w);            /* minimised, or on another workspace */
 
 /* A new window with these pixels, which are now the window's. NULL if out
    of memory. */
@@ -85,17 +106,24 @@ struct window *window_root(struct window *w);          /* itself, or whose dialo
 void raise_window(struct window *w);
 void set_minimised(struct window *w, bool minimised);
 void set_title(struct window *w, const char *title);
+void show_window(struct window *w);             /* wherever it is, and to the front */
+void set_workspace(int number);
+void move_to_workspace(struct window *w, int number);
 void move_window(struct window *w, int x, int y);
 void replace_pixels(struct window *w, uint32_t *pixels, int width, int height);
 /* Ask its program for a new size. False if it cannot be resized. */
 bool request_resize(struct window *w, int width, int height);
+/* The same for its whole frame, and where that goes once it is that big. */
+bool request_frame(struct window *w, struct rect frame, bool keep_right, bool keep_bottom);
+struct rect zone_rect(enum zone zone);
+bool place_window(struct window *w, enum zone zone);
 
 /* ---- frames.c -------------------------------------------------------------------- */
 
 /* A window's parts. Every window has the same: a title bar with its boxes,
    and a border whose edges resize it if the program lets them. A dialog has
-   no minimise box, and the login window no box at all. */
-enum part { PART_NONE, PART_CONTENT, PART_TITLE, PART_CLOSE, PART_MINIMISE, PART_EDGE };
+   only the close box, and the login window none at all. */
+enum part { PART_NONE, PART_CONTENT, PART_TITLE, PART_CLOSE, PART_MAXIMISE, PART_MINIMISE, PART_EDGE };
 enum { EDGE_LEFT = 1, EDGE_RIGHT = 2, EDGE_TOP = 4, EDGE_BOTTOM = 8 };
 
 struct rect frame_rect(const struct window *w);
@@ -120,6 +148,9 @@ int clients_poll(struct pollfd *fds);
 void clients_handle(const struct pollfd *fds, int count);
 void send_event(struct window *w, struct window_event e);
 void send_close(struct window *w);
+/* After a frame: tell the programs that asked. True if any wait for the next. */
+void send_frames(int64_t now);
+bool frames_wanted(void);
 
 /* ---- clipboard.c ----------------------------------------------------------------- */
 
@@ -148,9 +179,23 @@ int stats_line(int line, char *out, size_t size);   /* 0: there is no such line 
 void handle_input(const struct input_event *e);
 void input_forget(const struct window *w);      /* it is going: let go of it */
 
+void input_let_go(void);                        /* of whatever is being moved or resized */
+void input_resized(struct window *w);           /* it has its new size */
 /* Is the mouse button that went down in its drawing area still held? Then
    that press is no longer the window's. */
 bool take_press(const struct window *w, int *x, int *y);
+
+/* ---- shortcuts.c ------------------------------------------------------------------- */
+
+bool shortcut_key(const struct input_event *e); /* true: it was for us */
+void shortcut_mouse(int buttons);
+void switcher_forget(const struct window *w);
+void draw_switcher(struct canvas *on, int ox, int oy, struct rect r);
+
+/* ---- icons.c ------------------------------------------------------------------------ */
+
+/* 16 or 32 pixels. An unknown name gives the icon that stands for any program. */
+void draw_icon(struct canvas *on, int x, int y, int size, const char *name);
 
 /* ---- drag.c ------------------------------------------------------------------------ */
 
@@ -169,6 +214,7 @@ void shell_start(bool after_crash);
 void draw_shell(struct canvas *on, int ox, int oy, bool bar);
 void draw_menu(struct canvas *on, int ox, int oy, struct rect r);
 void damage_bar(void);
+void start_terminal(void);
 bool menu_is_open(void);
 void menu_key(int key);
 /* The menu's share of the mouse: true if no window may see it. `busy`: a

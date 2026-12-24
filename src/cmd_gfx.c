@@ -369,6 +369,6 @@ const struct command gfx_commands[] = {
     { "paint", "paint",             "draw with the mouse",                      NEEDS_NOTHING, cmd_paint },
     { "view",  "view FILE...",      "show .bmp pictures, one on top of another", NEEDS_FILES,  cmd_view },
     { "desktop", "desktop [USER]",  "start the desktop, with the login screen or as USER, or leave it", NEEDS_FILES, cmd_desktop },
-    { "windows", "windows [minimise|restore|raise W | move W X Y | resize W WIDTH HEIGHT]", "list the desktop's windows, or manage one by number or title", NEEDS_FILES, cmd_windows },
+    { "windows", "windows [minimise|maximise|left|right|restore|raise W | move W X Y | resize W WIDTH HEIGHT | workspace N [W]]", "list the desktop's windows, or manage one by number or title", NEEDS_FILES, cmd_windows },
     { NULL, NULL, NULL, NEEDS_NOTHING, NULL },
 };

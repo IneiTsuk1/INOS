@@ -42,6 +42,9 @@ int main(void) {
 }
 ```
 
+Its icon is `/icons/greet-16.bmp` and `-32.bmp`, if there are such files
+(`tools/make_icons.py`).
+
 Without the toolkit: `window_create`, draw in what `window_map` gives,
 `window_update`, and wait with `window_event`. `user/sketch.c` does that.
 
@@ -57,7 +60,7 @@ library is part of each program, so what must not change is the protocol:
   before it, and never sends an event that is newer than the program.
 - A program newer than the desktop gets no window, and `errno` is `EOPNOTSUPP`.
 
-`user/apitest.c` acts as a version 1 program, with every number written out
+`user/apitest.c` acts as a program of each version, with every number written out
 in it, and does not compile if one changes. The self-test runs it.
 
 **A program's source keeps compiling**, for everything in the headers above:
@@ -70,6 +73,11 @@ in it, and does not compile if one changes. The self-test runs it.
 
 **Not promised:** how things look (sizes, colours, the font), `ui_internal.h`,
 and the messages from 100 up, which only the `windows` command uses.
+
+| Version | What is new |
+| --- | --- |
+| 1 | Windows, dialogs, the clipboard, titles, drag and drop |
+| 2 | `window_icon`, `window_frame` |
 
 ## Changing it
 

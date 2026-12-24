@@ -164,10 +164,10 @@ user/build/%.o: user/%.c $(USER_HEADERS) Makefile
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 # Lua 5.4 (item 70): a real program on this C library, as /bin/lua. Its
-# source comes from Lua's GitHub mirror the first time (get-deps.sh does
+# source comes from Lua's GitHub mirror, as one archive, the first time (get-deps.sh does
 # it too) into third_party/lua, and builds as one file, onelua.c.
 LUA_VERSION := v5.4.7
-LUA_URL := https://raw.githubusercontent.com/lua/lua/$(LUA_VERSION)
+LUA_URL := https://github.com/lua/lua/archive/refs/tags/$(LUA_VERSION).tar.gz
 LUA_FILES := onelua.c lua.c lprefix.h lua.h luaconf.h lualib.h lauxlib.h \
              lapi.c lcode.c lctype.c ldebug.c ldo.c ldump.c lfunc.c lgc.c llex.c lmem.c \
              lobject.c lopcodes.c lparser.c lstate.c lstring.c ltable.c ltm.c lundump.c \
@@ -179,7 +179,10 @@ LUA_FILES := onelua.c lua.c lprefix.h lua.h luaconf.h lualib.h lauxlib.h \
 third_party/lua/.fetched:
 	rm -rf third_party/lua.part
 	mkdir -p third_party/lua.part
-	for f in $(LUA_FILES); do curl -fsSL -o third_party/lua.part/$$f $(LUA_URL)/$$f || exit 1; done
+	curl -fsSL --retry 5 -o third_party/lua.part/lua.tar.gz $(LUA_URL)
+	tar -xzf third_party/lua.part/lua.tar.gz -C third_party/lua.part --strip-components=1 \
+	    $(addprefix lua-$(LUA_VERSION:v%=%)/,$(LUA_FILES))
+	rm third_party/lua.part/lua.tar.gz
 	rm -rf third_party/lua
 	mv third_party/lua.part third_party/lua
 	touch $@
@@ -211,13 +214,14 @@ MKE2FS ?= mke2fs
 # item 71): it comes with mke2fs (e2fsprogs), from the same folder.
 DEBUGFS ?= $(patsubst %mke2fs,%debugfs,$(MKE2FS))
 
-root.img: $(ROOT_FILES) $(USER_ELFS) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf
+root.img: $(ROOT_FILES) $(USER_ELFS) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf tools/make_icons.py
 	rm -rf build/root root.img
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
 	         build/root/root build/root/home/guest
 	cp -r root/. build/root/
 	for p in $(USER_PROGRAMS) desktop lua; do cp user/build/$$p.elf build/root/bin/$$p; done
-	mkdir -p build/root/sounds build/root/fonts
+	mkdir -p build/root/sounds build/root/fonts build/root/icons
+	python3 tools/make_icons.py build/root/icons
 	cp third_party/dejavu/DejaVuSans.ttf third_party/dejavu/LICENSE build/root/fonts/
 	python3 tools/make_wav.py build/root/sounds/tone.wav 440 0.5 44100 2
 	python3 tools/make_wav.py build/root/sounds/mono.wav 660 0.3 22050 1

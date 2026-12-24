@@ -688,6 +688,104 @@ def test_widgets(args):
         m.stop()
 
 
+def test_windows(args):
+    """Arranging windows: the mouse, the keys, workspaces."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (windows test)", False, m)
+            return
+        check("root can log in (windows test)", m.log_in("root"), m)
+        m.command("start terminal", "Started terminal")
+        time.sleep(1.5)
+        m.command("start wintest ui 600", "Started wintest")
+        time.sleep(1.5)
+        screen = (1280, 800)
+        name, own = "wintest ui", (300, 200, 360, 120)
+        full, left, right = (0, 28, 1274, 745), (0, 28, 634, 745), (640, 28, 634, 745)
+        m.command('windows move 4 300 200', "root:")
+
+        def now():
+            time.sleep(1)
+            return m.window(name, 1)
+
+        def click(x, y):
+            m.pointer(x, y, screen, True)
+            m.pointer(x, y, screen, False)
+
+        def drag(*places):
+            m.pointer(*places[0], screen, True)
+            for place in places[1:]:
+                m.pointer(*place, screen)
+            m.pointer(*places[-1], screen, False)
+
+        def focus():
+            """The title of the window with the keys, or None."""
+            start = len(m.out)
+            time.sleep(0.5)
+            m.command("windows", "root:")
+            m.read_until("\nroot:", 5, start + 8)
+            found = re.search(r"\d+  ([^\n:]*): at [^\n]*\(focus\)", m.out[start:].decode(errors="replace"))
+            return found and found.group(1)
+
+        check("a window to arrange", now() == own, m)
+        x, y, w, h = own
+        click(x + w + 6 - 2 * 21 + 8, y + 12)
+        check("its box maximises it", now() == full, m)
+        click(1280 - 2 * 21 + 8, 28 + 12)
+        check("and brings back its own size and place", now() == own, m)
+        for _ in range(2):
+            click(x + 150, y + 12)
+        check("a double click on the title maximises too", now() == full, m)
+        drag((640, 40), (640, 60), (640, 200), (640, 300))
+        at = now()
+        check("dragging it away gives its own size, under the pointer",
+              at is not None and at[2:] == own[2:] and at[0] < 640 < at[0] + w and at[1] < 300 < at[1] + 24, m)
+        x, y, w, h = at
+        drag((x + 100, y + 12), (x + 80, y + 12), (200, 400), (0, 400))
+        check("dragged to the left edge, it fills that half", now() == left, m)
+        m.combo("meta_l", "right")
+        check("the Windows key and an arrow bring it back", now() == at, m)
+        m.combo("meta_l", "right")
+        check("and to the right half", now() == right, m)
+        m.combo("meta_l", "up")
+        check("and to a quarter", now() == (640, 28, 634, 359), m)
+        m.combo("meta_l", "up")
+        check("and to the whole screen", now() == full, m)
+        m.combo("meta_l", "down")
+        check("and back again", now() == at, m)
+        check("the menu did not open meanwhile", m.screen_pixel(4, 100) != (71, 85, 105), m)
+        m.command('windows move 4 300 200', "root:")
+        m.pointer(300 + 366 - 2, 200 + 147 - 2, screen, True)
+        m.pointer(300 + 366 + 58, 200 + 147 + 38, screen)
+        check("a window follows while its corner is dragged", now() == (300, 200, 420, 160), m)
+        m.pointer(300 + 366 - 2, 200 + 147 - 2, screen)
+        m.pointer(300 + 366 - 2, 200 + 147 - 2, screen, False)
+        check("and back", now() == own, m)
+
+        m.combo("alt", "tab")
+        check("Alt+Tab goes to the window before", focus() == "Terminal", m)
+        m.combo("alt", "tab")
+        check("and back", focus() == name, m)
+        m.combo("meta_l", "d")
+        check("Windows+D shows the desktop", focus() is None, m)
+        m.combo("meta_l", "d")
+        check("and the windows again", focus() == name, m)
+        m.combo("meta_l", "2")
+        check("another workspace is empty", focus() is None and m.screen_pixel(500, 250) != (241, 245, 249), m)
+        m.combo("ctrl", "alt", "t")
+        time.sleep(1.5)
+        check("Ctrl+Alt+T opens a terminal there", focus() == "Terminal" and b", workspace 2 (focus)" in m.out, m)
+        m.combo("alt", "f4")
+        check("Alt+F4 closes it", focus() is None, m)
+        click(1280 - 4 - 4 * 22 + 8, 14)
+        check("a click on the bar goes back to the first", focus() == name, m)
+        m.combo("meta_l", "shift", "3")
+        check("a window can be sent to another one", focus() == "Terminal" and b", workspace 3" in m.out, m)
+    finally:
+        m.stop()
+
+
 def test_drag(args):
     """Dragging text and files between windows."""
     m = Machine(args)
@@ -878,6 +976,7 @@ def main():
     test_desktop(args)
     test_terminal(args)
     test_widgets(args)
+    test_windows(args)
     test_drag(args)
     test_session(args)
     test_restart(args)

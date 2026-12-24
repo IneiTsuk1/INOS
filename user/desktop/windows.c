@@ -2,6 +2,7 @@
 #include "utf8.h"
 
 struct window *bottom, *focus;
+int workspace;
 static int next_id = 1;
 
 struct rect rect_union(struct rect a, struct rect b) {
@@ -32,11 +33,15 @@ static struct window *top_window(void) {
     return w;
 }
 
-/* The top window that is not minimised has the keys. When that changes,
+bool hidden(const struct window *w) {
+    return w->minimised || w->workspace != workspace;
+}
+
+/* The top window that is not hidden has the keys. When that changes,
    both frames and the taskbar change colour, and the programs are told. */
 static void update_focus(void) {
     struct window *now = NULL;
-    for (struct window *w = bottom; w; w = w->next) if (!w->minimised) now = w;
+    for (struct window *w = bottom; w; w = w->next) if (!hidden(w)) now = w;
     if (now == focus) return;
     if (focus) {
         damage_frame(focus);
@@ -64,7 +69,7 @@ struct window *window_with_title(const char *title) {
 struct window *window_at(int x, int y) {
     struct window *hit = NULL;
     for (struct window *w = bottom; w; w = w->next) {
-        if (!w->minimised && rect_has(frame_rect(w), x, y)) hit = w;
+        if (!hidden(w) && rect_has(frame_rect(w), x, y)) hit = w;
     }
     return hit;
 }
@@ -108,11 +113,13 @@ struct window *window_add(int channel, const struct display_message *open, uint3
     if (w == NULL) return NULL;
     w->id = next_id++;
     w->channel = channel;
-    w->drop_fd = w->keep_right = w->keep_bottom = -1;
+    w->drop_fd = -1;
+    strcpy(w->icon, "program");
     copy_title(w, open->text);
     w->content = (struct canvas){ pixels, open->width, open->height, open->width };
     w->resizable = open->flags & WINDOW_RESIZABLE;
     w->owner = owner_for(channel, open);
+    w->workspace = w->owner ? w->owner->workspace : workspace;
     int x = open->x, y = open->y;
     if (w->owner) {                             /* in the middle of it */
         struct rect o = frame_rect(w->owner), f = frame_rect(w);
@@ -168,8 +175,9 @@ void window_remove(struct window *w) {
     }
     input_forget(w);
     drag_forget(w);
+    switcher_forget(w);
     unlink_window(w);
-    if (!w->minimised) damage_window(w);
+    if (!hidden(w)) damage_window(w);
     damage_bar();
     if (focus == w) focus = NULL;
     update_focus();
@@ -203,37 +211,107 @@ void set_minimised(struct window *w, bool minimised) {
     update_focus();
 }
 
+void show_window(struct window *w) {
+    set_workspace(w->workspace);
+    set_minimised(w, false);
+    raise_window(w);
+}
+
+/* ---- Workspaces: each window is on one, with its dialogs ------------------------------ */
+
+void set_workspace(int number) {
+    if (number == workspace) return;
+    input_let_go();                             /* a window cannot be dragged along */
+    workspace = number;
+    add_damage(0, 0, screen.width, screen.height);
+    update_focus();
+}
+
+void move_to_workspace(struct window *w, int number) {
+    for (w = window_root(w); w; w = dialog_of(w)) {
+        input_forget(w);
+        if (!hidden(w)) damage_window(w);
+        w->workspace = number;
+        if (!hidden(w)) damage_window(w);
+    }
+    damage_bar();
+    update_focus();
+}
+
+/* ---- Moving and resizing ---------------------------------------------------------------- */
+
 void move_window(struct window *w, int x, int y) {
     if (y < TOP_BAR) y = TOP_BAR;               /* keep the title bar reachable */
     if (y > screen.height - 8) y = screen.height - 8;
-    w->keep_right = w->keep_bottom = -1;
     if (x == w->x && y == w->y) return;
-    if (!w->minimised) damage_window(w);        /* where it was ... */
+    if (!hidden(w)) damage_window(w);           /* where it was ... */
+    w->goal.x += x - w->x;                      /* a new size that is on its way comes along */
+    w->goal.y += y - w->y;
     w->x = x;
     w->y = y;
-    if (!w->minimised) damage_window(w);        /* ... and where it is now */
+    if (!hidden(w)) damage_window(w);           /* ... and where it is now */
 }
 
 void replace_pixels(struct window *w, uint32_t *pixels, int width, int height) {
-    if (!w->minimised) damage_window(w);
+    if (!hidden(w)) damage_window(w);
     munmap(w->content.pixels, (size_t)w->content.width * (size_t)w->content.height * 4);
     w->content = (struct canvas){ pixels, width, height, width };
-    /* Its left or top edge was dragged: the opposite one stays. */
-    struct rect f = frame_rect(w);
-    if (w->keep_right >= 0) w->x = w->keep_right - f.w;
-    if (w->keep_bottom >= 0) w->y = w->keep_bottom - f.h < TOP_BAR ? TOP_BAR : w->keep_bottom - f.h;
-    w->keep_right = w->keep_bottom = -1;
-    if (!w->minimised) damage_window(w);
+    w->asked = false;
+    if (w->has_goal) {
+        /* The size we asked for, or on the way there an older one: the edges
+           that should not move do not. */
+        struct rect f = frame_rect(w), g = w->goal;
+        w->x = w->goal_right ? g.x + g.w - f.w : g.x;
+        w->y = w->goal_bottom ? g.y + g.h - f.h : g.y;
+        if (w->y < TOP_BAR) w->y = TOP_BAR;
+        if (f.w == g.w && f.h == g.h) w->has_goal = false;
+    } else {
+        w->zone = ZONE_FREE;                    /* the program chose this size */
+    }
+    if (!hidden(w)) damage_window(w);
+    input_resized(w);
+}
+
+static int between(int value, int least, int most) {
+    return value > most ? most : value < least ? least : value;
+}
+
+bool request_frame(struct window *w, struct rect frame, bool keep_right, bool keep_bottom) {
+    if (!w->resizable) return false;
+    int width = between(frame.w - 2 * BORDER, MIN_W, screen.width - 2 * BORDER);
+    int height = between(frame.h - TITLE_H - BORDER, MIN_H, screen.height - TOP_BAR - TITLE_H - BORDER);
+    int w_now = width + 2 * BORDER, h_now = height + TITLE_H + BORDER;
+    if (keep_right) frame.x += frame.w - w_now;
+    if (keep_bottom) frame.y += frame.h - h_now;
+    w->goal = (struct rect){ frame.x, frame.y, w_now, h_now };
+    w->goal_right = keep_right;
+    w->goal_bottom = keep_bottom;
+    w->has_goal = w->asked = true;
+    send_event(w, (struct window_event){ .type = EVENT_RESIZE, .x = width, .y = height });
+    return true;
 }
 
 bool request_resize(struct window *w, int width, int height) {
-    if (!w->resizable) return false;
-    w->keep_right = w->keep_bottom = -1;
-    int max_w = screen.width - 2 * BORDER, max_h = screen.height - TOP_BAR - TITLE_H - BORDER;
-    if (width > max_w) width = max_w;
-    if (height > max_h) height = max_h;
-    if (width < MIN_W) width = MIN_W;
-    if (height < MIN_H) height = MIN_H;
-    send_event(w, (struct window_event){ .type = EVENT_RESIZE, .x = width, .y = height });
-    return true;
+    w->zone = ZONE_FREE;
+    return request_frame(w, (struct rect){ w->x, w->y, width + 2 * BORDER, height + TITLE_H + BORDER }, false, false);
+}
+
+struct rect zone_rect(enum zone zone) {
+    int half_w = screen.width / 2, high = screen.height - TOP_BAR, half_h = high / 2;
+    struct rect r = { 0, TOP_BAR, screen.width, high };
+    bool right = zone == ZONE_RIGHT || zone == ZONE_TOP_RIGHT || zone == ZONE_BOTTOM_RIGHT;
+    if (zone != ZONE_FULL) r.w = half_w;
+    if (right) r.x = screen.width - half_w;
+    if (zone >= ZONE_TOP_LEFT) r.h = half_h;
+    if (zone == ZONE_BOTTOM_LEFT || zone == ZONE_BOTTOM_RIGHT) r.y = screen.height - half_h;
+    return r;
+}
+
+bool place_window(struct window *w, enum zone zone) {
+    if (!w->resizable || w->owner) return false;
+    if (zone == w->zone) return true;
+    if (w->zone == ZONE_FREE) w->free = frame_rect(w);
+    w->zone = zone;
+    if (zone == ZONE_FREE) return request_frame(w, w->free, false, false);
+    return request_frame(w, zone_rect(zone), zone_rect(zone).x > 0, false);
 }

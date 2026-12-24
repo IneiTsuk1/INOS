@@ -278,7 +278,7 @@ service | grep "session    desktop  running"
 run wintest
 run apitest
 run displaytest serve 1 > /tmp/e.txt; grep "cannot take the display" /tmp/e.txt
-start wintest serve 5
+start wintest serve 12
 sleep 1
 windows | grep "wintest: at"
 windows resize wintest 320 200
@@ -288,6 +288,19 @@ windows minimise wintest
 windows | grep "minimised"
 windows restore wintest
 windows | grep "wintest: at"
+windows maximise wintest
+sleep 1
+windows | grep "wintest: at 0,28"
+windows | grep "resizable, maximised"
+windows restore wintest
+sleep 1
+windows | grep "320 x 200 pixels, resizable"
+windows workspace 2 wintest
+windows | grep "workspace 2"
+windows raise wintest
+windows workspace 1
+windows workspace 9 2> /tmp/e.txt; grep "Invalid" /tmp/e.txt
+windows maximise Clock 2> /tmp/e.txt; grep "cannot be resized" /tmp/e.txt
 windows resize Terminal 640 320
 sleep 1
 windows | grep "640 x 320"

@@ -6,6 +6,8 @@ static const struct window *lit;    /* the window whose box looks different */
 static enum part lit_box;
 static bool lit_held;
 
+#define MAX_BOXES 3
+
 /* ---- Where they are ---------------------------------------------------------------- */
 
 struct rect frame_rect(const struct window *w) {
@@ -22,11 +24,12 @@ struct rect grip_rect(const struct window *w) {
 }
 
 /* The boxes from the right: how many, with their places. */
-static int boxes(const struct window *w, enum part kinds[2], struct rect at[2]) {
+static int boxes(const struct window *w, enum part kinds[MAX_BOXES], struct rect at[MAX_BOXES]) {
     struct rect f = frame_rect(w);
     int n = 0;
     if (login_screen) return 0;
     kinds[n++] = PART_CLOSE;
+    if (w->owner == NULL && w->resizable) kinds[n++] = PART_MAXIMISE;
     if (w->owner == NULL) kinds[n++] = PART_MINIMISE;   /* a dialog goes with its window */
     for (int i = 0; i < n; i++) {
         at[i] = (struct rect){ f.x + f.w - (i + 1) * (BOX_SIZE + BOX_GAP), f.y + 4, BOX_SIZE, BOX_SIZE };
@@ -60,15 +63,15 @@ enum part part_at(int x, int y, struct window **found, int *edges) {
     *found = NULL;
     *edges = 0;
     for (struct window *w = bottom; w; w = w->next) {   /* the last one that is there is on top */
-        if (w->minimised) continue;
+        if (hidden(w)) continue;
         int e = y >= TOP_BAR ? edges_at(w, x, y) : 0;
         if (e == 0 && !rect_has(frame_rect(w), x, y)) continue;
         *found = w;
         *edges = e;
         part = e ? PART_EDGE : rect_has(content_rect(w), x, y) ? PART_CONTENT
              : y < w->y + TITLE_H ? PART_TITLE : PART_NONE;
-        enum part kinds[2];
-        struct rect at[2];
+        enum part kinds[MAX_BOXES];
+        struct rect at[MAX_BOXES];
         for (int i = boxes(w, kinds, at) - 1; i >= 0; i--) if (rect_has(at[i], x, y)) part = kinds[i];
     }
     return part;
@@ -78,7 +81,7 @@ enum part part_at(int x, int y, struct window **found, int *edges) {
 
 void damage_frame(const struct window *w) {
     struct rect f = frame_rect(w);
-    if (w->minimised) return;
+    if (hidden(w)) return;
     add_damage(f.x, f.y, f.w, TITLE_H);
     add_damage(f.x, f.y + TITLE_H, BORDER, f.h - TITLE_H);
     add_damage(f.x + f.w - BORDER, f.y + TITLE_H, BORDER, f.h - TITLE_H);
@@ -86,9 +89,9 @@ void damage_frame(const struct window *w) {
 }
 
 static void damage_boxes(const struct window *w) {
-    enum part kinds[2];
-    struct rect at[2];
-    for (int i = w->minimised ? 0 : boxes(w, kinds, at); i > 0; i--) damage_rect(at[i - 1]);
+    enum part kinds[MAX_BOXES];
+    struct rect at[MAX_BOXES];
+    for (int i = hidden(w) ? 0 : boxes(w, kinds, at); i > 0; i--) damage_rect(at[i - 1]);
 }
 
 void light_box(const struct window *w, enum part box, bool held) {
@@ -114,8 +117,8 @@ static uint32_t towards(uint32_t colour, uint32_t other) {
 /* The frame and the shadow, without the drawing area. The canvas is a part
    of the screen whose top left corner is at (ox, oy). */
 void draw_frame(struct canvas *on, const struct window *w, int ox, int oy) {
-    struct rect f = frame_rect(w), at[2];
-    enum part kinds[2];
+    struct rect f = frame_rect(w), at[MAX_BOXES];
+    enum part kinds[MAX_BOXES];
     const struct theme *th = theme();
     int x = f.x - ox, y = f.y - oy, n = boxes(w, kinds, at);
     canvas_fill_alpha(on, x + SHADOW, y + f.h, f.w, SHADOW, RGB(0, 0, 0), 90);
@@ -125,7 +128,9 @@ void draw_frame(struct canvas *on, const struct window *w, int ox, int oy) {
     canvas_fill(on, x, y + TITLE_H, BORDER, f.h - TITLE_H, frame);
     canvas_fill(on, x + f.w - BORDER, y + TITLE_H, BORDER, f.h - TITLE_H, frame);
     canvas_fill(on, x, y + f.h - BORDER, f.w, BORDER, frame);
-    draw_text(on, x + 10, y, (n ? at[n - 1].x - f.x : f.w) - BOX_GAP - 10, TITLE_H, w->title,
+    int left = login_screen || w->owner ? 10 : 28;
+    if (left == 28) draw_icon(on, x + 6, y + (TITLE_H - 16) / 2, 16, w->icon);
+    draw_text(on, x + left, y, (n ? at[n - 1].x - f.x : f.w) - BOX_GAP - left, TITLE_H, w->title,
               w == focus ? th->accent_ink : th->frame_ink);
     for (int i = 0; i < n; i++) {
         int bx = at[i].x - ox, by = at[i].y - oy;
@@ -135,6 +140,13 @@ void draw_frame(struct canvas *on, const struct window *w, int ox, int oy) {
         if (kinds[i] == PART_CLOSE) {
             canvas_line(on, bx + 4, by + 4, bx + 11, by + 11, ink);
             canvas_line(on, bx + 11, by + 4, bx + 4, by + 11, ink);
+        } else if (kinds[i] == PART_MAXIMISE) {
+            /* A window; or two, when it can go back to its own size. */
+            int s = w->zone == ZONE_FREE ? 8 : 6, top = by + 12 - s;
+            if (s == 6) canvas_fill(on, bx + 6, by + 4, 6, 6, ink);
+            if (s == 6) canvas_fill(on, bx + 4, top, 7, 1, paper);
+            canvas_fill(on, bx + 4, top, s, s, ink);
+            canvas_fill(on, bx + 5, top + 2, s - 2, s - 3, paper);
         } else {
             canvas_fill(on, bx + 4, by + 11, 8, 2, ink);
         }
