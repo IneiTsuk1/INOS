@@ -21,6 +21,8 @@ struct client_window {
         pasted,                     /* EVENT_PASTE brought it: clipboard_take gives it away */
         dropped;                    /* the same for EVENT_DROP and drag_take */
     int drag;                       /* the last EVENT_DRAG's id, for the answer */
+    struct display_message *later;  /* events that came while window_ask waited for an answer */
+    int later_count;
     bool lent;                      /* window_map gave the pixels to the program: it unmaps them */
 };
 static struct client_window windows[MAX_WINDOWS];      /* by descriptor */
@@ -42,6 +44,7 @@ static void let_go(struct client_window *w) {
     if (w->pixels && !w->lent) munmap(w->pixels, bytes_of(w->width, w->height));
     free(w->pasted.text);
     free(w->dropped.text);
+    free(w->later);
     *w = (struct client_window){ 0 };
 }
 
@@ -86,8 +89,10 @@ static int send_message(int window, const struct display_message *m, int fd) {
     return n < 0 ? -1 : 0;
 }
 
-static int create(int x, int y, int width, int height, const char *title, int flags, int owner) {
+/* Connect, and send this with new pixels. The channel, or -1. */
+static int open_with(struct display_message m) {
     uint32_t *pixels;
+    int width = m.width, height = m.height;
     int channel = channel_connect(DISPLAY_CHANNEL);
     if (channel < 0) return -1;                 /* no desktop */
     int fd = make_pixels(width, height, &pixels);
@@ -95,9 +100,6 @@ static int create(int x, int y, int width, int height, const char *title, int fl
         close(channel);
         return -1;
     }
-    struct display_message m = { .type = DISPLAY_OPEN, .x = x, .y = y, .width = width, .height = height,
-                                 .flags = flags, .id = owner, .version = DISPLAY_VERSION };
-    snprintf(m.text, sizeof(m.text), "%s", title);
     bool ok = channel < MAX_WINDOWS && send_message(channel, &m, fd) == 0;
     close(fd);                                  /* the mapping and the message keep it */
     if (ok) {
@@ -116,6 +118,15 @@ static int create(int x, int y, int width, int height, const char *title, int fl
     }
     let_go(&windows[channel]);                  /* an older one, closed with close() */
     windows[channel] = (struct client_window){ .pixels = pixels, .width = width, .height = height, .id = m.id };
+    return channel;
+}
+
+static int create(int x, int y, int width, int height, const char *title, int flags, int owner) {
+    struct display_message m = { .type = DISPLAY_OPEN, .x = x, .y = y, .width = width, .height = height,
+                                 .flags = flags, .id = owner, .version = DISPLAY_VERSION };
+    snprintf(m.text, sizeof(m.text), "%s", title);
+    int channel = open_with(m);
+    if (channel < 0) return -1;
     const char *name = __argc > 0 ? __argv[0] : "", *slash = strrchr(name, '/');
     window_icon(channel, slash ? slash + 1 : name);
     return channel;
@@ -304,9 +315,48 @@ char *drag_take(int window, size_t *length) {
     return take(w ? &w->dropped : NULL, length);
 }
 
+/* ---- Panels (panel.h) ---- */
+
+int panel_open(int which, int width, int height, int clear_rows) {
+    return open_with((struct display_message){ .type = DISPLAY_PANEL, .key = which, .width = width, .height = height,
+                                               .y = clear_rows, .version = DISPLAY_VERSION });
+}
+
+int panel_ask(int window, struct display_message *m, void (*each)(const struct display_message *, void *), void *context) {
+    struct client_window *w = get(window);
+    if (w == NULL || send_message(window, m, -1) < 0) return -1;
+    for (;;) {
+        ssize_t n = channel_receive(window, m, sizeof(*m), NULL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n != sizeof(*m)) {
+            errno = EPIPE;                      /* the desktop has gone */
+            return -1;
+        }
+        if (m->type == DISPLAY_DONE) {
+            if (m->error) errno = m->error;
+            return m->error ? -1 : 0;
+        }
+        if (m->type != DISPLAY_EVENT) {
+            if (each) each(m, context);
+            continue;
+        }
+        struct display_message *more = realloc(w->later, (size_t)(w->later_count + 1) * sizeof(*more));
+        if (more == NULL) continue;             /* out of memory: one event less */
+        w->later = more;
+        w->later[w->later_count++] = *m;
+    }
+}
+
 int window_event(int window, struct window_event *e, uint64_t ms) {
     struct client_window *w = get(window);
     if (w == NULL) return -1;
+    if (w->later_count > 0) {
+        const struct display_message l = w->later[0];
+        memmove(w->later, w->later + 1, (size_t)--w->later_count * sizeof(l));
+        *e = (struct window_event){ .type = l.event, .key = l.key, .x = l.x, .y = l.y, .buttons = l.buttons,
+                                    .wheel = l.wheel, .modifiers = l.modifiers, .kind = l.kind };
+        return 1;
+    }
     struct pollfd p = { .fd = window, .events = POLLIN };
     int ready = poll(&p, 1, ms > 3600000 ? 3600000 : (int)ms);
     if (ready <= 0) return ready < 0 && errno != EINTR ? -1 : 0;    /* a signal: no event */

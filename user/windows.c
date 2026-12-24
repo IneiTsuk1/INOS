@@ -9,6 +9,7 @@ static const char usage[] =
     "       windows workspace NUMBER [WINDOW]        show it, or move a window there\n"
     "       windows move WINDOW X Y\n"
     "       windows resize WINDOW WIDTH HEIGHT\n"
+    "       windows panels                           where the bar, the dock and the launcher are\n"
     "       windows stats                            the display server's frames\n";
 
 static int server;
@@ -58,6 +59,7 @@ int main(int argc, char **argv) {
     bool one = argc == 3, two = argc == 5 && number(argv[3], &a) && number(argv[4], &b);
     if (argc == 1) m.type = DISPLAY_LIST;
     else if (argc == 2 && strcmp(what, "stats") == 0) m.type = DISPLAY_STATS;
+    else if (argc == 2 && strcmp(what, "panels") == 0) m.type = DISPLAY_PANELS;
     else if (one && strcmp(what, "minimise") == 0) m.type = DISPLAY_MINIMISE;
     else if (one && strcmp(what, "maximise") == 0) m = (struct display_message){ .type = DISPLAY_PLACE, .key = 1 };
     else if (one && strcmp(what, "left") == 0) m = (struct display_message){ .type = DISPLAY_PLACE, .key = 2 };

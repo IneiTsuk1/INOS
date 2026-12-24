@@ -1,12 +1,16 @@
-/* Icons, from /icons: NAME-16.bmp and NAME-32.bmp. Programs give a name, not
-   a picture (window_icon), so there is nothing of theirs to check but that. */
-#include "desktop.h"
+/* See icon.h. */
+#include "icon.h"
+#include "libc.h"
 
 #define MAX_ICONS 48
+#define ICON_NAME 32
+#define SIZES     3
+
+static const int sizes[SIZES] = { 16, 32, 48 };
 
 struct icon {
     char name[ICON_NAME];
-    struct canvas small, large;     /* no pixels: there is no such file */
+    struct canvas sizes[SIZES];     /* no pixels: there is no such file */
 };
 static struct icon icons[MAX_ICONS];
 static int count;
@@ -28,14 +32,13 @@ static const struct icon *find(const char *name) {
     for (const char *p = name; *p; p++) if (!isalnum((unsigned char)*p) && *p != '-' && *p != '_') return NULL;
     struct icon *made = &icons[count++];
     snprintf(made->name, sizeof(made->name), "%s", name);
-    made->small = load(name, 16);
-    made->large = load(name, 32);
+    for (int i = 0; i < SIZES; i++) made->sizes[i] = load(name, sizes[i]);
     return made;
 }
 
-void draw_icon(struct canvas *on, int x, int y, int size, const char *name) {
+void icon_draw(struct canvas *on, int x, int y, int size, const char *name) {
+    int which = size <= 16 ? 0 : size <= 32 ? 1 : 2;
     const struct icon *icon = find(name);
-    if (icon == NULL || icon->small.pixels == NULL || icon->large.pixels == NULL) icon = find("program");
-    const struct canvas *c = icon == NULL ? NULL : size == 16 ? &icon->small : &icon->large;
-    if (c && c->pixels) canvas_image(on, x, y, size, size, c);
+    if (icon == NULL || icon->sizes[which].pixels == NULL) icon = find("program");
+    if (icon && icon->sizes[which].pixels) canvas_image(on, x, y, size, size, &icon->sizes[which]);
 }

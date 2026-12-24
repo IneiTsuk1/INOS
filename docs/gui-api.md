@@ -72,7 +72,8 @@ in it, and does not compile if one changes. The self-test runs it.
   those you do not know.
 
 **Not promised:** how things look (sizes, colours, the font), `ui_internal.h`,
-and the messages from 100 up, which only the `windows` command uses.
+and the messages from 100 up, which only the `windows` command and the bar, the
+dock and the launcher (`panel.h`) use.
 
 | Version | What is new |
 | --- | --- |

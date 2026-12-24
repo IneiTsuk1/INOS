@@ -38,7 +38,7 @@ bool hidden(const struct window *w) {
 }
 
 /* The top window that is not hidden has the keys. When that changes,
-   both frames and the taskbar change colour, and the programs are told. */
+   both frames change colour, and the programs are told. */
 static void update_focus(void) {
     struct window *now = NULL;
     for (struct window *w = bottom; w; w = w->next) if (!hidden(w)) now = w;
@@ -52,7 +52,7 @@ static void update_focus(void) {
         send_event(now, (struct window_event){ .type = EVENT_FOCUS, .key = 1 });
     }
     focus = now;
-    damage_bar();
+    windows_changed();
 }
 
 struct window *window_with_id(int id) {
@@ -105,7 +105,7 @@ static void copy_title(struct window *w, const char *title) {
 void set_title(struct window *w, const char *title) {
     copy_title(w, title);
     damage_frame(w);
-    damage_bar();
+    windows_changed();
 }
 
 struct window *window_add(int channel, const struct display_message *open, uint32_t *pixels) {
@@ -141,7 +141,7 @@ struct window *window_add(int channel, const struct display_message *open, uint3
     /* Keep it on the screen where it fits: a tall window placed low moves
        up, a wide one placed far right moves left. */
     struct rect f = frame_rect(w);
-    if (y > screen.height - f.h) y = screen.height - f.h;
+    if (y > work_bottom() - f.h) y = work_bottom() - f.h;
     if (x > screen.width - f.w) x = screen.width - f.w;
     w->x = x < 0 ? 0 : x;
     w->y = y < TOP_BAR ? TOP_BAR : y;
@@ -153,7 +153,7 @@ struct window *window_add(int channel, const struct display_message *open, uint3
         bottom = w;
     }
     damage_window(w);
-    damage_bar();
+    windows_changed();
     if (w->owner && w->owner->minimised) w->minimised = true;
     else if (w->owner) raise_window(w);         /* the two together, on top */
     update_focus();
@@ -178,7 +178,7 @@ void window_remove(struct window *w) {
     switcher_forget(w);
     unlink_window(w);
     if (!hidden(w)) damage_window(w);
-    damage_bar();
+    windows_changed();
     if (focus == w) focus = NULL;
     update_focus();
     munmap(w->content.pixels, (size_t)w->content.width * (size_t)w->content.height * 4);
@@ -207,7 +207,7 @@ void set_minimised(struct window *w, bool minimised) {
         damage_window(w);
         w->minimised = minimised;
     }
-    damage_bar();
+    windows_changed();
     update_focus();
 }
 
@@ -223,6 +223,7 @@ void set_workspace(int number) {
     if (number == workspace) return;
     input_let_go();                             /* a window cannot be dragged along */
     workspace = number;
+    windows_changed();
     add_damage(0, 0, screen.width, screen.height);
     update_focus();
 }
@@ -234,7 +235,7 @@ void move_to_workspace(struct window *w, int number) {
         w->workspace = number;
         if (!hidden(w)) damage_window(w);
     }
-    damage_bar();
+    windows_changed();
     update_focus();
 }
 
@@ -297,13 +298,13 @@ bool request_resize(struct window *w, int width, int height) {
 }
 
 struct rect zone_rect(enum zone zone) {
-    int half_w = screen.width / 2, high = screen.height - TOP_BAR, half_h = high / 2;
+    int half_w = screen.width / 2, high = work_bottom() - TOP_BAR, half_h = high / 2;
     struct rect r = { 0, TOP_BAR, screen.width, high };
     bool right = zone == ZONE_RIGHT || zone == ZONE_TOP_RIGHT || zone == ZONE_BOTTOM_RIGHT;
     if (zone != ZONE_FULL) r.w = half_w;
     if (right) r.x = screen.width - half_w;
     if (zone >= ZONE_TOP_LEFT) r.h = half_h;
-    if (zone == ZONE_BOTTOM_LEFT || zone == ZONE_BOTTOM_RIGHT) r.y = screen.height - half_h;
+    if (zone == ZONE_BOTTOM_LEFT || zone == ZONE_BOTTOM_RIGHT) r.y = work_bottom() - half_h;
     return r;
 }
 
@@ -314,4 +315,10 @@ bool place_window(struct window *w, enum zone zone) {
     w->zone = zone;
     if (zone == ZONE_FREE) return request_frame(w, w->free, false, false);
     return request_frame(w, zone_rect(zone), zone_rect(zone).x > 0, false);
+}
+
+void work_area_changed(void) {
+    for (struct window *w = bottom; w; w = w->next) {
+        if (w->zone != ZONE_FREE) request_frame(w, zone_rect(w->zone), zone_rect(w->zone).x > 0, false);
+    }
 }

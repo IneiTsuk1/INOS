@@ -3,9 +3,9 @@
 
     python3 make_icons.py OUTDIR
 
-writes NAME-16.bmp and NAME-32.bmp for each icon: 32-bit BMPs with an alpha
+writes NAME-16.bmp, NAME-32.bmp and NAME-48.bmp for each icon: 32-bit BMPs with an alpha
 channel, as make_pictures.py makes. Each icon is a list of shapes on a square
-of 16 x 16 units, so both sizes come from one drawing. Everything is drawn
+of 16 x 16 units, so every size comes from one drawing. Everything is drawn
 with maths, so the icons are our own and free to use.
 """
 import math
@@ -74,6 +74,8 @@ ICONS = {
     # The logo: a wave.
     "inos": [arc(4.6, 9, 3.3, 2.7, 270, 360, SKY), arc(4.6, 9, 3.3, 2.7, 0, 90, SKY),
              arc(11.2, 7.6, 3.3, 2.7, 90, 270, DUSK), disc(1.3, 9.4, 1.35, BLUE), disc(14.5, 7.2, 1.35, VIOLET)],
+    "apps": [tile(DUSK)] + [disc(4.4 + 3.6 * i, 4.4 + 3.6 * j, 1.15, WHITE) for i in range(3) for j in range(3)],
+    "search": [disc(6.8, 6.8, 4.9, ICE, 3.3), line(10.6, 10.6, 13.8, 13.8, 1.9, ICE)],
     # Any program without an icon of its own: a window.
     "program": [tile(PAPER), box(0.5, 0.5, 15, 15, STEEL, 3.8), box(1.2, 1.2, 13.6, 13.6, PAPER, 3.2),
                 box(3, 5.5, 10, 7, SKY, 1), disc(3.8, 3.5, 0.75, CORAL), line(6.5, 3.5, 12, 3.5, 0.9, STEEL)],
@@ -129,7 +131,7 @@ def write_bmp(path, rows):
 
 def main():
     for name, shapes in ICONS.items():
-        for size in (16, 32):
+        for size in (16, 32, 48):
             write_bmp(os.path.join(sys.argv[1], "%s-%d.bmp" % (name, size)), draw(shapes, size))
 
 

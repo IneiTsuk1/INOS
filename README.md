@@ -5,7 +5,7 @@ and assembly. It boots with [Limine](https://github.com/Limine-Bootloader/Limine
 runs on every CPU, has its own file systems, network stack and shell, and ends
 in a graphical desktop where user programs can open windows.
 
-![The inos desktop in QEMU: the start menu, a drawing program, a terminal, a clock and a picture](docs/desktop.png)
+![The inos desktop in QEMU: the top bar, the dock, a drawing program, a terminal, a clock and a picture](docs/desktop.png)
 
 This is the finished code of the last step (step 56, "Let programs open
 windows") of the **Build your own OS** guide on the OSDev learning site. Every
@@ -27,7 +27,7 @@ part of it is explained step by step there.
 | Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
 | Devices | USB through xHCI (keyboards, mice, sticks as block devices), Intel HD Audio playing WAV files through `/dev/audio`, a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
 | Network | e1000e driver, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP with sliding window and congestion control, a web server, sockets for programs |
-| Graphics | A write-combining framebuffer, back-buffered drawing, the Spleen 8x16 font, smooth text in DejaVu Sans at any size, UTF-8, light and dark themes, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a desktop that is a program itself: a display server in user space that redraws only what changed, windows that can be moved, resized by any edge, maximised, snapped to halves and quarters, spread over four workspaces and minimised to a taskbar, whose pixels programs share with it, a terminal window on a pseudo-terminal, and a small toolkit (buttons, text, lists, menus, sliders, dialogs for files and questions) a clipboard, and drag and drop between programs ([docs/desktop.md](docs/desktop.md), [docs/gui.md](docs/gui.md)) |
+| Graphics | A write-combining framebuffer, back-buffered drawing, the Spleen 8x16 font, smooth text in DejaVu Sans at any size, UTF-8, light and dark themes, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a desktop that is a program itself: a display server in user space that redraws only what changed, windows that can be moved, resized by any edge, maximised, snapped to halves and quarters, spread over four workspaces and minimised to a dock, a launcher with search, whose pixels programs share with it, a terminal window on a pseudo-terminal, and a small toolkit (buttons, text, lists, menus, sliders, dialogs for files and questions) a clipboard, and drag and drop between programs ([docs/desktop.md](docs/desktop.md), [docs/gui.md](docs/gui.md)) |
 
 ## Build and run
 
@@ -54,7 +54,7 @@ The kernel's log also goes to the terminal you started it from (serial port).
 inos boots to a login screen. Log in as `guest` (password `guest`) or `root`
 (password `root`); [docs/session.md](docs/session.md) says how to skip that, and
 how to choose the programs that start with the desktop. Click INOS at the top left, or press the Windows
-key, for the start menu: programs, the terminal, and Log out, Restart and Shut down.
+key, for the launcher: type to search for a program, or for Log out, Restart and Shut down.
 [docs/desktop.md](docs/desktop.md) says how to add a program to it, and
 [docs/gui-api.md](docs/gui-api.md) how to write one with a window.
 
@@ -64,19 +64,19 @@ finds no root file system.
 
 On the desktop:
 
-- Terminal in the start menu opens a shell, `/bin/sh`: `ls /bin` lists the
+- Terminal in the dock or the launcher opens a shell, `/bin/sh`: `ls /bin` lists the
   programs. Pipelines such as `ls /bin | sort -r | head -n 3`, `if`, `for`,
   functions and `$(...)` work, and so do history, Tab and Ctrl+R.
 - Drag windows by their title bars, resize
   them by their bottom right corner, minimise them with `_` and bring them
-  back from the taskbar along the top. `windows` lists them (and can move,
+  back from the dock at the bottom. `windows` lists them (and can move,
   resize, minimise and raise them), `windows stats` shows the frame rate
   and draw time.
 - In the terminal, `sketch &` and `bounce &` start programs that open their
   own windows.
 
 The kernel has a shell too, with many more commands. It is on the text console
-(Text console in root's start menu) and on the serial port, which is the terminal
+(Text console in root's launcher) and on the serial port, which is the terminal
 that you started QEMU from. At its `root:/home>` prompt:
 
 - `help` lists every command, and `man COMMAND` explains one.
@@ -171,7 +171,7 @@ shell and drives it from outside: typing over the serial port and on the
 USB keyboard, moving the USB mouse, pressing the ACPI power button,
 rebooting through the reset register, and using the desktop with the mouse
 and keys (typing into and clicking a toolkit window, resizing it by its
-corner, minimising and restoring from the taskbar), checking what reaches
+corner, minimising and restoring from the dock), checking what reaches
 the screen with QEMU's `screendump`.
 
 To test something new, add a command to `selftest.sh`: a line passes when

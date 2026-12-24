@@ -1,5 +1,5 @@
 /* The desktop's colours and text size: the toolkit, the window frames, the
-   taskbar, the start menu and the login screen all draw with these.
+   bar, the dock, the launcher and the login screen all draw with these.
 
    They come from /etc/theme, and then from .theme in the user's home
    directory, when a program first asks. One setting a line:
@@ -32,7 +32,7 @@
     X(panel_dim)                                                             \
     X(panel_edge)       /* the light along the edge of glass              */ \
     X(panel_low)        /* a dark window's lower parts                    */ \
-    X(alert)            /* what went wrong, on the taskbar                */
+    X(alert)            /* what went wrong, on the bar                    */
 
 struct theme {
 #define X(name) uint32_t name;

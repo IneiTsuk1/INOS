@@ -16,7 +16,7 @@ the machine:
 
 The kernel's own shell is still there, on the serial port and on the text
 console. It is the machine's root console. You get the text console with the
-boot menu's text entry, with "Text console" in root's start menu, or when there
+boot menu's text entry, with "Text console" in root's launcher, or when there
 is no desktop.
 
 ## Logging in
@@ -24,7 +24,7 @@ is no desktop.
 The login screen asks for a name and a password (`guest`/`guest` and
 `root`/`root` on the disk as built; `passwd` and `adduser` change that). The
 desktop and everything started from it then run as that user. "Log out" in the
-start menu closes the windows and comes back here.
+launcher closes the windows and comes back here.
 
 To skip it, put a user's name in `/etc/autologin`. That user is then logged in
 once at each boot, without a password; after "Log out" the login screen shows.
@@ -70,7 +70,7 @@ NAME = WHEN PROGRAM ARGUMENTS
 
 ## Restarting and shutting down
 
-"Restart" and "Shut down" are in the start menu and on the login screen, for
+"Restart" and "Shut down" are in the launcher and on the login screen, for
 everyone at the machine. From a shell, root has `shutdown` and `shutdown -r`. The
 kernel shell's `shutdown` and `reboot` and the power button do the same:
 

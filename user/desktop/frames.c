@@ -175,7 +175,7 @@ void draw_frame(struct canvas *on, const struct window *w, int ox, int oy) {
     };
     for (int i = 0; i < 4; i++) draw_part(on, f, parts[i], radius, line, colour);
     int left = login_screen || w->owner ? 12 : 32;
-    if (left == 32) draw_icon(on, f.x + 9, f.y + (TITLE_H - 16) / 2, 16, w->icon);
+    if (left == 32) icon_draw(on, f.x + 9, f.y + (TITLE_H - 16) / 2, 16, w->icon);
     draw_text(on, f.x + left, f.y, (n ? at[n - 1].x - ox - f.x : f.w) - BOX_GAP - left, TITLE_H, w->title,
               w == focus ? th->title_ink : th->frame_ink);
     for (int i = 0; i < n; i++) draw_box(on, w, kinds[i], at[i].x - ox, at[i].y - oy);

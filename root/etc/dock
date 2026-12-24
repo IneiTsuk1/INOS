@@ -1,0 +1,7 @@
+# The programs that are always in the dock, one a line:
+#   Label = program arguments
+# as in desktop.menu. Read when the desktop starts.
+Terminal = terminal
+Sketch = sketch
+Bouncing balls = bounce
+Widgets = widgets
