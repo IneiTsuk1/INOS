@@ -16,12 +16,31 @@ struct captured {
     size_t length, capacity;
 };
 
-/* From now on, what the calling thread prints goes into `output` instead
-   of the screen, and what it prints as errors (with kvprintf_screen) goes
-   into `errors`. Either can be NULL: that kind then stays on the screen.
-   Other threads still print to the screen. */
-void print_capture_start(struct captured *output, struct captured *errors);
-void print_capture_stop(void);
+/* Catching what one thread prints. Set `output` and `errors` (either can
+   be NULL: that kind then goes on to where it went before) and start it.
+   Several threads can each have one (the commands of a pipeline), and one
+   thread several: the newest comes first. Other threads still print to
+   the screen. */
+struct print_capture {
+    struct captured *output, *errors;
+    /* Optional: called by the capturing thread after it printed the end of
+       a line, or a lot, to `output`, whenever it may sleep: not in an
+       interrupt, nor holding a lock or a mutex. It can then pass the text
+       on (print_capture_take). What is printed while the thread may not
+       sleep waits in `output` until the next call, or the end. */
+    void (*ready)(struct print_capture *c);
+    /* Set by print_capture_start. */
+    struct thread *thread;          /* only compared, never followed */
+    struct print_capture *next;
+};
+
+void print_capture_start(struct print_capture *c);
+void print_capture_stop(struct print_capture *c);
+
+/* Take what `output` holds, leaving it empty. The caller kfrees the data. */
+struct captured print_capture_take(struct print_capture *c);
+
+/* Is the calling thread's output being caught? */
 bool print_capturing(void);
 
 /* Everything the calling thread prints (output and errors) goes into

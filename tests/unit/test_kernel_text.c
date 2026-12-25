@@ -135,16 +135,30 @@ TEST(kprintf) {
 
 TEST(captured_output) {
     struct captured out = { 0 }, errors = { 0 };
+    struct print_capture capture = { .output = &out, .errors = &errors };
     stub_forget_printed();
-    print_capture_start(&out, &errors);
+    print_capture_start(&capture);
     CHECK(print_capturing());
     for (int i = 0; i < 100; i++) kprintf("line %d\n", i);
     kprintf_error("wrong\n");
-    print_capture_stop();
+    /* One inside the other: the inner one catches the output only. */
+    struct captured inner_out = { 0 };
+    struct print_capture inner = { .output = &inner_out };
+    print_capture_start(&inner);
+    kprintf("inside\n");
+    kprintf_error("still wrong\n");
+    print_capture_stop(&inner);
+    CHECK(print_capturing());
+    struct captured taken = print_capture_take(&inner);
+    CHECK_TEXT(taken.data, "inside\n");
+    CHECK(inner_out.data == NULL && inner_out.length == 0);
+    print_capture_stop(&capture);
+    CHECK(!print_capturing());
     kprintf("shown");
     CHECK_INT(out.length, 10 * 7 + 90 * 8);
-    CHECK_TEXT(errors.data, "wrong\n");
+    CHECK_TEXT(errors.data, "wrong\nstill wrong\n");
     CHECK_TEXT(stub_printed, "shown");
+    host_free(taken.data);
     host_free(out.data);
     host_free(errors.data);
 }

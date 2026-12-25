@@ -13,6 +13,8 @@
 #include "vars.h"
 #include "ubsan.h"
 #include "io.h"
+#include "keyboard.h"
+#include "pipe.h"
 
 static bool disk_ready;
 static bool files_ready;
@@ -33,30 +35,65 @@ bool shell_path(const char *input, char *out) {
     return false;
 }
 
-/* ---- Errors and input ---------------------------------------------------- */
+/* ---- The commands that are running --------------------------------------- */
 
-static bool command_failed;         /* set by shell_error; "&&" looks at it */
-static bool have_piped_input;       /* is there a pipe into this command?   */
-static const char *piped_data;      /* what came down it (may be NULL)      */
-static size_t piped_length;
+/* The words of one command, after expansion: argv points into `space`. */
+struct words {
+    char *argv[MAX_ARGS];
+    int argc;
+    char space[8192];
+    size_t used;
+};
 
-static int command_status;          /* the running command's exit code */
+/* Where one command's input, output and errors come from and go to. */
+struct redirects {
+    const char *input;              /* "< file", or NULL           */
+    const char *output;             /* "> file" or ">> file"       */
+    bool append_output;
+    const char *errors;             /* "2> file" or "2>> file"     */
+    bool append_errors;
+    char names[3][PATH_MAX];        /* the text of the three above */
+};
+
+/* One command of a pipeline "A | B | C". Its thread finds it through
+   thread_current()->shell_stage. */
+struct shell_stage {
+    struct words words;
+    struct redirects redirects;
+    bool good;                      /* its words made sense: it can run   */
+    bool failed;                    /* set by shell_error; "&&" looks at it */
+    int status;                     /* its exit code */
+    bool piped;                     /* a "|" comes before it: never the keyboard */
+    struct pipe *in, *out;          /* its ends of the pipes, or NULL */
+    char *file;                     /* "< file": what is in it, from kmalloc */
+    size_t file_length;
+    struct print_capture capture;
+    struct captured printed;        /* on its way into `out`, or to "> file" */
+    struct captured errors;         /* on its way to "2> file" */
+    bool output_gone;               /* nobody reads `out` any more */
+    bool cancelled;                 /* Ctrl+C was pressed */
+    uint32_t interrupts_seen;
+    char buffer[4096];              /* for reading its input */
+};
+
+/* For a line with no pipes, and for errors found before a line runs. */
+static struct shell_stage lone_stage;
+
+static struct shell_stage *current_stage(void) {
+    struct shell_stage *s = thread_current()->shell_stage;
+    return s ? s : &lone_stage;
+}
 
 void shell_failed(void) {
-    command_failed = true;
-    if (command_status == 0) command_status = 1;
+    struct shell_stage *s = current_stage();
+    s->failed = true;
+    if (s->status == 0) s->status = 1;
 }
 
 void shell_exit_status(int code) {
-    command_status = code;
-    command_failed = code != 0;
-}
-
-bool shell_piped_input(const char **data, size_t *length) {
-    if (!have_piped_input) return false;
-    *data = piped_data ? piped_data : "";
-    *length = piped_length;
-    return true;
+    struct shell_stage *s = current_stage();
+    s->status = code;
+    s->failed = code != 0;
 }
 
 void shell_error(const char *format, ...) {
@@ -74,43 +111,220 @@ void shell_screen(const char *format, ...) {
     va_end(args);
 }
 
-char *shell_read_input(void) {
-    if (have_piped_input) {                      /* "ls | grep x": a copy of ls's output */
-        char *copy = kmalloc(piped_length + 1);
-        if (copy == NULL) return NULL;
-        if (piped_length > 0) memcpy(copy, piped_data, piped_length);
-        copy[piped_length] = '\0';
-        return copy;
+/* ---- Ctrl+C -------------------------------------------------------------- */
+
+/* The keyboard's flag can be read once only, but every command of a
+   pipeline has to hear of a Ctrl+C: whoever finds the flag counts it here,
+   and each command compares the count with the one it saw last. */
+static uint32_t interrupts;
+static int keyboard_readers;        /* commands reading the keyboard now */
+
+bool shell_interrupted(void) {
+    struct shell_stage *s = current_stage();
+    if (keyboard_interrupted()) {
+        __atomic_add_fetch(&interrupts, 1, __ATOMIC_ACQ_REL);
+        kprintf_error("^C\n");
     }
-    /* No pipe: read lines from the keyboard, as "cat > notes.txt" does. */
-    shell_screen("(Type lines. Ctrl+D on an empty line ends, Ctrl+C cancels.)\n");
-    size_t length = 0, capacity = 256;
-    char *text = kmalloc(capacity);
-    char line[LINE_MAX];
-    if (text == NULL) return NULL;
-    for (;;) {
+    if (s->interrupts_seen == __atomic_load_n(&interrupts, __ATOMIC_ACQUIRE)) return false;
+    s->interrupts_seen++;
+    s->cancelled = true;
+    return true;
+}
+
+bool shell_stopped(void) {
+    struct shell_stage *s = current_stage();
+    shell_interrupted();                         /* sets s->cancelled */
+    return s->cancelled || s->output_gone;
+}
+
+void shell_drop_keys(void) {
+    if (__atomic_load_n(&keyboard_readers, __ATOMIC_ACQUIRE) > 0) return;
+    while (keyboard_poll() >= 0) { }
+}
+
+int shell_get_key(void) {
+    __atomic_add_fetch(&keyboard_readers, 1, __ATOMIC_ACQ_REL);
+    int key = keyboard_getchar();
+    __atomic_sub_fetch(&keyboard_readers, 1, __ATOMIC_ACQ_REL);
+    return key;
+}
+
+/* ---- A command's input and output ----------------------------------------- */
+
+static void close_input(struct shell_stage *s) {
+    if (s->in) pipe_close(s->in, false);
+    s->in = NULL;
+}
+
+static void close_output(struct shell_stage *s) {
+    if (s->out) pipe_close(s->out, true);
+    s->out = NULL;
+}
+
+/* Put what the running command printed so far into its pipe, waiting for
+   room if the pipe is full. Once nobody reads it, it is thrown away. */
+static void push_output(struct shell_stage *s) {
+    struct captured text = print_capture_take(&s->capture);
+    if (text.length > 0 && !s->output_gone) {
+        int64_t written = pipe_write(s->out, text.data, text.length, false);
+        if (written != (int64_t)text.length) s->output_gone = true;
+    }
+    kfree(text.data);
+}
+
+/* print_capture's `ready`: called while the command prints. */
+static void output_ready(struct print_capture *c) {
+    (void)c;
+    push_output(current_stage());
+}
+
+void shell_pipes(struct pipe **in, struct pipe **out) {
+    struct shell_stage *s = current_stage();
+    /* What was printed before the program starts comes before its output. */
+    if (s->capture.ready) push_output(s);
+    *in = s->in;
+    *out = s->capture.ready ? s->out : NULL;     /* NULL with "> file" as well */
+}
+
+void shell_close_input(void) {
+    close_input(current_stage());
+}
+
+bool shell_given_input(const char **data, size_t *length) {
+    struct shell_stage *s = current_stage();
+    if (s->file == NULL && !s->piped) return false;
+    *data = s->file ? s->file : "";
+    *length = s->file_length;
+    return true;
+}
+
+bool shell_input_open(struct shell_input *in, const char *command, const char *name) {
+    struct shell_stage *s = current_stage();
+    *in = (struct shell_input){ .data = s->buffer, .capacity = sizeof(s->buffer) };
+    if (name) {
+        char path[PATH_MAX];
+        struct vfs_node file;
+        if (!shell_path(name, path)) return false;
+        if (!vfs_find(path, &file) || file.is_directory) {
+            shell_error("%s: no such file: %s\n", command, name);
+            return false;
+        }
+        in->data = (char *)vfs_read_file(&file);
+        if (in->data == NULL) {
+            shell_error("%s: could not read %s\n", command, name);
+            return false;
+        }
+        in->allocated = in->ended = true;
+        in->end = file.size;
+    } else if (s->file) {
+        in->data = s->file;
+        in->end = s->file_length;
+        in->ended = true;
+    } else if (s->in == NULL && s->piped) {
+        in->ended = true;                        /* read to the end before */
+    } else if (s->in == NULL) {
+        in->keyboard = true;
+        shell_screen("(Type lines. Ctrl+D on an empty line ends, Ctrl+C cancels.)\n");
+    }
+    return true;
+}
+
+void shell_input_close(struct shell_input *in) {
+    if (in->allocated) kfree(in->data);
+    *in = (struct shell_input){ .ended = true };
+}
+
+/* Make room after in->end, moving what is there to the front first and
+   making the buffer twice as big if that is not enough. */
+static bool input_room(struct shell_input *in, size_t room) {
+    size_t held = in->end - in->start;
+    if (in->start > 0) memmove(in->data, in->data + in->start, held);
+    in->start = 0;
+    in->end = held;
+    if (in->capacity - held >= room) return true;
+    char *bigger = kmalloc(in->capacity * 2);
+    if (bigger == NULL) return false;
+    memcpy(bigger, in->data, held);
+    if (in->allocated) kfree(in->data);
+    in->data = bigger;
+    in->allocated = true;
+    in->capacity *= 2;
+    return true;
+}
+
+/* Wait for more input and add it to in->data. False if there is no more. */
+static bool input_more(struct shell_input *in) {
+    if (in->ended) return false;
+    struct shell_stage *s = current_stage();
+    if (s->capture.ready) push_output(s);        /* do not sit on it while waiting */
+    if (!input_room(in, LINE_MAX + 1)) {
+        shell_error("Out of memory for the input\n");
+        in->ended = in->cancelled = true;
+        return false;
+    }
+    if (in->keyboard) {
+        char *line = in->data + in->end;
+        __atomic_add_fetch(&keyboard_readers, 1, __ATOMIC_ACQ_REL);
         enum line_result result = line_read("", line, NULL);
-        if (result == LINE_END) break;
+        __atomic_sub_fetch(&keyboard_readers, 1, __ATOMIC_ACQ_REL);
+        if (result == LINE_OK) {
+            size_t length = strlen(line);
+            line[length] = '\n';
+            in->end += length + 1;
+            return true;
+        }
         if (result == LINE_CANCELLED) {
-            kfree(text);
+            in->cancelled = true;
             shell_failed();
-            return NULL;
         }
-        size_t n = strlen(line);
-        if (length + n + 2 > capacity) {         /* full: make it twice as big */
-            char *bigger = kmalloc(capacity * 2);
-            if (bigger == NULL) break;
-            memcpy(bigger, text, length);
-            kfree(text);
-            text = bigger;
-            capacity *= 2;
-        }
-        memcpy(text + length, line, n);
-        length += n;
-        text[length++] = '\n';
+        in->ended = true;
+        return false;
     }
-    text[length] = '\0';
-    return text;
+    int64_t n = pipe_read(s->in, in->data + in->end, in->capacity - in->end, false);
+    if (n <= 0) {
+        in->ended = true;
+        close_input(s);
+        return false;
+    }
+    in->end += (size_t)n;
+    return true;
+}
+
+/* Ends the input early if the command should stop. */
+static bool input_stopped(struct shell_input *in) {
+    if (!shell_stopped()) return false;
+    if (current_stage()->cancelled) shell_failed();
+    in->ended = in->cancelled = true;
+    in->start = in->end;
+    return true;
+}
+
+bool shell_input_piece(struct shell_input *in, const char **text, size_t *length) {
+    if (input_stopped(in)) return false;
+    if (in->start == in->end && !input_more(in)) return false;
+    *text = in->data + in->start;
+    *length = in->end - in->start;
+    if (*length > sizeof(lone_stage.buffer)) *length = sizeof(lone_stage.buffer);
+    in->start += *length;
+    return true;
+}
+
+bool shell_input_line(struct shell_input *in, const char **line, size_t *length) {
+    if (input_stopped(in)) return false;
+    size_t n = 0;                                /* looked at, without a '\n' */
+    for (;;) {
+        while (in->start + n < in->end && in->data[in->start + n] != '\n') n++;
+        if (in->start + n < in->end) break;      /* a whole line */
+        if (!input_more(in)) {
+            if (n == 0 || in->cancelled) return false;
+            break;                               /* the last one has no '\n' */
+        }
+    }
+    *line = in->data + in->start;
+    *length = n;
+    in->start += n;
+    if (in->start < in->end) in->start++;        /* and its '\n' */
+    return true;
 }
 
 /* ---- The commands the shell itself provides ----------------------------- */
@@ -282,8 +496,8 @@ static void cmd_man(int argc, char **argv) {
         return;
     }
     kprintf("NAME\n    %s - %s\n\nUSAGE\n    %s\n", c->name, c->about, c->usage);
-    if (c->needs != NEEDS_NOTHING) {
-        kprintf("\nNEEDS\n    %s\n", c->needs == NEEDS_DISK ? "a disk" : "a mounted file system");
+    if (c->needs & (NEEDS_DISK | NEEDS_FILES)) {
+        kprintf("\nNEEDS\n    %s\n", c->needs & NEEDS_DISK ? "a disk" : "a mounted file system");
     }
 }
 
@@ -575,24 +789,15 @@ static int tokenize(const char *line, struct token *tokens) {
 
 /* ---- Expanding words: {001..100}, * and ? -------------------------------- */
 
-/* The words of one command, after expansion, live in `word_space`. */
-static char word_space[8192];
-static size_t word_used;
-
-struct words {
-    char *argv[MAX_ARGS];
-    int argc;
-};
-
 static bool add_word(struct words *w, const char *text, size_t length) {
-    if (w->argc == MAX_ARGS || word_used + length + 1 > sizeof(word_space)) {
+    if (w->argc == MAX_ARGS || w->used + length + 1 > sizeof(w->space)) {
         shell_error("Too many words: at most %d\n", MAX_ARGS);
         return false;
     }
-    char *copy = word_space + word_used;
+    char *copy = w->space + w->used;
     memcpy(copy, text, length);
     copy[length] = '\0';
-    word_used += length + 1;
+    w->used += length + 1;
     w->argv[w->argc++] = copy;
     return true;
 }
@@ -712,7 +917,7 @@ static bool run_words(struct words *w) {
     while (assignments < w->argc && is_assignment(w->argv[assignments])) assignments++;
     if (assignments == w->argc) {
         for (int i = 0; i < w->argc; i++) assign(w->argv[i], false);
-        return !command_failed;
+        return !current_stage()->failed;
     }
     if (assignments > 0) {
         shell_error("NAME=value before a command is not supported: set it on its own first\n");
@@ -721,26 +926,17 @@ static bool run_words(struct words *w) {
     const struct command *c = find_command(w->argv[0]);
     if (c == NULL) {
         shell_error("Unknown command: %s (type help)\n", w->argv[0]);
-    } else if (c->needs == NEEDS_DISK && !disk_ready) {
+    } else if ((c->needs & NEEDS_DISK) && !disk_ready) {
         shell_error("No disk.\n");
-    } else if (c->needs == NEEDS_FILES && !files_ready) {
+    } else if ((c->needs & NEEDS_FILES) && !files_ready) {
         shell_error("No file system.\n");
     } else if (w->argc > 1 && strcmp(w->argv[1], "--help") == 0) {
         kprintf("Usage: %s\n  %s\n", c->usage, c->about);
     } else {
         c->run(w->argc, w->argv);
     }
-    return !command_failed;
+    return !current_stage()->failed;
 }
-
-/* Where one command's input, output and errors come from and go to. */
-struct redirects {
-    const char *input;              /* "< file", or NULL           */
-    const char *output;             /* "> file" or ">> file"       */
-    bool append_output;
-    const char *errors;             /* "2> file" or "2>> file"     */
-    bool append_errors;
-};
 
 /* Write what was caught into the file a redirect named. */
 static bool save_caught(const char *file, struct captured *caught, bool append) {
@@ -750,22 +946,18 @@ static bool save_caught(const char *file, struct captured *caught, bool append) 
     return ok;
 }
 
-/* Run one command of a pipeline: the tokens up to a "|" or the end.
-   `input` is what the command before it printed (NULL if there was none).
-   With `to_pipe`, what this one prints is caught in *output for the next. */
-static bool run_stage(struct token *tokens, int count, const struct captured *input,
-                      bool to_pipe, struct captured *output) {
-    static struct words w;
-    w.argc = 0;
-    word_used = 0;
-    struct redirects r = { NULL, NULL, false, NULL, false };
+/* Work out one command of a pipeline, from its tokens (up to a "|" or the
+   end): its words and redirects go into `s`. False after an error. */
+static bool read_stage(struct token *tokens, int count, struct shell_stage *s) {
+    struct words *w = &s->words;
+    struct redirects *r = &s->redirects;
     for (int i = 0; i < count; i++) {
         enum token_kind kind = tokens[i].kind;
         if (kind == TOKEN_WORD) {
             char text[1024];
             bool quoted;
             if (!word_text(&tokens[i], text, sizeof(text), &quoted)) return false;
-            bool ok = quoted ? add_word(&w, text, strlen(text)) : expand_word(&w, text);
+            bool ok = quoted ? add_word(w, text, strlen(text)) : expand_word(w, text);
             if (!ok) return false;
             continue;
         }
@@ -775,144 +967,166 @@ static bool run_stage(struct token *tokens, int count, const struct captured *in
             return false;
         }
         /* Each kind of redirect keeps its file name in a buffer of its own. */
-        static char names[3][PATH_MAX];
-        char *file = names[kind == TOKEN_FROM_FILE ? 0 :
-                           kind == TOKEN_TO_FILE || kind == TOKEN_ADD_TO_FILE ? 1 : 2];
+        char *file = r->names[kind == TOKEN_FROM_FILE ? 0 :
+                              kind == TOKEN_TO_FILE || kind == TOKEN_ADD_TO_FILE ? 1 : 2];
         bool quoted;
         if (!word_text(&tokens[++i], file, PATH_MAX, &quoted)) return false;
         if (kind == TOKEN_FROM_FILE) {
-            r.input = file;
+            r->input = file;
         } else if (kind == TOKEN_TO_FILE || kind == TOKEN_ADD_TO_FILE) {
-            r.output = file;
-            r.append_output = kind == TOKEN_ADD_TO_FILE;
+            r->output = file;
+            r->append_output = kind == TOKEN_ADD_TO_FILE;
         } else {
-            r.errors = file;
-            r.append_errors = kind == TOKEN_ADD_ERRORS_TO_FILE;
+            r->errors = file;
+            r->append_errors = kind == TOKEN_ADD_ERRORS_TO_FILE;
         }
     }
-
-    /* "< file": the file's text is the input, in place of any pipe. */
-    struct captured from_file = { NULL, 0, 0 };
-    if (r.input) {
-        char path[PATH_MAX];
-        struct vfs_node file;
-        if (!shell_path(r.input, path)) return false;
-        if (!vfs_find(path, &file) || file.is_directory ||
-            (from_file.data = (char *)vfs_read_file(&file)) == NULL) {
-            shell_error("%s: cannot read it\n", r.input);
-            return false;
-        }
-        from_file.length = file.size;
-        input = &from_file;
-    }
-
-    /* Catch the output if it goes on to a pipe or into a file, and the
-       errors if they go into a file. */
-    struct captured caught = { NULL, 0, 0 }, caught_errors = { NULL, 0, 0 };
-    bool catch_output = to_pipe || r.output != NULL;
-    if (catch_output || r.errors) {
-        print_capture_start(catch_output ? &caught : NULL, r.errors ? &caught_errors : NULL);
-    }
-    have_piped_input = input != NULL;
-    piped_data = input ? input->data : NULL;
-    piped_length = input ? input->length : 0;
-    command_failed = false;
-    command_status = 0;
-
-    bool ok = run_words(&w);
-
-    print_capture_stop();
-    have_piped_input = false;
-    kfree(from_file.data);
-    /* Save the errors first: if writing the output fails, that error
-       message should still reach the screen. */
-    if (r.errors && !save_caught(r.errors, &caught_errors, r.append_errors)) ok = false;
-    if (r.output && !save_caught(r.output, &caught, r.append_output)) ok = false;
-    if (to_pipe) *output = caught;               /* empty after "> file" */
-    else kfree(caught.data);
-    return ok;
+    return true;
 }
 
-/* Is every command of this pipeline "run PROGRAM ...", with no
-   redirections? Then the programs run at once, joined by kernel pipes,
-   rather than one after another with each output caught first. */
-static int program_stages(struct token *tokens, int count) {
-    int stages = 1;
-    bool at_start = true;
+/* "< file": the file's text is the input, in place of any pipe. */
+static bool read_input_file(struct shell_stage *s) {
+    char path[PATH_MAX];
+    struct vfs_node file;
+    if (!shell_path(s->redirects.input, path)) return false;
+    if (!vfs_find(path, &file) || file.is_directory ||
+        (s->file = (char *)vfs_read_file(&file)) == NULL) {
+        shell_error("%s: cannot read it\n", s->redirects.input);
+        return false;
+    }
+    s->file_length = file.size;
+    return true;
+}
+
+/* Run one command on the thread that calls this, and close its pipes. */
+static void run_stage(struct shell_stage *s) {
+    struct thread *me = thread_current();
+    const struct redirects *r = &s->redirects;
+    me->shell_stage = s;
+    if (s->good && (r->input == NULL || read_input_file(s))) {
+        /* Catch the output if it goes into a pipe or a file, and the
+           errors if they go into a file. */
+        bool to_pipe = s->out != NULL && r->output == NULL;
+        s->capture.output = to_pipe || r->output ? &s->printed : NULL;
+        s->capture.errors = r->errors ? &s->errors : NULL;
+        s->capture.ready = to_pipe ? output_ready : NULL;
+        print_capture_start(&s->capture);
+        if (!run_words(&s->words)) shell_failed();
+        if (to_pipe) push_output(s);             /* what is left */
+        print_capture_stop(&s->capture);
+        s->capture.ready = NULL;
+        kfree(s->file);
+        s->file = NULL;
+        /* Save the errors first: if writing the output fails, that error
+           message should still reach the screen. */
+        if (r->errors && !save_caught(r->errors, &s->errors, r->append_errors)) shell_failed();
+        if (r->output && !save_caught(r->output, &s->printed, r->append_output)) shell_failed();
+    } else {
+        shell_failed();
+    }
+    close_input(s);
+    close_output(s);
+    me->shell_stage = NULL;
+}
+
+/* How many commands of the running pipeline have a thread that has not
+   finished. The lock is static, unlike the stages: the last thread may
+   still be letting go of it when the shell has freed those. */
+static struct lock threads_lock;
+static struct wait_queue threads_done;
+static int threads_running;
+
+static void stage_thread(void *arg) {
+    run_stage(arg);
+    lock_acquire(&threads_lock);
+    if (--threads_running == 0) wait_queue_wake_all(&threads_done);
+    lock_release(&threads_lock);
+}
+
+/* Does this command read what is piped into it? */
+static bool reads_input(const struct shell_stage *s) {
+    if (!s->good || s->redirects.input || s->words.argc == 0) return false;
+    const struct command *c = find_command(s->words.argv[0]);
+    return c != NULL && (c->needs & READS_INPUT) != 0;
+}
+
+/* Run "A | B | C" with all of them going at once, each one's output going
+   down a kernel pipe into the next. The commands that read input get a
+   thread each. The others run here, in order: they never wait for one
+   another, because their own ends of the pipes in front of them are
+   closed before the first one starts. So they can keep things in static
+   data, and change the shell's (cd, export). */
+static void run_stages(struct shell_stage *stages, int count) {
+    for (int i = 0; i + 1 < count; i++) {
+        struct pipe *p = pipe_create();
+        if (p == NULL) {
+            shell_error("Out of memory for pipes\n");
+            for (int k = 0; k < i; k++) {
+                close_output(&stages[k]);
+                close_input(&stages[k + 1]);
+            }
+            stages[count - 1].failed = true;
+            stages[count - 1].status = 1;
+            return;
+        }
+        stages[i].out = stages[i + 1].in = p;
+        stages[i + 1].piped = true;
+    }
+    bool threaded[MAX_TOKENS];
     for (int i = 0; i < count; i++) {
-        if (tokens[i].kind == TOKEN_PIPE) {
-            stages++;
-            at_start = true;
-            continue;
-        }
-        if (tokens[i].kind != TOKEN_WORD) return 0;
-        if (at_start) {
-            char text[1024];
-            bool quoted;
-            if (!word_text(&tokens[i], text, sizeof(text), &quoted) || quoted || strcmp(text, "run") != 0) return 0;
-            at_start = false;
-        }
+        threaded[i] = count > 1 && reads_input(&stages[i]);
+        if (!threaded[i]) close_input(&stages[i]);
     }
-    return stages >= 2 ? stages : 0;
+    for (int i = 0; i < count; i++) {
+        if (!threaded[i]) continue;
+        lock_acquire(&threads_lock);
+        threads_running++;
+        lock_release(&threads_lock);
+        if (thread_create(stages[i].words.argv[0], stage_thread, &stages[i]) >= 0) continue;
+        lock_acquire(&threads_lock);
+        threads_running--;
+        lock_release(&threads_lock);
+        shell_error("Out of memory: could not start %s\n", stages[i].words.argv[0]);
+        stages[i].good = false;                  /* closes its pipes below, and fails */
+        threaded[i] = false;
+    }
+    for (int i = 0; i < count; i++) if (!threaded[i]) run_stage(&stages[i]);
+    lock_acquire(&threads_lock);
+    while (threads_running > 0) wait_queue_sleep(&threads_done, &threads_lock);
+    lock_release(&threads_lock);
 }
 
-static bool run_programs_at_once(struct token *tokens, int count, int stages) {
-    struct shell_program *programs = kmalloc(sizeof(*programs) * (size_t)stages);
-    if (programs == NULL) {
+/* Run the pipeline in `tokens`. True if its last command worked. */
+static bool run_pipeline(struct token *tokens, int count) {
+    int pipes = 0;
+    for (int i = 0; i < count; i++) if (tokens[i].kind == TOKEN_PIPE) pipes++;
+    size_t size = sizeof(struct shell_stage) * (size_t)(pipes + 1);
+    memset(&lone_stage, 0, sizeof(lone_stage));
+    struct shell_stage *stages = pipes > 0 ? kmalloc(size) : &lone_stage;
+    if (stages == NULL) {
         shell_error("Out of memory\n");
         return false;
     }
-    static struct words w;
-    bool ok = true;
-    int stage = 0, start = 0;
-    while (ok && stage < stages) {
-        int end = start;
-        while (end < count && tokens[end].kind != TOKEN_PIPE) end++;
-        w.argc = 0;
-        word_used = 0;
-        for (int i = start; ok && i < end; i++) {
-            char text[1024];
-            bool quoted;
-            ok = word_text(&tokens[i], text, sizeof(text), &quoted) &&
-                 (quoted ? add_word(&w, text, strlen(text)) : expand_word(&w, text));
-        }
-        if (ok && w.argc < 2) {
-            shell_usage("run");
-            ok = false;
-        }
-        if (ok) ok = shell_program_path(w.argv[1], programs[stage].path);
-        if (ok) shell_join(w.argc, w.argv, 2, programs[stage].args, sizeof(programs[stage].args));
-        stage++;
-        start = end + 1;
-    }
-    command_failed = false;
-    command_status = 0;
-    if (ok) shell_run_programs(programs, stages);
-    kfree(programs);
-    return ok && !command_failed;
-}
+    if (pipes > 0) memset(stages, 0, size);
+    keyboard_interrupted();                      /* forget an old Ctrl+C */
+    uint32_t interrupts_before = interrupts;
+    shell_save_environment();
 
-/* Run "A | B | C": each command's output is the input of the next.
-   True if the last one worked. */
-static bool run_pipeline(struct token *tokens, int count) {
-    int programs = program_stages(tokens, count);
-    if (programs) return run_programs_at_once(tokens, count, programs);
-    struct captured input = { NULL, 0, 0 };
-    bool have_input = false, ok = true;
     int start = 0;
-    for (;;) {
+    for (int i = 0; i <= pipes; i++) {
         int end = start;
         while (end < count && tokens[end].kind != TOKEN_PIPE) end++;
-        bool last = end == count;
-        struct captured output = { NULL, 0, 0 };
-        ok = run_stage(tokens + start, end - start, have_input ? &input : NULL,
-                       !last, &output);
-        kfree(input.data);                       /* the input has been read */
-        if (last) return ok;
-        input = output;
-        have_input = true;
+        stages[i].interrupts_seen = interrupts_before;
+        stages[i].good = read_stage(tokens + start, end - start, &stages[i]);
         start = end + 1;
     }
+    run_stages(stages, pipes + 1);
+    if (interrupts != interrupts_before) shell_drop_keys();
+    const struct shell_stage *last = &stages[pipes];
+    bool worked = !last->failed;
+    lone_stage.status = last->status;            /* for $? */
+    if (pipes > 0) kfree(stages);
+    return worked;
 }
 
 /* Run a whole line. ";" splits it into lists that always run. Inside a
@@ -935,7 +1149,7 @@ static void run_line(const char *line) {
         if (run) {
             worked = run_pipeline(tokens + start, end - start);
             /* For $?: 0, or the failed command's code (at least 1). */
-            last_status = worked ? 0 : command_status ? command_status : 1;
+            last_status = worked ? 0 : lone_stage.status ? lone_stage.status : 1;
         }
         if (end == count) break;
         before = tokens[end].kind;

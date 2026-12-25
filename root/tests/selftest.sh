@@ -225,6 +225,28 @@ run sh /tests/shtest.sh
 # lines and seq, which would count for ever, gets SIGPIPE
 run seq 1 1000000000 | run head -n 3
 run seq 1 100 | run grep 5 | run wc -l
+# So do built-in commands, alone or among programs: seq ends once head has its
+# lines, and ping, which would take 100 seconds, soon after its third line
+run seq 1 1000000000 | head -n 3
+run seq 1 1000000000 | cat | grep 99 | run head -n 2 | grep 199
+ping 127.0.0.1 100 | head -n 3 | grep "seq=2"
+# A command that reads no input lets go of the pipe at once
+run seq 1 1000000000 | echo done | grep done
+# More than a pipe holds (1.3 MB), through built-ins, programs and a file
+run seq 1 200000 | cat | grep 1 | run cat | cat -n | tail -n 1 | grep "140951  199999"
+run seq 1 200000 | tail -n 2 > /tmp/tail.txt
+wc /tmp/tail.txt | grep "2       2      14"
+run upper < /home/welcome.txt | cat | grep "HOME DIRECTORY"
+find / | wc -l
+find /bin | run tee /tmp/bin.txt | grep "/bin/sh"
+cat /tmp/bin.txt | grep "/bin/sh"
+# Redirects and time inside a pipeline; cd still counts for the shell
+run seq 5 | cat > /tmp/five.txt | wc -l | grep 0
+wc -l < /tmp/five.txt | grep 5
+time run seq 5 | grep "program ended"
+cd /tmp | cat
+pwd | grep /tmp
+cd
 # Lua 5.4, built on the C library
 run lua /tests/luatest.lua
 # Security (items 71 to 75). Users and permissions: what the guest user may
@@ -281,8 +303,10 @@ ps
 
 # Tickless idle: with nothing to run, idle CPUs stop their timers (not the
 # one that runs this: with one CPU there is none to see)
+# Look first, while nothing else runs: a pipeline would keep other CPUs busy.
 sleep 1
-run sh /tests/onecpu.sh || cpus | grep "(stopped)"
+cpus > /tmp/cpus.txt
+run sh /tests/onecpu.sh || cat /tmp/cpus.txt | grep "(stopped)"
 
 # The lockup watchdog: a CPU with interrupts off for 1.5 s is reported (by
 # another one)

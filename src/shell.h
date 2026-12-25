@@ -4,8 +4,12 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-/* What a command needs before it can run. */
-enum needs { NEEDS_NOTHING, NEEDS_DISK, NEEDS_FILES };
+/* What a command needs before it can run, and whether it reads what is
+   piped into it. In a pipeline, a command with READS_INPUT runs in a thread
+   of its own, beside the others: it may not keep anything in static data.
+   One without it runs on the shell's own thread, one after another, and
+   its end of the pipe is closed at once. */
+enum needs { NEEDS_NOTHING = 0, NEEDS_DISK = 1, NEEDS_FILES = 2, READS_INPUT = 4 };
 
 /* One shell command. argv[0] is the command's own name. */
 struct command {
@@ -53,39 +57,74 @@ bool shell_parse_int(const char *text, int *out);
 /* A program's exit code: 0 worked, anything else failed. $? shows it. */
 void shell_exit_status(int code);
 
-/* If something is piped into the command that is running ("ls | run
-   upper"), point *data and *length at it and return true. */
-bool shell_piped_input(const char **data, size_t *length);
+/* For a command that runs a program: the pipes the program should read
+   from and write to, each NULL if there is none. shell_close_input lets go
+   of the command's own reading end once the program has it, so that the
+   command before sees when the program stops reading. */
+struct pipe;
+void shell_pipes(struct pipe **in, struct pipe **out);
+void shell_close_input(void);
+
+/* If the command that is running has input in memory ("run upper < f"),
+   point *data and *length at it and return true. Also true, with nothing
+   in it, if its pipe is closed already. False: the keyboard. */
+bool shell_given_input(const char **data, size_t *length);
+
+/* Was Ctrl+C pressed? True once for each press, in every command of the
+   pipeline that asks. */
+bool shell_interrupted(void);
+
+/* Should this command stop early? True from the first Ctrl+C on, or once
+   nobody reads its output any more ("cat big | head -1"). */
+bool shell_stopped(void);
+
+/* Throw away the keys typed so far (a Ctrl+C is among them), unless
+   another command of the pipeline is reading the keyboard. */
+void shell_drop_keys(void);
 
 /* Print on the screen even when the output goes into a pipe or a file,
    for questions such as rm -i's "remove x? (y/n)". */
 void shell_screen(const char *format, ...);
 
-/* The command's input: a copy of what came down the pipe ("ls | grep x"),
-   or else lines typed on the keyboard until Ctrl+D. kmalloc'd, with a '\0'
-   at the end; the caller kfrees it. NULL if Ctrl+C cancelled it. */
-char *shell_read_input(void);
+/* Text a command reads bit by bit: a file, or its input. That is what
+   comes down the pipe, as it comes, or "< file", or else lines typed on
+   the keyboard until Ctrl+D. */
+struct shell_input {
+    char *data;                     /* read and not used yet: from start to end */
+    size_t start, end, capacity;
+    bool allocated;                 /* data is from kmalloc */
+    bool keyboard;
+    bool ended;                     /* nothing comes after what is in data */
+    bool cancelled;                 /* it ended early (shell_stopped, or an error) */
+};
+
+/* Open the file the user called `name`, or the command's input if that is
+   NULL. Prints an error, starting with `command`, and returns false if it
+   cannot. Close it afterwards. */
+bool shell_input_open(struct shell_input *in, const char *command, const char *name);
+void shell_input_close(struct shell_input *in);
+
+/* The next piece of text, at least one byte, or the next line, without its
+   '\n'. It stays there until the next call. False at the end. */
+bool shell_input_piece(struct shell_input *in, const char **text, size_t *length);
+bool shell_input_line(struct shell_input *in, const char **line, size_t *length);
+
+/* A key for a command that asks for one while others may run (less). */
+int shell_get_key(void);
 
 /* Write `length` bytes to the file the user called `name`, replacing what
    it held, or adding to the end with `append`. Makes the file if needed.
    Prints an error and returns false if it cannot. (cmd_files.c) */
 bool shell_write_file(const char *name, const char *data, size_t length, bool append);
 
-/* "run A | run B | run C": programs that run at once, each one's output
-   going down a kernel pipe into the next (cmd_system.c). The first reads
-   what was piped into the line, or the keyboard; the last prints as the
-   shell does, so "> file" and the screen work as for any command. */
-struct shell_program {
-    char path[PATH_MAX];            /* found already: the program's file */
-    char args[ARGS_MAX];            /* the text after its name */
-};
-bool shell_program_path(const char *name, char *path);
 /* Run one program and wait for it, as "run" does: argv[0] is "run". */
 void shell_run_program(int argc, char **argv);
 
+/* Copy the exported variables, for the programs that start from now on. */
+void shell_save_environment(void);
+
 /* A command that is only the program of the same name, /bin/argv[0]. */
 void shell_run_same(int argc, char **argv);
-void shell_run_programs(const struct shell_program *programs, int count);
 
 /* Join argv[from] to argv[argc - 1] with spaces, into `out` (`size` bytes). */
 void shell_join(int argc, char **argv, int from, char *out, size_t size);
