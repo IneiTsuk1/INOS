@@ -73,9 +73,9 @@ static const struct device *device_of(const struct vfs_node *node) {
     return &devices[node->id - 2];
 }
 
-bool devfs_is_audio(const struct vfs_node *node) {
+bool devfs_is_sound(const struct vfs_node *node, bool change) {
     const struct device *d = node->ops == &devfs_ops ? device_of(node) : NULL;
-    return d != NULL && d->write == sound_write;
+    return d != NULL && (d->write == sound_write || (change && d->write == sound_volume_write));
 }
 
 static bool there(const struct device *d) {
@@ -119,7 +119,8 @@ static int64_t devfs_read(const struct vfs_node *file, uint64_t offset, void *bu
 static int64_t devfs_write(struct vfs_node *file, uint64_t offset, const void *buffer, uint64_t length) {
     const struct device *d = device_of(file);
     if (d == NULL || d->write == NULL) return -1;
-    return d->write(offset, buffer, length);                    /* the size stays 0 */
+    if (offset == VFS_APPEND) offset = 0;                       /* the size stays 0 */
+    return d->write(offset, buffer, length);
 }
 
 /* Opening for writing empties a file first: a device has nothing to empty. */

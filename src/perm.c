@@ -1,7 +1,18 @@
 #include "perm.h"
 #include "thread.h"
 
-static bool may(const struct vfs_node *n, int mask, uint32_t uid, uint32_t gid) {
+/* What the checks look at: a file, or shared memory. */
+struct owned {
+    uint32_t uid, gid;
+    uint16_t mode;
+    bool is_directory;
+};
+
+static struct owned node_owned(const struct vfs_node *n) {
+    return (struct owned){ n->uid, n->gid, n->mode, n->is_directory };
+}
+
+static bool may(const struct owned *n, int mask, uint32_t uid, uint32_t gid) {
     if (uid == 0) {
         /* Root reads and writes anything, and searches any directory; but
            a file is only run if someone may run it. */
@@ -17,7 +28,7 @@ static bool may(const struct vfs_node *n, int mask, uint32_t uid, uint32_t gid) 
 
 /* `may`, for a process that may have given up reading or writing its user's
    files (SYS_DENY): for those it has only what everyone has. */
-static bool process_may(const struct thread *p, const struct vfs_node *n, int mask, uint32_t uid, uint32_t gid) {
+static bool process_may(const struct thread *p, const struct owned *n, int mask, uint32_t uid, uint32_t gid) {
     int as_anyone = mask & ((p->denied & DENY_READ ? PERM_READ | PERM_EXEC : 0) |
                             (p->denied & DENY_WRITE ? PERM_WRITE : 0));
     if ((unsigned)as_anyone & ~(unsigned)n->mode) return false;
@@ -31,12 +42,20 @@ bool perm_denied(uint32_t what) {
 
 bool perm_may(const struct vfs_node *node, int mask) {
     struct thread *p = process_current();
-    return p == NULL || process_may(p, node, mask, p->euid, p->egid);
+    struct owned n = node_owned(node);
+    return p == NULL || process_may(p, &n, mask, p->euid, p->egid);
 }
 
 bool perm_may_real(const struct vfs_node *node, int mask) {
     struct thread *p = process_current();
-    return p == NULL || process_may(p, node, mask, p->uid, p->gid);
+    struct owned n = node_owned(node);
+    return p == NULL || process_may(p, &n, mask, p->uid, p->gid);
+}
+
+bool perm_may_ids(uint32_t uid, uint32_t gid, uint16_t mode, int mask) {
+    struct thread *p = process_current();
+    struct owned n = { uid, gid, mode, false };
+    return p == NULL || process_may(p, &n, mask, p->euid, p->egid);
 }
 
 bool perm_root(void) {

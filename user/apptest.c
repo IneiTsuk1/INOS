@@ -81,6 +81,11 @@ static void files_not_at_all(void) {
     check(fd >= 0, "what everyone may read, it may");
     close(fd);
     check(deny(0, 0) == (DENY_READ | DENY_WRITE), "there is no way back");
+    check(failed_with(shm_open("/apptest", O_RDONLY, 0), EACCES), "nor our own shared memory by its name");
+    check(failed_with(shm_unlink("/apptest"), EACCES), "and its name stays");
+    fd = shm_open("/apptest-new", O_RDWR | O_CREAT | O_EXCL, 0600);
+    check(fd >= 0 && shm_unlink("/apptest-new") == 0, "but it can make some, for its windows");
+    close(fd);
 }
 
 static void the_rest(void) {
@@ -89,6 +94,8 @@ static void the_rest(void) {
     check(deny(DENY_NETWORK | DENY_SOUND | DENY_PROCESSES | DENY_PROGRAMS, 0) == 60, "give up all but files");
     check(failed_with(socket(SOCKET_TCP), EPERM), "no sockets");
     check(failed_with(open("/dev/audio", O_WRONLY), EACCES) || errno == ENOENT, "no sound");
+    check(failed_with(open("/dev/volume", O_WRONLY), EACCES) || errno == ENOENT, "and it cannot make others silent");
+    check(open("/dev/volume", O_RDONLY) >= 0 || errno == ENOENT, "only see how loud it is");
     check(kill(parent, 0) < 0, "no signals to other programs of ours");
     pid_t child = fork();
     if (child == 0) {
@@ -162,7 +169,7 @@ static void packages(void) {
     pid_t child = fork();
     if (child == 0) {
         deny(DENY_SOUND, 0);
-        _exit(run("printf 'guest\\nother-one\\nother-one\\n' | passwd > /dev/null 2>&1") == 0);
+        _exit(run("{ echo guest; echo other-one; echo other-one; } | passwd > /dev/null 2>&1") == 0);
     }
     int status = 0;
     check(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
@@ -297,11 +304,14 @@ int main(int argc, char **argv) {
         chown(WORK "/g", 1000, 1000);
         make_file(WORK "/private", "secret\n", 0600);
         make_file(WORK "/open", "all\n", 0666);
+        int memory = shm_open("/apptest", O_RDWR | O_CREAT, 0600);
         printf("Rights:\n");
         apart(files_only_read);
         apart(files_not_at_all);
         apart(the_rest);
         apart(at_exec);
+        shm_unlink("/apptest");
+        close(memory);
         printf("Apps:\n");
         manifests();
         apart(packages);

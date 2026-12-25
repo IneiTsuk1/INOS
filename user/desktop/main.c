@@ -115,6 +115,7 @@ int main(int argc, char **argv) {
         }
         else send_frames(now);                  /* to the hidden ones */
         tell_panels();
+        if (!clients_have_room() && wait > 50) wait = 50;
         struct pollfd fds[2 + MAX_CLIENTS];
         fds[0] = (struct pollfd){ .fd = display, .events = POLLIN };
         int count = clients_poll(fds + 1);

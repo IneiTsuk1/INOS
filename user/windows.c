@@ -77,7 +77,7 @@ int main(int argc, char **argv) {
         fputs(usage, stderr);
         return 2;
     }
-    server = channel_connect(DISPLAY_CHANNEL);
+    server = channel_connect_wait(DISPLAY_CHANNEL);
     if (server < 0) {
         fputs("windows: the desktop is not running (type desktop to start it)\n", stderr);
         return 1;

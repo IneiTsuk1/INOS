@@ -60,7 +60,8 @@ enum display_message_type {
                                of text, in the memory it carries, or 0.
                                EVENT_DRAG: id, for the answer                */
 
-    /* To manage any window (the windows command): root only. Each is
+    /* To manage any window (the windows command): only for root and the user whose
+       desktop it is, without anything denied (EPERM). Each is
        answered with zero or more lines or windows, then DISPLAY_DONE. */
     DISPLAY_LIST       = 100,   /* gives a DISPLAY_WINDOW for each, bottom first  */
     DISPLAY_STATS      = 101,   /* gives a few DISPLAY_LINEs                      */

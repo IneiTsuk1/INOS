@@ -94,7 +94,7 @@ static int send_message(int window, const struct display_message *m, int fd) {
 static int open_with(struct display_message m) {
     uint32_t *pixels;
     int width = m.width, height = m.height;
-    int channel = channel_connect(DISPLAY_CHANNEL);
+    int channel = channel_connect_wait(DISPLAY_CHANNEL);
     if (channel < 0) return -1;                 /* no desktop */
     int fd = make_pixels(width, height, &pixels);
     if (fd < 0) {
@@ -407,7 +407,7 @@ int notify(const char *title, const char *text, const char *icon) {
     snprintf(m.text, NOTICE_TEXT_AT, "%s", title);
     snprintf(m.text + NOTICE_TEXT_AT, NOTICE_ICON_AT - NOTICE_TEXT_AT, "%s", text);
     snprintf(m.text + NOTICE_ICON_AT, sizeof(m.text) - NOTICE_ICON_AT, "%s", icon);
-    int desktop = channel_connect(DISPLAY_CHANNEL);
+    int desktop = channel_connect_wait(DISPLAY_CHANNEL);
     if (desktop < 0) return -1;
     int result = send_message(desktop, &m, -1);
     close(desktop);

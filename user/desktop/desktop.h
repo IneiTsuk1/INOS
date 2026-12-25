@@ -157,10 +157,14 @@ void draw_over_content(struct canvas *on, const struct window *w, int ox, int oy
 
 /* ---- clients.c ------------------------------------------------------------------- */
 
-#define MAX_CLIENTS 24              /* channels: a program may have 32 files open */
+#define MAX_CLIENTS 27              /* channels. Each takes one of our 64 descriptors, and what they
+                                       copy, drag and drop takes more: always leave room */
+#define MAX_WINDOWS (MAX_CLIENTS - PANELS - 2)      /* so that there is always room for the panels, and
+                                                       for the windows command to close some */
 
 bool clients_start(int channel);    /* where they connect: listening already */
 /* Fill in what to wait for: how many entries. Then act on what came. */
+bool clients_have_room(void);        /* for a new one; if not, look again soon: they wait */
 int clients_poll(struct pollfd *fds);
 void clients_handle(const struct pollfd *fds, int count);
 void send_event(struct window *w, struct window_event e);

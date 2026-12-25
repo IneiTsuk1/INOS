@@ -73,13 +73,15 @@ NAME = WHEN PROGRAM ARGUMENTS
 - **One that fails or crashes** starts again after a moment. After five times
   within a minute of starting, init gives up on it. One that ends with exit code
   0 is done.
+- **Asking init** is for many at once: a program that connects to init and says nothing keeps
+  nobody waiting.
 - **Stopping one** sends `SIGTERM`, and `SIGKILL` after 8 seconds.
 
 ## When something crashes
 
 | What | What happens |
 | --- | --- |
-| A program started from the desktop | A red notice in the top bar says which, and why |
+| A program started from the desktop | A notification at the top right says which, and why |
 | The desktop | It starts again for the same user, with their startup programs, and says so. The windows are lost: programs end when their window does |
 | The desktop, 3 times in a minute | Back to the login screen |
 | The login screen, 3 times in a minute | The text console |

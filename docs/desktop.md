@@ -44,7 +44,7 @@ The login screen is the first thing people see, and then their desktop
 | Command line | Boots to |
 | --- | --- |
 | nothing | the login screen |
-| `text` | the shell on the whole screen, with the kernel's messages |
+| `recovery` (or `text`, its old name) | the shell on the whole screen, with the kernel's messages |
 | `selftest` | the self-test |
 
 - **Quiet boot:** the boot menu is hidden (`quiet: yes`); a key in the first
@@ -246,10 +246,14 @@ The memory is reference-counted: the last mapping to go frees it.
 - **One that sends nonsense** loses its window. Every size and position is
   checked first.
 - **One that crashes** loses its windows, because its channels close.
+- **One that takes all it can get** cannot keep others out. There is room for 27
+  channels, but only 18 windows, so the bar, the dock and the `windows` command always
+  get one. A channel without a window gives way to a new one when all are taken, an
+  app's before that of a program which may manage windows.
 - **Other programs' windows:** listing and managing them (`windows`) is for
-  root and the user whose desktop it is. A program only ever hears of its own.
+  root and the user whose desktop it is, and not for an app with less than all rights. A program only ever hears of its own.
 
-`wintest` tries each of these.
+`wintest` tries each of these, and `winstress` many at once.
 
 ## Window management (item 63)
 
@@ -370,8 +374,8 @@ files and programs, not from keys.
   are cut round as well, so programs should keep nothing important in the last
   7 pixels there.
 - **The wallpaper** is drawn by `tools/make_wallpaper.py` when the disk is built,
-  and scaled to fill the screen. `/pictures/wallpaper.bmp` can be replaced by any
-  24- or 32-bit `.bmp` file.
+  and scaled to fill the screen. Any 24- or 32-bit `.bmp` file in
+  `/pictures/wallpapers` can be chosen in Settings.
 
 ## Themes
 
@@ -386,8 +390,8 @@ text_size = 14
 ```
 
 `base` is `light` or `dark`, and `text_size` is 10 to 15 pixels. The names of all
-the colours are in `theme.h`. Programs read it when they start, so
-log out and in again to see a change. The login screen only uses `/etc/theme`.
+the colours are in `theme.h`. A change in Settings shows at
+once; after one by hand, start programs again, or log out and in. The login screen only uses `/etc/theme`.
 
 ## The toolkit (item 65)
 
@@ -468,8 +472,7 @@ drops it there and brings that window to the front. Esc ends the drag.
   drop; without an answer it is delivered.
 - **The program that started it** always hears how it ended (`EVENT_DRAG_END`).
 
-Files can be dropped now, but no program offers them yet: the file manager
-(stage 7) will.
+Files and the icons on the wallpaper offer files. The terminal, Files, Applications and others take them.
 
 ## Tests
 
@@ -478,6 +481,10 @@ Files can be dropped now, but no program offers them yet: the file manager
   and that resizing keeps what fits and leaves old mappings valid. Then it
   misbehaves in every way it can, and checks that the desktop goes on.
   It also checks the clipboard, and what dialogs do to their windows.
+- **`run winstress [SECONDS [SEED]]` (self-test):** programs that open, resize, draw and
+  close as fast as they can, are killed in the middle, or send nonsense, all at once.
+  The desktop must answer all the time, refuse what is not allowed, give back windows and
+  memory, and still be the same process.
 - **`run apitest` (self-test):** acts as a program built for version 1 of the
   display protocol ([gui-api.md](gui-api.md)).
 - **`run ptytest` (self-test):** pseudo-terminals, and `/bin/sh` editing lines

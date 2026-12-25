@@ -19,6 +19,9 @@
 #define O_DIRECTORY  0200000
 #define O_CLOEXEC    02000000
 
+#define PIPE_BUF     4096       /* a write to a pipe of up to so many bytes
+                                   stays together, whoever else writes to it */
+
 #define F_DUPFD      0          /* fcntl: the lowest free descriptor >= arg */
 #define F_GETFD      1          /* its descriptor flags (FD_CLOEXEC)         */
 #define F_SETFD      2
@@ -414,7 +417,7 @@ struct channel_peer {
 #define DENY_READ       1       /* reading what its user may read, but not everyone  */
 #define DENY_WRITE      2       /* changing, making and deleting that                */
 #define DENY_NETWORK    4       /* sockets                                           */
-#define DENY_SOUND      8       /* /dev/audio                                        */
+#define DENY_SOUND      8       /* /dev/audio, and changing /dev/volume              */
 #define DENY_PROGRAMS  16       /* starting other programs (spawn and execve)        */
 #define DENY_PROCESSES 32       /* signals to, and priorities of, programs that are
                                    neither itself nor its children                   */

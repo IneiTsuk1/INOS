@@ -70,7 +70,7 @@ On the desktop:
   programs. Pipelines such as `ls /bin | sort -r | head -n 3`, `if`, `for`,
   functions and `$(...)` work, and so do history, Tab and Ctrl+R.
 - Drag windows by their title bars, resize
-  them by their bottom right corner, minimise them with `_` and bring them
+  them by any edge or corner, minimise them with `_` and bring them
   back from the dock at the bottom. `windows` lists them (and can move,
   resize, minimise and raise them), `windows stats` shows the frame rate
   and draw time.
@@ -91,7 +91,7 @@ that you started QEMU from. At its `root:/home>` prompt:
   need the whole screen, so end it first.
 - `view /pictures/sunset.bmp` shows a picture, `paint` lets you draw with the
   mouse, `gfx balls` measures the frame rate.
-- `ping 10.0.2.2`, `fetch`, `nslookup` and `get` use the network. The web
+- `ping 10.0.2.2`, `host` and `fetch` use the network, and so do the programs `run nslookup` and `run get`. The web
   server on port 80 is reachable from your PC at <http://localhost:8080>.
 - `ls`, `cat`, `edit`, `tar` and friends work on the ext2 disk at `/`, the
   FAT32 disk at `/fat` (long names too), the RAM disk at `/tmp`, and other
@@ -146,7 +146,7 @@ made each call and what it cost.
 [docs/gui.md](docs/gui.md) is the plan for the desktop: a display server and
 a desktop environment that are programs, not part of the kernel.
 
-`posixtest`, `threadtest`, `proctest`, `sigtest`, `libctest`, `stdiotest`, `fputest`, `mmaptest` and `fattest` show them in use
+`posixtest`, `ipcstress`, `threadtest`, `proctest`, `sigtest`, `libctest`, `stdiotest`, `fputest`, `mmaptest` and `fattest` show them in use
 (the self-test runs them all). [docs/userland.md](docs/userland.md) describes the C library's
 choices (stdout stays unbuffered unless a program asks), the shell and the tools.
 
@@ -160,10 +160,10 @@ builds `test.iso`, which boots the same kernel with `selftest` on its
 command line. Instead of waiting for the keyboard, the shell runs each line
 of [`root/tests/selftest.sh`](root/tests/selftest.sh) (files, FAT32 reading
 and writing, every disk driver and partition table, mounts, tmpfs, /proc,
-disk errors, user programs, processes, signals, the C library, demand
+disk errors, user programs, processes, signals, IPC and the desktop under load, the C library, demand
 paging, tar, the network, the block cache and benchmarks), prints
 `selftest: PASS` or `FAIL` on the serial port, and ends QEMU through its
-`isa-debug-exit` device. It runs on copies of the disks, takes about a minute,
+`isa-debug-exit` device. It runs on copies of the disks, takes a minute or two,
 and needs no window. The log is kept in `build/test.log`. GitHub Actions runs
 it on every push and pull request (`.github/workflows/selftest.yml`).
 Besides the two IDE disks it attaches a virtio-blk disk (MBR), a SATA disk
@@ -177,7 +177,7 @@ shell and drives it from outside: typing over the serial port and on the
 USB keyboard, moving the USB mouse, pressing the ACPI power button,
 rebooting through the reset register, and using the desktop with the mouse
 and keys (typing into and clicking a toolkit window, resizing it by its
-corner, minimising and restoring from the dock), checking what reaches
+corners and edges, minimising and restoring from the dock), checking what reaches
 the screen with QEMU's `screendump`.
 
 To test something new, add a command to `selftest.sh`: a line passes when

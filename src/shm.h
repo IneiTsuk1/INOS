@@ -19,12 +19,15 @@
 struct mem_object;
 
 /* shm_open: find `name` (a '/' and up to 31 more characters), or create
-   it with `create` (and fail if it exists, with `exclusive`). On success
-   *out holds a new reference. Returns 0 or -errno. */
+   it with `create` (and fail if it exists, with `exclusive`). A new one is
+   the calling process's, with `mode`; one that is there must allow it to
+   read, and with `write` to write (-EACCES). On success *out holds a new
+   reference. Returns 0 or -errno. */
 int64_t shm_open_object(const char *name, bool create, bool exclusive, bool truncate,
-                        struct mem_object **out);
+                        bool write, uint16_t mode, struct mem_object **out);
 
-/* shm_unlink: remove the name. The object lives on while it is used. */
+/* shm_unlink: remove the name (-EACCES if it is another user's). The object
+   lives on while it is used. */
 int64_t shm_unlink_name(const char *name);
 
 /* The object for a file mapped MAP_SHARED, made if there is none yet. A

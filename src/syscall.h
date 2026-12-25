@@ -37,7 +37,8 @@ void syscall_close_on_exec(struct thread *t);
 bool syscall_open_standard(struct thread *t);
 
 /* Close every file a program that ended left open, sockets included
-   (step 51). Never waits: the idle thread calls it. */
+   (step 51). Never waits. A program does this itself as it ends
+   (thread_exit); the idle thread does it for one that could not. */
 void syscall_close_all(struct thread *t);
 /* Give back the open files t's system call borrowed (get_file): at the
    end of every call, and when t is freed in the middle of one. */

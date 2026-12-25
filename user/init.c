@@ -20,6 +20,8 @@
 #define STOP_MS       8000          /* from SIGTERM to SIGKILL */
 #define QUICK_MS      60000         /* this many ends, this close together, and we give up: */
 #define QUICK_ENDS    5
+#define MAX_CLIENTS   8             /* that have connected, and not said what they want yet */
+#define CLIENT_MS     1000          /* so long we wait for that */
 
 enum state { STOPPED, RUNNING, WAITING, ENDED, FAILED };
 
@@ -38,6 +40,11 @@ struct service {
 static struct service services[MAX_SERVICES];
 static int service_count;
 static int listener = -1;
+static struct client {
+    int channel;                    /* -1: a free entry */
+    int64_t since;
+    bool trusted;                   /* root, with every right */
+} clients[MAX_CLIENTS];
 static int wake[2];                 /* a pipe: signal handlers end poll with it */
 static volatile sig_atomic_t power; /* 0, SIGUSR1 (restart) or SIGUSR2 (off) */
 
@@ -154,13 +161,15 @@ static void collect_children(void) {
     }
 }
 
-/* Wait for a signal, a request (if `requests`), or `ms`. */
-static bool wait_for_something(bool requests, int ms) {
-    struct pollfd p[2] = { { .fd = wake[0], .events = POLLIN }, { .fd = listener, .events = POLLIN } };
+/* Wait for a signal, a client (if `requests`), or `ms`. */
+static void wait_for_something(bool requests, int ms) {
+    struct pollfd p[2 + MAX_CLIENTS] = { { .fd = wake[0], .events = POLLIN }, { .fd = listener, .events = POLLIN } };
     char bytes[64];
-    if (poll(p, requests ? 2 : 1, ms) <= 0) return false;
-    if (p[0].revents) while (read(wake[0], bytes, sizeof(bytes)) > 0) { }
-    return requests && p[1].revents;
+    int n = requests ? 2 : 1;
+    for (int i = 0; requests && i < MAX_CLIENTS; i++) {
+        if (clients[i].channel >= 0) p[n++] = (struct pollfd){ .fd = clients[i].channel, .events = POLLIN };
+    }
+    if (poll(p, (nfds_t)n, ms) > 0 && p[0].revents) while (read(wake[0], bytes, sizeof(bytes)) > 0) { }
 }
 
 static void stop_service(struct service *s) {
@@ -203,19 +212,18 @@ static void send_line(int client, const struct service *s) {
     channel_send(client, &m, sizeof(m), -1);
 }
 
-static void handle_request(int client) {
-    struct pollfd p = { .fd = client, .events = POLLIN };
+/* The client's one request. False if it has not sent it yet. */
+static bool handle_request(int client, bool trusted) {
     struct init_message m;
-    struct channel_peer who;
-    /* It sends at once, or not at all: nobody may keep us waiting. */
-    fcntl(client, F_SETFL, O_NONBLOCK);
-    if (poll(&p, 1, 200) <= 0 || channel_receive(client, &m, sizeof(m), NULL) != sizeof(m)) return;
+    ssize_t n = channel_receive(client, &m, sizeof(m), NULL);
+    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return false;
+    if (n != sizeof(m)) return true;
     m.name[sizeof(m.name) - 1] = m.text[sizeof(m.text) - 1] = '\0';
     struct service *s = find(m.name);
     struct init_message done = { .type = INIT_DONE };
     if (m.type == INIT_LIST) {
         for (int i = 0; i < service_count; i++) send_line(client, &services[i]);
-    } else if (channel_peer(client, &who) < 0 || who.uid != 0 || who.denied) {
+    } else if (!trusted) {
         done.error = EPERM;
     } else if (m.type == INIT_RESTART_MACHINE || m.type == INIT_POWER_OFF) {
         power = m.type == INIT_RESTART_MACHINE ? SIGUSR1 : SIGUSR2;
@@ -233,6 +241,51 @@ static void handle_request(int client) {
         if (!start_service(s)) done.error = EAGAIN;
     }
     channel_send(client, &done, sizeof(done), -1);
+    return true;
+}
+
+static void drop_client(struct client *c) {
+    close(c->channel);
+    c->channel = -1;
+}
+
+/* A new client. If there is no room, one goes that does not say anything: the
+   oldest, but nobody else's program can drive out root's. */
+static void add_client(int channel) {
+    struct channel_peer who;
+    bool trusted = channel_peer(channel, &who) == 0 && who.uid == 0 && !who.denied;
+    struct client *place = NULL;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        struct client *c = &clients[i];
+        if (c->channel < 0) {
+            place = c;
+            break;
+        }
+        if (c->trusted && !trusted) continue;
+        if (place == NULL || c->trusted < place->trusted ||
+            (c->trusted == place->trusted && c->since < place->since)) place = c;
+    }
+    if (place == NULL || fcntl(channel, F_SETFL, O_NONBLOCK) < 0) {
+        close(channel);
+        return;
+    }
+    if (place->channel >= 0) drop_client(place);
+    *place = (struct client){ .channel = channel, .since = now_ms(), .trusted = trusted };
+}
+
+/* Take new clients, and do what they ask. Nobody can keep us here: one that
+   says nothing only has its place, and those still to come wait for the next turn. */
+static void handle_clients(void) {
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        int channel = channel_accept(listener);
+        if (channel < 0) break;
+        add_client(channel);
+    }
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        struct client *c = &clients[i];
+        if (c->channel < 0) continue;
+        if (handle_request(c->channel, c->trusted) || now_ms() - c->since > CLIENT_MS) drop_client(c);
+    }
 }
 
 int main(int argc, char **argv) {
@@ -248,6 +301,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     fcntl(listener, F_SETFL, O_NONBLOCK);
+    for (int i = 0; i < MAX_CLIENTS; i++) clients[i].channel = -1;
     signal(SIGCHLD, on_signal);
     signal(SIGUSR1, on_signal);
     signal(SIGUSR2, on_signal);
@@ -271,11 +325,11 @@ int main(int argc, char **argv) {
             if (s->state == WAITING && now >= s->start_at) start_service(s);
             if (s->state == WAITING && (wait < 0 || s->start_at - now < wait)) wait = (int)(s->start_at - now);
         }
-        if (!wait_for_something(true, wait)) continue;
-        int client;
-        while ((client = channel_accept(listener)) >= 0) {
-            handle_request(client);
-            close(client);
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            int64_t left = clients[i].since + CLIENT_MS + 1 - now;
+            if (clients[i].channel >= 0 && (wait < 0 || left < wait)) wait = left > 0 ? (int)left : 0;
         }
+        wait_for_something(true, wait);
+        handle_clients();
     }
 }
