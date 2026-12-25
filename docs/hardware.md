@@ -133,7 +133,7 @@ the stick is mounted at `/mnt/usb0p1`. The flags are
 ```
 
 In the QEMU monitor (Ctrl+Alt+2), this adds a hub with a stick behind it, and
-pulls both out again:
+pulls both out again (first `cp build/usb.img build/usb2.img`):
 
 ```
 drive_add 0 id=more,file=build/usb2.img,format=raw,if=none
