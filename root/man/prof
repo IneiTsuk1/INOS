@@ -1,0 +1,18 @@
+NAME
+    prof - where the CPUs spend their time
+
+USAGE
+    prof start
+    prof stop
+    prof [TOP]                  show the TOP busiest functions (15)
+
+DESCRIPTION
+    Between start and stop every CPU's timer notes 1000 times a second where
+    that CPU is. prof lists the busiest functions of the kernel, the busiest
+    programs, and the idle time.
+
+EXAMPLES
+    prof start; bench disk; prof stop; prof
+
+SEE ALSO
+    top, syscalls, locks, addr

@@ -225,8 +225,9 @@ static const char *answer_file(struct connection *c, const char *path, uint64_t 
         if (c->kept) close(file);
         else c->file = file;
     }
+    size_t size = c->kept ? c->kept->size : (size_t)about.st_size;
     if (c->kept) c->kept->readers++;
-    answer(c, "200 OK", content_type(full), c->kept ? c->kept->size : (size_t)about.st_size);
+    answer(c, "200 OK", content_type(full), size);
     return "200 OK";
 }
 

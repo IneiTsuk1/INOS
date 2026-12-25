@@ -1,0 +1,12 @@
+NAME
+    locks - which kernel locks are waited for
+
+USAGE
+    locks [reset]
+
+DESCRIPTION
+    For each named spinlock and mutex: how often it was taken, how often
+    someone had to wait, and for how long. locks reset starts again from 0.
+
+SEE ALSO
+    prof, syscalls

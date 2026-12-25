@@ -1,0 +1,27 @@
+# False alarms of clang --analyze (tests/analyze.sh), one per line as
+# "FILE: MESSAGE [checker]". Each has the reason above it.
+
+# cpu_count does not change between the two loops over the CPUs in top.
+src/cmd_perf.c: The right operand of '-' is a garbage value [core.UndefinedBinaryOperatorResult]
+# The heap always has a first block, so the last one is never NULL.
+src/heap.c: Access to field 'free' results in a dereference of a null pointer (loaded from variable 'last') [core.NullDereference]
+src/heap.c: Access to field 'next' results in a dereference of a null pointer (loaded from variable 'last') [core.NullDereference]
+# The threads are a ring, with no NULL in it; CPU numbers are not negative.
+src/thread.c: Access to field 'next' results in a dereference of a null pointer (loaded from variable 't') [core.NullDereference]
+src/thread.c: Right operand is negative in right shift [core.BitwiseShift]
+# free_node takes the node out of its parent's list, so the loop sees the next.
+src/tmpfs.c: Use of memory after it is freed [unix.Malloc]
+# more() grew the array before it is used.
+user/apps/browser/html.c: Dereference of null pointer (loaded from variable 'p') [core.NullDereference]
+user/apps/browser/html.c: Null pointer passed as 1st argument to memory copy function [unix.cstring.NullArg]
+# strerror never gives NULL, so a problem is never forgotten.
+user/apps/texteditor/main.c: Array access (from variable 'text') results in a null pointer dereference [core.NullDereference]
+user/apps/texteditor/main.c: The right operand of '<' is a garbage value [core.UndefinedBinaryOperatorResult]
+# The window is in the list it is taken from.
+user/desktop/windows.c: Dereference of null pointer (loaded from variable 'p') [core.NullDereference]
+# clock_gettime(CLOCK_MONOTONIC) does not fail.
+user/fuzz.c: The left operand of '-' is a garbage value [core.UndefinedBinaryOperatorResult]
+# strtok's first call has a string; later ones start where it left off.
+user/lib/string.c: Array access (from variable 's') results in a null pointer dereference [core.NullDereference]
+# A text with a size has memory; an empty one gets it first.
+user/sh.c: Null pointer passed as 1st argument to memory copy function [unix.cstring.NullArg]

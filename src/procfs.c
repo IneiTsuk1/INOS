@@ -6,6 +6,7 @@
 #include "dhcp.h"
 #include "e1000e.h"
 #include "heap.h"
+#include "journal.h"
 #include "ipv6.h"
 #include "irq.h"
 #include "mutex.h"
@@ -52,6 +53,10 @@ static void show_meminfo(int pid) {
     kprintf("MemFree:      %lu kB\n", p.free_frames * 4);
     kprintf("Reserved:     %lu kB\n", p.reserved_frames * 4);
     kprintf("PageCaches:   %lu kB\n", p.cached * 4);
+    struct bcache_stats blocks;
+    bcache_get_stats(&blocks);
+    kprintf("DiskCache:    %lu kB\n", blocks.pages * BCACHE_BLOCK_SIZE / 1024);
+    kprintf("Journals:     %lu kB\n", journal_buffers() * 4);      /* a page each */
     kprintf("HeapMapped:   %lu kB\n", mapped / 1024);
     kprintf("VmallocPages: %lu\n", pages);
     if (swap_enabled()) {

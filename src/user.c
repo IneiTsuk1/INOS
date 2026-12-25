@@ -218,7 +218,7 @@ static bool load_image(const struct vfs_node *file, uint64_t *space_out, int *pc
     return true;
 }
 
-int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct program_args *pa,
+int64_t user_exec(struct thread *t, const struct vfs_node *file, struct program_args *pa,
                   const char *name) {
     uint64_t space, entry, stack_top;
     int pcid;
@@ -272,14 +272,14 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
     t->image_pages = loaded;
     t->resident_pages = loaded + 1;             /* and the stack's top page */
     keep_args_text(t, pa);
+    program_args_free(pa);                      /* nor to free these */
     syscall_put_borrowed(t);                    /* this call never returns to give them back */
     syscall_close_on_exec(t);                   /* descriptors marked FD_CLOEXEC */
     /* The program's FS and GS bases start at 0, as for a new program. */
-    flags = interrupts_off();
+    (void)interrupts_off();                     /* until the program runs */
     __asm__ volatile ("wrmsr" : : "c"(0xC0000100), "a"(0), "d"(0));   /* FS base */
     __asm__ volatile ("wrmsr" : : "c"(0xC0000102), "a"(0), "d"(0));   /* the program's GS base */
     enter_user_mode(entry, sp);                 /* interrupts go back on with its RFLAGS */
-    (void)flags;
 }
 
 int user_run_program(const char *name, const struct vfs_node *file, const char *args,

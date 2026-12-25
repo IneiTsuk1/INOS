@@ -2502,8 +2502,9 @@ static int test_binary(const char *a, const char *op, const char *b) {
 static int test_primary(char **w, int n, int *used) {
     if (n >= 1 && strcmp(w[0], "!") == 0) {
         int r = test_primary(w + 1, n - 1, used);
+        if (r < 0) return r;                    /* then *used was not set */
         (*used)++;
-        return r < 0 ? r : !r;
+        return !r;
     }
     if (n >= 3) {
         int r = test_binary(w[0], w[1], w[2]);

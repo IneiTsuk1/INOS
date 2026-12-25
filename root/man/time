@@ -1,0 +1,13 @@
+NAME
+    time - how long a program takes
+
+USAGE
+    time run PROGRAM [ARGUMENTS]
+
+DESCRIPTION
+    real is the time that went by, user the CPU time in the program, sys the
+    CPU time in the kernel for it. The programs that it started and that have
+    ended count too, on every CPU, so user can be more than real.
+
+SEE ALSO
+    top, prof

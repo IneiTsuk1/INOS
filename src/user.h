@@ -61,7 +61,7 @@ void program_args_free(struct program_args *pa);
    a new address space, and jump to its start. Returns (-errno) only if
    it could not be loaded: then the old program goes on. */
 struct vfs_node;
-int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct program_args *pa,
+int64_t user_exec(struct thread *t, const struct vfs_node *file, struct program_args *pa,
                   const char *name);
 
 /* The POSIX facts a new program starts with: root, umask 022, its own

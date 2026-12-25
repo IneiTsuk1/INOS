@@ -76,7 +76,7 @@ static void test_restart(void) {
     pid = pest(fds[1], "y", 1);
     n = read(fds[0], &c, 1);
     check(failed_with(n, EINTR) && signals == 1, "without it: EINTR after the first");
-    while ((n = read(fds[0], &c, 1)) < 0) { }
+    while (read(fds[0], &c, 1) < 0) { }
     ended_well(pid);
 
     /* waitpid, through int 0x80 too: both instructions are two bytes long. */
@@ -481,8 +481,7 @@ static void test_names(void) {
     unix_listen(server, 2);
     pid = fork();
     if (pid == 0) {
-        setgid(65534);
-        setuid(65534);
+        if (setgid(65534) != 0 || setuid(65534) != 0) _exit(2);
         int s = unix_socket(SOCK_STREAM);
         _exit(failed_with(unix_connect(s, SOCKET_PATH), EACCES) && failed_with(unix_bind(s, "/etc/x"), EACCES) ? 0 : 1);
     }

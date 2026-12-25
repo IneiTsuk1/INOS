@@ -17,6 +17,7 @@
 #define LIARS     2                 /* and that do not */
 #define TITLE     "stress"
 #define SLOW_MS   2000              /* an answer after this is no answer */
+#define SETTLE_MS     10000         /* and so long the last windows may take to go */
 #define LEAK_LIMIT_KB 8192          /* it keeps its largest buffer, up to a screen (4 MiB), and the letters it drew */
 
 static int failures;
@@ -253,6 +254,16 @@ static int list(void) {
     return ask((struct display_message){ .type = DISPLAY_LIST }, count_window);
 }
 
+/* Wait until there are `count` windows again: those of programs that ended
+   fade out first, which takes a slow machine a while. */
+static bool settled(int count) {
+    for (uint64_t end = uptime() + SETTLE_MS; uptime() < end; usleep(100000)) {
+        if (list() == 0 && window_count == count) return true;
+    }
+    printf("winstress: %d windows, and %d before\n", window_count, count);
+    return false;
+}
+
 static void meddle(void) {
     static const int what[] = { DISPLAY_MINIMISE, DISPLAY_RESTORE, DISPLAY_RAISE, DISPLAY_MOVE, DISPLAY_ASK_RESIZE,
                                 DISPLAY_PLACE, DISPLAY_WORKSPACE };
@@ -414,7 +425,7 @@ int main(int argc, char **argv) {
            asked, unanswered, (unsigned)slowest, killed);
     check("the desktop answers all the time", unanswered == 0 && asked > 0 && slowest < SLOW_MS);
     check("an app gets no more than it may", !got_too_much);
-    check("no window stays behind", list() == 0 && window_count == windows_before);
+    check("no window stays behind", settled(windows_before));
     check("the desktop did not crash", process > 0 && desktop_process(&memory_after) == process);
     printf("winstress: the desktop's memory: %ld KiB before, %ld after\n", memory, memory_after);
     check("and gave all memory back", memory_after < memory + LEAK_LIMIT_KB);

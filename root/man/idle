@@ -1,0 +1,10 @@
+NAME
+    idle - how CPUs with nothing to do wait
+
+USAGE
+    idle [hlt|mwait]
+
+DESCRIPTION
+    Both stop the CPU until there is work. mwait, on CPUs that have it, also
+    watches a memory address, so another CPU can wake it without an interrupt.
+    cpus shows how much of the time each CPU was stopped.

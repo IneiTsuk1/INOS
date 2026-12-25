@@ -1,0 +1,13 @@
+NAME
+    ulimit - limit the memory of programs
+
+USAGE
+    ulimit                      show the limit
+    ulimit -v KiB|unlimited     set it
+
+DESCRIPTION
+    Programs that the kernel's shell starts from now on may use at most KiB of
+    address space each. Over it, mmap and malloc fail with ENOMEM.
+
+SEE ALSO
+    mem, swapon

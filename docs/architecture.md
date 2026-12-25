@@ -1,0 +1,161 @@
+# How inos fits together
+
+inos is a monolithic kernel (`src/`), a C library and programs that run on it
+(`user/`), and the files that go on its disk (`root/`). This page says which
+part does what, how the parts meet, and the rules that code in them must keep.
+Each part has a page of its own with the details:
+
+| Page | About |
+| --- | --- |
+| [syscalls.md](syscalls.md), [syscall-table.md](syscall-table.md) | What programs can ask of the kernel; the same by number |
+| [storage.md](storage.md) | Disks, partitions, the block cache, file systems |
+| [network.md](network.md) | From the card to the sockets |
+| [hardware.md](hardware.md) | Timers, power, serial port, USB, sound |
+| [security.md](security.md) | Users, permissions, address randomisation, canaries |
+| [session.md](session.md) | init, services, logging in, shutting down |
+| [gui.md](gui.md), [desktop.md](desktop.md), [gui-api.md](gui-api.md) | The desktop, and programs with windows |
+| [apps.md](apps.md) | Application packages |
+| [userland.md](userland.md) | The C library, the shell, the tools |
+| [testing.md](testing.md) | How all of it is tested |
+
+## The layers
+
+```
+ programs     apps (/apps)   tools (/bin)   sh   init, session   desktop
+                    \             |          |        |          /
+ library             user/lib: POSIX headers, windows, widgets, pthreads
+ ------------------------------ syscall / sysret ---------------------------------
+ calls        syscall_entry.asm -> syscall.c (table) -> sys_proc, sys_time, sys_thread, sys_admin
+                    |                  |                    |                |
+ objects      process, signal     vfs, pipe, pty       channel, unixsock   socket
+              futex, mmap, shm    poll, eventfd        display             tcp, udp
+                    |                  |                                     |
+ services     thread, vmm, swap   ext2, fat, tmpfs,                       ip, ipv6
+              heap, pmm, tlb      procfs, devfs                              |
+                    |             bcache, blockdev                        net, packet
+                    |                  |                                     |
+ drivers      lapic, ioapic,      ata, ahci, nvme,     xhci, hda,         e1000e,
+              timer, refclock     virtio_blk           keyboard, mouse    loopback
+```
+
+A layer calls the one below it. The other way it goes through function
+pointers that the upper layer gives (`struct blockdev_ops`, the file systems'
+operations, `usb.h`'s class drivers), so a new disk driver or file system is a
+new file and one line where the others are registered.
+
+The kernel's shell (`shell.c` and `cmd_*.c`) stands beside this: it is the
+machine's root console, and calls the kernel's functions directly.
+
+## From power-on to the desktop
+
+1. Limine loads `build/kernel` at a random address, sets up the screen, and
+   jumps to `kmain` (`main.c`) on one CPU, in 64-bit mode. It hands over the
+   memory map, the framebuffer and the other CPUs through `limine.h`.
+2. `kmain` sets up, in this order: the serial port and the screen; GDT, IDT
+   and the CPU's protection bits; the page allocator, our own page tables, the
+   heap; interrupts and timers; threads. From there it is thread 0.
+3. `smp_init` starts the other CPUs. Each takes our page tables and its own
+   stack in `smp.asm`, and then runs threads as the first one does.
+4. PCI, the network, sound, disks and USB. `storage_mount_boot` mounts the
+   root file system at `/` and the rest.
+5. `/bin/init` starts what `/etc/services` lists, above all the session manager, which
+   shows the login screen ([session.md](session.md)). Thread 0 ends up in the
+   kernel's shell on the serial port.
+
+With `selftest` on its command line the kernel runs a script in that shell
+instead, and ends QEMU with the verdict.
+
+## Memory
+
+| Addresses | What |
+| --- | --- |
+| `0x400000` and up | A program: code, data, then from `0x10000000` its heap; `mmap` regions above |
+| just below `0x7FFFFFFFF000` | The program's stack, moved down by a random amount |
+| `0x7FFFFFFFF000` | The time page, the same for every program, read-only |
+| from Limine's HHDM base | The direct map: all of RAM (random with KASLR) |
+| `0xFFFFC00000000000` | The kernel heap's blocks |
+| `0xFFFFC80000000000` | `vmalloc`: big allocations, a guard page after each |
+| `0xFFFFE00000000000` | Kernel stacks, 16 KiB each, a guard page below each |
+| `0xFFFFFFFF80000000` and up | The kernel itself, moved by a random amount |
+
+- **Pages** come from `pmm.c`: a buddy allocator with a small cache on each CPU.
+  Code that needs one page calls `pmm_alloc_page`; only DMA needs more in a row.
+- **Kernel memory** comes from `kmalloc`: slab caches up to 1 KiB, a page up to
+  4 KiB, `vmalloc` above.
+- **Programs' memory** is a list of areas (`vm_area`, `mmap.c`). Nothing is
+  mapped until it is touched: the page fault handler finds the area and fills
+  the page with zeros, from a file, from swap, or with a copy of a page that
+  `fork` shared.
+- **Every mapping that goes away** needs `tlb_shootdown` before its page is
+  used again: other CPUs may still have it in their TLBs.
+- **User pointers** are only followed by `copy_from_user`, `copy_to_user` and
+  their relatives. They check the range and survive a bad page. SMAP makes the CPU
+  refuse anything else.
+
+## Threads and CPUs
+
+- `struct thread` is both a kernel thread and a program's thread. A program's
+  first thread holds what belongs to the process (memory, files, signals);
+  its other threads point to it with `owner`. `thread_process(t)` gives it.
+- Each CPU has its own run queue and timer. The highest priority runs first,
+  and a thread that is passed over moves up. Idle CPUs take threads from
+  others, and a balancer evens out the rest.
+- An interrupt can end a time slice anywhere in the kernel, except with
+  interrupts off, so also inside a system call.
+- A thread cannot free its own stack. It becomes `THREAD_DEAD`, and
+  `thread_reap` frees it later: from the idle threads, and from whoever makes
+  a new thread when several wait, because a busy CPU is never idle.
+- A kill does not take a thread away in the middle of kernel work. It is noted
+  (`kill_pending`), sleepers in an interruptible wait are woken, and the
+  thread ends itself on its way out, holding nothing. Only one that is in user
+  mode and waits for its turn, or that just sleeps, ends on the spot.
+
+## Which lock, and when
+
+| Lock | Use it for | May its holder sleep? |
+| --- | --- | --- |
+| `struct lock` (`lock.h`) | Short work on data that several CPUs share. Interrupts are off while it is held | No |
+| `struct mutex`, `struct rwmutex` (`mutex.h`) | Work that waits for a disk or for memory | Yes; never in an interrupt handler |
+| Atomics | One number or flag | - |
+
+The order, where two are held:
+
+- a mutex before a spinlock, never the other way round (its holder may not sleep);
+- `process_lock` before `threads_lock`;
+- the VFS's mount table before one mount;
+- two run queues: `lock_pair` takes the lower CPU's first.
+
+**Going to sleep without missing the wake-up.** A thread first says that it
+waits (it puts itself in the queue, and sets `interruptible`), and only then
+looks once more at what it waits for and at `thread_interrupted()`. The other
+side first changes that, and then looks for who waits. Both have a full
+fence between the two steps. With either order turned round, each can miss
+the other, and the thread sleeps for ever. `thread_block_interruptible` and
+`wait_queue_sleep` do it right: use them instead of a loop of your own.
+
+## A system call, from end to end
+
+`read(fd, buffer, 100)` in a program:
+
+1. `user/lib` puts `SYS_READ` in `rax` and the arguments in registers, and runs
+   `syscall`.
+2. `syscall_entry.asm` switches to the thread's kernel stack and saves the
+   registers as a `struct interrupt_frame`.
+3. `syscall_dispatch` turns interrupts on, and calls `table[0]`, `sys_read`.
+4. That borrows the open file, so that another thread's `close` cannot take it
+   away, and reads from the file system, pipe, socket or terminal behind it.
+   A file goes through `vfs_read`, its file system and the block cache.
+5. The result goes in `rax`: a count, or `-errno`. On the way out come a kill
+   that arrived meanwhile, then a signal's handler, then `sysret`.
+6. The library turns `-errno` into -1 and `errno`.
+
+## Adding things
+
+| To add | Do this |
+| --- | --- |
+| A system call | A number in `include/inos/syscalls.h`, `sys_x` and a `CALL` line in `src/`, a wrapper in `user/lib`, a line in [syscalls.md](syscalls.md), then `make syscall-docs`. Test it in `posixtest` or `ipctest`; the fuzzer calls it by itself |
+| A command of the kernel's shell | A function and a line in its table in a `cmd_*.c`; a page in `root/man/` if one line does not explain it |
+| A program | `user/NAME.c`; it becomes `/bin/NAME` |
+| A disk driver | A file that fills in `struct blockdev` and calls `blockdev_add`, and its line in `storage.c` |
+| A file system | A file that fills in `struct vfs_ops` (`vfs.h`), and its line in `storage.c` |
+| A test | A line in `root/tests/selftest.sh` ([testing.md](testing.md)) |

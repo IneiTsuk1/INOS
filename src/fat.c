@@ -148,11 +148,23 @@ static uint8_t short_checksum(const struct dir_entry *e) {
     return sum;
 }
 
-/* The 13 characters of one piece, in order. */
-static uint16_t *lfn_char(struct lfn_entry *l, int i) {
-    if (i < 5) return &l->name1[i];
-    if (i < 11) return &l->name2[i - 5];
-    return &l->name3[i - 11];
+/* Where character `i` (0-12) of a piece is, in bytes from its start: they
+   are in three groups, the first at an odd address, so they are read and
+   written with memcpy. */
+static size_t lfn_place(int i) {
+    if (i < 5) return offsetof(struct lfn_entry, name1) + 2 * (size_t)i;
+    if (i < 11) return offsetof(struct lfn_entry, name2) + 2 * (size_t)(i - 5);
+    return offsetof(struct lfn_entry, name3) + 2 * (size_t)(i - 11);
+}
+
+static uint16_t lfn_char(const struct lfn_entry *l, int i) {
+    uint16_t c;
+    memcpy(&c, (const uint8_t *)l + lfn_place(i), sizeof(c));
+    return c;
+}
+
+static void lfn_set_char(struct lfn_entry *l, int i, uint16_t c) {
+    memcpy((uint8_t *)l + lfn_place(i), &c, sizeof(c));
 }
 
 /* Gathers the pieces of a long name while walking a directory. */
@@ -181,7 +193,7 @@ static void lfn_take(struct lfn_state *s, const struct lfn_entry *l, uint32_t po
         return;
     }
     for (int i = 0; i < LFN_CHARS; i++) {
-        uint16_t c = *lfn_char((struct lfn_entry *)l, i);
+        uint16_t c = lfn_char(l, i);
         int at = (order - 1) * LFN_CHARS + i;
         if (c == 0x0000 || c == 0xFFFF) break;           /* the end, and padding */
         if (c < 0x20 || c > 0x7E || at >= VFS_NAME_MAX - 1) s->usable = false;
@@ -892,7 +904,7 @@ static uint32_t add_named(struct fat_fs *fs, uint32_t dir, const char *name, siz
         for (int i = 0; i < LFN_CHARS; i++) {
             size_t at = (order - 1) * LFN_CHARS + i;
             uint16_t c = at < length ? (uint8_t)name[at] : at == length ? 0x0000 : 0xFFFF;
-            *lfn_char(l, i) = c;
+            lfn_set_char(l, i, c);
         }
     }
     entries[pieces] = *e;

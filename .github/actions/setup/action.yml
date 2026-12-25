@@ -1,0 +1,28 @@
+# What every job of .github/workflows/selftest.yml starts with.
+name: Build inos
+description: Install the tools, download what the build needs, and build the images
+
+inputs:
+  make-arguments:
+    description: More for make, such as UBSAN=1
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install the tools
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential clang lld nasm xorriso qemu-system-x86 \
+          dosfstools mtools e2fsprogs curl
+
+    - name: Download Limine and the font
+      shell: bash
+      # It goes on where it stopped: a server that is busy for a moment is no failure.
+      run: for i in 1 2 3 4; do ./get-deps.sh && exit 0; sleep $((i * 15)); done; exit 1
+
+    - name: Build
+      shell: bash
+      run: make -j"$(nproc)" MKE2FS=/sbin/mke2fs ${{ inputs.make-arguments }} myos.iso test.iso root.img disk.img

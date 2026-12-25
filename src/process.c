@@ -376,7 +376,7 @@ static const char *program_name(const char *path, char *folder, size_t size) {
     return folder;
 }
 
-int64_t process_execve(const char *given, const struct program_args *args) {
+int64_t process_execve(const char *given, struct program_args *args) {
     struct thread *me = thread_current();
     /* Only a program's first thread may run another program: it keeps the
        process's id (Linux lets any thread, which takes the first's id). */
@@ -393,6 +393,7 @@ int64_t process_execve(const char *given, const struct program_args *args) {
         while (__atomic_load_n(&me->extra_threads, __ATOMIC_SEQ_CST) > 0) {
             if (thread_interrupted()) return -EINTR;
             thread_sleep(1);
+            thread_reap();
         }
         thread_reclaim_wait(me);                /* swap may have begun while there were several */
     }

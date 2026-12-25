@@ -1,0 +1,14 @@
+NAME
+    watchdog - reports a CPU that is stuck
+
+USAGE
+    watchdog [on|off]
+    watchdog test
+
+DESCRIPTION
+    A CPU that has had interrupts off for more than a second is asked with an
+    NMI where it is, and the answer goes to the kernel's log. The test makes a
+    thread do that for 1.5 seconds; it needs a second CPU.
+
+SEE ALSO
+    nmi, locks

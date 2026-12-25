@@ -1,0 +1,33 @@
+NAME
+    kill - send a signal to a program
+
+USAGE
+    kill [-SIGNAL] ID...        the program /bin/kill
+    kill -l                     list the signals (/bin/kill)
+    kill [-NUMBER] ID           the kernel's shell
+
+DESCRIPTION
+    ID is the number that ps shows. SIGNAL is a number (-15), or for /bin/kill
+    also a name (-TERM).
+
+    Without a signal the two differ: /bin/kill sends SIGTERM (15), which a
+    program may catch to end in order. The kernel's shell sends SIGKILL (9),
+    which none can catch.
+
+    Useful ones:
+         1  HUP     the terminal is gone
+         2  INT     what Ctrl+C sends
+         9  KILL    end at once
+        15  TERM    end, please
+        18  CONT    go on after a stop
+        19  STOP    stop until CONT
+
+    Only root may signal another user's programs. A kernel thread cannot be
+    signalled.
+
+EXAMPLES
+    kill -15 12
+    kill -STOP 12; kill -CONT 12
+
+SEE ALSO
+    ps, killall

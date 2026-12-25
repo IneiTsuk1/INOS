@@ -1,0 +1,10 @@
+NAME
+    loader - how programs come from the disk
+
+USAGE
+    loader [lazy|eager]
+
+DESCRIPTION
+    lazy (the normal way) reads only a program's headers when it starts, and
+    each page when it is first touched. eager reads all of it at the start.
+    run spawnbench times both.

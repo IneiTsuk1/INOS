@@ -1,0 +1,18 @@
+NAME
+    disk - the disks and their partitions
+
+USAGE
+    disk                list them
+    disk fail DEV N     make the next N transfers of DEV fail
+
+DESCRIPTION
+    Names: ata0 and ata1 are the IDE disks, vda virtio, sda SATA, nvme0 NVMe,
+    usb0 a USB stick. A number after the name is a partition (vda1), with a p
+    between if the name ends in a digit (usb0p1).
+
+    disk fail tests how the rest copes with errors. A transfer that fails is
+    tried again, 3 times in all. After 8 transfers that failed for good a disk
+    is read-only, until the next boot.
+
+SEE ALSO
+    mount, cache

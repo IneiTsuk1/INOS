@@ -3,6 +3,12 @@
 #include <stdbool.h>
 #include "tsc.h"
 
+#ifdef INOS_UNIT_TEST
+/* The unit tests run as an ordinary program (make unit), which may not
+   touch the interrupt flag, and has no interrupts to keep out. */
+static inline uint64_t interrupts_off(void) { return 0; }
+static inline void interrupts_restore(uint64_t flags) { (void)flags; }
+#else
 /* Switch interrupts off, and return the old flags so they can be restored. */
 static inline uint64_t interrupts_off(void) {
     uint64_t flags;
@@ -14,6 +20,7 @@ static inline uint64_t interrupts_off(void) {
 static inline void interrupts_restore(uint64_t flags) {
     if (flags & 0x200) __asm__ volatile ("sti" : : : "memory");   /* bit 9: IF */
 }
+#endif
 
 /* A spinlock: only one thread at a time, on any CPU, can hold it. While it
    is held, interrupts are off on the holder's CPU, so the timer cannot

@@ -1,0 +1,13 @@
+NAME
+    nice - set a thread's priority
+
+USAGE
+    nice VALUE ID|NAME
+
+DESCRIPTION
+    VALUE goes from -10 (runs first) to 10 (runs last); 0 is normal. With a
+    name, every thread of that name changes. A thread that has to wait
+    moves up a step each time it is passed over, so even one at 10 gets a turn.
+
+SEE ALSO
+    ps, top, taskset

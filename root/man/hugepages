@@ -1,0 +1,16 @@
+NAME
+    hugepages - when programs get pages of 2 MiB
+
+USAGE
+    hugepages [never|madvise|always]
+
+DESCRIPTION
+    never     only pages of 4 KiB
+    madvise   where a program asks: MAP_HUGETLB, or madvise(MADV_HUGEPAGE)
+    always    wherever a whole 2 MiB of anonymous memory is touched
+
+    A big page takes one page fault and one TLB entry in place of 512, but
+    its memory is all taken at the first touch.
+
+SEE ALSO
+    mem, loader

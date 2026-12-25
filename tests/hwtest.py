@@ -14,6 +14,7 @@ socket for "pressing buttons", then talks to the shell over the serial
 port. Python's standard library only."""
 import http.client, http.server, json, os, re, select, socket, struct, subprocess, sys, tempfile, threading, time, zlib
 
+SUITE = os.path.splitext(os.path.basename(sys.argv[0]))[0]      # hwtest, or storagetest, which uses this too
 BOOT_TIMEOUT = 90
 STEP_TIMEOUT = 30
 
@@ -215,6 +216,16 @@ class Machine:
         ids = re.findall(rb"\n +(\d+) [^\n]*  %s\r?(?=\n)" % name.encode(), self.out[start:])
         return ids[-1].decode() if ids else None
 
+    def wait_process(self, name, old=None):
+        """The same once it runs, as another process than `old`; None if not within 10 seconds."""
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            now = self.process(name)
+            if now not in (None, old):
+                return now
+            time.sleep(0.3)
+        return None
+
     def launch(self, name):
         """Open the launcher, search for this, and press Enter on it."""
         self.key("meta_l")
@@ -252,7 +263,7 @@ results = []
 
 def check(name, ok, machine=None):
     results.append(ok)
-    print("hwtest: %s %s" % ("ok    " if ok else "FAILED", name), flush=True)
+    print("%s: %s %s" % (SUITE, "ok    " if ok else "FAILED", name), flush=True)
     if not ok and machine is not None:
         print("---- last output ----")
         print(machine.out[-2000:].decode(errors="replace"))
@@ -1573,10 +1584,9 @@ def test_session(args):
         m.command("ps -l", "root:")
 
         for name in ("topbar", "dock", "launcher"):
-            old = m.process(name)
+            old = m.wait_process(name)                  # the desktop may still be starting it
             m.command("kill %s" % old, "root:")
-            time.sleep(1)
-            check("a killed %s starts again" % name, old is not None and m.process(name) not in (None, old), m)
+            check("a killed %s starts again" % name, old is not None and m.wait_process(name, old) is not None, m)
         check("and is there", m.panel("bar") is not None and m.panel("dock") is not None, m)
 
         # The desktop is a program: if it dies, it starts again.

@@ -1,0 +1,13 @@
+NAME
+    fuzz - system calls with random numbers
+
+USAGE
+    run fuzz [SECONDS [SEED [FIRST LAST]]]
+
+DESCRIPTION
+    Programs that run as nobody make system calls FIRST to LAST (all of them)
+    with random arguments. The kernel must refuse what makes no sense, and
+    stay up.
+
+SEE ALSO
+    stress, syscalls

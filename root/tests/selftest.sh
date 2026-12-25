@@ -10,6 +10,12 @@ mem
 cpus
 ps
 
+# Manual pages: the text files in /man, and the short ones made from the table
+man slabs | grep "slabs flush"
+man uptime | grep "how long since"
+run man shutdown | grep "shutdown -r"
+run man no-such-command 2> /tmp/e.txt; grep "no manual page" /tmp/e.txt
+
 # memset, memcpy and memmove must give the same bytes as a byte loop
 bench check
 
@@ -202,6 +208,9 @@ run posixtest
 # Channels, pipes, signals, shared memory and init's requests, by many programs
 # and threads at once
 run ipcstress 8
+# Everything at once: programs, pipes, signals, memory, threads and files, and
+# no memory lost afterwards (make stress runs it for a minute)
+run stress 10
 # Calls that start again after a signal, eventfd, semaphores and Unix sockets
 run ipctest
 # Threads in programs: pthreads, futexes, and what ends them all
@@ -270,12 +279,14 @@ killall spin
 sleep 1
 ps
 
-# Tickless idle: with nothing to run, idle CPUs stop their timers
+# Tickless idle: with nothing to run, idle CPUs stop their timers (not the
+# one that runs this: with one CPU there is none to see)
 sleep 1
-cpus | grep "(stopped)"
+run sh /tests/onecpu.sh || cpus | grep "(stopped)"
 
-# The lockup watchdog: a CPU with interrupts off for 1.5 s is reported
-watchdog test
+# The lockup watchdog: a CPU with interrupts off for 1.5 s is reported (by
+# another one)
+run sh /tests/onecpu.sh || watchdog test
 locks | grep "pmm zone"
 balance | grep "balancer is on"
 syscalls | grep "interrupts on"

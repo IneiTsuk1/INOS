@@ -1,0 +1,18 @@
+NAME
+    swapon - swap to a file when memory runs low
+
+USAGE
+    swapon                      how full it is, and how much went out and in
+    swapon PATH [MiB]           use the file PATH, 16 MiB if not given
+
+DESCRIPTION
+    Makes the file and swaps to it until the next boot; there can be one. Pages
+    that programs have not used for a while go there when free memory runs low.
+    When memory and swap are both full, the program that asks for more is
+    killed.
+
+EXAMPLES
+    swapon /swapfile 32
+
+SEE ALSO
+    mem, ulimit

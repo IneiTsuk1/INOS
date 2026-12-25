@@ -293,10 +293,15 @@ static struct entry *acquire(struct blockdev *disk, uint64_t block, bool only_ca
             continue;                                   /* much may have changed: look again */
         }
         if (s->used == 0) break;                        /* no memory at all */
-        /* Everything is in use this moment: that passes. */
+        /* Everything is in use this moment: that passes. Sleep until then: a
+           page fault comes here with interrupts off, and if it only gave
+           way to others, a lone CPU would never see the disk's interrupt
+           that ends the use. */
+        wait_queue_add(&s->waiters, thread_current());
         lock_release(&s->lock);
-        thread_yield();
+        thread_block_timeout(1000000);
         lock_acquire(&s->lock);
+        wait_queue_remove(&s->waiters, thread_current());
         if (pmm_free_frames() == 0) break;
     }
     lock_release(&s->lock);
@@ -812,6 +817,7 @@ void bcache_get_stats(struct bcache_stats *out) {
         out->written_back += s->stats.written_back;
         out->read_ahead += s->stats.read_ahead;
         out->used += s->used;
+        for (uint32_t n = 0; n < (uint32_t)s->never_used; n++) out->pages += s->entries[n].data != NULL;
         out->dirty += s->dirty;
         out->mapped += s->mapped;
         lock_release(&s->lock);

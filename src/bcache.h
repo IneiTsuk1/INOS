@@ -28,6 +28,7 @@
 #define BCACHE_CAPACITY      1024    /* blocks: 4 MiB at most, taken as needed */
 
 struct bcache_stats {
+    uint64_t pages;             /* it has: the blocks, and what forgotten ones left for new ones */
     uint64_t hits, misses, evictions;
     uint64_t writes;                 /* sectors written to the disk */
     uint64_t used, capacity;         /* blocks */

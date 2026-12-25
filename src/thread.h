@@ -269,7 +269,8 @@ int thread_sid_of(int id);
 /* Move program `id` into process group `pgid` (setpgid). */
 bool thread_set_pgid(int id, int pgid);
 
-/* SIGSTOP and friends: stop the running thread until SIGCONT (or a kill). */
+/* SIGSTOP and friends: take the pending signal `sig`, and stop the running
+   thread until SIGCONT (or a kill). Does nothing if a SIGCONT took it back. */
 void thread_stop_self(int sig);
 
 /* The same for every program in a group (Ctrl+C). Returns how many got it. */
@@ -299,6 +300,11 @@ bool wait_queue_sleep(struct wait_queue *q, struct lock *lock);
 
 /* Make a blocked thread ready to run again. Safe to call from interrupts. */
 void thread_unblock(struct thread *t);
+
+/* Free what is left of ended threads: their stacks, records and, for a
+   program, its memory. The idle threads do this; anyone who waits for it must
+   too, because a busy CPU has no idle time. Call it without locks. */
+void thread_reap(void);
 
 /* Start a new thread that runs entry(arg). Returns its id, or -1 if out of
    memory. (Not a pointer: on another CPU it may finish, and be freed,

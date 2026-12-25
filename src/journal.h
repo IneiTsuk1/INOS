@@ -63,5 +63,9 @@ bool journal_commit(struct journal *j);
 /* Get everything home, and mark the journal empty. */
 bool journal_finish(struct journal *j);
 
+/* How many blocks of memory all journals have. They keep them for the next
+   transaction, up to a limit. */
+uint64_t journal_buffers(void);
+
 /* The number of transactions committed since the mount. */
 uint64_t journal_commits(const struct journal *j);

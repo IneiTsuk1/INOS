@@ -8,6 +8,8 @@ static int tail(FILE *in, long count) {
     size_t *sizes = calloc((size_t)count, sizeof(size_t));
     if (ring == NULL || sizes == NULL) {
         fprintf(stderr, "tail: out of memory\n");
+        free(ring);
+        free(sizes);
         return 1;
     }
     long seen = 0;

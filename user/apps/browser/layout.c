@@ -119,8 +119,7 @@ static void put_text(struct writer *w, int i) {
         int left = p->length - at, room = w->right - w->x, n = fit(p, rest, left, room, size), next;
         if (n == left && (after == 0 || width_of(p, rest, left, size) + after <= room)) next = n;       /* all of it */
         else {
-            if (n < left && rest[n] == ' ') next = n;       /* the line ends between two words */
-            else next = n = last_space(rest, n);
+            if (n == left || rest[n] != ' ') n = last_space(rest, n);   /* else the line ends between two words */
             if (n < 0 && !fresh) {                          /* not even one word */
                 end_line(w, 0);
                 continue;

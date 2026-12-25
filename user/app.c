@@ -362,9 +362,14 @@ static int run(const struct app_info *app, char **arguments) {
     if (argv == NULL) return complain(app->name, strerror(errno));
     argv[0] = (char *)app->program;
     for (int i = 0; i < count; i++) argv[i + 1] = arguments[i];
-    if (deny(app->denied, DENY_AT_EXEC) < 0) return complain(app->name, strerror(errno));
-    execv(app->program, argv);
-    return complain(app->program, strerror(errno));
+    const char *failed = app->name;
+    if (deny(app->denied, DENY_AT_EXEC) == 0) {
+        execv(app->program, argv);
+        failed = app->program;
+    }
+    int result = complain(failed, strerror(errno));
+    free(argv);
+    return result;
 }
 
 static int open_file(const char *file) {

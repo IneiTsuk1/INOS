@@ -1,0 +1,17 @@
+NAME
+    syscalls - which system calls programs make, and their cost
+
+USAGE
+    syscalls                    calls, errors and cycles of each
+    syscalls reset              start counting again
+    syscalls irqs on|off        interrupts during system calls
+
+DESCRIPTION
+    With interrupts on (the normal way) a long call holds up neither the timer
+    nor the devices. off is the old way, to compare.
+
+EXAMPLES
+    syscalls reset; run ls /bin; syscalls
+
+SEE ALSO
+    prof, top

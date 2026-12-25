@@ -82,7 +82,7 @@ static int open_as(int version, int32_t *answer) {
 }
 
 int main(void) {
-    int32_t m[NUMBERS];
+    int32_t m[NUMBERS] = { 0 };
     int channel = open_as(1, m), id = m[ID];
     if (channel < 0) {
         printf("apitest: no desktop (type desktop first)\n");
