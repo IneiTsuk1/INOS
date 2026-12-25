@@ -1545,8 +1545,9 @@ def test_settings(args):
         check("the accent is another colour", m.screen_pixel(1135, 8) == (79, 191, 159), m)
 
         sky = (20, 100)
-        before = m.screen_pixel(*sky)
         click(x + 60, y + 14 + 18 + 9)                  # the Wallpaper page
+        click(x + 182 + 100, y + 94 + 2 * 18 + 9)       # Day: the one for the time of day may be Night already
+        before = m.screen_pixel(*sky)
         click(x + 182 + 100, y + 94 + 3 * 18 + 9)       # Night
         night = m.screen_pixel(*sky)
         check("another wallpaper", night != before and sum(night) < 160, m)
