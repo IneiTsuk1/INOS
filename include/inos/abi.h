@@ -358,11 +358,33 @@ struct statvfs {
 };
 #define ST_RDONLY 1
 
-/* An IPv4 address and port, as the socket calls take them for now. */
+/* An address and port, as the socket calls take them. With family 0 it is
+   an IPv4 one, in `ip`; with NET_IPV6 it is in `ip6`, in network order. */
 struct net_address {
     uint32_t ip;                /* 10.0.2.15 is 0x0A00020F */
     uint16_t port;
-    uint16_t unused;
+    uint16_t family;            /* 0 or NET_IPV6 */
+    uint8_t ip6[16];
+};
+#define NET_IPV6 6
+
+/* setsockopt and getsockopt; every value is an int. */
+#define SOL_SOCKET   1
+#define SO_ERROR     4          /* get: how a connection failed (an errno), or 0 */
+#define SO_BROADCAST 6          /* UDP: may send to a broadcast address     */
+#define SO_TYPE      3          /* get: SOCKET_TCP or SOCKET_UDP            */
+#define IPPROTO_TCP  6
+#define TCP_NODELAY  1          /* send small writes at once                */
+
+#define SHUT_RD   0             /* shutdown: we read no more (not supported alone) */
+#define SHUT_WR   1             /* we write no more                         */
+#define SHUT_RDWR 2
+
+/* net_configure: how the machine gets its IPv4 address. */
+struct net_setup {
+    uint32_t use_dhcp;          /* 1: ask for one; the rest is not used     */
+    uint32_t address, netmask;
+    uint32_t gateway, dns;      /* 0: none                                  */
 };
 #define PING_MAX_MS 5000        /* the longest that ping waits */
 #define SOCKET_TCP 1

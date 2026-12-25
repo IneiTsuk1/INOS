@@ -36,12 +36,21 @@
 #define ENOTEMPTY       39   /* directory not empty                  */
 #define ELOOP           40   /* too many symbolic links              */
 #define ENOTSOCK        88   /* not a socket                         */
+#define EDESTADDRREQ    89   /* sendto needs an address              */
+#define ENOPROTOOPT     92   /* no such socket option                */
 #define EOPNOTSUPP      95   /* not supported                        */
 #define EMSGSIZE        90   /* the message is too long                */
 #define EADDRINUSE      98   /* that port is taken                   */
+#define EAFNOSUPPORT    97   /* not an IPv4 or IPv6 address          */
+#define ENETUNREACH    101   /* no way to that network               */
+#define ECONNRESET     104   /* the other end broke the connection   */
+#define EISCONN        106   /* connected already                    */
 #define ENOTCONN       107   /* not connected                        */
 #define ETIMEDOUT      110   /* the time ran out                     */
 #define ECONNREFUSED   111   /* nobody is listening there            */
+#define EHOSTUNREACH   113   /* that machine does not answer         */
+#define EALREADY       114   /* it is connecting already             */
+#define EINPROGRESS    115   /* connecting: poll says when it is done */
 
 #define ENOTSUP     EOPNOTSUPP
 #define EWOULDBLOCK EAGAIN

@@ -6,9 +6,9 @@
    a table of messages in its own memory, one per interrupt it can raise.
    The e1000e has five: one per receive queue (2), one per transmit queue
    (2), and one for everything else. We give each of the four queues its
-   own vector and its own CPU: one interrupt per CPU. We do not send or
-   receive packets; the card can raise any of its interrupts on request,
-   which is all the demo needs. */
+   own vector and its own CPU: one interrupt per CPU. The driver (e1000e.c)
+   uses the two receive queues and the first transmit queue; the card can
+   also raise any of its interrupts on request, for the msix command. */
 
 #define MSIX_QUEUES 4
 
@@ -25,9 +25,11 @@ bool msix_route(int queue, int cpu);
    is handled. Returns the CPU that handled it, or -1. */
 int msix_raise(int queue);
 
-/* Where each queue's interrupt goes, and how often it came. */
+/* Where each queue's interrupt goes, how often it came because msix_raise
+   asked for it, and how often in all. */
 int msix_target(int queue);
 uint64_t msix_count(int queue);
+uint64_t msix_total(int queue);
 const char *msix_queue_name(int queue);
 
 /* The card's registers (BAR 0), for the packet driver in e1000e.c

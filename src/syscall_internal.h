@@ -98,6 +98,12 @@ int64_t sys_mount(struct interrupt_frame *f);
 int64_t sys_umount(struct interrupt_frame *f);
 int64_t sys_ping(struct interrupt_frame *f);
 int64_t sys_net_renew(struct interrupt_frame *f);
+int64_t sys_ping_address(struct interrupt_frame *f);
+int64_t sys_net_configure(struct interrupt_frame *f);
+
+/* Read a program's struct net_address. */
+struct net_addr;
+int64_t net_address_from_user(uint64_t address, struct net_addr *out, uint16_t *port);
 
 /* Time and the system (sys_time.c). */
 int64_t sys_nanosleep(struct interrupt_frame *f);

@@ -121,8 +121,9 @@ static void check(void) {
     if (stop) return;
 
     line = begin("Names are found (" SOME_HOST ")");
-    const char *error = resolve(SOME_HOST, &ip);
-    end(line, error ? BAD : GOOD, error ? error : ip_text(ip, note));
+    struct net_address web;
+    const char *error = resolve_address(SOME_HOST, &web);
+    end(line, error ? BAD : GOOD, error ? error : address_text(&web, note));
     if (error) {
         advise(router ? "The router works, but the name server does not know the internet. The router may be offline."
                       : "The router does not answer. Restart it, or try \"New address\".");
@@ -130,7 +131,7 @@ static void check(void) {
     }
     if (stop) return;
     line = begin("The internet answers");
-    struct net_address web = { .ip = ip, .port = 80 };
+    web.port = 80;
     int s = socket(SOCKET_TCP);
     bool ok = s >= 0 && connect(s, &web) == 0;
     if (s >= 0) close(s);
@@ -139,22 +140,23 @@ static void check(void) {
 }
 
 static void ping_host(void) {
-    char text[80], note[48], address[16];
-    uint32_t ip, ttl;
+    char text[80], note[48], address[INET_TEXT];
+    struct net_address ip;
+    uint32_t ttl;
     int answered = 0, sent = 0;
     int64_t all = 0;
     int line;
-    if (!parse_ip(host, &ip)) {
+    if (!parse_address(host, &ip)) {
         snprintf(text, sizeof(text), "Look up %.60s", host);
         line = begin(text);
-        const char *error = resolve(host, &ip);
-        end(line, error ? BAD : GOOD, error ? error : ip_text(ip, address));
+        const char *error = resolve_address(host, &ip);
+        end(line, error ? BAD : GOOD, error ? error : address_text(&ip, address));
         if (error) return;
     }
     for (int i = 0; i < PINGS && !stop; i++) {
         snprintf(text, sizeof(text), "%.60s, question %d", host, i + 1);
         line = begin(text);
-        int64_t us = ping(ip, PING_MS, &ttl);
+        int64_t us = ping_address(&ip, PING_MS, &ttl);
         int why = errno;
         sent++;
         if (us >= 0) {
@@ -179,12 +181,12 @@ static void ping_host(void) {
 }
 
 static void look_up(void) {
-    char text[80], address[16];
-    uint32_t ip;
+    char text[80], address[INET_TEXT];
+    struct net_address ip;
     snprintf(text, sizeof(text), "%.70s", host);
     int line = begin(text);
-    const char *error = resolve(host, &ip);
-    end(line, error ? BAD : GOOD, error ? error : ip_text(ip, address));
+    const char *error = resolve_address(host, &ip);
+    end(line, error ? BAD : GOOD, error ? error : address_text(&ip, address));
 }
 
 static void *work(void *unused) {

@@ -1,11 +1,12 @@
 /* System calls that manage the machine's disks and network as a whole:
-   statvfs, mount, umount, ping and net_renew. The kernel shell's mount,
+   statvfs, mount, umount, ping, net_renew and net_configure. The kernel shell's mount,
    umount, ping and dhcp commands do the same. */
 #include "syscall_internal.h"
 #include "dhcp.h"
 #include "dns.h"
 #include "e1000e.h"
 #include "ip.h"
+#include "ipv6.h"
 #include "net.h"
 #include "path.h"
 #include "perm.h"
@@ -58,17 +59,29 @@ int64_t sys_umount(struct interrupt_frame *f) {
     return error ? error : vfs_unmount(path);
 }
 
-/* ping(address, ms, &ttl): the round trip in microseconds. */
-int64_t sys_ping(struct interrupt_frame *f) {
+static int64_t ping_to(struct net_addr to, uint64_t ms, uint64_t ttl_address) {
     uint8_t ttl = 0;
     if (perm_denied(DENY_NETWORK)) return -EPERM;
-    if (ARG1 == 0 || ARG1 > 0xFFFFFFFF || ARG2 == 0 || ARG2 > PING_MAX_MS) return -EINVAL;
-    if (!e1000e_present()) return -ENODEV;
-    if (net.address == 0) return -ENOTCONN;
-    int64_t us = icmp_ping((ip_addr)ARG1, ARG2, &ttl);
+    if (ms == 0 || ms > PING_MAX_MS) return -EINVAL;
+    if (addr_is_zero(net_source(to))) return e1000e_present() ? -ENOTCONN : -ENODEV;
+    int64_t us = icmp_ping(to, ms, &ttl);
     if (us < 0) return -ETIMEDOUT;
     uint32_t out = ttl;
-    return ARG3 == 0 || copy_to_user(ARG3, &out, sizeof(out)) ? us : -EFAULT;
+    return ttl_address == 0 || copy_to_user(ttl_address, &out, sizeof(out)) ? us : -EFAULT;
+}
+
+/* ping(address, ms, &ttl): the round trip in microseconds. */
+int64_t sys_ping(struct interrupt_frame *f) {
+    if (ARG1 == 0 || ARG1 > 0xFFFFFFFF) return -EINVAL;
+    return ping_to(addr_v4((ip_addr)ARG1), ARG2, ARG3);
+}
+
+/* The same with a struct net_address, so also for IPv6. */
+int64_t sys_ping_address(struct interrupt_frame *f) {
+    struct net_addr to;
+    uint16_t port;
+    int64_t error = net_address_from_user(ARG1, &to, &port);
+    return error ? error : ping_to(to, ARG2, ARG3);
 }
 
 /* Ask DHCP again. Without an answer, the address we had stays. */
@@ -77,6 +90,24 @@ int64_t sys_net_renew(struct interrupt_frame *f) {
     if (!may_manage()) return -EPERM;
     if (!e1000e_present()) return -ENODEV;
     if (!dhcp_configure()) return -ETIMEDOUT;
+    ipv6_solicit();
+    dns_save_config();
+    return 0;
+}
+
+/* net_configure(setup): use this IPv4 address from now on, or DHCP. */
+int64_t sys_net_configure(struct interrupt_frame *f) {
+    struct net_setup setup;
+    if (!may_manage()) return -EPERM;
+    if (!copy_from_user(&setup, ARG1, sizeof(setup))) return -EFAULT;
+    if (!e1000e_present()) return -ENODEV;
+    if (setup.use_dhcp) return sys_net_renew(f);
+    struct net_config next = {
+        .address = setup.address, .netmask = setup.netmask, .gateway = setup.gateway, .dns = setup.dns,
+        .fixed = true,
+    };
+    if (!net_config_ok(&next)) return -EINVAL;
+    net_set_address(&next);
     dns_save_config();
     return 0;
 }

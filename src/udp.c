@@ -1,11 +1,12 @@
 #include "udp.h"
-#include "e1000e.h"
 #include "lock.h"
+#include "packet.h"
+#include "random.h"
 #include "string.h"
 
 /* ---- Ports -------------------------------------------------------------------- */
 
-#define MAX_BINDINGS 8
+#define MAX_BINDINGS 64
 
 static struct {
     uint16_t port;                  /* 0: free slot */
@@ -13,6 +14,7 @@ static struct {
     void *context;                  /* passed to the handler (step 51) */
 } bindings[MAX_BINDINGS];
 static struct lock bindings_lock;
+LOCK_STATS(udp, &bindings_lock, "udp");
 
 bool udp_bind(uint16_t port, udp_handler handler, void *context) {
     if (port == 0) return false;
@@ -31,6 +33,14 @@ bool udp_bind(uint16_t port, udp_handler handler, void *context) {
     return free_slot >= 0;
 }
 
+uint16_t udp_bind_any(udp_handler handler, void *context) {
+    for (int tries = 0; tries < 100; tries++) {
+        uint16_t port = (uint16_t)(49152 + random_u64() % 16384);
+        if (udp_bind(port, handler, context)) return port;
+    }
+    return 0;
+}
+
 void udp_unbind(uint16_t port) {
     lock_acquire(&bindings_lock);
     for (int i = 0; i < MAX_BINDINGS; i++) {
@@ -39,68 +49,83 @@ void udp_unbind(uint16_t port) {
     lock_release(&bindings_lock);
 }
 
-/* Call the handler for `port`, if there is one. The lock stays held
-   while it runs (step 51): a program's socket may be closed and freed at
-   any moment on another CPU, and udp_unbind has to wait for the lock, so
-   it can never free a socket that a handler is still using. */
-static bool deliver(uint16_t port, ip_addr from, uint16_t from_port,
-                    const uint8_t *data, size_t length) {
-    bool found = false;
+int udp_ports(uint16_t *ports, int most) {
+    int count = 0;
     lock_acquire(&bindings_lock);
-    for (int i = 0; i < MAX_BINDINGS && !found; i++) {
-        if (bindings[i].port == port) {
-            bindings[i].handler(bindings[i].context, from, from_port, data, length);
-            found = true;
-        }
+    for (int i = 0; i < MAX_BINDINGS && count < most; i++) {
+        if (bindings[i].port != 0) ports[count++] = bindings[i].port;
     }
     lock_release(&bindings_lock);
-    return found;
+    return count;
 }
 
 /* ---- Sending and receiving ---------------------------------------------------- */
 
-/* The UDP checksum also covers a "pseudo-header": both addresses, the
-   protocol and the length. Its sum is where ip_checksum starts. */
-static uint32_t pseudo_header(ip_addr from, ip_addr to, size_t udp_length) {
-    return (from >> 16) + (from & 0xFFFF) + (to >> 16) + (to & 0xFFFF) +
-           IP_PROTOCOL_UDP + (uint32_t)udp_length;
+struct packet *udp_packet(const void *data, size_t length) {
+    if (length > UDP_PAYLOAD_MAX) return NULL;
+    struct packet *p = packet_alloc();
+    if (p != NULL) memcpy(packet_put(p, length), data, length);
+    return p;
 }
 
-bool udp_send(ip_addr to, uint16_t from_port, uint16_t to_port, uint8_t *frame, size_t length) {
-    if (length > UDP_PAYLOAD_MAX) return false;
-    struct udp_header *h = (struct udp_header *)(frame + IP_PAYLOAD_OFFSET);
-    size_t udp_length = UDP_HEADER + length;
+bool udp_send_from(struct net_addr from, struct net_addr to, uint16_t from_port, uint16_t to_port,
+                   struct packet *p) {
+    struct udp_header *h = packet_push(p, UDP_HEADER);
     h->source_port = htons(from_port);
     h->destination_port = htons(to_port);
-    h->length = htons(udp_length);
-    h->checksum = 0;
-    uint16_t sum = ip_checksum(h, udp_length, pseudo_header(net.address, to, udp_length));
-    h->checksum = sum == 0 ? 0xFFFF : sum;         /* 0 would mean "none" */
-    return ip_send(to, IP_PROTOCOL_UDP, frame, udp_length);
+    h->length = htons((uint16_t)p->length);
+    net_checksum(p, __builtin_offsetof(struct udp_header, checksum),
+                 net_pseudo_sum(from, to, IP_PROTOCOL_UDP, p->length));
+    return net_send(from, to, IP_PROTOCOL_UDP, p);
 }
 
-bool udp_receive(ip_addr from, ip_addr to, const uint8_t *data, size_t length) {
-    if (length < UDP_HEADER) return true;
-    const struct udp_header *h = (const struct udp_header *)data;
-    size_t udp_length = ntohs(h->length);
-    if (udp_length < UDP_HEADER || udp_length > length) return true;
-    if (h->checksum != 0 && ip_checksum(data, udp_length, pseudo_header(from, to, udp_length)) != 0) {
-        return true;                                /* damaged on the way: just drop it */
+bool udp_send(struct net_addr to, uint16_t from_port, uint16_t to_port, struct packet *p) {
+    struct net_addr from = net_source(to);
+    if (addr_is_zero(from)) {
+        packet_free(p);
+        return false;
     }
-    return deliver(ntohs(h->destination_port), from, ntohs(h->source_port),
-                   data + UDP_HEADER, udp_length - UDP_HEADER);   /* false: nobody listening */
+    return udp_send_from(from, to, from_port, to_port, p);
+}
+
+enum udp_result udp_receive(struct net_addr from, struct net_addr to, struct packet *p) {
+    if (p->length < UDP_HEADER) return UDP_DONE;
+    const struct udp_header *h = (const struct udp_header *)p->data;
+    size_t udp_length = ntohs(h->length);
+    if (udp_length < UDP_HEADER || udp_length > p->length) return UDP_DONE;
+    p->length = (uint32_t)udp_length;
+    /* 0 means "not computed", which only IPv4 allows. */
+    if (h->checksum == 0 && !p->loopback ? !addr_is_v4(to)
+                                         : !net_checksum_ok(p, net_pseudo_sum(from, to, IP_PROTOCOL_UDP, udp_length))) {
+        return UDP_DONE;                        /* damaged on the way: just drop it */
+    }
+    uint16_t port = ntohs(h->destination_port), from_port = ntohs(h->source_port);
+    enum udp_result result = UDP_NOBODY;
+    /* The lock stays held while the handler runs (step 51): a program's
+       socket may be closed and freed at any moment on another CPU, and
+       udp_unbind has to wait for the lock, so it can never free a socket
+       that a handler is still using. */
+    lock_acquire(&bindings_lock);
+    for (int i = 0; i < MAX_BINDINGS && result == UDP_NOBODY; i++) {
+        if (bindings[i].port != port || port == 0) continue;
+        packet_pull(p, UDP_HEADER);
+        result = bindings[i].handler(bindings[i].context, from, from_port, p) ? UDP_KEPT : UDP_DONE;
+    }
+    lock_release(&bindings_lock);
+    return result;
 }
 
 /* ---- The echo service (RFC 862) ------------------------------------------------ */
 
 static uint64_t echoed;
 
-static void echo(void *context, ip_addr from, uint16_t from_port,
-                 const uint8_t *data, size_t length) {
+static bool echo(void *context, struct net_addr from, uint16_t from_port, struct packet *p) {
     (void)context;
-    uint8_t frame[FRAME_MAX];
-    memcpy(frame + UDP_PAYLOAD_OFFSET, data, length);
-    if (udp_send(from, 7, from_port, frame, length)) echoed++;
+    /* Two echo services could send one datagram back and forth for ever. */
+    if (from_port == 7) return false;
+    struct packet *reply = udp_packet(p->data, p->length);
+    if (reply != NULL && udp_send(from, 7, from_port, reply)) echoed++;
+    return false;
 }
 
 void udp_echo_init(void) {

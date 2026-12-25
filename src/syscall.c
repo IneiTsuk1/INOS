@@ -385,8 +385,10 @@ static int64_t read_input(char *buffer, uint64_t length) {
 
 /* ---- read, write, open, close ----------------------------------------------- */
 
-static int64_t socket_read(struct socket *s, uint64_t buffer, uint64_t length,
+static int64_t socket_read(const struct open_file *file, uint64_t buffer, uint64_t length,
                            uint64_t address);
+static int64_t socket_write(const struct open_file *file, uint64_t data, uint64_t length,
+                            struct net_addr to, uint16_t port);
 
 static int64_t read_input_events(struct open_file *file, uint64_t buffer, uint64_t length);
 
@@ -394,7 +396,7 @@ static int64_t sys_read(struct interrupt_frame *f) {
     uint64_t fd = ARG1, buffer = ARG2, length = ARG3;
     struct open_file *file = get_file(fd);
     if (file == NULL) return -EBADF;
-    if (file->kind == FILE_SOCKET) return socket_read(file->socket, buffer, length, 0);
+    if (file->kind == FILE_SOCKET) return socket_read(file, buffer, length, 0);
     if (!can_read(file)) return -EBADF;
     if (file->kind == FILE_DIR) return -EISDIR;
     if (file->kind == FILE_SHM) return -EINVAL;             /* use mmap */
@@ -443,13 +445,11 @@ static int64_t write_fd(uint64_t fd, uint64_t data, uint64_t length) {
     if (f->kind == FILE_SHM || f->kind == FILE_DISPLAY) return -EINVAL;             /* use mmap */
     if (f->kind == FILE_CHANNEL || f->kind == FILE_LISTENER) return -EINVAL;        /* channel_send */
     if (length > IO_MAX) length = IO_MAX;
+    if (f->kind == FILE_SOCKET) return socket_write(f, data, length, addr_v4(0), 0);
     char *copy = copy_in(data, length);
     if (copy == NULL) return -EFAULT;
     int64_t n = length;
-    if (f->kind == FILE_SOCKET) {
-        n = socket_send(f->socket, copy, length, 0, 0);     /* TCP only (step 51) */
-        if (n < 0) n = -ENOTCONN;
-    } else if (f->kind == FILE_OUTPUT || f->kind == FILE_ERRORS) {
+    if (f->kind == FILE_OUTPUT || f->kind == FILE_ERRORS) {
         print_bytes(copy, length, f->kind == FILE_ERRORS);
     } else if (f->kind == FILE_PIPE_WRITE) {
         n = pipe_write(f->pipe, copy, length, f->flags & O_NONBLOCK);
@@ -894,7 +894,7 @@ static int64_t sys_openpty(struct interrupt_frame *f) {
 /* ---- poll ------------------------------------------------------------------- */
 
 #define POLL_MAX 64                         /* descriptors in one call: 512 bytes on the stack */
-#define POLL_RECHECK_NS 10000000ull         /* sockets and keys have no wake-up: look every 10 ms */
+#define POLL_RECHECK_NS 10000000ull         /* keys have no wake-up: look every 10 ms */
 #define POLL_FOREVER_NS 1000000000ull       /* -1: wait in 1-second rounds, for ever */
 
 /* What `f` would do now, as POLL bits. Sets *recheck for kinds that have
@@ -904,7 +904,6 @@ static int file_poll(struct open_file *f, bool *recheck) {
     case FILE_PIPE_READ:  return pipe_poll(f->pipe, false);
     case FILE_PIPE_WRITE: return pipe_poll(f->pipe, true);
     case FILE_SOCKET:
-        *recheck = true;
         return socket_poll(f->socket);
     case FILE_INPUT: {
         struct thread *t = process_current();
@@ -1376,11 +1375,37 @@ static int64_t socket_fd(struct socket *s) {
     return fd;
 }
 
-/* The socket with number `fd`, or NULL if that is not a socket. */
-static struct socket *get_socket(uint64_t fd, int64_t *error) {
+/* The open file with number `fd`, or NULL if that is not a socket. */
+static struct open_file *get_socket(uint64_t fd, int64_t *error) {
     struct open_file *f = get_file(fd);
     *error = f == NULL ? -EBADF : f->kind != FILE_SOCKET ? -ENOTSOCK : 0;
-    return *error ? NULL : f->socket;
+    return *error ? NULL : f;
+}
+
+static bool nonblocking(const struct open_file *f) {
+    return __atomic_load_n(&f->flags, __ATOMIC_RELAXED) & O_NONBLOCK;
+}
+
+/* A program's struct net_address, and the kernel's form of it. */
+int64_t net_address_from_user(uint64_t address, struct net_addr *out, uint16_t *port) {
+    struct net_address a;
+    if (!copy_from_user(&a, address, sizeof(a))) return -EFAULT;
+    if (a.family != 0 && a.family != NET_IPV6) return -EAFNOSUPPORT;
+    if (a.family == NET_IPV6) memcpy(out->bytes, a.ip6, 16);
+    else *out = addr_v4(a.ip);
+    *port = a.port;
+    return 0;
+}
+
+static bool net_address_to_user(uint64_t address, struct net_addr from, uint16_t port) {
+    struct net_address a = { .port = port };
+    if (addr_is_v4(from)) {
+        a.ip = addr_v4_of(from);
+    } else {
+        a.family = NET_IPV6;
+        memcpy(a.ip6, from.bytes, 16);
+    }
+    return copy_to_user(address, &a, sizeof(a));
 }
 
 static int64_t sys_socket(struct interrupt_frame *f) {
@@ -1392,17 +1417,15 @@ static int64_t sys_socket(struct interrupt_frame *f) {
 
 static int64_t sys_bind(struct interrupt_frame *f) {
     int64_t error;
-    struct socket *s = get_socket(ARG1, &error);
-    if (s == NULL) return error;
-    if (ARG2 > 65535) return -EINVAL;
-    return socket_bind(s, (uint16_t)ARG2) ? 0 : -EADDRINUSE;
+    struct open_file *file = get_socket(ARG1, &error);
+    if (file == NULL) return error;
+    return ARG2 > 65535 ? -EINVAL : socket_bind(file->socket, (uint16_t)ARG2);
 }
 
 static int64_t sys_listen(struct interrupt_frame *f) {
     int64_t error;
-    struct socket *s = get_socket(ARG1, &error);
-    if (s == NULL) return error;
-    return socket_listen(s) ? 0 : -EINVAL;
+    struct open_file *file = get_socket(ARG1, &error);
+    return file == NULL ? error : socket_listen(file->socket);
 }
 
 /* accept(fd, address): wait for a connection, and if `address` is not 0,
@@ -1410,19 +1433,20 @@ static int64_t sys_listen(struct interrupt_frame *f) {
 static int64_t sys_accept(struct interrupt_frame *f) {
     uint64_t address = ARG2;
     int64_t error;
-    struct socket *s = get_socket(ARG1, &error);
-    if (s == NULL) return error;
+    struct open_file *file = get_socket(ARG1, &error);
+    if (file == NULL) return error;
     if (free_fd(process_current()) < 0) return -EMFILE; /* no room for it: don't take it */
-    struct net_address from = { 0 };
     /* Check where the address goes before taking a connection, so a bad
        pointer fails without using one up. */
-    if (address != 0 && !copy_to_user(address, &from, sizeof(from))) return -EFAULT;
-    uint16_t port = 0;
-    struct socket *connection = socket_accept(s, &from.ip, &port);
-    if (connection == NULL) return thread_interrupted() ? -EINTR : -ETIMEDOUT;
-    from.port = port;
+    if (address != 0 && !net_address_to_user(address, addr_v4(0), 0)) return -EFAULT;
+    struct socket *connection;
+    error = socket_accept(file->socket, nonblocking(file), &connection);
+    if (error) return error;
+    struct net_addr from;
+    uint16_t port;
+    socket_name(connection, true, &from, &port);
     int64_t new_fd = socket_fd(connection);
-    if (new_fd >= 0 && address != 0 && !copy_to_user(address, &from, sizeof(from))) {
+    if (new_fd >= 0 && address != 0 && !net_address_to_user(address, from, port)) {
         close_fd(new_fd);           /* we fail, so the program never learns new_fd */
         return -EFAULT;
     }
@@ -1431,61 +1455,142 @@ static int64_t sys_accept(struct interrupt_frame *f) {
 
 static int64_t sys_connect(struct interrupt_frame *f) {
     int64_t error;
-    struct socket *s = get_socket(ARG1, &error);
-    struct net_address to;
-    if (s == NULL) return error;
-    if (!copy_from_user(&to, ARG2, sizeof(to))) return -EFAULT;
-    return socket_connect(s, to.ip, to.port) ? 0 : -ECONNREFUSED;
+    struct open_file *file = get_socket(ARG1, &error);
+    struct net_addr to;
+    uint16_t port;
+    if (file == NULL) return error;
+    error = net_address_from_user(ARG2, &to, &port);
+    return error ? error : socket_connect(file->socket, to, port, nonblocking(file));
 }
 
-/* sendto(fd, data, length, address): UDP needs the address, TCP not. */
+/* Send from the program's memory. A stream goes a page at a time: pages come
+   from this CPU's own store, where a bigger buffer would have to be mapped,
+   and unmapped on every CPU, for each call. */
+static int64_t socket_write(const struct open_file *file, uint64_t data, uint64_t length,
+                            struct net_addr to, uint16_t port) {
+    if (length > PAGE_SIZE && !socket_is_stream(file->socket)) return -EMSGSIZE;
+    size_t size = length < PAGE_SIZE ? (length ? length : 1) : PAGE_SIZE;
+    void *page = kmalloc(size);
+    if (page == NULL) return -ENOMEM;
+    uint64_t done = 0;
+    int64_t n;
+    do {
+        size_t part = length - done < size ? length - done : size;
+        n = -EFAULT;
+        if (!copy_from_user(page, data + done, part)) break;
+        n = socket_send(file->socket, page, part, to, port, nonblocking(file), done + part < length);
+        if (n > 0) done += n;
+    } while (n == (int64_t)size && done < length);
+    /* A bad address on the way: what waits for more need not wait any longer. */
+    if (n == -EFAULT && done > 0) socket_send(file->socket, page, 0, to, port, true, false);
+    kfree(page);
+    return done > 0 ? (int64_t)done : n;
+}
+
+/* sendto(fd, data, length, address): UDP needs the address, unless it is
+   connected. TCP does not look at it. */
 static int64_t sys_sendto(struct interrupt_frame *f) {
     uint64_t data = ARG2, length = ARG3, address = ARG4;
     int64_t error;
-    struct socket *s = get_socket(ARG1, &error);
-    struct net_address to = { 0 };
-    if (s == NULL) return error;
+    struct open_file *file = get_socket(ARG1, &error);
+    struct net_addr to = addr_v4(0);
+    uint16_t port = 0;
+    if (file == NULL) return error;
     if (length > IO_MAX) return -EINVAL;
-    if (address != 0 && !copy_from_user(&to, address, sizeof(to))) return -EFAULT;
-    char *copy = copy_in(data, length);
-    if (copy == NULL) return -EFAULT;
-    int64_t n = socket_send(s, copy, length, to.ip, to.port);
-    kfree(copy);
-    return n < 0 ? -ENOTCONN : n;
+    if (address != 0) {
+        error = net_address_from_user(address, &to, &port);
+        if (error) return error;
+    }
+    return socket_write(file, data, length, to, port);
 }
 
 /* Receive into the kernel's own buffer, then copy out, as sys_read does
-   for files. With `address`, say who sent it there (UDP). */
-static int64_t socket_read(struct socket *s, uint64_t buffer, uint64_t length,
+   for files. With `address`, say who sent it there. A page at a time, as
+   socket_write. */
+static int64_t socket_read(const struct open_file *file, uint64_t buffer, uint64_t length,
                            uint64_t address) {
     if (length > IO_MAX) length = IO_MAX;
     if (!user_buffer_ok(buffer, length, true)) return -EFAULT;
-    void *data = kmalloc(length ? length : 1);
-    if (data == NULL) return -ENOMEM;
-    struct net_address from = { 0 };
+    size_t size = length < PAGE_SIZE ? (length ? length : 1) : PAGE_SIZE;
+    void *page = kmalloc(size);
+    if (page == NULL) return -ENOMEM;
+    struct net_addr from = addr_v4(0);
     uint16_t port = 0;
-    int64_t n = socket_receive(s, data, length, &from.ip, &port);
-    if (n < 0) n = thread_interrupted() ? -EINTR : -ETIMEDOUT;
-    from.port = port;
-    if (n > 0 && !copy_to_user(buffer, data, n)) n = -EFAULT;
-    if (n >= 0 && address != 0 && !copy_to_user(address, &from, sizeof(from))) n = -EFAULT;
-    kfree(data);
+    uint64_t done = 0;
+    int64_t n;
+    do {
+        size_t part = length - done < size ? length - done : size;
+        /* Once we have something, only take what else is there. */
+        n = socket_receive(file->socket, page, part, &from, &port, done > 0 || nonblocking(file));
+        if (n > 0 && !copy_to_user(buffer + done, page, n)) n = -EFAULT;
+        if (n > 0) done += n;
+    } while (n == (int64_t)size && done < length && socket_is_stream(file->socket));
+    kfree(page);
+    if (done > 0) n = done;
+    if (n >= 0 && address != 0 && !net_address_to_user(address, from, port)) n = -EFAULT;
     return n;
 }
 
 static int64_t sys_recvfrom(struct interrupt_frame *f) {
     int64_t error;
-    struct socket *s = get_socket(ARG1, &error);
-    return s == NULL ? error : socket_read(s, ARG2, ARG3, ARG4);
+    struct open_file *file = get_socket(ARG1, &error);
+    return file == NULL ? error : socket_read(file, ARG2, ARG3, ARG4);
 }
 
 static int64_t sys_socktimeout(struct interrupt_frame *f) {
     int64_t error;
-    struct socket *s = get_socket(ARG1, &error);
-    if (s == NULL) return error;
-    socket_set_timeout(s, ARG2);
+    struct open_file *file = get_socket(ARG1, &error);
+    if (file == NULL) return error;
+    if (ARG2 > 0xFFFFFFFF) return -EINVAL;      /* 49 days */
+    socket_set_timeout(file->socket, ARG2);
     return 0;
 }
+
+/* setsockopt(fd, level, option, value, size): every value is an int. */
+static int64_t sys_setsockopt(struct interrupt_frame *f) {
+    int64_t error;
+    int value;
+    struct open_file *file = get_socket(ARG1, &error);
+    if (file == NULL) return error;
+    if (ARG5 != sizeof(value)) return -EINVAL;
+    if (!copy_from_user(&value, ARG4, sizeof(value))) return -EFAULT;
+    return socket_set_option(file->socket, (int)ARG2, (int)ARG3, value);
+}
+
+/* getsockopt(fd, level, option, value, size) */
+static int64_t sys_getsockopt(struct interrupt_frame *f) {
+    int64_t error;
+    int value = 0;
+    uint32_t size;
+    struct open_file *file = get_socket(ARG1, &error);
+    if (file == NULL) return error;
+    if (!copy_from_user(&size, ARG5, sizeof(size))) return -EFAULT;
+    if (size < sizeof(value)) return -EINVAL;
+    error = socket_get_option(file->socket, (int)ARG2, (int)ARG3, &value);
+    if (error) return error;
+    size = sizeof(value);
+    return copy_to_user(ARG4, &value, sizeof(value)) && copy_to_user(ARG5, &size, sizeof(size)) ? 0 : -EFAULT;
+}
+
+static int64_t sys_shutdown(struct interrupt_frame *f) {
+    int64_t error;
+    struct open_file *file = get_socket(ARG1, &error);
+    return file == NULL ? error : socket_shutdown(file->socket, (int)ARG2);
+}
+
+static int64_t name_of(uint64_t fd, uint64_t address, bool other) {
+    int64_t error;
+    struct net_addr name;
+    uint16_t port;
+    struct open_file *file = get_socket(fd, &error);
+    if (file == NULL) return error;
+    error = socket_name(file->socket, other, &name, &port);
+    if (error) return error;
+    return net_address_to_user(address, name, port) ? 0 : -EFAULT;
+}
+
+static int64_t sys_getsockname(struct interrupt_frame *f) { return name_of(ARG1, ARG2, false); }
+static int64_t sys_getpeername(struct interrupt_frame *f) { return name_of(ARG1, ARG2, true); }
 
 /* ---- The display ------------------------------------------------------------- */
 
@@ -1854,6 +1959,13 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_SOCKTIMEOUT, sys_socktimeout, "socktimeout"),
     CALL(SYS_PING, sys_ping, "ping"),
     CALL(SYS_NET_RENEW, sys_net_renew, "net_renew"),
+    CALL(SYS_SETSOCKOPT, sys_setsockopt, "setsockopt"),
+    CALL(SYS_GETSOCKOPT, sys_getsockopt, "getsockopt"),
+    CALL(SYS_SHUTDOWN, sys_shutdown, "shutdown"),
+    CALL(SYS_GETSOCKNAME, sys_getsockname, "getsockname"),
+    CALL(SYS_GETPEERNAME, sys_getpeername, "getpeername"),
+    CALL(SYS_PING_ADDRESS, sys_ping_address, "ping_address"),
+    CALL(SYS_NET_CONFIGURE, sys_net_configure, "net_configure"),
     /* inos's own */
     CALL(SYS_SPAWN, sys_spawn, "spawn"),
     CALL(SYS_DENY, sys_deny, "deny"),

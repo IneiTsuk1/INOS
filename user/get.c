@@ -23,13 +23,14 @@ int main(void) {
         print_error("usage: get HOST PORT PATH [FILE]\n");
         return 2;
     }
-    struct net_address to = { 0, (uint16_t)port, 0 };
-    const char *error = resolve(words[0], &to.ip);
+    struct net_address to;
+    const char *error = resolve_address(words[0], &to);
     if (error != 0) {
         say("get: ", words[0], ": ");
         say(error, "\n", "");
         return 1;
     }
+    to.port = (uint16_t)port;
     uint64_t start = uptime();
     int s = socket(SOCKET_TCP);
     if (s < 0 || connect(s, &to) < 0) {
