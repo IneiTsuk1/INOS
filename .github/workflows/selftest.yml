@@ -1,23 +1,190 @@
+# Build inos and boot it in QEMU with "selftest" on the kernel command line.
+# The kernel runs root/tests/selftest.sh and ends QEMU with its verdict. The
+# other jobs are described in docs/testing.md.
 name: Self-test
-on: push
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MKE2FS: /sbin/mke2fs
+
 jobs:
-  probe:
+  selftest:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    env: {MKE2FS: /sbin/mke2fs}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {n: deadline-4, cpu: "qemu64,+smep,+smap,+rdrand,+fsgsbase,+tsc-deadline", smp: 4}
-          - {n: deadline-1, cpu: "qemu64,+smep,+smap,+rdrand,+fsgsbase,+tsc-deadline", smp: 1}
-          - {n: oneshot-4, cpu: "qemu64,+smep,+smap,+rdrand,+fsgsbase,-tsc-deadline", smp: 4}
-          - {n: host-4, cpu: "host", smp: 4}
-    name: ${{ matrix.n }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
-      - env: {CPU: "${{ matrix.cpu }}", SMP: "${{ matrix.smp }}"}
+
+      - name: Boot and run the self-test
+        run: make MKE2FS=$MKE2FS test
+
+      - name: Keep the serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-log
+          path: build/test.log
+          if-no-files-found: ignore
+
+  # Other races show on one CPU: nobody else does the work meanwhile.
+  one-cpu:
+    name: selftest (1 CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+
+      - name: Boot and run the self-test on one CPU
+        run: make MKE2FS=$MKE2FS TESTCPUS=1 selftest
+
+      - name: Keep the serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-1cpu-log
+          path: build/test.log
+          if-no-files-found: ignore
+
+  # On the runner's own CPU, Intel or AMD, through KVM: where they differ from
+  # QEMU's emulated CPU, and the local APIC timer's TSC-deadline mode, which it
+  # does not have.
+  kvm:
+    name: selftest (KVM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+
+      - name: Let this user open /dev/kvm
         run: |
-          grep -m1 "model name" /proc/cpuinfo; sudo chmod 666 /dev/kvm
-          ./tests/probe.sh
+          grep -m1 "model name" /proc/cpuinfo
+          sudo chmod 666 /dev/kvm
+
+      - name: Boot and run the self-test
+        run: make MKE2FS=$MKE2FS KVM=1 test
+
+      - name: Was it the TSC-deadline mode?
+        if: ${{ !cancelled() }}
+        run: grep "Local APIC timer:.*TSC-deadline mode" build/test.log
+
+      - name: Keep the serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-kvm-log
+          path: build/test.log
+          if-no-files-found: ignore
+
+  # The kernel looks for undefined behaviour while the self-test runs.
+  ubsan:
+    name: selftest (UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          make-arguments: UBSAN=1
+
+      - name: Boot and run the self-test
+        run: make MKE2FS=$MKE2FS UBSAN=1 selftest
+
+      - name: Keep the serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-ubsan-log
+          path: build/test.log
+          if-no-files-found: ignore
+
+  # No QEMU: unit tests, clang's static analysis, and the docs.
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Does the system call reference match the kernel?
+        run: make check-docs
+
+      - uses: ./.github/actions/setup
+
+      - name: Unit tests
+        run: |
+          sudo apt-get install -y --no-install-recommends libclang-rt-18-dev
+          make unit
+
+      - name: Static analysis
+        run: make analyze
+
+  # A minute of everything at once, then disks under load, after crashes and
+  # damaged.
+  stress:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        id: setup
+
+      - name: Stress test
+        run: make MKE2FS=$MKE2FS stress
+
+      - name: Storage tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: make MKE2FS=$MKE2FS storagetest
+
+      - name: A power cut at many moments
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: make MKE2FS=$MKE2FS crashtest
+
+      - name: Keep the serial logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-logs
+          path: build/*.log
+          if-no-files-found: ignore
+
+  # The table is on the run's summary page. Slower than before is a warning.
+  # Not on a branch's own pushes: its pull request has the same run.
+  benchmarks:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+
+      - name: Build what it is compared with
+        env:
+          # A pull request: main as it is now. A push to main: main before it.
+          BEFORE: ${{ github.event.before }}
+        run: |
+          git worktree add ../base "${BEFORE:-origin/main}"
+          cp -r limine-binary third_party ../base/
+          cp src/limine.h src/font8x16.h src/font8x16_more.h ../base/src/
+          cd ../base
+          make -j"$(nproc)" MKE2FS=$MKE2FS test.iso root.img disk.img
+
+      - name: Benchmarks
+        run: make MKE2FS=$MKE2FS bench BASE=../base
+
+      - name: Keep the serial logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-logs
+          path: build/bench/*/bench.log
+          if-no-files-found: ignore
