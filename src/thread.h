@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
+#include "fpu.h"
 #include "path.h"
 #include "inos/abi.h"
 #include "lock.h"
@@ -47,7 +48,7 @@ void cpu_times_get(struct cpu_times *c);
 void cpu_times_put(struct cpu_times *c);
 
 struct thread {
-    uint8_t fpu[512] __attribute__((aligned(16)));  /* its x87/SSE state while switched out (fpu.h) */
+    struct fpu_state fpu;       /* its x87, SSE and AVX state while switched out (fpu.h) */
     bool fpu_used;              /* it has used the FPU: save and load that state */
     uint64_t rsp;               /* saved stack pointer while not running */
     int id;

@@ -811,16 +811,63 @@ def test_widgets(args):
         check("a slider follows the mouse, and the bar the slider", pixel(388 + 110, 207) == accent, m)
 
         # The list: the wheel, then a line of what came into view.
-        m.pointer(x + 450, y + 300, screen)
+        m.pointer(x + 450, y + 320, screen)
         m.wheel(3)
         time.sleep(0.3)
-        click(430, 262)
+        click(430, 290)
         click(388 - 60, 400 - 32 - 18)                # Rename
         time.sleep(0.5)
         check("Rename opens its dialog", m.window("Rename") is not None, m)
         m.keys("moon\n")
         time.sleep(0.5)
         check("Enter closes it", m.window("Rename", 1) is None, m)
+
+        # Tabs: List, and Drop-downs with two of those.
+        click(388 + 130, 222 + 12)
+        check("a click on a tab shows its page", pixel(388 + 80, 222 + 24) == accent and pixel(388 + 20, 340) == FROST, m)
+        m.combo("ctrl", "tab")
+        time.sleep(0.3)
+        check("Ctrl+Tab goes to the next page", pixel(388 + 20, 222 + 24) == accent and pixel(388 + 20, 340) != FROST, m)
+        m.combo("ctrl", "shift", "tab")
+        time.sleep(0.3)
+        check("and with Shift back", pixel(388 + 80, 222 + 24) == accent, m)
+        small = pixel(442 + 90, 256 + 60)
+        click(442 + 40, 256 + 13)
+        check("a click drops a list down", pixel(442 + 80, 256 + 28 + 2 + 9) == accent, m)
+        m.key("down")
+        m.key("down")
+        time.sleep(0.3)
+        check("the arrows move in it", pixel(442 + 80, 256 + 28 + 2 + 18 * 2 + 9) == accent, m)
+        m.key("esc")
+        time.sleep(0.3)
+        check("Esc closes it", pixel(442 + 90, 256 + 60) == small and
+              pixel(442 + 80, 256 + 28 + 2 + 18 * 2 + 9) != accent, m)
+        before = m.screen_part(x + 443, y + 257, 80, 24)
+        click(442 + 40, 256 + 13)
+        click(442 + 40, 256 + 28 + 2 + 18 * 2 + 9)
+        check("a click in it chooses", m.screen_part(x + 443, y + 257, 80, 24) != before, m)
+
+        # Undo: in the text, and one step for each word.
+        def saved(name):
+            click(20, 10)
+            click(30, 22 + 30)
+            time.sleep(0.7)
+            m.keys("/tmp/%s.txt\n" % name)
+            time.sleep(0.7)
+            start = len(m.out)
+            m.command("cat /tmp/%s.txt" % name, "alpha")
+            m.read_until("\nroot:", 5, m.out.rfind(b"alpha"))
+            return m.out[start:].decode(errors="replace")
+
+        click(396, 45)                                # not read only any more
+        click(200, 200)
+        m.combo("ctrl", "end")
+        m.keys("alpha beta")
+        m.control("z")
+        text = saved("undone")
+        check("Ctrl+Z takes the last word back", "alpha" in text and "beta" not in text, m)
+        m.control("y")
+        check("Ctrl+Y brings it again", "alpha beta" in saved("redone"), m)
     finally:
         m.stop()
 
@@ -1003,7 +1050,7 @@ def test_drag(args):
         m.combo("ctrl", "home")
         m.combo("shift", "end")
         check("selected text can be dragged", drag((wx + 40, wy + 46), (wx + 30, wy + 118)), m)
-        check("and a line of a list", drag((wx + 420, wy + 255), (wx + 350, wy + 118)), m)
+        check("and a line of a list", drag((wx + 420, wy + 283), (wx + 350, wy + 118)), m)
 
         # Typed in the terminal, and from there into the text.
         m.pointer(tx + 100, ty - 12, screen, True)
@@ -1026,7 +1073,7 @@ def test_drag(args):
         check("and moved within one text", m.out[start:].count(b"over many lines.") == 1, m)
 
         # A window that takes nothing.
-        check("a window can refuse", not drag((wx + 420, wy + 255), source), m)
+        check("a window can refuse", not drag((wx + 420, wy + 283), source), m)
         check("and then gets nothing", m.command("cat /tmp/drag.txt", "over, kind 1") and
               b"\ndropped" not in m.out, m)
 
@@ -1133,8 +1180,9 @@ def test_small_apps(args):
         time.sleep(2.5)
         x, y = at[0] + 3, at[1] + TITLE
         picture = m.process("picture")
-        click(x + 90, y + 11)                        # Sort
-        click(x + 90, y + 22 + 2 + 18 * 2 + 9)       # by name
+        click(x + 500, y + 28 + 116 + 8 + 13)        # the drop-down,
+        time.sleep(0.5)
+        click(x + 500, y + 28 + 116 + 8 + 26 + 2 + 2 + 18 * 2 + 9)      # by name
         time.sleep(1.5)
         # Guest may end picture, which is after these by name.
         start = len(m.out)
@@ -1143,7 +1191,7 @@ def test_small_apps(args):
         names = sorted({(f[-1].lower(), int(f[1])) for f in (line.split() for line in
                         m.out[start:].decode(errors="replace").split("\n")) if len(f) == 10 and f[1] != "0"})
         line = [name for name, _ in names].index("picture")
-        click(x + 100, y + 28 + 116 + 8 + 22 + 4 + 26 * line + 13)
+        click(x + 100, y + 28 + 116 + 8 + 28 + 6 + 22 + 4 + 26 * line + 13)
         m.key("delete")
         time.sleep(0.7)
         check("Delete asks before it ends a program", m.window("End a program") is not None and picture is not None, m)
@@ -1538,11 +1586,11 @@ def test_settings(args):
 
         sky = (20, 100)
         click(x + 60, y + 14 + 18 + 9)                  # the Wallpaper page
-        click(x + 182 + 100, y + 94 + 2 * 18 + 9)       # Day: at night, the one it starts with is Night
-        day = m.screen_pixel(*sky)
+        click(x + 182 + 100, y + 94 + 2 * 18 + 9)       # Day: the one for the time of day may be Night already
+        before = m.screen_pixel(*sky)
         click(x + 182 + 100, y + 94 + 3 * 18 + 9)       # Night
         night = m.screen_pixel(*sky)
-        check("another wallpaper", night != day and sum(night) < 160, m)
+        check("another wallpaper", night != before and sum(night) < 160, m)
 
         m.combo("meta_l", "a")
         time.sleep(0.6)

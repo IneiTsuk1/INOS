@@ -8,7 +8,8 @@ request.
 | Command | Time | Finds |
 | --- | --- | --- |
 | `make test` | 6 min | What does not work: the self-test, then the hardware tests |
-| `make TESTCPUS=1 selftest` | 3 min | Code that needs a second CPU to go on |
+| `make TESTCPUS=1 AVX=0 selftest` | 3 min | Code that needs a second CPU to go on, or a CPU with AVX |
+| `make KVM=1 test` | 3 min | What only a real CPU does; needs Linux with `/dev/kvm` |
 | `make unit` | 10 s | Wrong results, bad memory accesses and undefined behaviour in pure code |
 | `make analyze` | 3 min | Paths that use NULL, uninitialised or freed memory |
 | `make UBSAN=1 selftest` | 4 min | Undefined behaviour while the kernel runs |
@@ -19,8 +20,13 @@ request.
 | `make check-docs` | 1 s | System calls that the docs do not have, or have wrong |
 
 Everything goes in `build/`, on copies of the disks. `TESTCPUS=N` sets the
-number of CPUs (4), and `TESTDIR=DIR` another place than `build/`, so that two
-runs can go on at once.
+number of CPUs (4), `AVX=0` leaves AVX out of them, and `TESTDIR=DIR` another
+place than `build/`, so that two runs can go on at once.
+
+`KVM=1` runs inos on the computer's own CPU instead of QEMU's emulated one.
+They differ: the emulated one has no TSC-deadline timer, and forgives mistakes
+that a real one does not (`sysret` on AMD CPUs, for one). GitHub's machines are
+sometimes Intel and sometimes AMD, and the log's `model name` line says which.
 
 ## The self-test
 

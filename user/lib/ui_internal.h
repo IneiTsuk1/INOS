@@ -38,6 +38,7 @@ bool ui_text_in_selection(const struct ui_widget *w, int at);
 bool ui_text_drag(struct ui *ui, const struct ui_widget *w);
 void ui_text_drop(struct ui_widget *w, int at, const char *text, size_t length, bool move);
 bool ui_text_can_edit(const struct ui_widget *w);
+void ui_text_forget(struct ui_widget *w);           /* there is nothing to take back */
 
 /* What was pasted. */
 void ui_text_paste(struct ui_widget *w, const char *text, size_t length);
