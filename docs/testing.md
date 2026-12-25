@@ -9,7 +9,7 @@ request.
 | --- | --- | --- |
 | `make test` | 6 min | What does not work: the self-test, then the hardware tests |
 | `make TESTCPUS=1 AVX=0 selftest` | 3 min | Code that needs a second CPU to go on, or a CPU with AVX |
-| `make KVM=1 test` | 3 min | What only a real CPU does; needs Linux with `/dev/kvm` |
+| `make KVM=1 test` | 10 min | What only a real CPU does; needs Linux with `/dev/kvm` |
 | `make unit` | 10 s | Wrong results, bad memory accesses and undefined behaviour in pure code |
 | `make analyze` | 3 min | Paths that use NULL, uninitialised or freed memory |
 | `make UBSAN=1 selftest` | 4 min | Undefined behaviour while the kernel runs |

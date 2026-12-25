@@ -209,24 +209,31 @@ static void bench_alloc(void) {
     /* Once first: vmalloc may add a page table, which stays. */
     for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) big[i] = kmalloc(sizes[i]);
     for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) kfree(big[i]);
-    uint64_t free_before = pmm_free_frames();
-    bool ok = true;
-    uint64_t start = tsc_now();
-    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
-        big[i] = kmalloc(sizes[i]);
-        if (big[i] == NULL) ok = false;
-        else memset(big[i], (int)i + 1, sizes[i]);
+    /* The stacks of threads that ended just before are given back by the idle
+       threads meanwhile, and that changes the count too: try again. Memory
+       lost here would be missing every time. */
+    bool ok = true, all_back = false;
+    uint64_t cycles = 0;
+    for (int attempt = 0; attempt < 5 && ok && !all_back; attempt++) {
+        if (attempt > 0) thread_sleep(20);
+        uint64_t free_before = pmm_free_frames();
+        uint64_t start = tsc_now();
+        for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+            big[i] = kmalloc(sizes[i]);
+            if (big[i] == NULL) ok = false;
+            else memset(big[i], (int)i + 1, sizes[i]);
+        }
+        for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+            uint8_t *p = big[i];
+            if (p && (p[0] != i + 1 || p[sizes[i] - 1] != i + 1)) ok = false;
+            kfree(p);
+        }
+        cycles = (tsc_now() - start) / (sizeof(sizes) / sizeof(sizes[0]));
+        /* The PMM's per-CPU caches may hold the pages; the count includes them. */
+        all_back = pmm_free_frames() == free_before;
     }
-    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
-        uint8_t *p = big[i];
-        if (p && (p[0] != i + 1 || p[sizes[i] - 1] != i + 1)) ok = false;
-        kfree(p);
-    }
-    uint64_t cycles = (tsc_now() - start) / (sizeof(sizes) / sizeof(sizes[0]));
-    /* The PMM's per-CPU caches may hold the pages; the count includes them. */
-    ok = ok && pmm_free_frames() == free_before;
     kprintf("  big kmalloc (1.5 KiB to 300 KiB) %lu cycles an alloc+free: %s\n", cycles,
-            ok ? "pages and vmalloc, all memory back" : "WRONG");
+            ok && all_back ? "pages and vmalloc, all memory back" : "WRONG");
 }
 
 struct names {
