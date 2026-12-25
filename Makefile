@@ -36,7 +36,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES))
 
-.PHONY: run-hw all run debug test selftest hwtest stress storagetest unit analyze clean
+.PHONY: run-hw all run debug test selftest hwtest stress bench bench-once storagetest unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -320,6 +320,8 @@ debug: myos.iso root.img disk.img
 # is where the disks and logs go, so that two runs can be at work at once.
 TESTCPUS ?= 4
 TESTDIR ?= build
+# Whose test.iso and disks: another checkout's, when make bench compares.
+BENCH_FROM ?= .
 
 # Four more disks for the storage self-test, one per other disk driver,
 # each holding the small ext2 file system build/part.img:
@@ -342,7 +344,7 @@ TESTDISKFLAGS := -drive id=vd,file=$(TESTDIR)/test-vdisk.img,format=raw,if=none 
 TESTHWFLAGS := -device usb-kbd,bus=xhci.0,id=ukbd -device usb-mouse,bus=xhci.0,id=umouse \
                -device ich9-intel-hda -device hda-output,audiodev=snd0
 TESTQEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp $(TESTCPUS) -device edu \
-                 -nic user,model=e1000e -m 256M -cdrom test.iso -serial stdio \
+                 -nic user,model=e1000e -m 256M -cdrom $(BENCH_FROM)/test.iso -serial stdio \
                  -display none -no-reboot -boot d \
                  -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
                  -device piix3-ide,id=piix \
@@ -370,8 +372,8 @@ build/part.img:
 # file is the self-test's script on them, instead of root/tests/selftest.sh.
 define test_disks
 	@mkdir -p $(TESTDIR)
-	cp root.img $(TESTDIR)/test-root.img
-	cp disk.img $(TESTDIR)/test-disk.img
+	cp $(BENCH_FROM)/root.img $(TESTDIR)/test-root.img
+	cp $(BENCH_FROM)/disk.img $(TESTDIR)/test-disk.img
 	python3 tools/make_disk.py $(TESTDIR)/test-vdisk.img 8 mbr build/part.img
 	python3 tools/make_disk.py $(TESTDIR)/test-sdisk.img 8 gpt build/part.img
 	python3 tools/make_disk.py $(TESTDIR)/test-ndisk.img 4 none build/part.img
@@ -406,6 +408,17 @@ stress: test.iso root.img disk.img build/part.img
 	echo "run stress $(STRESS_SECONDS)" > $(TESTDIR)/stress.sh
 	$(call test_disks,$(TESTDIR)/stress.sh)
 	./tests/run-selftest.sh $(TESTDIR)/stress.log $(TESTQEMUFLAGS)
+
+# How fast it is, and next to another version if BASE names a checkout of one
+# that is built (item 77): make bench BASE=../inos-main
+BENCH_RUNS ?= 5
+bench: test.iso root.img disk.img build/part.img
+	python3 tests/benchmark.py build/bench $(BENCH_RUNS) $(BASE)
+
+# One run, for tests/benchmark.py.
+bench-once:
+	$(call test_disks,tests/bench.sh)
+	./tests/run-selftest.sh $(TESTDIR)/bench.log $(TESTQEMUFLAGS)
 
 # Disks under load, after crashes, and damaged (item 92).
 storagetest: myos.iso root.img disk.img build/part.img
