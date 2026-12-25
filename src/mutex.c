@@ -35,6 +35,20 @@ void mutex_lock(struct mutex *m) {
     lock_release(&m->guard);
 }
 
+bool mutex_trylock(struct mutex *m) {
+    struct thread *me = thread_current();
+    lock_acquire(&m->guard);
+    bool ok = !m->held;
+    if (ok) {
+        m->taken++;
+        m->held = true;
+        m->owner = me;
+        me->mutexes_held++;
+    }
+    lock_release(&m->guard);
+    return ok;
+}
+
 void mutex_unlock(struct mutex *m) {
     struct thread *me = thread_current();
     lock_acquire(&m->guard);

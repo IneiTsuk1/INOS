@@ -21,6 +21,12 @@ typedef int64_t (*syscall_fn)(struct interrupt_frame *f);
 #define ARG5 (f->r8)
 #define ARG6 (f->r9)
 
+/* What a call that a signal interrupted returns, instead of -EINTR, if it
+   has a time limit: it must not start again (SA_RESTART), or it would wait
+   all that time once more. The program sees EINTR. Not in errno.h: no
+   program ever gets this number. */
+#define EINTR_TIMED 512
+
 #define IO_MAX 65536                /* the most one read or write may move */
 
 /* Copy a '\0'-terminated string from a program: 0, -EFAULT, or

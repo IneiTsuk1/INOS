@@ -758,6 +758,16 @@ void wait_queue_remove(struct wait_queue *q, struct thread *t) {
     }
 }
 
+bool wait_queue_sleep(struct wait_queue *q, struct lock *lock) {
+    struct thread *me = thread_current();
+    wait_queue_add(q, me);
+    lock_release(lock);
+    bool ok = thread_block_interruptible();
+    lock_acquire(lock);
+    wait_queue_remove(q, me);
+    return ok;
+}
+
 void wait_queue_wake_all(struct wait_queue *q) {
     /* They stay in the queue: each takes itself out when it runs. */
     for (struct thread *t = q->first; t; t = t->wait_queue_next) thread_unblock(t);
@@ -914,26 +924,40 @@ void thread_balance(void) {
    reclaim_busy, and waits while it is set. With a full fence on both
    sides, at least one of them sees the other, so they never both go on.
    A program running in user mode meanwhile is fine: a page it touches
-   after its entry was taken faults, and the fault waits. */
+   after its entry was taken faults, and the fault waits.
+
+   In a program with several threads, one of them is nearly always inside a
+   system call (waiting for a lock, say), so that would never find a moment.
+   But there, whoever uses the page tables holds the process's vm_mutex
+   (vm_enter): so the taker takes that, if it is free. Never by waiting: it
+   may hold its own program's, and two such could wait for each other.
+   Its last other thread may end meanwhile; the first one then needs no
+   mutex any more, which is why vm_enter looks at reclaim_busy too. */
+
+/* With reclaim_busy set: is nothing else using t's page tables, and will
+   nothing until thread_reclaim_end? */
+static bool reclaim_keeps_out(struct thread *t) {
+    if (t->state == THREAD_DEAD) return false;
+    if (__atomic_load_n(&t->extra_threads, __ATOMIC_SEQ_CST) > 0) return mutex_trylock(&t->vm_mutex);
+    return __atomic_load_n(&t->in_syscall, __ATOMIC_SEQ_CST) == 0 &&
+           __atomic_load_n(&t->in_fault, __ATOMIC_SEQ_CST) == 0;
+}
 
 struct thread *thread_reclaim_next(int after) {
-    struct thread *me = thread_current(), *found = NULL;
+    struct thread *me = process_current(), *found = NULL;
     lock_acquire(&threads_lock);
     struct thread *start = find_locked(after);
     struct thread *begin = start ? start->next : first, *t = begin;
     do {
-        /* Not a program with threads: another of them could be using its
-           page tables in a system call or fault at any moment. */
         if (t != me && t->id >= 0 && t->address_space && !t->no_swap && t->resident_pages > 0 &&
-            t->owner == NULL && __atomic_load_n(&t->extra_threads, __ATOMIC_SEQ_CST) == 0 &&
-            t->state != THREAD_NEW && t->state != THREAD_DEAD) {
+            t->owner == NULL && t->state != THREAD_NEW && t->state != THREAD_DEAD) {
             int idle = 0;
             if (__atomic_compare_exchange_n(&t->reclaim_busy, &idle, 1, false,
                                             __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
                 __atomic_thread_fence(__ATOMIC_SEQ_CST);
-                if (__atomic_load_n(&t->in_syscall, __ATOMIC_SEQ_CST) == 0 &&
-                    __atomic_load_n(&t->in_fault, __ATOMIC_SEQ_CST) == 0 && t->state != THREAD_DEAD) {
+                if (reclaim_keeps_out(t)) {
                     found = t;
+                    thread_current()->mutexes_held++;   /* as with a mutex: a kill waits for the end */
                     break;
                 }
                 __atomic_store_n(&t->reclaim_busy, 0, __ATOMIC_SEQ_CST);
@@ -946,6 +970,8 @@ struct thread *thread_reclaim_next(int after) {
 }
 
 void thread_reclaim_end(struct thread *t) {
+    thread_current()->mutexes_held--;
+    if (__atomic_load_n(&t->vm_mutex.owner, __ATOMIC_ACQUIRE) == thread_current()) mutex_unlock(&t->vm_mutex);
     __atomic_store_n(&t->reclaim_busy, 0, __ATOMIC_SEQ_CST);
 }
 
@@ -1071,6 +1097,7 @@ static void reap_dead_threads(void) {
             __atomic_sub_fetch(&dead->owner->extra_threads, 1, __ATOMIC_SEQ_CST);
         }
         cpu_times_put(dead->times);             /* never ran to its end */
+        kfree(dead->start_frame);               /* NULL once it has run */
         kstack_free(dead->stack);
         kfree(dead);
         dead = following;

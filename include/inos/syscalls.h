@@ -152,6 +152,17 @@ enum syscall_number {
     SYS_CHANNEL_RECEIVE = 186,
     SYS_CHANNEL_PEER    = 187,
     SYS_OPENPTY         = 188,  /* a pseudo-terminal: its master and slave ends */
+    SYS_EVENTFD         = 189,  /* a counter that poll can wait for            */
+    SYS_SOCKETPAIR      = 190,  /* two Unix sockets, connected                 */
+    SYS_UNIX_SOCKET     = 191,  /* Unix sockets: a two-way channel between     */
+    SYS_UNIX_BIND       = 192,  /* programs on this machine                    */
+    SYS_UNIX_LISTEN     = 193,
+    SYS_UNIX_ACCEPT     = 194,
+    SYS_UNIX_CONNECT    = 195,
+    SYS_UNIX_SEND       = 196,  /* can pass an open file, as channel_send      */
+    SYS_UNIX_RECEIVE    = 197,
+    SYS_UNIX_SHUTDOWN   = 198,
+    SYS_UNIX_PEER       = 199,
 
     /* inos's own calls (200-249): no POSIX equivalent */
     SYS_SPAWN       = 200,  /* start a program as a child, with its standard files */

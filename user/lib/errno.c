@@ -51,6 +51,9 @@ static const struct { int number; const char *text; } messages[] = {
     { EHOSTUNREACH, "No route to host" },
     { EALREADY, "Connection already in progress" },
     { EINPROGRESS, "Connection in progress" },
+    { EOVERFLOW, "Value too large" },
+    { EPROTOTYPE, "Protocol wrong type for socket" },
+    { EPROTONOSUPPORT, "Protocol not supported" },
 };
 
 char *strerror(int error) {

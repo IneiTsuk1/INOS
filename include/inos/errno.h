@@ -44,6 +44,9 @@
 #define EAFNOSUPPORT    97   /* not an IPv4 or IPv6 address          */
 #define ENETUNREACH    101   /* no way to that network               */
 #define ECONNRESET     104   /* the other end broke the connection   */
+#define EPROTOTYPE      91   /* a socket of another type is there    */
+#define EPROTONOSUPPORT 93   /* no such type of socket               */
+#define EOVERFLOW       75   /* the value would be too big           */
 #define EISCONN        106   /* connected already                    */
 #define ENOTCONN       107   /* not connected                        */
 #define ETIMEDOUT      110   /* the time ran out                     */

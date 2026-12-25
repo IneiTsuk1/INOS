@@ -887,6 +887,11 @@ def test_windows(args):
             time.sleep(1)
             return m.screen_part(0, 0, 1000, 800)
 
+        # The bar's clock, and the wallpaper at dawn and dusk, change on the minute. The
+        # pictures below must all be from the same one.
+        second = time.time() % 60
+        if second > 35:
+            time.sleep(62 - second)
         m.pointer(990, 790, screen)
         before = looks((100, 60))
         moved = looks((330, 340))                    # partly under the dock

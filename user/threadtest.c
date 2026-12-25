@@ -159,6 +159,188 @@ static void *churn_fork(void *arg) {
     return NULL;
 }
 
+/* ---- All four at once ---- */
+
+static bool run_all(pthread_t t[THREADS], void *(*fn)(void *)) {
+    for (long i = 0; i < THREADS; i++) if (pthread_create(&t[i], NULL, fn, (void *)i) != 0) return false;
+    return true;
+}
+
+static bool join_all(pthread_t t[THREADS]) {
+    long bad = 0;
+    for (int i = 0; i < THREADS; i++) {
+        void *result = NULL;
+        pthread_join(t[i], &result);
+        bad += (long)result;
+    }
+    return bad == 0;
+}
+
+/* ---- The same pages, all at the same moment ---- */
+
+#define RACE_PAGES 400
+
+static char *race;
+static volatile int arrived;
+
+/* Each thread changes a byte of its own in every page, and all of them get to
+   a page together: one of their faults maps (or copies) it, and the others
+   find that done. */
+static void *touch_same(void *arg) {
+    long me = (long)arg, bad = 0;
+    for (int i = 0; i < RACE_PAGES; i++) {
+        __atomic_add_fetch(&arrived, 1, __ATOMIC_SEQ_CST);
+        for (int spins = 0; arrived < (i + 1) * THREADS; spins++) if (spins > 1000) sched_yield();
+        race[i * 4096 + me]++;
+    }
+    for (int i = 0; i < RACE_PAGES; i++) bad += race[i * 4096 + me] != race[me];
+    return (void *)bad;
+}
+
+static bool race_right(int want) {
+    for (int i = 0; i < RACE_PAGES * THREADS; i++) if (race[i / THREADS * 4096 + i % THREADS] != want) return false;
+    return true;
+}
+
+static void test_same_page(void) {
+    pthread_t t[THREADS];
+    race = mmap(NULL, RACE_PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(race != MAP_FAILED && run_all(t, touch_same) && join_all(t) && race_right(1),
+          "4 threads touch the same new pages at once");
+    /* A child shares the pages now, so the next write to each copies it. */
+    int hold[2], status = -1;
+    char c;
+    pipe(hold);
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(hold[1]);
+        read(hold[0], &c, 1);
+        _exit(race_right(1) ? 0 : 1);
+    }
+    arrived = 0;
+    check(run_all(t, touch_same) && join_all(t) && race_right(2), "and write the same copy-on-write pages");
+    close(hold[0]);
+    close(hold[1]);
+    waitpid(pid, &status, 0);
+    check(status == 0, "the forked child still has the old ones");
+    munmap(race, RACE_PAGES * 4096);
+}
+
+/* ---- Swap ("threadtest swap", once it is on) ---- */
+
+#define SLICE_PAGES 512                         /* 2 MiB for each thread */
+
+static uint64_t *slices;
+static volatile int stop_checking;
+
+static void fill_slice(uint64_t *p, uint64_t pages, uint64_t mark) {
+    for (uint64_t i = 0; i < pages; i++) {
+        p[i * 512] = i * 2654435761u + mark;
+        p[i * 512 + 511] = ~(i + mark);
+    }
+}
+
+static bool slice_right(const uint64_t *p, uint64_t pages, uint64_t mark) {
+    for (uint64_t i = 0; i < pages; i++) {
+        if (p[i * 512] != i * 2654435761u + mark || p[i * 512 + 511] != ~(i + mark)) return false;
+    }
+    return true;
+}
+
+/* Send its own slice out and read it back, while the others do that too. */
+static void *page_out_and_in(void *arg) {
+    long me = (long)arg;
+    uint64_t *mine = slices + me * SLICE_PAGES * 512;
+    for (uint64_t round = 0; round < 3; round++) {
+        fill_slice(mine, SLICE_PAGES, round * 1000 + (uint64_t)me);
+        if (madvise(mine, SLICE_PAGES * 4096, MADV_PAGEOUT) != 0) return (void *)1;
+        if (!slice_right(mine, SLICE_PAGES, round * 1000 + (uint64_t)me)) return (void *)1;
+    }
+    return NULL;
+}
+
+/* Change its slice all the time, while another program takes the pages away. */
+static void *keep_checking(void *arg) {
+    long me = (long)arg;
+    uint64_t *mine = slices + me * SLICE_PAGES * 512, mark = (uint64_t)me;
+    while (!stop_checking) {
+        if (!slice_right(mine, SLICE_PAGES, mark)) return (void *)1;
+        fill_slice(mine, SLICE_PAGES, ++mark);
+        sched_yield();
+    }
+    return slice_right(mine, SLICE_PAGES, mark) ? NULL : (void *)1;
+}
+
+/* Each touches its part of more memory than is free. */
+static uint64_t part_pages;
+
+static void *fill_part(void *arg) {
+    long me = (long)arg;
+    uint64_t *mine = slices + (uint64_t)me * part_pages * 512;
+    fill_slice(mine, part_pages, (uint64_t)me);
+    return slice_right(mine, part_pages, (uint64_t)me) ? NULL : (void *)1;
+}
+
+static uint64_t *map_pages(uint64_t pages) {
+    return mmap(NULL, pages * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+}
+
+/* The program with threads whose pages another one takes: its first thread
+   waits in a system call, one sleeps on a futex, four use their memory. */
+static int victim(int ready_fd, int stop_fd) {
+    pthread_t t[THREADS], sleeper;
+    uint64_t *cold = map_pages(1024);           /* 4 MiB that nobody looks at until the end */
+    slices = map_pages(THREADS * SLICE_PAGES);
+    if (cold == MAP_FAILED || slices == MAP_FAILED) return 2;
+    /* All of it before the other program looks how much is free. */
+    fill_slice(cold, 1024, 77);
+    for (uint64_t i = 0; i < THREADS; i++) fill_slice(slices + i * SLICE_PAGES * 512, SLICE_PAGES, i);
+    if (!run_all(t, keep_checking) || pthread_create(&sleeper, NULL, sleep_on_futex, NULL) != 0) return 2;
+    char c = 'r';
+    write(ready_fd, &c, 1);
+    read(stop_fd, &c, 1);
+    struct vm_stats st;
+    vmstat(&st);
+    stop_checking = 1;
+    bool right = join_all(t) && slice_right(cold, 1024, 77);
+    if (!right) return 3;
+    return st.swapped_pages + st.swap_ins > 0 ? 0 : 4;
+}
+
+static int test_swap(void) {
+    pthread_t t[THREADS];
+    struct vm_stats st;
+    printf("Swap and threads:\n");
+    slices = map_pages(THREADS * SLICE_PAGES);
+    check(run_all(t, page_out_and_in) && join_all(t), "4 threads send their pages to swap and back");
+    vmstat(&st);
+    check(st.swap_ins >= THREADS * SLICE_PAGES, "and they did go there");
+    munmap(slices, THREADS * SLICE_PAGES * 4096ull);
+
+    int ready[2], stop[2], code = -1, status = -1;
+    char c;
+    pipe(ready);
+    pipe(stop);
+    pid_t pid = fork();
+    if (pid == 0) _exit(victim(ready[1], stop[0]));
+    read(ready[0], &c, 1);
+    int hungry = spawn_simple("mmaptest", "pressure");
+    /* (4: all is right, but none of its own pages had to go: ours were enough.) */
+    check(hungry > 0 && wait_code(hungry, &code) == hungry && (code == 0 || code == 4),
+          "another program needs more than is free");
+    write(stop[1], "s", 1);
+    waitpid(pid, &status, 0);
+    check(WIFEXITED(status) && WEXITSTATUS(status) != 4, "it got pages of a program with 6 threads");
+    check(WIFEXITED(status) && WEXITSTATUS(status) != 3, "whose memory is right all the time");
+    if (status != 0) check(false, "that program ended well");
+
+    vmstat(&st);
+    part_pages = (st.free_pages + 1536) / THREADS;      /* 6 MiB more than is free */
+    slices = map_pages(part_pages * THREADS);
+    check(slices != MAP_FAILED && run_all(t, fill_part) && join_all(t), "4 threads use 6 MiB more than is free");
+    return failures;
+}
+
 /* Run fn in a child whose main thread waits forever: what ends it? */
 static int child_status(void *(*fn)(void *), int threads) {
     pid_t pid = fork();
@@ -172,7 +354,8 @@ static int child_status(void *(*fn)(void *), int threads) {
     return status;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "swap") == 0) return test_swap();
     printf("Threads:\n");
     pthread_t t[THREADS];
     bool made = true;
@@ -245,6 +428,7 @@ int main(void) {
         bad += (long)result;
     }
     check(bad == 0, "mmap, pipes and fork at once in 3 threads");
+    test_same_page();
 
     printf("Ending a program with threads:\n");
     int status = child_status(call_exit, 2);

@@ -94,6 +94,8 @@ struct thread {
     /* Standard input and output, for a program the shell runs (step 28). */
     struct thread *prints_for;  /* print as this thread (the shell); NULL: screen */
     char *input;                /* what came down a pipe, from kmalloc, or NULL */
+    void *start_frame;          /* fork, thread_spawn: its first registers, from kmalloc, until
+                                   it runs; one killed before that never frees them itself */
     uint64_t input_length, input_offset;
     bool keyboard_input;        /* no pipe: read standard input from the keyboard */
     bool reading_keyboard;      /* inside a keyboard read now: let it end itself */
@@ -218,9 +220,9 @@ void thread_sleep_ns(uint64_t ns);
 /* From a CPU's timer interrupt: wake its sleepers that are due. */
 void thread_wake_sleepers(uint64_t now);
 /* Swap: the next user program after thread `after` (round robin) whose
-   pages may be taken now, marked so that until thread_reclaim_end it
-   neither starts a system call or page fault (they wait) nor is freed.
-   Never the caller. NULL if there is none. */
+   pages may be taken now, marked so that until thread_reclaim_end nothing
+   else changes its page tables (they wait), and it is not freed.
+   Never the caller's own. NULL if there is none. */
 struct thread *thread_reclaim_next(int after);
 void thread_reclaim_end(struct thread *t);
 /* The owner's side: call after counting itself into in_syscall or
@@ -291,6 +293,9 @@ struct wait_queue {
 void wait_queue_add(struct wait_queue *q, struct thread *t);
 void wait_queue_remove(struct wait_queue *q, struct thread *t);
 void wait_queue_wake_all(struct wait_queue *q);
+/* Sleep on `q` until it is woken, letting go of `lock` (held now, and again on
+   return) meanwhile. False if a signal or a kill ended it. */
+bool wait_queue_sleep(struct wait_queue *q, struct lock *lock);
 
 /* Make a blocked thread ready to run again. Safe to call from interrupts. */
 void thread_unblock(struct thread *t);
