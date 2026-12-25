@@ -1,6 +1,8 @@
 #include <stdint.h>
 #include "ext2.h"
+#include "bcache.h"
 #include "blockdev.h"
+#include "journal.h"
 #include "mutex.h"
 #include "heap.h"
 #include "print.h"
@@ -131,15 +133,26 @@ struct __attribute__((packed)) dir_entry {
 #define RO_COMPAT_KNOWN   0x0003    /* sparse superblocks, large files   */
 #define INCOMPAT_EXTENTS  0x0040    /* ext4's extents instead of block[] */
 #define COMPAT_JOURNAL    0x0004    /* ext3 and ext4 keep a journal      */
+#define INCOMPAT_RECOVER  0x0004    /* the journal holds changes to replay */
+#define FLAG_INDEX        0x1000    /* inode flag: a directory with a hash tree */
+
+/* Superblock fields that only the journal needs, past struct superblock. */
+#define SB_JOURNAL_INODE  224       /* the journal is this inode's data  */
+#define SB_JOURNAL_DEVICE 228       /* or on another disk, if not 0      */
+#define SB_LAST_ORPHAN    232       /* Linux: inodes it was deleting     */
 
 /* The superblock's state (crash safety, item 40). Linux clears VALID while
    a file system is mounted for writing and sets it again at unmount; we
    clear it at the first change after a sync, and set it again at the
-   next sync, so a disk that is left alone for a moment is clean. */
+   next sync, so a disk that is left alone for a moment is clean. With a
+   journal it stays VALID, and INCOMPAT_RECOVER is what comes and goes. */
 #define STATE_VALID       0x0001    /* cleanly unmounted (or synced)     */
 #define STATE_ERRORS      0x0002    /* errors were found                 */
 
 /* ---- The driver's state ------------------------------------------------- */
+
+#define POINTER_CACHES 4
+#define ALL_FROZEN ((uint8_t *)1)
 
 /* One mounted ext2 file system: everything the driver knows about it. The
    VFS hands it back in every node (vfs_node.fs), so several ext2 disks or
@@ -156,23 +169,63 @@ struct ext2_fs {
     bool read_only;                 /* true if we must not change the disk */
     bool dirty;                     /* changed since the last sync: the
                                        superblock says "not clean"       */
-    /* The last indirect block read for a file (item 39): reading a big
-       file walks the same block of pointers hundreds of times in a row. */
-    struct mutex pointer_lock;
-    uint32_t pointer_block;         /* which block pointers[] holds, or 0 */
-    uint32_t *pointers;
+    bool tables_changed;            /* sb or groups, since they were last written */
+
+    /* Item 87: NULL if the disk has none. */
+    struct journal *journal;
+    /* Blocks given back in the running transaction, one bitmap per group
+       (NULL: none). A crash could still bring back the file that had them,
+       so nobody gets them before the commit. */
+    uint8_t **frozen;               /* or ALL_FROZEN */
+    uint32_t frozen_blocks;
+
+    /* Item 85: files are written at the same time. Every change is made
+       inside begin_op and end_op, which hold `ops` shared; a commit or sync
+       takes it alone, so it never sees half a change. `meta` guards the
+       metadata and this struct, and is not held while file data moves.
+       Lock order: the VFS's locks, ops, meta, the pointers' locks. */
+    struct rwmutex ops;
+    struct mutex meta;
+
+    /* The last indirect blocks read (item 39): reading a big file walks the
+       same block of pointers hundreds of times in a row. */
+    struct pointer_cache {
+        struct mutex lock;
+        uint32_t block;             /* which block pointers[] holds, or 0 */
+        uint32_t *pointers;
+    } pointers[POINTER_CACHES];
 };
 
-static bool read_block(struct ext2_fs *fs, uint32_t block, void *buffer) {
+/* File data: straight to the disk (its cache). */
+static bool read_data(struct ext2_fs *fs, uint32_t block, void *buffer) {
     if (block >= fs->sb.blocks_count) return false;             /* not on this file system */
-    return blockdev_read(fs->disk, block * fs->sectors_per_block, fs->sectors_per_block, buffer);
+    return blockdev_read(fs->disk, (uint64_t)block * fs->sectors_per_block, fs->sectors_per_block, buffer);
+}
+
+static bool write_data(struct ext2_fs *fs, uint32_t block, const void *buffer) {
+    if (block >= fs->sb.blocks_count) return false;
+    return blockdev_write(fs->disk, (uint64_t)block * fs->sectors_per_block, fs->sectors_per_block, buffer);
+}
+
+/* The block changed, or is no longer a block of pointers. */
+static void forget_pointers(struct ext2_fs *fs, uint32_t block) {
+    struct pointer_cache *c = &fs->pointers[block % POINTER_CACHES];
+    mutex_lock(&c->lock);
+    if (c->block == block) c->block = 0;
+    mutex_unlock(&c->lock);
+}
+
+/* Metadata: as the running transaction has it, if it does. */
+static bool read_block(struct ext2_fs *fs, uint32_t block, void *buffer) {
+    if (fs->journal && journal_read(fs->journal, block, 0, fs->block_size, buffer)) return true;
+    return read_data(fs, block, buffer);
 }
 
 static bool write_block(struct ext2_fs *fs, uint32_t block, const void *buffer) {
     if (block >= fs->sb.blocks_count) return false;
-    /* Writers have the mount to themselves (no read_pointer runs now). */
-    if (block == fs->pointer_block) fs->pointer_block = 0;
-    return blockdev_write(fs->disk, block * fs->sectors_per_block, fs->sectors_per_block, buffer);
+    bool ok = fs->journal ? journal_write(fs->journal, block, buffer) : write_data(fs, block, buffer);
+    forget_pointers(fs, block);
+    return ok;
 }
 
 /* A damaged or hostile disk can hold any numbers in its superblock. The
@@ -199,8 +252,11 @@ static const char *superblock_problem(struct ext2_fs *fs) {
 
 static void ext2_free(struct ext2_fs *fs) {
     if (fs == NULL) return;
+    journal_close(fs->journal);
+    if (fs->frozen) for (uint32_t g = 0; g < fs->group_count; g++) if (fs->frozen[g] != ALL_FROZEN) kfree(fs->frozen[g]);
+    kfree(fs->frozen);
     kfree(fs->groups);
-    kfree(fs->pointers);
+    for (int i = 0; i < POINTER_CACHES; i++) kfree(fs->pointers[i].pointers);
     kfree(fs);
 }
 
@@ -208,6 +264,7 @@ static bool check(struct ext2_fs *fs);
 static bool ext2_probe(struct ext2_fs *fs);
 static bool save_superblock(struct ext2_fs *fs);
 static bool save_groups(struct ext2_fs *fs);
+static void open_journal(struct ext2_fs *fs, const uint8_t *raw);
 
 void *ext2_open(struct blockdev *disk) {
     struct ext2_fs *fs = kmalloc(sizeof(*fs));
@@ -219,6 +276,15 @@ void *ext2_open(struct blockdev *disk) {
         return NULL;
     }
     return fs;
+}
+
+static bool load_groups(struct ext2_fs *fs) {
+    for (uint32_t i = 0; i < fs->group_table_blocks; i++) {
+        if (!read_block(fs, fs->sb.first_data_block + 1 + i, (uint8_t *)fs->groups + i * fs->block_size)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool ext2_probe(struct ext2_fs *fs) {
@@ -234,7 +300,7 @@ static bool ext2_probe(struct ext2_fs *fs) {
         kprintf("ext2: blocks bigger than 4 KiB are not supported\n");
         return false;
     }
-    uint32_t unknown = fs->sb.feature_incompat & ~INCOMPAT_FILETYPE;
+    uint32_t unknown = fs->sb.feature_incompat & ~(INCOMPAT_FILETYPE | INCOMPAT_RECOVER);
     if (unknown & INCOMPAT_EXTENTS) {
         kprintf("ext2: this is ext4 (it uses extents). Make the disk with mke2fs -t ext2\n");
         return false;
@@ -244,10 +310,6 @@ static bool ext2_probe(struct ext2_fs *fs) {
         return false;
     }
     fs->read_only = false;
-    if (fs->sb.feature_compat & COMPAT_JOURNAL) {
-        kprintf("ext2: the disk has a journal (ext3): mounting it read-only\n");
-        fs->read_only = true;
-    }
     if (fs->sb.feature_ro_compat & ~RO_COMPAT_KNOWN) {
         kprintf("ext2: unknown read-only features: mounting it read-only\n");
         fs->read_only = true;
@@ -269,20 +331,27 @@ static bool ext2_probe(struct ext2_fs *fs) {
     uint32_t table_bytes  = fs->group_count * sizeof(struct group_desc);
     fs->group_table_blocks = (table_bytes + fs->block_size - 1) / fs->block_size;
     fs->groups = kmalloc(fs->group_table_blocks * fs->block_size);
-    fs->pointers = kmalloc(fs->block_size);
-    if (fs->groups == NULL || fs->pointers == NULL) return false;
-    for (uint32_t i = 0; i < fs->group_table_blocks; i++) {
-        if (!read_block(fs, fs->sb.first_data_block + 1 + i, (uint8_t *)fs->groups + i * fs->block_size)) {
-            return false;
-        }
+    fs->frozen = kmalloc(fs->group_count * sizeof(*fs->frozen));
+    if (fs->groups == NULL || fs->frozen == NULL) {
+        kfree(fs->frozen);
+        fs->frozen = NULL;
+        return false;
     }
+    memset(fs->frozen, 0, fs->group_count * sizeof(*fs->frozen));
+    for (int i = 0; i < POINTER_CACHES; i++) {
+        fs->pointers[i].pointers = kmalloc(fs->block_size);
+        if (fs->pointers[i].pointers == NULL) return false;
+    }
+    if (!load_groups(fs)) return false;
+    if (fs->sb.feature_compat & COMPAT_JOURNAL) open_journal(fs, raw);
+    if (fs->sb.magic != EXT2_MAGIC) return false;           /* the disk failed on the way */
 
     char name[17];
     memcpy(name, fs->sb.volume_name, 16);
     name[16] = '\0';
-    kprintf("ext2: volume %s, %u-byte blocks, %u groups, %u of %u inodes free\n",
+    kprintf("ext2: volume %s, %u-byte blocks, %u groups, %u of %u inodes free%s\n",
             name[0] ? name : "(no name)", fs->block_size, fs->group_count,
-            fs->sb.free_inodes, fs->sb.inodes_count);
+            fs->sb.free_inodes, fs->sb.inodes_count, fs->journal ? ", with a journal" : "");
 
     /* Crash safety (item 40): was it left in the middle of a change? */
     if (!(fs->sb.state & STATE_VALID) || (fs->sb.state & STATE_ERRORS)) {
@@ -311,29 +380,34 @@ static bool read_inode(struct ext2_fs *fs, uint32_t number, struct inode *out) {
     uint32_t index = (number - 1) % fs->sb.inodes_per_group;
     uint32_t byte  = index * fs->inode_size;                    /* into the inode table */
 
-    uint8_t *buffer = kmalloc(fs->block_size);
-    if (buffer == NULL) return false;
-    bool ok = read_block(fs, fs->groups[group].inode_table + byte / fs->block_size, buffer);
-    if (ok) memcpy(out, buffer + byte % fs->block_size, sizeof(*out));
-    kfree(buffer);
-    return ok;
+    uint32_t block = fs->groups[group].inode_table + byte / fs->block_size;
+    byte %= fs->block_size;
+    if (block >= fs->sb.blocks_count) return false;
+    if (fs->journal && journal_read(fs->journal, block, byte, sizeof(*out), out)) return true;
+    /* Inodes are 128 bytes or a bigger power of two, so the part we want
+       lies in one sector. */
+    uint8_t sector[SECTOR_SIZE];
+    if (!blockdev_read(fs->disk, (uint64_t)block * fs->sectors_per_block + byte / SECTOR_SIZE, 1, sector)) return false;
+    memcpy(out, sector + byte % SECTOR_SIZE, sizeof(*out));
+    return true;
 }
 
 /* Entry `index` of a block full of block numbers. 0 if `block` is 0. */
 static uint32_t read_pointer(struct ext2_fs *fs, uint32_t block, uint32_t index) {
     if (block == 0 || index >= fs->block_size / 4) return 0;
     /* Reading a big file asks the same indirect block for one entry after
-       another: keep the last one (item 39). Readers can run at once, so
-       the copy has its own lock. */
-    mutex_lock(&fs->pointer_lock);
+       another: keep the last ones (item 39). Readers can run at once, so
+       each copy has its own lock. */
+    struct pointer_cache *c = &fs->pointers[block % POINTER_CACHES];
+    mutex_lock(&c->lock);
     uint32_t result = 0;
-    if (fs->pointer_block == block || read_block(fs, block, fs->pointers)) {
-        fs->pointer_block = block;
-        result = fs->pointers[index];
+    if (c->block == block || read_block(fs, block, c->pointers)) {
+        c->block = block;
+        result = c->pointers[index];
     } else {
-        fs->pointer_block = 0;
+        c->block = 0;
     }
-    mutex_unlock(&fs->pointer_lock);
+    mutex_unlock(&c->lock);
     return result;
 }
 
@@ -436,7 +510,8 @@ static bool visit_entry(const struct dir_entry *e, void *context) {
 /* ---- Writing: saving the driver's tables --------------------------------- */
 
 /* Write our copy of the superblock back to byte 1024 of the disk. Only the
-   fields in struct superblock change; the rest of the 1024 bytes stay. */
+   fields in struct superblock change; the rest of the 1024 bytes stay. This
+   goes past the journal: only while the running transaction is empty. */
 static bool save_superblock(struct ext2_fs *fs) {
     uint8_t raw[1024];
     if (!blockdev_read(fs->disk, 2, 2, raw)) return false;
@@ -444,7 +519,7 @@ static bool save_superblock(struct ext2_fs *fs) {
     return blockdev_write(fs->disk, 2, 2, raw);
 }
 
-/* Write the group descriptor table back to the disk. */
+/* Write the group descriptor table back. */
 static bool save_groups(struct ext2_fs *fs) {
     for (uint32_t i = 0; i < fs->group_table_blocks; i++) {
         if (!write_block(fs, fs->sb.first_data_block + 1 + i, (uint8_t *)fs->groups + i * fs->block_size)) {
@@ -452,6 +527,34 @@ static bool save_groups(struct ext2_fs *fs) {
         }
     }
     return true;
+}
+
+/* The free counts change with every block, so they are written once, at
+   the end of a transaction (or a sync, without a journal: after a crash
+   check() counts again). */
+static bool save_tables(struct ext2_fs *fs) {
+    if (!fs->tables_changed) return true;
+    if (fs->journal == NULL) {
+        if (!save_groups(fs) || !save_superblock(fs)) return false;
+    } else {
+        /* The superblock is in block 1, or with bigger blocks, in block 0 at 1024. */
+        uint8_t *buffer = kmalloc(fs->block_size);
+        uint32_t block = fs->sb.first_data_block;
+        bool ok = buffer != NULL && read_data(fs, block, buffer);
+        if (ok) {
+            memcpy(buffer + 1024 % fs->block_size, &fs->sb, sizeof(fs->sb));
+            ok = write_block(fs, block, buffer) && save_groups(fs);
+        }
+        kfree(buffer);
+        if (!ok) return false;
+    }
+    fs->tables_changed = false;
+    return true;
+}
+
+/* How many blocks save_tables adds to a transaction. */
+static uint32_t table_blocks(const struct ext2_fs *fs) {
+    return 1 + fs->group_table_blocks;
 }
 
 /* Write an inode back to the inode table. With `fresh`, the rest of its
@@ -476,9 +579,11 @@ static bool write_inode(struct ext2_fs *fs, uint32_t number, const struct inode 
 
 /* ---- Writing: allocating blocks and inodes ------------------------------ */
 
-/* Find a 0 bit among the first `count` bits of a bitmap block, set it, and
-   save the bitmap. Returns the bit's number, or -1 if all are taken. */
-static int64_t take_bit(struct ext2_fs *fs, uint32_t bitmap_block, uint32_t count, uint32_t start) {
+/* Find a 0 bit among the first `count` bits of a bitmap block (that is not
+   set in `frozen` either, if there is one), set it, and save the bitmap.
+   Returns the bit's number, or -1 if all are taken. */
+static int64_t take_bit(struct ext2_fs *fs, uint32_t bitmap_block, uint32_t count, uint32_t start,
+                        const uint8_t *frozen) {
     uint8_t *bitmap = kmalloc(fs->block_size);
     if (bitmap == NULL || !read_block(fs, bitmap_block, bitmap)) {
         kfree(bitmap);
@@ -489,7 +594,12 @@ static int64_t take_bit(struct ext2_fs *fs, uint32_t bitmap_block, uint32_t coun
     /* From `start` to the end, then from the beginning. */
     for (uint32_t n = 0; n < count; n++) {
         uint32_t i = start + n < count ? start + n : start + n - count;
-        if (!(bitmap[i / 8] & (1 << (i % 8)))) {
+        uint8_t taken = bitmap[i / 8] | (frozen ? frozen[i / 8] : 0);
+        if (taken == 0xFF && i % 8 == 0 && n + 8 <= count && i + 8 <= count) {
+            n += 7;                                 /* a whole byte of taken ones */
+            continue;
+        }
+        if (!(taken & (1 << (i % 8)))) {
             bitmap[i / 8] |= 1 << (i % 8);
             found = write_block(fs, bitmap_block, bitmap) ? (int64_t)i : -1;
             break;
@@ -499,50 +609,40 @@ static int64_t take_bit(struct ext2_fs *fs, uint32_t bitmap_block, uint32_t coun
     return found;
 }
 
-/* Clear bit `bit` of a bitmap block. */
+/* Clear bit `bit` of a bitmap block. False if it is not set. */
 static bool clear_bit(struct ext2_fs *fs, uint32_t bitmap_block, uint32_t bit) {
     uint8_t *bitmap = kmalloc(fs->block_size);
     if (bitmap == NULL || !read_block(fs, bitmap_block, bitmap)) {
         kfree(bitmap);
         return false;
     }
-    bitmap[bit / 8] &= ~(1 << (bit % 8));
-    bool ok = write_block(fs, bitmap_block, bitmap);
+    bool ok = bitmap[bit / 8] & (1 << (bit % 8));       /* free already: the disk is damaged */
+    if (ok) {
+        bitmap[bit / 8] &= ~(1 << (bit % 8));
+        ok = write_block(fs, bitmap_block, bitmap);
+    }
     kfree(bitmap);
     return ok;
 }
 
-/* Take a free block, preferably `goal` (the one after the file's last
-   block, so a growing file stays in one run: item 39), else in group
-   `near`, and fill it with zeros. Returns its number, or 0 if the disk is
-   full. */
-static uint32_t alloc_block(struct ext2_fs *fs, uint32_t near, uint32_t goal) {
-    uint32_t start = 0;
-    if (goal > fs->sb.first_data_block && goal < fs->sb.blocks_count) {
-        near = (goal - fs->sb.first_data_block) / fs->sb.blocks_per_group;
-        start = (goal - fs->sb.first_data_block) % fs->sb.blocks_per_group;
+/* With a journal: nobody may have the block before the commit. */
+static void freeze(struct ext2_fs *fs, uint32_t g, uint32_t bit) {
+    if (fs->frozen[g] == NULL) {
+        fs->frozen[g] = kmalloc(fs->block_size);
+        if (fs->frozen[g]) memset(fs->frozen[g], 0, fs->block_size);
+        else fs->frozen[g] = ALL_FROZEN;                /* no memory: then none of the group's */
     }
-    for (uint32_t n = 0; n < fs->group_count; n++) {
-        uint32_t g = (near + n) % fs->group_count;
-        if (fs->groups[g].free_blocks == 0) continue;
-        /* The last group can be smaller than the others. */
-        uint32_t first = fs->sb.first_data_block + g * fs->sb.blocks_per_group;
-        uint32_t count = fs->sb.blocks_count - first;
-        if (count > fs->sb.blocks_per_group) count = fs->sb.blocks_per_group;
+    if (fs->frozen[g] != ALL_FROZEN) fs->frozen[g][bit / 8] |= 1 << (bit % 8);
+    fs->frozen_blocks++;
+}
 
-        int64_t bit = take_bit(fs, fs->groups[g].block_bitmap, count, n == 0 ? start : 0);
-        if (bit < 0) continue;
-        fs->groups[g].free_blocks--;
-        fs->sb.free_blocks--;
-        uint32_t block = first + bit;
-        uint8_t *zeros = kmalloc(fs->block_size);
-        if (zeros == NULL) return 0;
-        memset(zeros, 0, fs->block_size);
-        bool ok = write_block(fs, block, zeros) && save_groups(fs) && save_superblock(fs);
-        kfree(zeros);
-        return ok ? block : 0;
+/* After the commit. */
+static void unfreeze_all(struct ext2_fs *fs) {
+    for (uint32_t g = 0; g < fs->group_count && fs->frozen_blocks; g++) {
+        if (fs->frozen[g] != ALL_FROZEN) kfree(fs->frozen[g]);
+        fs->frozen[g] = NULL;
     }
-    return 0;
+    fs->frozen_blocks = 0;
 }
 
 static void free_block(struct ext2_fs *fs, uint32_t block) {
@@ -552,7 +652,59 @@ static void free_block(struct ext2_fs *fs, uint32_t block) {
     if (clear_bit(fs, fs->groups[g].block_bitmap, bit)) {
         fs->groups[g].free_blocks++;
         fs->sb.free_blocks++;
+        fs->tables_changed = true;
+        if (fs->journal) {
+            journal_forget(fs->journal, block);
+            freeze(fs, g, bit);
+        }
+        forget_pointers(fs, block);
+        uint64_t start, lba = (uint64_t)block * fs->sectors_per_block;
+        struct blockdev *whole = blockdev_disk(fs->disk, &start);
+        bcache_unmap_blocks(whole, start + lba, fs->sectors_per_block);     /* item 83 */
     }
+}
+
+/* Take a free block, preferably `goal` (the one after the file's last
+   block, so a growing file stays in one run: item 39), else in group
+   `near`. What is in it is the caller's business. Returns its number, or 0
+   if the disk is full. */
+static uint32_t alloc_block(struct ext2_fs *fs, uint32_t near, uint32_t goal) {
+    uint32_t start = 0;
+    if (goal > fs->sb.first_data_block && goal < fs->sb.blocks_count) {
+        near = (goal - fs->sb.first_data_block) / fs->sb.blocks_per_group;
+        start = (goal - fs->sb.first_data_block) % fs->sb.blocks_per_group;
+    }
+    for (uint32_t n = 0; n < fs->group_count; n++) {
+        uint32_t g = (near + n) % fs->group_count;
+        if (fs->groups[g].free_blocks == 0 || fs->frozen[g] == ALL_FROZEN) continue;
+        /* The last group can be smaller than the others. */
+        uint32_t first = fs->sb.first_data_block + g * fs->sb.blocks_per_group;
+        uint32_t count = fs->sb.blocks_count - first;
+        if (count > fs->sb.blocks_per_group) count = fs->sb.blocks_per_group;
+
+        int64_t bit = take_bit(fs, fs->groups[g].block_bitmap, count, n == 0 ? start : 0, fs->frozen[g]);
+        if (bit < 0) continue;
+        fs->groups[g].free_blocks--;
+        fs->sb.free_blocks--;
+        fs->tables_changed = true;
+        return first + bit;
+    }
+    return 0;
+}
+
+/* The same for a block of metadata: filled with zeros. */
+static uint32_t alloc_zeroed_block(struct ext2_fs *fs, uint32_t near, uint32_t goal) {
+    uint8_t *zeros = kmalloc(fs->block_size);
+    uint32_t block = zeros ? alloc_block(fs, near, goal) : 0;
+    if (block != 0) {
+        memset(zeros, 0, fs->block_size);
+        if (!write_block(fs, block, zeros)) {
+            free_block(fs, block);
+            block = 0;
+        }
+    }
+    kfree(zeros);
+    return block;
 }
 
 /* Take a free inode, preferably in group `near`. 0 if there are none. */
@@ -560,12 +712,12 @@ static uint32_t alloc_inode(struct ext2_fs *fs, uint32_t near, bool directory) {
     for (uint32_t n = 0; n < fs->group_count; n++) {
         uint32_t g = (near + n) % fs->group_count;
         if (fs->groups[g].free_inodes == 0) continue;
-        int64_t bit = take_bit(fs, fs->groups[g].inode_bitmap, fs->sb.inodes_per_group, 0);
+        int64_t bit = take_bit(fs, fs->groups[g].inode_bitmap, fs->sb.inodes_per_group, 0, NULL);
         if (bit < 0) continue;
         fs->groups[g].free_inodes--;
         if (directory) fs->groups[g].used_dirs++;
         fs->sb.free_inodes--;
-        if (!save_groups(fs) || !save_superblock(fs)) return 0;
+        fs->tables_changed = true;
         return g * fs->sb.inodes_per_group + bit + 1;            /* inodes count from 1 */
     }
     return 0;
@@ -578,6 +730,7 @@ static void free_inode(struct ext2_fs *fs, uint32_t number, bool directory) {
         fs->groups[g].free_inodes++;
         if (directory) fs->groups[g].used_dirs--;
         fs->sb.free_inodes++;
+        fs->tables_changed = true;
     }
 }
 
@@ -604,49 +757,60 @@ static bool write_pointer(struct ext2_fs *fs, uint32_t block, uint32_t index, ui
    if needed. False if the disk is full. */
 static bool ensure_block(struct ext2_fs *fs, struct inode *in, uint32_t *slot, uint32_t near) {
     if (*slot != 0) return true;
-    *slot = alloc_block(fs, near, 0);
+    *slot = alloc_zeroed_block(fs, near, 0);
     if (*slot == 0) return false;
     in->sectors += fs->sectors_per_block;        /* indirect blocks count as used */
     return true;
 }
 
-/* Like block_of, but gives the file a new block if it has none there.
-   The caller writes the inode afterwards. 0 if the disk is full. */
-static uint32_t block_for_write(struct ext2_fs *fs, struct inode *in, uint32_t index, uint32_t near) {
-    uint32_t existing = block_of(fs, in, index);
-    if (existing != 0) return existing;
-
+/* Put `block` in the file at `index`. The blocks of pointers on the way are
+   made if needed. False if the disk is full, or the file is too big for
+   this driver. */
+static bool put_block(struct ext2_fs *fs, struct inode *in, uint32_t index, uint32_t block, uint32_t near) {
     uint32_t per_block = fs->block_size / 4;
-    /* Right after the file's previous block, if that one is free. */
-    uint32_t previous = index > 0 ? block_of(fs, in, index - 1) : 0;
-    uint32_t block = alloc_block(fs, near, previous ? previous + 1 : 0);
-    if (block == 0) return 0;
-    in->sectors += fs->sectors_per_block;
-
     if (index < 12) {
         in->block[index] = block;
-        return block;
+        return true;
     }
     index -= 12;
     if (index < per_block) {
-        if (!ensure_block(fs, in, &in->block[12], near) ||
-            !write_pointer(fs, in->block[12], index, block)) return 0;
-        return block;
+        return ensure_block(fs, in, &in->block[12], near) && write_pointer(fs, in->block[12], index, block);
     }
     index -= per_block;
-    if (index < per_block * per_block) {
-        if (!ensure_block(fs, in, &in->block[13], near)) return 0;
-        uint32_t middle = read_pointer(fs, in->block[13], index / per_block);
-        if (middle == 0) {
-            if (!ensure_block(fs, in, &middle, near) ||
-                !write_pointer(fs, in->block[13], index / per_block, middle)) return 0;
+    if (index >= per_block * per_block || !ensure_block(fs, in, &in->block[13], near)) return false;
+    uint32_t middle = read_pointer(fs, in->block[13], index / per_block);
+    if (middle == 0) {
+        if (!ensure_block(fs, in, &middle, near)) return false;
+        if (!write_pointer(fs, in->block[13], index / per_block, middle)) {
+            free_block(fs, middle);
+            in->sectors -= fs->sectors_per_block;
+            return false;
         }
-        if (!write_pointer(fs, middle, index % per_block, block)) return 0;
-        return block;
     }
-    free_block(fs, block);                       /* too big for this driver */
-    in->sectors -= fs->sectors_per_block;
-    return 0;
+    return write_pointer(fs, middle, index % per_block, block);
+}
+
+/* Like block_of, but gives the file a new block if it has none there: with
+   zeros in it if it is for metadata, else *fresh says that the caller must
+   fill it. The caller writes the inode afterwards, also if this fails. 0 if
+   the disk is full. */
+static uint32_t block_for_write(struct ext2_fs *fs, struct inode *in, uint32_t index, uint32_t near,
+                                bool metadata, bool *fresh) {
+    uint32_t existing = block_of(fs, in, index);
+    if (fresh) *fresh = existing == 0;
+    if (existing != 0) return existing;
+
+    /* Right after the file's previous block, if that one is free. */
+    uint32_t previous = index > 0 ? block_of(fs, in, index - 1) : 0;
+    uint32_t goal = previous ? previous + 1 : 0;
+    uint32_t block = metadata ? alloc_zeroed_block(fs, near, goal) : alloc_block(fs, near, goal);
+    if (block == 0) return 0;
+    if (!put_block(fs, in, index, block, near)) {
+        free_block(fs, block);
+        return 0;
+    }
+    in->sectors += fs->sectors_per_block;
+    return block;
 }
 
 /* Free every block in a block of block numbers, `depth` levels deep, and
@@ -677,8 +841,6 @@ static void free_all_blocks(struct ext2_fs *fs, struct inode *in) {
     memset(in->block, 0, sizeof(in->block));
     in->sectors = 0;
     in->size = 0;
-    save_groups(fs);
-    save_superblock(fs);
 }
 
 /* ---- Writing: directory entries ------------------------------------------ */
@@ -705,6 +867,17 @@ static bool add_entry(struct ext2_fs *fs, uint32_t dir, const char *name, size_t
     uint32_t needed = entry_size(length);
     uint8_t *buffer = kmalloc(fs->block_size);
     if (buffer == NULL) return false;
+
+    /* ext3 may keep a hash tree in what looks like unused space. We search
+       a directory from start to end, and do not look after its tree: say
+       that it no longer has one, as Linux's ext2 does. */
+    if (in.flags & FLAG_INDEX) {
+        in.flags &= ~FLAG_INDEX;
+        if (!write_inode(fs, dir, &in, false)) {
+            kfree(buffer);
+            return false;
+        }
+    }
 
     /* Look for an entry with enough room after it, or an unused one. */
     uint32_t blocks = in.size / fs->block_size;
@@ -735,7 +908,7 @@ static bool add_entry(struct ext2_fs *fs, uint32_t dir, const char *name, size_t
     }
 
     /* No room: give the directory one more block, holding just this entry. */
-    uint32_t block = block_for_write(fs, &in, blocks, group_of_inode(fs, dir));
+    uint32_t block = block_for_write(fs, &in, blocks, group_of_inode(fs, dir), true, NULL);
     if (block == 0) {
         kfree(buffer);
         return false;
@@ -792,36 +965,196 @@ static bool found_any(const struct dir_entry *e, void *context) {
     return false;                                   /* one is enough */
 }
 
-/* ---- Crash safety (item 40) --------------------------------------------- */
+/* ---- Crash safety (items 40 and 87) -------------------------------------- */
+
+/* With a journal, the blocks of metadata that one operation changes at most
+   are promised to it beforehand (begin_op), so that a transaction always has
+   room for whole operations. Every operation but freeing a file stays
+   within OP_BLOCKS: a write takes at most WRITE_BLOCKS data blocks, so as
+   many bitmaps, plus the inode and a few blocks of pointers. */
+#define WRITE_BLOCKS 32
+#define OP_BLOCKS    48
+
+/* Freeing a file changes at most every group's bitmap, the inode, and
+   (removing it) its directory; its blocks of pointers are just dropped. */
+static uint32_t free_op_blocks(const struct ext2_fs *fs) {
+    return fs->group_count + 16 > OP_BLOCKS ? fs->group_count + 16 : OP_BLOCKS;
+}
 
 /* Before the first change after a sync: say on the disk that the file
    system is in the middle of changes. If we crash before the next sync,
-   the next boot sees it and checks the disk. */
+   the next boot sees it, and replays the journal or checks the disk. */
 static bool begin_change(struct ext2_fs *fs) {
     if (fs->read_only || fs->disk->read_only) return false;
     if (!fs->dirty) {
-        fs->dirty = true;
-        fs->sb.state &= ~STATE_VALID;
+        if (fs->journal) fs->sb.feature_incompat |= INCOMPAT_RECOVER;
+        else fs->sb.state &= ~STATE_VALID;
         if (!save_superblock(fs) || !blockdev_flush(fs->disk)) return false;
+        fs->dirty = true;
     }
     return true;
+}
+
+/* Make every finished operation durable. Nobody is in the middle of one: we
+   have fs->ops alone. */
+static bool commit(struct ext2_fs *fs) {
+    if (!save_tables(fs) || (fs->journal && !journal_commit(fs->journal))) {
+        kprintf_error("ext2: %s: cannot write: read-only from now on\n", fs->disk->name);
+        fs->read_only = true;
+        return false;
+    }
+    unfreeze_all(fs);
+    return true;
+}
+
+/* Begin a change of up to `blocks` blocks of metadata. False if the file
+   system cannot be changed; else end_op must follow. Operations never
+   nest: a commit may be waiting for this one to end. */
+static bool begin_op(struct ext2_fs *fs, uint32_t blocks) {
+    for (;;) {
+        rwmutex_read_lock(&fs->ops);
+        mutex_lock(&fs->meta);
+        bool ok = begin_change(fs);
+        bool full = false;
+        if (ok && fs->journal) {
+            /* Is there room in the transaction, and on the disk besides what
+               only the commit gives back? */
+            full = fs->frozen_blocks && fs->sb.free_blocks < fs->frozen_blocks + 2 * OP_BLOCKS;
+            if (!full) {
+                enum journal_room room = journal_reserve(fs->journal, blocks);
+                full = room == JOURNAL_FULL;
+                ok = room != JOURNAL_NO_MEMORY;
+            }
+        }
+        mutex_unlock(&fs->meta);
+        if (ok && !full) return true;
+        rwmutex_read_unlock(&fs->ops);
+        if (!ok) return false;
+        rwmutex_write_lock(&fs->ops);
+        ok = commit(fs);
+        rwmutex_write_unlock(&fs->ops);
+        if (!ok) return false;
+    }
+}
+
+static void end_op(struct ext2_fs *fs, uint32_t blocks) {
+    if (fs->journal) {
+        mutex_lock(&fs->meta);
+        journal_unreserve(fs->journal, blocks);
+        mutex_unlock(&fs->meta);
+    }
+    rwmutex_read_unlock(&fs->ops);
+}
+
+static bool ext2_sync(void *instance);
+
+/* Is anything waiting that a crash would lose? Then with a journal,
+   committing it is enough: marking the disk clean as well can wait until
+   nothing happens for a while. */
+static bool ext2_commit(void *instance) {
+    struct ext2_fs *fs = instance;
+    if (fs->read_only || !fs->dirty) return true;
+    if (fs->journal == NULL || (journal_used(fs->journal) == 0 && !fs->tables_changed)) return ext2_sync(fs);
+    /* Most of the waiting for the disk happens here, with nobody kept out. */
+    if (!blockdev_flush(fs->disk)) return false;
+    rwmutex_write_lock(&fs->ops);
+    bool ok = commit(fs);
+    rwmutex_write_unlock(&fs->ops);
+    return ok;
 }
 
 static bool ext2_sync(void *instance) {
     struct ext2_fs *fs = instance;
     if (fs->read_only || !fs->dirty) return true;
-    /* Everything else first, then the mark that says it is all there. */
     if (!blockdev_flush(fs->disk)) return false;
-    fs->sb.state |= STATE_VALID;
-    fs->sb.write_time = rtc_now();
-    if (!save_superblock(fs) || !blockdev_flush(fs->disk)) return false;
-    fs->dirty = false;
-    return true;
+    rwmutex_write_lock(&fs->ops);
+    /* Everything else first, then the mark that says it is all there. */
+    bool ok = commit(fs) && (fs->journal ? journal_finish(fs->journal) : blockdev_flush(fs->disk));
+    if (ok) {
+        if (fs->journal) fs->sb.feature_incompat &= ~INCOMPAT_RECOVER;
+        else fs->sb.state |= STATE_VALID;
+        fs->sb.write_time = rtc_now();
+        ok = save_superblock(fs) && blockdev_flush(fs->disk);
+        if (ok) fs->dirty = false;
+        else if (fs->journal) fs->sb.feature_incompat |= INCOMPAT_RECOVER;
+        else fs->sb.state &= ~STATE_VALID;
+    }
+    rwmutex_write_unlock(&fs->ops);
+    return ok;
 }
 
 static void ext2_unmount(void *instance) {
     ext2_sync(instance);
     ext2_free(instance);
+}
+
+/* Read the superblock and the groups again: the journal had newer ones. */
+static bool reload(struct ext2_fs *fs) {
+    uint8_t raw[1024];
+    struct superblock sb;
+    if (!blockdev_read(fs->disk, 2, 2, raw)) return false;
+    memcpy(&sb, raw, sizeof(sb));
+    /* What we worked out from the old one must still hold. */
+    if (sb.magic != EXT2_MAGIC || sb.blocks_count != fs->sb.blocks_count ||
+        sb.inodes_count != fs->sb.inodes_count || sb.log_block_size != fs->sb.log_block_size ||
+        sb.blocks_per_group != fs->sb.blocks_per_group || sb.inodes_per_group != fs->sb.inodes_per_group ||
+        sb.first_data_block != fs->sb.first_data_block || sb.inode_size != fs->sb.inode_size) return false;
+    fs->sb = sb;
+    return load_groups(fs);
+}
+
+/* Find the journal, and replay it if the disk was not cleanly unmounted.
+   Whatever goes wrong, the disk can still be read. */
+static void open_journal(struct ext2_fs *fs, const uint8_t *raw) {
+    uint32_t number, device, orphan;
+    memcpy(&number, raw + SB_JOURNAL_INODE, 4);
+    memcpy(&device, raw + SB_JOURNAL_DEVICE, 4);
+    memcpy(&orphan, raw + SB_LAST_ORPHAN, 4);
+    const char *problem = NULL;
+    struct inode in;
+    uint32_t *map = NULL, length = 0;
+    if (device != 0 || number == 0) problem = "its journal is on another disk";
+    else if (fs->disk->read_only) problem = "the disk is read-only";
+    else if (!read_inode(fs, number, &in) || (in.mode & MODE_TYPE) != MODE_FILE) problem = "its journal is damaged";
+    if (problem == NULL) {
+        length = in.size / fs->block_size;
+        map = length ? kmalloc(length * sizeof(*map)) : NULL;
+        if (map == NULL) problem = "no memory for its journal";
+    }
+    if (problem == NULL) {
+        for (uint32_t i = 0; i < length; i++) map[i] = block_of(fs, &in, i);
+        fs->journal = journal_open(fs->disk, fs->block_size, fs->sb.blocks_count, map, length, &problem);
+    }
+    bool recover = fs->sb.feature_incompat & INCOMPAT_RECOVER;
+    if (fs->journal && recover && !fs->read_only) {
+        uint32_t blocks;
+        if (!journal_replay(fs->journal, &blocks) || !reload(fs)) {
+            problem = "its journal cannot be replayed";
+        } else {
+            kprintf("ext2: %s was not cleanly unmounted: %u blocks restored from its journal\n",
+                    fs->disk->name, blocks);
+            fs->sb.feature_incompat &= ~INCOMPAT_RECOVER;
+            if (!save_superblock(fs) || !blockdev_flush(fs->disk)) problem = "the disk failed";
+        }
+        for (int i = 0; i < POINTER_CACHES; i++) fs->pointers[i].block = 0;
+    } else if (recover) {
+        kprintf("ext2: %s was not cleanly unmounted: its last changes may be missing\n", fs->disk->name);
+    }
+    if (fs->journal && journal_capacity(fs->journal) < 2 * (free_op_blocks(fs) + table_blocks(fs))) {
+        problem = "its journal is too small";
+    }
+    if (orphan != 0) problem = "Linux was deleting files on it: run e2fsck";
+    if (problem) {
+        kprintf("ext2: %s: mounting it read-only: %s\n", fs->disk->name, problem);
+        fs->read_only = true;
+    }
+    if (fs->read_only) {
+        journal_close(fs->journal);
+        fs->journal = NULL;
+        return;
+    }
+    /* save_tables always has room. */
+    if (journal_reserve(fs->journal, table_blocks(fs)) != JOURNAL_OK) fs->read_only = true;
 }
 
 /* Count the 0 bits among the first `count` of a bitmap block. -1 if it
@@ -839,7 +1172,8 @@ static int64_t count_free(struct ext2_fs *fs, uint32_t bitmap_block, uint32_t co
    most often leaves the free counts (in the group table and superblock)
    out of step with the bitmaps, because they are written one after the
    other: count the bitmaps again and fix the counts. Then make sure the
-   root directory is still a directory. False if the disk is too damaged
+   root directory is still a directory. A disk with a journal needs this
+   only if something else went wrong. False if the disk is too damaged
    to use for writing. A full check (lost blocks, orphan inodes) is
    e2fsck's job. */
 static bool check(struct ext2_fs *fs) {
@@ -883,7 +1217,15 @@ static bool check(struct ext2_fs *fs) {
         kprintf("ext2: check: the root directory is damaged\n");
         return false;
     }
-    if (fixed && !fs->read_only && !(save_groups(fs) && save_superblock(fs))) return false;
+    if (fixed && !fs->read_only) {
+        /* Nothing has begun yet, so this need not go through the journal. */
+        struct journal *journal = fs->journal;
+        fs->journal = NULL;
+        fs->tables_changed = true;
+        ok = save_tables(fs);
+        fs->journal = journal;
+        if (!ok) return false;
+    }
     kprintf("ext2: check: done, %u count%s fixed\n", fixed, fixed == 1 ? "" : "s");
     return true;
 }
@@ -923,146 +1265,257 @@ static int64_t ext2_read(const struct vfs_node *file, uint64_t offset,
         memcpy(buffer, (uint8_t *)in.block + offset, length);
         return length;
     }
+    bool metadata = (in.mode & MODE_TYPE) != MODE_FILE;     /* a long link's text */
     uint8_t *block_data = kmalloc(fs->block_size);
     if (block_data == NULL) return -1;
 
     uint8_t *out = buffer;
     uint64_t done = 0;
-    while (done < length) {
+    bool ok = true;
+    while (done < length && ok) {
         uint64_t position = offset + done;
         uint32_t block = block_of(fs, &in, position / fs->block_size);
-        if (block == 0) {
-            memset(block_data, 0, fs->block_size);                /* a hole */
-        } else if (!read_block(fs, block, block_data)) {
-            kfree(block_data);
-            return -1;
-        }
         uint64_t start = position % fs->block_size;
         uint64_t chunk = fs->block_size - start;
         if (chunk > length - done) chunk = length - done;
-        memcpy(out + done, block_data + start, chunk);
+        if (block == 0) {
+            memset(out + done, 0, chunk);                           /* a hole */
+        } else if (chunk == fs->block_size && !metadata) {
+            ok = read_data(fs, block, out + done);
+        } else {
+            ok = metadata ? read_block(fs, block, block_data) : read_data(fs, block, block_data);
+            if (ok) memcpy(out + done, block_data + start, chunk);
+        }
         done += chunk;
     }
     kfree(block_data);
-    return done;
+    return ok ? (int64_t)done : -1;
+}
+
+/* The operations below that change names have the whole mount to themselves,
+   so they need no fs->meta. If one fails halfway, what it did stays in the
+   transaction: each puts right what it had begun. */
+
+/* Give back an inode that got no name after all, and its blocks. */
+static void drop_inode(struct ext2_fs *fs, uint32_t number, struct inode *in) {
+    bool directory = (in->mode & MODE_TYPE) == MODE_DIRECTORY;
+    free_all_blocks(fs, in);
+    free_inode(fs, number, directory);
+    memset(in, 0, sizeof(*in));
+    write_inode(fs, number, in, false);
+}
+
+/* Add `change` to the link count of inode `number`. */
+static bool adjust_links(struct ext2_fs *fs, uint32_t number, int change) {
+    struct inode in;
+    if (!read_inode(fs, number, &in)) return false;
+    in.links_count = (uint16_t)(in.links_count + change);
+    return write_inode(fs, number, &in, false);
+}
+
+/* The first block of a new directory: "." (itself) and ".." (its parent). */
+static bool fill_directory(struct ext2_fs *fs, struct inode *in, uint32_t number, uint32_t parent) {
+    uint32_t block = block_for_write(fs, in, 0, group_of_inode(fs, parent), true, NULL);
+    uint8_t *buffer = block ? kmalloc(fs->block_size) : NULL;
+    if (buffer == NULL) return false;
+    memset(buffer, 0, fs->block_size);
+    struct dir_entry *dot = (struct dir_entry *)buffer;
+    dot->inode = number;
+    dot->rec_len = 12;
+    dot->name_len = 1;
+    dot->file_type = file_type_for(fs, MODE_DIRECTORY);
+    dot->name[0] = '.';
+    struct dir_entry *dotdot = (struct dir_entry *)(buffer + 12);
+    dotdot->inode = parent;
+    dotdot->rec_len = fs->block_size - 12;          /* the rest of the block */
+    dotdot->name_len = 2;
+    dotdot->file_type = file_type_for(fs, MODE_DIRECTORY);
+    dotdot->name[0] = '.';
+    dotdot->name[1] = '.';
+    bool ok = write_block(fs, block, buffer);
+    kfree(buffer);
+    in->size = fs->block_size;
+    return ok;
+}
+
+static bool create(struct ext2_fs *fs, uint32_t dir, const char *name, size_t length,
+                   bool directory, struct vfs_node *out) {
+    /* Near its directory. */
+    uint32_t number = alloc_inode(fs, group_of_inode(fs, dir), directory);
+    if (number == 0) return false;
+
+    struct inode in;
+    memset(&in, 0, sizeof(in));
+    in.atime = in.ctime = in.mtime = rtc_now();     /* made just now */
+    in.mode = directory ? MODE_DIRECTORY | 0755 : MODE_FILE | 0644;     /* rwxr-xr-x, rw-r--r-- */
+    in.links_count = directory ? 2 : 1;             /* its entry, and a directory's own "." */
+    if ((directory && !fill_directory(fs, &in, number, dir)) || !write_inode(fs, number, &in, true) ||
+        !add_entry(fs, dir, name, length, number, in.mode)) {
+        drop_inode(fs, number, &in);
+        return false;
+    }
+    /* The new ".." names the parent, so the parent has one more link. */
+    if (directory && !adjust_links(fs, dir, +1)) return false;
+    return make_node(fs, number, name, length, out);
 }
 
 static bool ext2_create(const struct vfs_node *dir, const char *name, size_t length,
                         bool directory, struct vfs_node *out) {
     struct ext2_fs *fs = dir->fs;
-    if (!begin_change(fs)) return false;
-    if (fs->read_only || length > 255) return false;
+    if (length > 255) return false;
     for (size_t i = 0; i < length; i++) if (name[i] == '/') return false;
+    if (!begin_op(fs, OP_BLOCKS)) return false;
+    bool ok = create(fs, (uint32_t)dir->id, name, length, directory, out);
+    end_op(fs, OP_BLOCKS);
+    return ok;
+}
 
-    uint32_t near = group_of_inode(fs, dir->id);       /* keep it near its directory */
-    uint32_t number = alloc_inode(fs, near, directory);
-    if (number == 0) return false;
-
+/* Write up to WRITE_BLOCKS blocks of a file, as one operation. First the
+   file gets the blocks it lacks, then the data goes to them, and last the
+   inode says so: the commit makes the data durable before the inode. Nothing
+   else reads or changes this file meanwhile (ext2_file_key), but others may
+   be written: fs->meta. *offset may be VFS_APPEND. Returns the bytes
+   written, or -1. */
+static int64_t write_piece(struct ext2_fs *fs, struct vfs_node *file, uint64_t *offset,
+                           const uint8_t *data, uint64_t length, uint8_t *block_data) {
+    uint32_t blocks[WRITE_BLOCKS + 1], number = (uint32_t)file->id, count = 0;
+    bool fresh[WRITE_BLOCKS + 1];
     struct inode in;
-    memset(&in, 0, sizeof(in));
-    in.atime = in.ctime = in.mtime = rtc_now();  /* made just now */
-    if (directory) {
-        in.mode = MODE_DIRECTORY | 0755;            /* rwxr-xr-x */
-        in.links_count = 2;                         /* its entry, and its own "." */
-        /* A directory starts with one block holding "." and "..". */
-        uint32_t block = block_for_write(fs, &in, 0, near);
-        uint8_t *buffer = kmalloc(fs->block_size);
-        if (block == 0 || buffer == NULL) {
-            kfree(buffer);
-            free_block(fs, block);
-            free_inode(fs, number, true);
-            save_groups(fs);
-            save_superblock(fs);
-            return false;
+    if (!begin_op(fs, OP_BLOCKS)) return -1;
+    mutex_lock(&fs->meta);
+    bool ok = read_inode(fs, number, &in) && in.links_count != 0;   /* 0: it was removed */
+    if (ok && *offset == VFS_APPEND) *offset = in.size;
+    ok = ok && *offset <= 0xFFFFFFFFull && length <= 0xFFFFFFFFull - *offset;   /* we only keep 32-bit sizes */
+    uint32_t first = (uint32_t)(*offset / fs->block_size), start = (uint32_t)(*offset % fs->block_size);
+    uint64_t room = WRITE_BLOCKS * (uint64_t)fs->block_size - start;
+    if (length > room) length = room;
+    if (ok && length > 0) {
+        uint32_t wanted = (uint32_t)((start + length - 1) / fs->block_size) + 1;
+        for (; count < wanted; count++) {
+            blocks[count] = block_for_write(fs, &in, first + count, group_of_inode(fs, number), false, &fresh[count]);
+            if (blocks[count] == 0) break;                      /* disk full */
         }
-        memset(buffer, 0, fs->block_size);
-        struct dir_entry *dot = (struct dir_entry *)buffer;
-        dot->inode = number;
-        dot->rec_len = 12;
-        dot->name_len = 1;
-        dot->file_type = file_type_for(fs, MODE_DIRECTORY);
-        dot->name[0] = '.';
-        struct dir_entry *dotdot = (struct dir_entry *)(buffer + 12);
-        dotdot->inode = dir->id;
-        dotdot->rec_len = fs->block_size - 12;          /* the rest of the block */
-        dotdot->name_len = 2;
-        dotdot->file_type = file_type_for(fs, MODE_DIRECTORY);
-        dotdot->name[0] = '.';
-        dotdot->name[1] = '.';
-        write_block(fs, block, buffer);
-        kfree(buffer);
-        in.size = fs->block_size;
+    }
+    mutex_unlock(&fs->meta);
 
-        /* The new ".." names the parent, so the parent has one more link. */
-        struct inode parent;
-        if (read_inode(fs, dir->id, &parent)) {
-            parent.links_count++;
-            write_inode(fs, dir->id, &parent, false);
+    uint64_t done = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t from = i == 0 ? start : 0;
+        uint64_t chunk = fs->block_size - from;
+        if (chunk > length - done) chunk = length - done;
+        bool written = true;
+        if (chunk == fs->block_size) {
+            written = write_data(fs, blocks[i], data + done);   /* straight from the caller */
+        } else {
+            /* Changing part of a block: keep the rest. */
+            if (fresh[i]) memset(block_data, 0, fs->block_size);
+            else written = read_data(fs, blocks[i], block_data);
+            if (written) {
+                memcpy(block_data + from, data + done, chunk);
+                written = write_data(fs, blocks[i], block_data);
+            }
         }
-    } else {
-        in.mode = MODE_FILE | 0644;                 /* rw-r--r-- */
-        in.links_count = 1;
+        if (!written) break;
+        done += chunk;
     }
-    if (!write_inode(fs, number, &in, true) || !add_entry(fs, dir->id, name, length, number, in.mode)) {
-        return false;
+
+    if (ok) {
+        if (*offset + done > in.size && done > 0) in.size = (uint32_t)(*offset + done);
+        in.mtime = in.ctime = rtc_now();             /* even a 0-byte write (touch) */
+        mutex_lock(&fs->meta);
+        ok = write_inode(fs, number, &in, false);
+        mutex_unlock(&fs->meta);
     }
-    return make_node(fs, number, name, length, out);
+    end_op(fs, OP_BLOCKS);
+    if (!ok) return -1;
+    file->size = in.size;
+    file->mtime = in.mtime;
+    return (int64_t)done;
 }
 
 static int64_t ext2_write(struct vfs_node *file, uint64_t offset,
                           const void *buffer, uint64_t length) {
     struct ext2_fs *fs = file->fs;
-    if (!begin_change(fs)) return -1;
-    struct inode in;
-    if (fs->read_only || !read_inode(fs, file->id, &in)) return -1;
-    if (offset == VFS_APPEND) offset = in.size;
-    if (offset + length > 0xFFFFFFFFull) return -1;   /* we only keep 32-bit sizes */
+    if (offset != VFS_APPEND && (offset > 0xFFFFFFFFull || length > 0xFFFFFFFFull - offset)) return -1;
     uint8_t *block_data = kmalloc(fs->block_size);
     if (block_data == NULL) return -1;
-
-    const uint8_t *in_data = buffer;
-    uint32_t near = group_of_inode(fs, file->id);
     uint64_t done = 0;
-    while (done < length) {
-        uint64_t position = offset + done;
-        uint32_t block = block_for_write(fs, &in, position / fs->block_size, near);
-        if (block == 0) break;                         /* disk full */
-        uint64_t start = position % fs->block_size;
-        uint64_t chunk = fs->block_size - start;
-        if (chunk > length - done) chunk = length - done;
-        /* Changing part of a block: read it first, to keep the rest. */
-        if (chunk < fs->block_size && !read_block(fs, block, block_data)) break;
-        memcpy(block_data + start, in_data + done, chunk);
-        if (!write_block(fs, block, block_data)) break;
-        done += chunk;
-    }
+    int64_t n;
+    do {
+        n = write_piece(fs, file, &offset, (const uint8_t *)buffer + done, length - done, block_data);
+        if (n > 0) {
+            done += (uint64_t)n;
+            offset += (uint64_t)n;
+        }
+    } while (n > 0 && done < length);
     kfree(block_data);
+    return n < 0 && done == 0 ? -1 : (int64_t)done;
+}
 
-    if (offset + done > in.size) in.size = offset + done;
-    in.mtime = in.ctime = rtc_now();             /* even a 0-byte write (touch) */
-    if (!write_inode(fs, file->id, &in, false)) return -1;
-    file->size = in.size;
-    file->mtime = in.mtime;
-    return done;
+/* Item 83: a page of a file, if it lies in one block of the cache. */
+static bool ext2_map_page(const struct vfs_node *file, uint64_t offset, bool shared, struct vfs_page *out) {
+    struct ext2_fs *fs = file->fs;
+    struct inode in;
+    if (!read_inode(fs, (uint32_t)file->id, &in) || (in.mode & MODE_TYPE) != MODE_FILE || offset >= in.size) return false;
+    uint64_t valid = in.size - offset;
+    if (valid > BCACHE_BLOCK_SIZE) valid = BCACHE_BLOCK_SIZE;
+    if (!shared && valid < BCACHE_BLOCK_SIZE) return false;
+    uint32_t index = (uint32_t)(offset / fs->block_size), first = block_of(fs, &in, index);
+    if (first == 0) return false;                               /* a hole */
+    for (uint32_t i = 1; i < BCACHE_BLOCK_SIZE / fs->block_size; i++) {
+        if (block_of(fs, &in, index + i) != first + i) return false;
+    }
+    uint64_t start;
+    out->disk = blockdev_disk(fs->disk, &start);
+    out->lba = start + (uint64_t)first * fs->sectors_per_block;
+    out->frame = bcache_map(out->disk, out->lba, shared, (uint32_t)valid);
+    return out->frame != 0;
+}
+
+static bool ext2_page_written(const struct vfs_node *file, uint64_t offset, const struct vfs_page *page) {
+    struct ext2_fs *fs = file->fs;
+    struct inode in;
+    if (!begin_op(fs, OP_BLOCKS)) return false;
+    mutex_lock(&fs->meta);
+    bool ok = read_inode(fs, (uint32_t)file->id, &in) && in.links_count != 0 && offset < in.size;
+    if (ok) {
+        uint64_t valid = in.size - offset;                      /* it may have grown */
+        if (valid > BCACHE_BLOCK_SIZE) valid = BCACHE_BLOCK_SIZE;
+        ok = bcache_mapped_written(page->disk, page->lba, page->frame, (uint32_t)valid);
+    }
+    if (ok) {
+        in.mtime = in.ctime = rtc_now();
+        ok = write_inode(fs, (uint32_t)file->id, &in, false);
+    }
+    mutex_unlock(&fs->meta);
+    end_op(fs, OP_BLOCKS);
+    return ok;
+}
+
+/* What tells one file from another (vfs_ops.file_key). */
+static uint64_t ext2_file_key(const struct vfs_node *file) {
+    return file->id;
 }
 
 static bool ext2_truncate(struct vfs_node *file) {
     struct ext2_fs *fs = file->fs;
-    if (!begin_change(fs)) return false;
     struct inode in;
-    if (fs->read_only || !read_inode(fs, file->id, &in)) return false;
-    free_all_blocks(fs, &in);
-    in.mtime = in.ctime = rtc_now();
-    file->size = 0;
-    return write_inode(fs, file->id, &in, false);
+    uint32_t blocks = free_op_blocks(fs);
+    if (!begin_op(fs, blocks)) return false;
+    bool ok = read_inode(fs, (uint32_t)file->id, &in) && in.links_count != 0;
+    if (ok) {
+        free_all_blocks(fs, &in);
+        in.mtime = in.ctime = rtc_now();
+        ok = write_inode(fs, (uint32_t)file->id, &in, false);
+    }
+    end_op(fs, blocks);
+    if (ok) file->size = 0;
+    return ok;
 }
 
-static bool ext2_remove(const struct vfs_node *dir, const char *name, size_t length) {
-    struct ext2_fs *fs = dir->fs;
-    if (!begin_change(fs)) return false;
-    if (fs->read_only) return false;
+static bool remove_name(struct ext2_fs *fs, uint32_t dir, const char *name, size_t length) {
     struct lookup l = { name, length, 0 };
-    walk_directory(fs, dir->id, match, &l);
+    walk_directory(fs, dir, match, &l);
     struct inode in;
     if (l.found == 0 || !read_inode(fs, l.found, &in)) return false;
 
@@ -1072,28 +1525,30 @@ static bool ext2_remove(const struct vfs_node *dir, const char *name, size_t len
         walk_directory(fs, l.found, found_any, &not_empty);
         if (not_empty) return false;
     }
-    if (remove_entry(fs, dir->id, name, length) == 0) return false;
+    if (remove_entry(fs, dir, name, length) == 0) return false;
 
     if (directory) {
         in.links_count = 0;                         /* its entry and its "." */
-        struct inode parent;                        /* its ".." no longer names the parent */
-        if (read_inode(fs, dir->id, &parent)) {
-            parent.links_count--;
-            write_inode(fs, dir->id, &parent, false);
-        }
+        adjust_links(fs, dir, -1);                  /* its ".." no longer names the parent */
     } else {
         in.links_count--;
     }
     if (in.links_count == 0) {                      /* no names left: free it */
-        free_all_blocks(fs, &in);
-        free_inode(fs, l.found, directory);
-        save_groups(fs);
-        save_superblock(fs);
-        /* Linux records the time of deletion in dtime. We have no clock,
-           so we clear the whole inode instead: mode 0 means "unused". */
-        memset(&in, 0, sizeof(in));
+        /* Linux records the time of deletion in dtime; we clear the whole
+           inode instead: mode 0 means "unused". */
+        drop_inode(fs, l.found, &in);
+        return true;
     }
     return write_inode(fs, l.found, &in, false);
+}
+
+static bool ext2_remove(const struct vfs_node *dir, const char *name, size_t length) {
+    struct ext2_fs *fs = dir->fs;
+    uint32_t blocks = free_op_blocks(fs);
+    if (!begin_op(fs, blocks)) return false;
+    bool ok = remove_name(fs, (uint32_t)dir->id, name, length);
+    end_op(fs, blocks);
+    return ok;
 }
 
 /* Point a directory's ".." at a new parent. ".." is always the second
@@ -1117,106 +1572,115 @@ static bool set_parent(struct ext2_fs *fs, uint32_t dir, uint32_t parent) {
     return ok;
 }
 
-/* Add `change` to the link count of inode `number`. */
-static void adjust_links(struct ext2_fs *fs, uint32_t number, int change) {
-    struct inode in;
-    if (read_inode(fs, number, &in)) {
-        in.links_count += change;
-        write_inode(fs, number, &in, false);
-    }
-}
-
-static bool ext2_rename(const struct vfs_node *from, const char *name, size_t length,
-                        const struct vfs_node *to, const char *new_name, size_t new_length) {
-    struct ext2_fs *fs = from->fs;
-    if (!begin_change(fs)) return false;
-    if (fs->read_only || new_length > 255) return false;
+static bool rename_entry(struct ext2_fs *fs, uint32_t from, const char *name, size_t length,
+                         uint32_t to, const char *new_name, size_t new_length) {
     struct lookup l = { name, length, 0 };
-    walk_directory(fs, from->id, match, &l);
+    walk_directory(fs, from, match, &l);
     struct inode in;
     if (l.found == 0 || !read_inode(fs, l.found, &in)) return false;
     bool directory = (in.mode & MODE_TYPE) == MODE_DIRECTORY;
 
-    /* The new name first, then the old one goes: if the power failed in
-       between, the file would have two names, which e2fsck can fix,
-       rather than none, which would lose it. */
-    if (!add_entry(fs, to->id, new_name, new_length, l.found, in.mode)) return false;
-    if (remove_entry(fs, from->id, name, length) == 0) return false;
+    /* The new name first, then the old one goes: without a journal, if the
+       power failed in between, the file would have two names, which e2fsck
+       can fix, rather than none, which would lose it. */
+    if (!add_entry(fs, to, new_name, new_length, l.found, in.mode)) return false;
+    if (remove_entry(fs, from, name, length) == 0) return false;
 
-    if (directory && from->id != to->id) {
+    if (directory && from != to) {
         /* Its ".." now names the new parent: one link moves across. */
-        set_parent(fs, l.found, to->id);
-        adjust_links(fs, from->id, -1);
-        adjust_links(fs, to->id, +1);
+        set_parent(fs, l.found, to);
+        adjust_links(fs, from, -1);
+        adjust_links(fs, to, +1);
     }
     in.ctime = rtc_now();
     return write_inode(fs, l.found, &in, false);
 }
 
-static bool ext2_symlink(const struct vfs_node *dir, const char *name, size_t length,
-                         const char *target, struct vfs_node *out) {
-    struct ext2_fs *fs = dir->fs;
-    if (!begin_change(fs)) return false;
-    size_t target_length = strlen(target);
-    if (fs->read_only || length > 255 || target_length == 0 || target_length >= fs->block_size) {
-        return false;
-    }
-    uint32_t number = alloc_inode(fs, group_of_inode(fs, dir->id), false);
-    if (number == 0) return false;
+static bool ext2_rename(const struct vfs_node *from, const char *name, size_t length,
+                        const struct vfs_node *to, const char *new_name, size_t new_length) {
+    struct ext2_fs *fs = from->fs;
+    if (new_length > 255 || !begin_op(fs, OP_BLOCKS)) return false;
+    bool ok = rename_entry(fs, (uint32_t)from->id, name, length, (uint32_t)to->id, new_name, new_length);
+    end_op(fs, OP_BLOCKS);
+    return ok;
+}
 
+/* The data block of a link whose path is too long for the inode: the path,
+   the rest of it zeros. */
+static bool fill_link(struct ext2_fs *fs, struct inode *in, uint32_t near, const char *target, size_t length) {
+    uint32_t block = block_for_write(fs, in, 0, near, true, NULL);
+    uint8_t *buffer = block ? kmalloc(fs->block_size) : NULL;
+    if (buffer == NULL) return false;
+    memset(buffer, 0, fs->block_size);
+    memcpy(buffer, target, length);
+    bool ok = write_block(fs, block, buffer);
+    kfree(buffer);
+    return ok;
+}
+
+static bool make_link(struct ext2_fs *fs, uint32_t dir, const char *name, size_t length,
+                      const char *target, struct vfs_node *out) {
+    size_t target_length = strlen(target);
+    uint32_t near = group_of_inode(fs, dir), number = alloc_inode(fs, near, false);
+    if (number == 0) return false;
     struct inode in;
     memset(&in, 0, sizeof(in));
     in.mode = MODE_SYMLINK | 0777;               /* a link's own permissions are never used */
     in.links_count = 1;
     in.atime = in.ctime = in.mtime = rtc_now();
-    in.size = target_length;
-    uint8_t *buffer = NULL;
-    if (target_length < sizeof(in.block)) {
-        memcpy(in.block, target, target_length);  /* fast: no data block */
-    } else {
-        /* slow: one data block holding the path, the rest of it zeros */
-        buffer = kmalloc(fs->block_size);
-        uint32_t block = buffer ? block_for_write(fs, &in, 0, group_of_inode(fs, dir->id)) : 0;
-        if (block == 0) {
-            kfree(buffer);
-            free_inode(fs, number, false);
-            save_groups(fs);
-            save_superblock(fs);
-            return false;
-        }
-        memset(buffer, 0, fs->block_size);
-        memcpy(buffer, target, target_length);
-        write_block(fs, block, buffer);
-        kfree(buffer);
-    }
-    if (!write_inode(fs, number, &in, true) || !add_entry(fs, dir->id, name, length, number, in.mode)) {
+    in.size = (uint32_t)target_length;
+    bool fast = target_length < sizeof(in.block);
+    if (fast) memcpy(in.block, target, target_length);           /* no data block */
+    if ((!fast && !fill_link(fs, &in, near, target, target_length)) || !write_inode(fs, number, &in, true) ||
+        !add_entry(fs, dir, name, length, number, in.mode)) {
+        drop_inode(fs, number, &in);
         return false;
     }
     return make_node(fs, number, name, length, out);
 }
 
+static bool ext2_symlink(const struct vfs_node *dir, const char *name, size_t length,
+                         const char *target, struct vfs_node *out) {
+    struct ext2_fs *fs = dir->fs;
+    size_t target_length = strlen(target);
+    if (length > 255 || target_length == 0 || target_length >= fs->block_size) return false;
+    if (!begin_op(fs, OP_BLOCKS)) return false;
+    bool ok = make_link(fs, (uint32_t)dir->id, name, length, target, out);
+    end_op(fs, OP_BLOCKS);
+    return ok;
+}
+
 static bool ext2_link(const struct vfs_node *dir, const char *name, size_t length,
                       const struct vfs_node *file) {
     struct ext2_fs *fs = dir->fs;
-    if (!begin_change(fs)) return false;
     struct inode in;
-    if (fs->read_only || length > 255 || !read_inode(fs, file->id, &in)) return false;
-    if ((in.mode & MODE_TYPE) == MODE_DIRECTORY) return false;   /* would make loops */
-    if (!add_entry(fs, dir->id, name, length, file->id, in.mode)) return false;
-    in.links_count++;                            /* one more name for the same inode */
-    in.ctime = rtc_now();
-    return write_inode(fs, file->id, &in, false);
+    if (length > 255 || !begin_op(fs, OP_BLOCKS)) return false;
+    bool ok = read_inode(fs, (uint32_t)file->id, &in) &&
+              (in.mode & MODE_TYPE) != MODE_DIRECTORY &&         /* would make loops */
+              add_entry(fs, (uint32_t)dir->id, name, length, (uint32_t)file->id, in.mode);
+    if (ok) {
+        in.links_count++;                        /* one more name for the same inode */
+        in.ctime = rtc_now();
+        ok = write_inode(fs, (uint32_t)file->id, &in, false);
+    }
+    end_op(fs, OP_BLOCKS);
+    return ok;
 }
 
 /* chmod and chown (item 71): the permission bits, owner and group. */
 static bool ext2_setattr(struct vfs_node *node, uint16_t mode, uint32_t uid, uint32_t gid) {
     struct ext2_fs *fs = node->fs;
     struct inode in;
-    if (!read_inode(fs, (uint32_t)node->id, &in)) return false;
-    in.mode = (uint16_t)((in.mode & MODE_TYPE) | (mode & 07777));
-    set_owner(&in, uid, gid);
-    in.ctime = rtc_now();
-    if (!write_inode(fs, (uint32_t)node->id, &in, false)) return false;
+    if (!begin_op(fs, OP_BLOCKS)) return false;
+    bool ok = read_inode(fs, (uint32_t)node->id, &in) && in.links_count != 0;
+    if (ok) {
+        in.mode = (uint16_t)((in.mode & MODE_TYPE) | (mode & 07777));
+        set_owner(&in, uid, gid);
+        in.ctime = rtc_now();
+        ok = write_inode(fs, (uint32_t)node->id, &in, false);
+    }
+    end_op(fs, OP_BLOCKS);
+    if (!ok) return false;
     node->mode = in.mode;
     node->uid = uid;
     node->gid = gid;
@@ -1247,7 +1711,12 @@ const struct vfs_ops ext2_ops = {
     .link     = ext2_link,
     .setattr  = ext2_setattr,
     .sync     = ext2_sync,
+    .commit   = ext2_commit,
     .unmount  = ext2_unmount,
     .usage    = ext2_usage,
-    .shared_reads = true,       /* reads only use kmalloc buffers, and pointer_lock */
+    .map_page = ext2_map_page,
+    .page_written = ext2_page_written,
+    .file_key = ext2_file_key,
+    .shared_reads = true,       /* reads only use kmalloc buffers, and what has its own lock */
+    .shared_sync = true,        /* fs->ops keeps changes out */
 };

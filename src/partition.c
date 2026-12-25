@@ -13,7 +13,9 @@
      16-byte entries at byte 446. Type 0xEE means "this disk uses GPT".
      Extended partitions (types 0x05, 0x0F) are not followed.
    - GPT: sector 1 holds a header ("EFI PART") that says where its table
-     of 128-byte entries is. */
+     of 128-byte entries is.
+   Both count in the disk's own sectors, which can be bigger than 512 bytes
+   (item 88); block devices always count in 512-byte ones. */
 
 #define MBR_ENTRIES   446
 #define MBR_TYPE_GPT  0xEE
@@ -86,10 +88,10 @@ static bool all_zero(const uint8_t *p, size_t n) {
     return true;
 }
 
-static void scan_gpt(struct blockdev *disk) {
+static void scan_gpt(struct blockdev *disk, uint32_t per) {
     uint8_t *sector = kmalloc(SECTOR_SIZE);
     if (sector == NULL) return;
-    if (!blockdev_read(disk, 1, 1, sector) || memcmp(sector, GPT_SIGNATURE, 8) != 0) {
+    if (!blockdev_read(disk, per, 1, sector) || memcmp(sector, GPT_SIGNATURE, 8) != 0) {
         kprintf("partition: %s: the MBR says GPT, but there is no GPT header\n", disk->name);
         kfree(sector);
         return;
@@ -97,7 +99,7 @@ static void scan_gpt(struct blockdev *disk) {
     struct gpt_header h;
     memcpy(&h, sector, sizeof(h));
     if (h.entry_size < sizeof(struct gpt_entry) || h.entry_size > SECTOR_SIZE ||
-        (SECTOR_SIZE % h.entry_size) != 0 || h.entries_lba >= disk->sectors) {
+        (SECTOR_SIZE % h.entry_size) != 0 || h.entries_lba >= disk->sectors / per) {
         kprintf("partition: %s: the GPT header is damaged\n", disk->name);
         kfree(sector);
         return;
@@ -106,17 +108,18 @@ static void scan_gpt(struct blockdev *disk) {
     uint32_t count = h.entry_count < 128 ? h.entry_count : 128;
     int number = 0;
     for (uint32_t i = 0; i < count && number < MAX_PARTITIONS; i++) {
-        if (i % per_sector == 0 && !blockdev_read(disk, h.entries_lba + i / per_sector, 1, sector)) break;
+        if (i % per_sector == 0 && !blockdev_read(disk, h.entries_lba * per + i / per_sector, 1, sector)) break;
         struct gpt_entry e;
         memcpy(&e, sector + (i % per_sector) * h.entry_size, sizeof(e));
         if (all_zero(e.type_guid, 16)) continue;
-        if (e.last < e.first) continue;
-        add_partition(disk, ++number, e.first, e.last - e.first + 1, "GPT partition");
+        if (e.last < e.first || e.last >= disk->sectors / per) continue;
+        add_partition(disk, ++number, e.first * per, (e.last - e.first + 1) * per, "GPT partition");
     }
     kfree(sector);
 }
 
 void partition_scan(struct blockdev *disk) {
+    uint32_t per = disk->sector_size / SECTOR_SIZE;     /* 1, but for bigger sectors */
     uint8_t *sector = kmalloc(SECTOR_SIZE);
     if (sector == NULL) return;
     if (!blockdev_read(disk, 0, 1, sector) || sector[510] != 0x55 || sector[511] != 0xAA) {
@@ -137,7 +140,7 @@ void partition_scan(struct blockdev *disk) {
     }
     for (int i = 0; i < 4; i++) {
         if (entries[i].type == MBR_TYPE_GPT) {
-            scan_gpt(disk);
+            scan_gpt(disk, per);
             return;
         }
     }
@@ -154,6 +157,6 @@ void partition_scan(struct blockdev *disk) {
         kind[n] = hex[e->type >> 4];
         kind[n + 1] = hex[e->type & 15];
         kind[n + 2] = '\0';
-        add_partition(disk, i + 1, e->first, e->count, kind);
+        add_partition(disk, i + 1, (uint64_t)e->first * per, (uint64_t)e->count * per, kind);
     }
 }

@@ -1,14 +1,40 @@
 #include "blockdev.h"
 #include "bcache.h"
+#include "heap.h"
+#include "memory.h"
 #include "print.h"
 #include "string.h"
+#include "tsc.h"
+#include "vmm.h"
 
 static struct blockdev *devices[BLOCKDEV_MAX];
 static int device_count;
 
 void partition_scan(struct blockdev *disk);     /* partition.c */
 
+/* A whole disk's requests. */
+static bool make_requests(struct blockdev *d) {
+    if (d->sector_size < SECTOR_SIZE) d->sector_size = SECTOR_SIZE;
+    if (d->max_sectors > BLK_MAX_SECTORS) d->max_sectors = BLK_MAX_SECTORS;
+    if (d->ops->submit == NULL) d->depth = 4;       /* each is done as it is sent */
+    if (d->depth < 1) d->depth = 1;
+    d->requests = kmalloc((size_t)d->depth * sizeof(*d->requests));
+    if (d->requests == NULL) return false;
+    memset(d->requests, 0, (size_t)d->depth * sizeof(*d->requests));
+    for (int i = d->depth - 1; i >= 0; i--) {
+        d->requests[i].disk = d;
+        d->requests[i].slot = i;
+        d->requests[i].next = d->free_requests;
+        d->free_requests = &d->requests[i];
+    }
+    return true;
+}
+
 bool blockdev_add(struct blockdev *d) {
+    if (d->parent == NULL && !make_requests(d)) {
+        kprintf_error("blockdev: no memory for %s\n", d->name);
+        return false;
+    }
     int index = __atomic_fetch_add(&device_count, 1, __ATOMIC_SEQ_CST);
     if (index >= BLOCKDEV_MAX) {
         __atomic_fetch_sub(&device_count, 1, __ATOMIC_SEQ_CST);
@@ -68,14 +94,177 @@ bool blockdev_write(struct blockdev *d, uint64_t lba, uint32_t count, const void
     return ok;
 }
 
+/* ---- Requests (item 82) --------------------------------------------------- */
+
+struct blk_request *blockdev_request_get(struct blockdev *disk, bool wait) {
+    struct thread *me = thread_current();
+    uint64_t start = tsc_now();
+    lock_acquire(&disk->queue_lock);
+    while (disk->free_requests == NULL && wait) {
+        wait_queue_add(&disk->queue_waiters, me);
+        lock_release(&disk->queue_lock);
+        blockdev_doze(disk, start);
+        lock_acquire(&disk->queue_lock);
+        wait_queue_remove(&disk->queue_waiters, me);
+    }
+    struct blk_request *r = disk->free_requests;
+    if (r) disk->free_requests = r->next;
+    lock_release(&disk->queue_lock);
+    if (r == NULL) return NULL;
+    r->pieces = r->items = 0;
+    r->finished = NULL;
+    r->waiter = NULL;
+    r->ok = r->done = false;
+    return r;
+}
+
+void blockdev_request_put(struct blk_request *r) {
+    struct blockdev *disk = r->disk;
+    lock_acquire(&disk->queue_lock);
+    r->next = disk->free_requests;
+    disk->free_requests = r;
+    wait_queue_wake_all(&disk->queue_waiters);
+    lock_release(&disk->queue_lock);
+}
+
+bool blockdev_request_add(struct blk_request *r, void *data, uint32_t bytes) {
+    uint64_t virt = (uint64_t)data;
+    if ((virt & 3) || (r->pieces > 0 && (virt & (PAGE_SIZE - 1)))) return false;
+    if (r->pieces > 0) {
+        const struct blk_piece *last = &r->piece[r->pieces - 1];
+        if ((last->phys + last->bytes) & (PAGE_SIZE - 1)) return false;
+    }
+    while (bytes > 0) {
+        uint32_t chunk = PAGE_SIZE - (uint32_t)(virt & (PAGE_SIZE - 1));
+        if (chunk > bytes) chunk = bytes;
+        uint64_t phys = vmm_translate(virt);
+        if (phys == 0 || r->pieces == BLK_MAX_PIECES) return false;
+        r->piece[r->pieces++] = (struct blk_piece){ phys, chunk };
+        virt += chunk;
+        bytes -= chunk;
+    }
+    return true;
+}
+
+/* For a driver that cannot queue: do it now. Its buffer must be one block
+   of kernel memory, which several pages from here and there are not. */
+static bool do_now(struct blockdev *d, struct blk_request *r) {
+    if (r->op == BLK_FLUSH) return d->ops->flush == NULL || d->ops->flush(d);
+    uint8_t *buffer = r->pieces == 1 ? phys_to_virt(r->piece[0].phys)
+                                     : kmalloc((size_t)r->count * SECTOR_SIZE);
+    if (buffer == NULL) return false;
+    bool write = r->op == BLK_WRITE;
+    if (r->pieces > 1 && write) {
+        for (int i = 0, at = 0; i < r->pieces; at += (int)r->piece[i++].bytes) {
+            memcpy(buffer + at, phys_to_virt(r->piece[i].phys), r->piece[i].bytes);
+        }
+    }
+    bool ok = write ? d->ops->write(d, r->lba, r->count, buffer) : d->ops->read(d, r->lba, r->count, buffer);
+    if (r->pieces > 1) {
+        for (int i = 0, at = 0; ok && !write && i < r->pieces; at += (int)r->piece[i++].bytes) {
+            memcpy(phys_to_virt(r->piece[i].phys), buffer + at, r->piece[i].bytes);
+        }
+        kfree(buffer);
+    }
+    return ok;
+}
+
+/* "disk fail DEV N": should this call fail? */
+static bool made_to_fail(struct blockdev *disk) {
+    uint32_t fail = __atomic_load_n(&disk->fail_next, __ATOMIC_RELAXED);
+    while (fail > 0) {
+        if (__atomic_compare_exchange_n(&disk->fail_next, &fail, fail - 1, false,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return true;
+    }
+    return false;
+}
+
+void blockdev_submit(struct blk_request *r) {
+    struct blockdev *disk = r->disk;
+    struct thread *me = thread_current();
+    bool alone = r->op == BLK_FLUSH && disk->flush_alone;
+    uint64_t start = tsc_now();
+    lock_acquire(&disk->queue_lock);
+    /* A flush that wants the disk to itself first keeps new requests out,
+       then waits for those that are on their way. */
+    for (bool mine = false;;) {
+        if (alone && !disk->alone) disk->alone = mine = true;
+        if (mine ? disk->active == 0 : !disk->alone) break;
+        wait_queue_add(&disk->queue_waiters, me);
+        lock_release(&disk->queue_lock);
+        blockdev_doze(disk, start);
+        lock_acquire(&disk->queue_lock);
+        wait_queue_remove(&disk->queue_waiters, me);
+    }
+    disk->active++;
+    if (disk->active > disk->most_active) disk->most_active = disk->active;
+    lock_release(&disk->queue_lock);
+
+    if (made_to_fail(disk)) blockdev_complete(r, false);
+    else if (disk->ops->submit) disk->ops->submit(disk, r);
+    else blockdev_complete(r, do_now(disk, r));
+}
+
+void blockdev_complete(struct blk_request *r, bool ok) {
+    struct blockdev *disk = r->disk;
+    lock_acquire(&disk->queue_lock);
+    disk->active--;
+    disk->completed++;
+    if (r->op == BLK_FLUSH && disk->flush_alone) disk->alone = false;
+    if (disk->flush_alone) wait_queue_wake_all(&disk->queue_waiters);
+    r->ok = ok;
+    void (*finished)(struct blk_request *) = r->finished;
+    if (finished == NULL) {
+        /* The waiter may take the request back as soon as `done` is set, so
+           that and the wake-up happen under the lock it looks with. */
+        r->done = true;
+        if (r->waiter) thread_unblock(r->waiter);
+    }
+    lock_release(&disk->queue_lock);
+    if (finished) finished(r);
+}
+
+void blockdev_doze(struct blockdev *disk, uint64_t since) {
+    const struct blockdev_ops *ops = disk->ops;
+    if (disk->no_interrupt || !thread_block_timeout(20 * 1000000ull)) {
+        /* No interrupt, or none for 20 ms: look for ourselves. */
+        if (ops->poll) ops->poll(disk);
+        if (disk->no_interrupt) thread_yield();
+    }
+    if (ops->give_up && tsc_to_us(tsc_now() - since) > BLOCKDEV_TIMEOUT_MS * 1000ull) ops->give_up(disk);
+}
+
+bool blockdev_wait(struct blk_request *r) {
+    struct blockdev *disk = r->disk;
+    uint64_t start = tsc_now();
+    lock_acquire(&disk->queue_lock);
+    r->waiter = thread_current();
+    while (!r->done) {
+        lock_release(&disk->queue_lock);
+        blockdev_doze(disk, start);
+        lock_acquire(&disk->queue_lock);
+    }
+    lock_release(&disk->queue_lock);
+    return r->ok;
+}
+
 bool blockdev_flush(struct blockdev *d) {
     uint64_t offset;
     struct blockdev *disk = blockdev_disk(d, &offset);
     if (!bcache_flush(disk)) return false;
-    return disk->ops->flush == NULL || disk->ops->flush(disk);
+    if (disk->ops->submit == NULL && disk->ops->flush == NULL) return true;
+    struct blk_request *r = blockdev_request_get(disk, true);
+    if (r == NULL) return false;
+    r->op = BLK_FLUSH;
+    r->lba = r->count = 0;
+    blockdev_submit(r);
+    bool ok = blockdev_wait(r);
+    blockdev_request_put(r);
+    return ok;
 }
 
-/* One driver call, tried up to BLOCKDEV_RETRIES times. */
+/* One command, tried up to BLOCKDEV_RETRIES times. `buffer` fits the rules
+   for pieces. */
 static bool try_transfer(struct blockdev *disk, bool write, uint64_t lba, uint32_t count, void *buffer) {
     for (int attempt = 0; attempt < BLOCKDEV_RETRIES; attempt++) {
         if (attempt > 0) {
@@ -83,22 +272,28 @@ static bool try_transfer(struct blockdev *disk, bool write, uint64_t lba, uint32
             if (disk->ops->reset) disk->ops->reset(disk);
         }
         bool ok;
-        uint32_t fail = __atomic_load_n(&disk->fail_next, __ATOMIC_RELAXED);
-        if (fail > 0 && __atomic_compare_exchange_n(&disk->fail_next, &fail, fail - 1, false,
-                                                    __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
-            ok = false;                         /* "disk fail": a made-up error */
+        if (disk->ops->submit == NULL) {
+            ok = !made_to_fail(disk) && (write ? disk->ops->write(disk, lba, count, buffer)
+                                               : disk->ops->read(disk, lba, count, buffer));
         } else {
-            ok = write ? disk->ops->write(disk, lba, count, buffer)
-                       : disk->ops->read(disk, lba, count, buffer);
+            struct blk_request *r = blockdev_request_get(disk, true);
+            if (r == NULL) return false;
+            r->op = write ? BLK_WRITE : BLK_READ;
+            r->lba = lba;
+            r->count = count;
+            ok = blockdev_request_add(r, buffer, count * SECTOR_SIZE);
+            if (ok) {
+                blockdev_submit(r);
+                ok = blockdev_wait(r);
+            }
+            blockdev_request_put(r);
         }
         if (ok) return true;
     }
     return false;
 }
 
-bool blockdev_transfer(struct blockdev *disk, bool write, uint64_t lba, uint32_t count, void *buffer) {
-    if (!in_range(disk, lba, count) || disk->ops == NULL) return false;
-    if (write && disk->read_only) return false;
+static bool transfer_direct(struct blockdev *disk, bool write, uint64_t lba, uint32_t count, void *buffer) {
     uint8_t *at = buffer;
     while (count > 0) {
         uint32_t n = count < disk->max_sectors ? count : disk->max_sectors;
@@ -120,6 +315,51 @@ bool blockdev_transfer(struct blockdev *disk, bool write, uint64_t lba, uint32_t
     return true;
 }
 
+/* A transfer the disk cannot do as asked: the memory is not on a multiple
+   of 4, or the range covers only part of a sector of a disk with bigger ones
+   (item 88). Through a buffer of whole disk sectors, a page at a time; to
+   write part of one, the rest of it is read first. */
+static bool transfer_bounced(struct blockdev *disk, bool write, uint64_t lba, uint32_t count, uint8_t *buffer) {
+    uint32_t unit = disk->sector_size / SECTOR_SIZE;
+    uint8_t *page = kmalloc(PAGE_SIZE);
+    if (page == NULL) return false;
+    bool ok = true;
+    while (ok && count > 0) {
+        uint32_t skip = (uint32_t)(lba % unit);
+        uint32_t n = PAGE_SIZE / SECTOR_SIZE - skip;
+        if (n > count) n = count;
+        uint32_t whole = (skip + n + unit - 1) / unit * unit;
+        if (!write) {
+            ok = transfer_direct(disk, false, lba - skip, whole, page);
+            if (ok) memcpy(buffer, page + skip * SECTOR_SIZE, n * SECTOR_SIZE);
+        } else if (skip == 0 && whole == n) {
+            memcpy(page, buffer, n * SECTOR_SIZE);
+            ok = transfer_direct(disk, true, lba, n, page);
+        } else {
+            mutex_lock(&disk->rmw_lock);
+            ok = transfer_direct(disk, false, lba - skip, whole, page);
+            if (ok) {
+                memcpy(page + skip * SECTOR_SIZE, buffer, n * SECTOR_SIZE);
+                ok = transfer_direct(disk, true, lba - skip, whole, page);
+            }
+            mutex_unlock(&disk->rmw_lock);
+        }
+        lba += n;
+        count -= n;
+        buffer += (uint64_t)n * SECTOR_SIZE;
+    }
+    kfree(page);
+    return ok;
+}
+
+bool blockdev_transfer(struct blockdev *disk, bool write, uint64_t lba, uint32_t count, void *buffer) {
+    if (!in_range(disk, lba, count) || disk->ops == NULL) return false;
+    if (write && disk->read_only) return false;
+    uint32_t unit = disk->sector_size / SECTOR_SIZE;
+    if (((uint64_t)buffer & 3) || (lba | count) % unit) return transfer_bounced(disk, write, lba, count, buffer);
+    return transfer_direct(disk, write, lba, count, buffer);
+}
+
 static void pad(size_t used, size_t width) {
     for (size_t i = used; i < width; i++) kprintf(" ");
 }
@@ -136,6 +376,11 @@ void blockdev_list(void) {
                 d->retries, d->failures);
         if (d->parent) kprintf("partition of %s at sector %lu", d->parent->name, d->start);
         else kprintf("%s", d->model);
+        if (d->sector_size > SECTOR_SIZE) kprintf(", %u-byte sectors", d->sector_size);
+        if (d->ops && d->ops->submit) {
+            kprintf(", queue %d (most used %d, %s)", d->depth, d->most_active,
+                    d->no_interrupt ? "polled" : "interrupts");
+        }
         if (d->read_only) kprintf(" (read-only)");
         kprintf("\n");
     }

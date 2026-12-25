@@ -72,6 +72,41 @@ mount nvme0 /mnt/again
 cat /mnt/again/new.txt | grep "to NVMe"
 umount /mnt/again
 
+# Requests are queued and finish by interrupt
+disk | grep "vda " | grep "queue 32" | grep interrupts
+disk | grep "sda " | grep "queue 32" | grep interrupts
+disk | grep "nvme0 " | grep "queue 63" | grep interrupts
+
+# Disks with 4 KiB sectors: NVMe with GPT and ext3, virtio-blk with FAT32
+disk | grep "nvme1 " | grep "4096-byte sectors"
+disk | grep "vdb " | grep "4096-byte sectors"
+cat /mnt/nvme1p1/hello.txt | grep "extra disk"
+cat /mnt/vdb/hello.txt | grep "extra disk"
+run fattest /mnt/vdb
+run fattest /mnt/nvme1p1
+
+# Files written by several programs at once, and read back from the disk
+run filestress /home
+run filestress /fat
+run filestress /mnt/nvme1p1
+run filestress /mnt/vdb
+run filestress /mnt/sda1 4
+run filestress /tmp 8
+cache drop
+run filestress verify /home
+run filestress verify /fat
+run filestress verify /mnt/nvme1p1
+run filestress verify /mnt/vdb
+run filestress verify /mnt/sda1
+rm -r /home/fstress
+
+# A mapped file, and the same file read and written, are one
+run mmaptest file /home
+run mmaptest file /mnt/nvme1p1
+run mmaptest file /mnt/vdb
+run mmaptest copied /fat
+run mmaptest copied /tmp
+
 # A USB stick (xHCI, bulk-only SCSI) with an MBR and ext2: read, write,
 # read back from the stick itself, unmount and mount again
 usb | grep "usb0 on port"

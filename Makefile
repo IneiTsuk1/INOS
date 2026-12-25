@@ -27,7 +27,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES))
 
-.PHONY: run-hw all run debug test clean
+.PHONY: run-hw all run debug test testdisks crashtest clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -107,7 +107,7 @@ test.iso: build/kernel tests/limine.conf
 	$(call make_iso,tests/limine.conf,$@)
 
 # Two disks on one IDE channel:
-#   disk 0 (master): root.img, a 48 MiB ext2 image of root/ plus the programs
+#   disk 0 (master): root.img, a 64 MiB ext2 image of root/ plus the programs
 #   disk 1 (slave):  disk.img, the 64 MiB FAT32 image of disk/ from step 12
 DISKFLAGS := -device piix3-ide,id=piix \
              -drive id=root,file=root.img,format=raw,if=none \
@@ -245,10 +245,13 @@ disk.img: $(DISK_FILES)
 # mke2fs -d copies a folder into the new file system. We build the folder
 # in build/root: everything in root/, plus the programs in /bin.
 # If mke2fs is not on your PATH, run: make MKE2FS=/path/to/mke2fs
+# -J adds a journal, as ext3 has (docs/storage.md); with 4 KiB blocks, the
+# pages of a mapped file can be the block cache's own.
 MKE2FS ?= mke2fs
 # debugfs then gives every file inos's owner and mode (tools/disk_owners.py,
 # item 71): it comes with mke2fs (e2fsprogs), from the same folder.
 DEBUGFS ?= $(patsubst %mke2fs,%debugfs,$(MKE2FS))
+E2FSCK ?= $(patsubst %mke2fs,%e2fsck,$(MKE2FS))
 
 # They take a few seconds each, so they are kept.
 WALLPAPERS := build/wallpapers/aurora.bmp build/wallpapers/day.bmp build/wallpapers/night.bmp
@@ -275,7 +278,7 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) $(PACKAGE_FILES) $
 	cp third_party/dejavu/DejaVuSans.ttf third_party/dejavu/LICENSE build/root/fonts/
 	python3 tools/make_wav.py build/root/sounds/tone.wav 440 0.5 44100 2
 	python3 tools/make_wav.py build/root/sounds/mono.wav 660 0.3 22050 1
-	$(MKE2FS) -q -t ext2 -b 1024 -O ^dir_index -L myroot -d build/root root.img 48M
+	$(MKE2FS) -q -t ext2 -b 4096 -J size=4 -O ^dir_index -L myroot -d build/root root.img 64M
 	python3 tools/disk_owners.py build/root > build/owners.debugfs
 	$(DEBUGFS) -w -f build/owners.debugfs root.img > build/owners.log 2>&1
 	@if grep -q -i "error\|not found\|usage" build/owners.log; then cat build/owners.log; rm -f root.img; exit 1; fi
@@ -302,12 +305,14 @@ debug: myos.iso root.img disk.img
 # ends QEMU through the isa-debug-exit device. The disks are copies, so the
 # test never changes root.img or disk.img. The log is kept in build/test.log.
 
-# Four more disks for the storage self-test, one per other disk driver,
-# each holding the small ext2 file system build/part.img:
+# More disks for the storage self-test, one per other disk driver, each
+# holding the small ext2 file system build/part.img:
 #   virtio-blk (vda): an MBR partition table, so it is vda1
 #   AHCI (sda), on the q35 machine's own SATA controller: GPT, so sda1
 #   NVMe (nvme0): no partition table, the file system fills the disk
 #   USB (usb0), a stick on an xHCI controller: MBR, so usb0p1
+# and two whose sectors are 4 KiB: NVMe (nvme1) with a GPT and an ext3 file
+# system, build/part4k.img, and virtio-blk (vdb), all FAT32, build/fat4k.img.
 TESTDISKFLAGS := -drive id=vd,file=build/test-vdisk.img,format=raw,if=none \
                  -device virtio-blk-pci,drive=vd,disable-legacy=off,disable-modern=on \
                  -drive id=sd,file=build/test-sdisk.img,format=raw,if=none \
@@ -316,7 +321,11 @@ TESTDISKFLAGS := -drive id=vd,file=build/test-vdisk.img,format=raw,if=none \
                  -device nvme,serial=inos0,drive=nv \
                  -device qemu-xhci,id=xhci \
                  -drive id=ud,file=build/test-udisk.img,format=raw,if=none \
-                 -device usb-storage,bus=xhci.0,drive=ud
+                 -device usb-storage,bus=xhci.0,drive=ud \
+                 -drive id=n4,file=build/test-n4disk.img,format=raw,if=none \
+                 -device nvme,serial=inos1,drive=n4,logical_block_size=4096,physical_block_size=4096 \
+                 -drive id=v4,file=build/test-v4disk.img,format=raw,if=none \
+                 -device virtio-blk-pci,drive=v4,disable-legacy=off,disable-modern=on,logical_block_size=4096,physical_block_size=4096
 # The hardware the drivers-and-hardware tests need (item 48-53): a USB
 # keyboard and mouse on the same xHCI controller, and an HD Audio card
 # whose output QEMU writes to build/test-audio.wav.
@@ -347,22 +356,46 @@ build/part.img:
 	echo "found on an extra disk" > build/part/hello.txt
 	$(MKE2FS) -q -t ext2 -b 1024 -L extra -d build/part build/part.img 4M
 
-test: myos.iso test.iso root.img disk.img build/part.img
+# (4 KiB is the smallest block a disk with 4 KiB sectors can have.)
+build/part4k.img: build/part.img
+	$(MKE2FS) -q -t ext3 -b 4096 -J size=4 -L extra4k -d build/part $@ 12M
+
+build/fat4k.img: build/part.img
+	rm -f $@
+	dd if=/dev/zero of=$@ bs=1M count=16 status=none
+	mkfs.fat -F 32 -S 4096 -s 1 -n FAT4K $@ > /dev/null
+	MTOOLS_SKIP_CHECK=1 mcopy -i $@ build/part/hello.txt ::/
+
+TESTDISKIMAGES := build/part.img build/part4k.img build/fat4k.img
+
+# Fresh copies of every disk.
+testdisks: root.img disk.img $(TESTDISKIMAGES)
 	cp root.img build/test-root.img
 	cp disk.img build/test-disk.img
 	python3 tools/make_disk.py build/test-vdisk.img 8 mbr build/part.img
 	python3 tools/make_disk.py build/test-sdisk.img 8 gpt build/part.img
 	python3 tools/make_disk.py build/test-ndisk.img 4 none build/part.img
 	python3 tools/make_disk.py build/test-udisk.img 8 mbr build/part.img
+	python3 tools/make_disk.py build/test-n4disk.img 16 gpt build/part4k.img 4096
+	cp build/fat4k.img build/test-v4disk.img
+
+test: myos.iso test.iso testdisks
 	rm -f build/test-audio.wav
 	./tests/run-selftest.sh build/test.log $(TESTQEMUFLAGS)
 	@echo "Checking the FAT32 disk the test wrote to:"
 	fsck.fat -n build/test-disk.img
+	fsck.fat -n build/test-v4disk.img
+	@echo "Checking the ext2 disk:"
+	$(E2FSCK) -fn build/test-root.img
 	@echo "Checking the sound the test played (two tones, 440 and 660 Hz):"
 	python3 tests/check_audio.py build/test-audio.wav 440 660
 	@echo "Hardware tests with the host's help (serial, USB input, power button, reset):"
 	cp root.img build/test-root.img
 	python3 tests/hwtest.py $(HWQEMUFLAGS)
+
+# Cuts the power at many moments and checks what is left (tests/crash.py).
+crashtest: test.iso root.img
+	MKE2FS=$(MKE2FS) python3 tests/crash.py build/crash $(CRASHES)
 
 clean:
 	rm -rf build myos.iso test.iso user/build

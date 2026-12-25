@@ -1,6 +1,9 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "lock.h"
+#include "mutex.h"
+#include "thread.h"
 
 /* Block devices: every disk, whatever its controller (IDE, virtio, AHCI,
    NVMe), and every partition on one, as the same kind of thing. A driver
@@ -19,30 +22,95 @@
 #define BLOCKDEV_MAX_ERRORS 8       /* failed transfers before read-only      */
 
 struct blockdev;
+struct thread;
 
-/* What a driver provides. `count` is at most the device's max_sectors,
-   and the range is always inside the disk. */
+/* One command to a disk (item 82). A disk has a fixed set of them, as many
+   as it can work on at once. Whoever wants one takes it
+   (blockdev_request_get), fills in op, lba, count and the memory pieces,
+   and sends it (blockdev_submit). When the disk is done, from its
+   interrupt, either `finished` is called, or blockdev_wait returns. */
+enum blk_op { BLK_READ, BLK_WRITE, BLK_FLUSH };
+
+/* Memory a request reads into or writes from: physically contiguous, so
+   within one page. Starts on a multiple of 4 bytes; every piece but the
+   first starts, and every piece but the last ends, on a page boundary. */
+struct blk_piece {
+    uint64_t phys;
+    uint32_t bytes;
+};
+#define BLK_MAX_PIECES  33          /* 128 KiB that starts inside a page */
+#define BLK_MAX_SECTORS 256
+
+struct blk_request {
+    struct blockdev *disk;
+    enum blk_op op;
+    uint64_t lba;                   /* in 512-byte sectors, as everywhere */
+    uint32_t count;
+    int pieces;
+    struct blk_piece piece[BLK_MAX_PIECES];
+    /* Called with the result in `ok`, with interrupts off: it may not sleep,
+       and gives the request back itself. NULL: someone calls blockdev_wait. */
+    void (*finished)(struct blk_request *r);
+    void *item[BLK_MAX_PIECES - 1]; /* for whoever sent it: one per page */
+    int items;
+    bool ok;
+    bool done;
+    struct thread *waiter;
+    int slot;                       /* its number: 0 to depth - 1 */
+    struct blk_request *next;       /* free, or on a driver's list */
+};
+
+/* What a driver provides: `submit` if it can queue commands, else `read`
+   and `write`, which return when the transfer is done. `count` is at most
+   the device's max_sectors, and the range is always inside the disk and
+   lined up on its sector size. */
 struct blockdev_ops {
     bool (*read)(struct blockdev *d, uint64_t lba, uint32_t count, void *buffer);
     bool (*write)(struct blockdev *d, uint64_t lba, uint32_t count, const void *buffer);
     /* Make what was written durable (the disk's own cache). NULL: writes
-       are durable when they are done. */
+       are durable when they are done. (With `submit`: a BLK_FLUSH.) */
     bool (*flush)(struct blockdev *d);
     /* Get the controller back into a known state after an error. NULL if
        there is nothing to do. */
     void (*reset)(struct blockdev *d);
+
+    /* Send a request to the disk. It must not sleep. When the disk
+       answers, the driver calls blockdev_complete. */
+    void (*submit)(struct blockdev *d, struct blk_request *r);
+    /* Complete whatever the disk has finished: what the interrupt does,
+       for when there is none, or one got lost. */
+    void (*poll)(struct blockdev *d);
+    /* The disk has not answered for BLOCKDEV_TIMEOUT_MS: stop it, so that it
+       no longer touches memory, and complete everything it had as failed. */
+    void (*give_up)(struct blockdev *d);
 };
+
+#define BLOCKDEV_TIMEOUT_MS 10000
 
 struct blockdev {
     char name[12];                  /* "ata0", "vda", "sda", "nvme0", "vda1" */
     char model[41];
-    uint64_t sectors;
+    uint64_t sectors;               /* of 512 bytes, whatever sector_size is */
     uint32_t max_sectors;           /* per driver call */
+    uint32_t sector_size;           /* the smallest piece the disk itself reads or
+                                       writes: 512 (also if 0), or up to 4096 (item 88) */
     const struct blockdev_ops *ops; /* NULL for a partition */
     void *driver;                   /* the driver's own data */
     struct blockdev *parent;        /* a partition: sectors start.. of parent */
     uint64_t start;
     int index;                      /* set by blockdev_add */
+    /* Requests (whole disks only). The driver sets depth: how many at once. */
+    int depth;
+    bool flush_alone;               /* a flush may not be queued with other commands (NCQ) */
+    bool no_interrupt;              /* completions must be polled for */
+    struct blk_request *requests, *free_requests;
+    struct lock queue_lock;         /* guards the free list and what follows */
+    struct wait_queue queue_waiters;
+    int active;                     /* sent, not completed */
+    bool alone;                     /* a flush has the disk to itself, or waits to */
+    int most_active;                /* the most there were at once */
+    uint64_t completed;
+    struct mutex rmw_lock;          /* one writer of part of a disk sector at a time */
     /* Counters, and what error handling decided. */
     uint64_t sectors_read, sectors_written;
     uint64_t retries, failures;
@@ -69,9 +137,33 @@ bool blockdev_write(struct blockdev *d, uint64_t lba, uint32_t count, const void
 /* Make every write so far durable. */
 bool blockdev_flush(struct blockdev *d);
 
-/* Only the block cache calls this: a transfer on a whole disk, straight
-   to the driver, split to max_sectors, with retries and error handling. */
+/* ---- For the block cache (whole disks only) ---- */
+
+/* A transfer straight to the driver, split to max_sectors, with retries and
+   error handling. Returns when it is done. Any address and any range will
+   do: what the disk cannot do directly goes through a buffer. */
 bool blockdev_transfer(struct blockdev *disk, bool write, uint64_t lba, uint32_t count, void *buffer);
+
+/* A free request, or NULL: at once if !wait, else only if out of memory. */
+struct blk_request *blockdev_request_get(struct blockdev *disk, bool wait);
+void blockdev_request_put(struct blk_request *r);
+
+/* Add `bytes` at `data` (kernel memory) to a request's pieces. False if it
+   does not fit the rules for pieces. */
+bool blockdev_request_add(struct blk_request *r, void *data, uint32_t bytes);
+
+/* Send it. A driver that cannot queue does it right here. */
+void blockdev_submit(struct blk_request *r);
+
+/* Sleep until it is done (only without `finished`). Returns r->ok. */
+bool blockdev_wait(struct blk_request *r);
+
+/* For anyone who sleeps until an interrupt of this disk: sleep a moment, and
+   look after a disk that does not answer. `since`: tsc_now() when it began. */
+void blockdev_doze(struct blockdev *disk, uint64_t since);
+
+/* For drivers: the disk has finished r. Interrupts may be off. */
+void blockdev_complete(struct blk_request *r, bool ok);
 
 /* The whole disk a device is on, and where its sector 0 is there. */
 struct blockdev *blockdev_disk(struct blockdev *d, uint64_t *offset);

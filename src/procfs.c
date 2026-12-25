@@ -82,9 +82,9 @@ static void show_cache(int pid) {
     struct bcache_stats s;
     bcache_get_stats(&s);
     kprintf("enabled:   %s\nblocks:    %lu of %lu\nhits:      %lu\nmisses:    %lu\n"
-            "evictions: %lu\nwrites:    %lu\ndirty:     %lu\nread-ahead: %lu\n",
+            "evictions: %lu\nwrites:    %lu\ndirty:     %lu\nread-ahead: %lu\nmapped:    %lu\n",
             s.enabled ? "yes" : "no", s.used, s.capacity, s.hits, s.misses, s.evictions,
-            s.writes, s.dirty, s.read_ahead);
+            s.writes, s.dirty, s.read_ahead, s.mapped);
 }
 
 static const char *state_name(enum thread_state state) {

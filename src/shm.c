@@ -2,7 +2,8 @@
    shm.h. Every object is on one list, under objects_lock (a spinlock: it
    guards the list and the reference counts, and is held briefly). Each
    object's pages are guarded by its own mutex, since making a page may
-   read the file, and writing back writes it: both sleep. */
+   read the file, and writing back writes it: both sleep. A file's pages are
+   the block cache's own wherever they can be (item 83). */
 #include "shm.h"
 #include "heap.h"
 #include "lock.h"
@@ -36,6 +37,11 @@ struct mem_object {
     uint64_t capacity;              /* entries in `frames`                 */
     uint64_t *frames;               /* per page: its frame, or 0 if not made */
     uint8_t *dirty;                 /* is_file: per page, written since read */
+    /* is_file: the pages that are the block cache's own (item 83), and where
+       they are on the disk: 0 for a page of ours, a copy that is read from
+       the file and written back to it. */
+    struct blockdev *disk;
+    uint64_t *lba;
 };
 
 static struct mem_object *objects;
@@ -51,10 +57,16 @@ static bool grow_table(struct mem_object *obj, uint64_t pages) {
     if (pages <= obj->capacity) return true;
     uint64_t *frames = kmalloc(pages * sizeof(uint64_t));
     uint8_t *dirty = kmalloc(pages);
-    if (frames == NULL || dirty == NULL) {
+    uint64_t *lba = obj->is_file ? kmalloc(pages * sizeof(uint64_t)) : NULL;
+    if (frames == NULL || dirty == NULL || (obj->is_file && lba == NULL)) {
         kfree(frames);
         kfree(dirty);
+        kfree(lba);
         return false;
+    }
+    if (lba) {                                  /* a file's table is made once */
+        memset(lba, 0, pages * sizeof(uint64_t));
+        obj->lba = lba;
     }
     memset(frames, 0, pages * sizeof(uint64_t));
     memset(dirty, 0, pages);
@@ -81,6 +93,11 @@ static struct mem_object *new_object(void) {
 /* Let go of the pages from `first` on (with the mutex held, or alone). */
 static void drop_pages(struct mem_object *obj, uint64_t first) {
     for (uint64_t i = first; i < obj->capacity; i++) {
+        if (obj->frames[i] && obj->lba && obj->lba[i]) {
+            struct vfs_page page = { obj->disk, obj->lba[i], obj->frames[i] };
+            vfs_unmap_page(&page);
+            obj->lba[i] = 0;
+        }
         if (obj->frames[i]) pmm_page_put(obj->frames[i]);
         obj->frames[i] = 0;
         obj->dirty[i] = 0;
@@ -113,6 +130,7 @@ void mem_object_put(struct mem_object *obj) {
     if (obj->is_file) vfs_release(&obj->file);
     kfree(obj->frames);
     kfree(obj->dirty);
+    kfree(obj->lba);
     kfree(obj);
 }
 
@@ -233,6 +251,7 @@ struct mem_object *mem_object_for_file(const struct vfs_node *file) {
             lock_release(&objects_lock);
             kfree(obj->frames);
             kfree(obj->dirty);
+            kfree(obj->lba);
             kfree(obj);
             return o;
         }
@@ -307,6 +326,33 @@ uint32_t mem_object_seals(struct mem_object *obj) {
     return __atomic_load_n(&obj->seals, __ATOMIC_RELAXED);
 }
 
+/* A file's page: the block cache's own, so that what the mapping writes
+   and what read() and write() see is one and the same. 0 if it cannot be. */
+static uint64_t cached_page(struct mem_object *obj, uint64_t index) {
+    struct vfs_page page;
+    if (!vfs_map_page(&obj->file, index * PAGE_SIZE, true, &page)) return 0;
+    obj->disk = page.disk;                      /* a file is on one disk */
+    obj->lba[index] = page.lba;
+    return page.frame;
+}
+
+/* A page of our own: zeroed, or with a copy of the file's. */
+static uint64_t copied_page(struct mem_object *obj, uint64_t index, bool *oom) {
+    uint64_t frame = pmm_alloc_page();
+    if (frame == 0) {
+        *oom = true;
+        return 0;
+    }
+    uint8_t *data = phys_to_virt(frame);
+    memset(data, 0, PAGE_SIZE);
+    if (obj->is_file) {
+        uint64_t at = index * PAGE_SIZE;
+        uint64_t n = obj->size - at < PAGE_SIZE ? obj->size - at : PAGE_SIZE;
+        vfs_read(&obj->file, at, data, n);
+    }
+    return frame;
+}
+
 uint64_t mem_object_page(struct mem_object *obj, uint64_t index, bool *oom) {
     *oom = false;
     mutex_lock(&obj->mutex);
@@ -314,19 +360,9 @@ uint64_t mem_object_page(struct mem_object *obj, uint64_t index, bool *oom) {
     if (index < pages_for(obj->size) && index < obj->capacity) {
         frame = obj->frames[index];
         if (frame == 0) {
-            frame = pmm_alloc_page();
-            if (frame == 0) {
-                *oom = true;
-            } else {
-                uint8_t *data = phys_to_virt(frame);
-                memset(data, 0, PAGE_SIZE);
-                if (obj->is_file) {
-                    uint64_t at = index * PAGE_SIZE;
-                    uint64_t n = obj->size - at < PAGE_SIZE ? obj->size - at : PAGE_SIZE;
-                    vfs_read(&obj->file, at, data, n);
-                }
-                obj->frames[index] = frame;
-            }
+            frame = obj->is_file ? cached_page(obj, index) : 0;
+            if (frame == 0) frame = copied_page(obj, index, oom);
+            obj->frames[index] = frame;
         }
         if (frame) pmm_page_share(frame);       /* the caller's mapping */
     }
@@ -348,6 +384,12 @@ int64_t mem_object_writeback(struct mem_object *obj, uint64_t first, uint64_t la
     for (uint64_t i = first; i <= last && i < obj->capacity && i < pages_for(obj->size); i++) {
         if (!obj->dirty[i] || obj->frames[i] == 0) continue;
         uint64_t at = i * PAGE_SIZE;
+        if (obj->lba[i]) {                      /* it is in the cache already */
+            struct vfs_page page = { obj->disk, obj->lba[i], obj->frames[i] };
+            obj->dirty[i] = 0;
+            vfs_page_written(&obj->file, at, &page);
+            continue;
+        }
         uint64_t n = obj->size - at < PAGE_SIZE ? obj->size - at : PAGE_SIZE;
         /* Only the bytes inside the file: a mapping never makes it longer. */
         if (vfs_write(&obj->file, at, phys_to_virt(obj->frames[i]), n) != (int64_t)n) result = -EIO;
