@@ -1,0 +1,27 @@
+# What every job of .github/workflows/selftest.yml starts with.
+name: Build inos
+description: Install the tools, download what the build needs, and build the images
+
+inputs:
+  make-arguments:
+    description: More for make, such as UBSAN=1
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install the tools
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential clang lld nasm xorriso qemu-system-x86 \
+          dosfstools mtools e2fsprogs curl
+
+    - name: Download Limine and the font
+      shell: bash
+      run: ./get-deps.sh
+
+    - name: Build
+      shell: bash
+      run: make -j"$(nproc)" MKE2FS=/sbin/mke2fs ${{ inputs.make-arguments }} myos.iso test.iso root.img disk.img
