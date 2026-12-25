@@ -8,8 +8,10 @@
    Two kinds share the same code. A shared memory object (shm_open) is
    named, starts empty, is sized with ftruncate, and its pages are zero
    until written. A file object stands for one file that programs map with
-   MAP_SHARED: its pages are read from the file on first use, and written
-   back on msync, munmap and when a program ends.
+   MAP_SHARED: its pages are the block cache's, so reading the file shows
+   what a mapping wrote at once; msync, munmap and the program's end see to
+   it that they go to the disk. (Where the cache's cannot be used, such as
+   a hole in the file, a page is a copy, and written back then.)
 
    The object holds one reference to each of its pages (pmm_page_share
    counts); every mapping of a page holds one more. A page is freed when

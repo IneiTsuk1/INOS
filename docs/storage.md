@@ -7,11 +7,11 @@ From the bottom up:
                          \                   |            |       /
  block devices                       blockdev.c   (+ partition.c)
                                          |
- block cache                          bcache.c   (read-ahead, write-back, flusher)
+ block cache                          bcache.c   (read-ahead, write-back, flusher, mapped pages)
                                          |
- file systems        ext2.c     fat.c     tmpfs.c     procfs.c
+ file systems   ext2.c + journal.c   fat.c     tmpfs.c     procfs.c
                           \        |         |          /
- VFS                               vfs.c   (mount table, a lock per mount)
+ VFS                               vfs.c   (mount table, a lock per mount and per file)
                                          |
  callers              system calls, the shell, ELF loading, swap, mmap
 ```
@@ -22,16 +22,38 @@ From the bottom up:
 
 Every disk and every partition is a `struct blockdev`: a name (`ata0`,
 `vda`, `sda`, `nvme0`, `vda1`), its size in 512-byte sectors, and either a
-driver (`struct blockdev_ops`: read, write, flush, reset) or a parent and a
-start sector (a partition). Everyone else uses
-`blockdev_read`/`blockdev_write(dev, lba, count, buffer)`, which check the
-range, translate a partition to its disk and go through the block cache.
+driver (`struct blockdev_ops`) or a parent and a start sector (a partition).
+Everyone else uses `blockdev_read`/`blockdev_write(dev, lba, count, buffer)`,
+which check the range, translate a partition to its disk and go through the
+block cache.
 
-`blockdev_transfer` is the one place that calls a driver. It splits a
-transfer to the driver's `max_sectors` and handles errors for every driver
-(item 41):
+**Requests** (item 82). A driver that can queue has `submit` instead of
+`read` and `write`, and a `depth`: how many requests its disk works on at
+once. `struct blk_request` is one command: read, write or flush, a place on
+the disk and a list of pieces of memory. Whoever wants one takes it from the
+disk's fixed set (`blockdev_request_get`), fills it in, and sends it
+(`blockdev_submit`). The disk's interrupt ends in `blockdev_complete`, which
+wakes the thread in `blockdev_wait`, or calls the request's `finished`, so
+that nobody need wait at all. Drivers without a queue (IDE, USB) do each
+request when it is submitted.
 
-- a failed call is tried up to 3 times, after the driver's `reset` (IDE: a
+- An interrupt that does not come is not fatal: a waiting thread looks at the
+  disk itself every 20 ms (`poll`). A disk that has not answered for 10
+  seconds is stopped, and everything it had fails (`give_up`).
+- `msi.c` gives a driver message interrupts (MSI-X or MSI): `msi_enable` with
+  a handler per queue, spread over the CPUs. Without them, disks are polled.
+
+**Sector sizes** (item 88). Everything above the drivers counts in 512-byte
+sectors. A disk whose own sectors are bigger says so in `sector_size`; a
+transfer that does not line up with them goes through a buffer, and a write
+of part of one reads the rest first. The cache's blocks are 4 KiB, so this
+hardly ever happens.
+
+**Errors** (item 41). `blockdev_transfer` splits a transfer to the driver's
+`max_sectors` and handles errors for every driver; the cache's own requests
+come here when they fail:
+
+- a failed one is tried up to 3 times, after the driver's `reset` (IDE: a
   software reset of the channel; AHCI: the port is stopped, its error bits
   cleared and started again);
 - a transfer that still fails is reported with its sector and counted;
@@ -43,16 +65,15 @@ a disk fail, to try this (the self-test does).
 
 ## Disk drivers
 
-All four are polled: a request is sent and the driver waits for it with
-`pause`, then yields the CPU if it takes longer. One request at a time per
-disk. IDE keeps its IRQ-driven DMA.
+| Driver | Finds | Names | At once | Notes |
+| --- | --- | --- | --- | --- |
+| `ata.c` | the PIIX/ICH IDE controller | `ata0`, `ata1` | 1 | PIO and bus-master DMA (IRQ 14), 28-bit LBA, 255 sectors per command |
+| `virtio_blk.c` | PCI 1AF4:1001 (legacy virtio) | `vda` ... | 32 | one virtqueue, indirect descriptors, MSI-X, `FLUSH` and `BLK_SIZE` if offered |
+| `ahci.c` | class 01:06:01, BAR 5 | `sda` ... | 32 | READ/WRITE FPDMA QUEUED (NCQ) if the disk has it, else one DMA command at a time; MSI |
+| `nvme.c` | class 01:08:02, BAR 0 | `nvme0` ... | 63 | admin queue + an I/O queue per CPU, each with its own MSI-X interrupt on that CPU; namespace 1, PRP lists, sectors of 512 to 4096 bytes |
 
-| Driver | Finds | Names | Notes |
-| --- | --- | --- | --- |
-| `ata.c` | the PIIX/ICH IDE controller | `ata0`, `ata1` | PIO and bus-master DMA, 28-bit LBA, 255 sectors per command |
-| `virtio_blk.c` | PCI 1AF4:1001 (legacy virtio) | `vda` ... | one virtqueue, a 64 KiB bounce buffer, `FLUSH` if offered |
-| `ahci.c` | class 01:06:01, BAR 5 | `sda` ... | slot 0 per port, READ/WRITE DMA EXT (48-bit), a PRD per physical piece |
-| `nvme.c` | class 01:08:02, BAR 0 | `nvme0` ... | admin queue + one I/O queue of 64, namespace 1, PRP lists, 512-byte sectors only |
+A flush may not be mixed with NCQ commands, so on AHCI it waits until the
+disk is idle and keeps others out meanwhile (`flush_alone`).
 
 ## Partitions (`partition.c`, item 45)
 
@@ -68,13 +89,37 @@ followed. The CRCs in a GPT are not checked.
 4 KiB blocks, up to 1024 of them, least recently used out first, keyed by
 (disk, block).
 
-- **Read-ahead**: a miss on the block after the last miss means the disk is
-  being read in order, so the next blocks (2, then 4, up to 16) are read in
-  the same transfer.
+- **Locks** (item 84): the cache is split in 8 shards, each with its own
+  spinlock, hash table and LRU list; 16 blocks in a row share one. The lock
+  is held to look things up, never while the disk works or data is copied:
+  for that a thread sets the block's `busy` flag, and whoever wants the same
+  block sleeps until it is clear. An interrupt may clear it, so a read-ahead
+  needs no thread. `locks` shows the eight.
+- **Read-ahead** (item 82): for each disk the cache follows up to 4 readers
+  that go through it in order. Their next blocks (2, then 4, up to 16) are
+  asked for in one request that nobody waits for. The first of them is
+  marked: when it is wanted, the next lot is asked for, so a steady reader
+  always has blocks ready.
 - **Write-back** (the default): a write changes the cached block and marks
-  its sectors dirty. They reach the disk when the block is evicted, on
-  `sync`, or from the `bflush` thread every 2 seconds. A flush writes in
-  block order. `cache writeback off` switches to write-through.
+  it dirty. It reaches the disk when it is evicted, on `sync`, or from the
+  `bflush` thread, every 2 seconds or when half of a shard is dirty. A flush
+  goes in block order, puts neighbours in one request and has up to 16
+  requests under way. `cache writeback off` switches to write-through.
+- **Mapped pages** (item 83): a program that maps a file gets the cache's
+  own page. In a private mapping (and the program's own code and data) it is
+  read-only, and copied when the program first writes to it. If the block
+  changes on the disk side later, the cache takes a new page and the program
+  keeps the old one, so a running program does not change under it. In a
+  `MAP_SHARED` mapping the program writes to the cache's page itself: `read`
+  sees it at once, and the mapping sees what `write` does. Such a page stays
+  cached while it is mapped (at most half of a shard).
+
+  This needs the page to be one whole block of the cache: 8 sectors in a
+  row, starting at a multiple of 8. With 4 KiB file system blocks (the root
+  disk) that is always so. Where it is not (a hole, small FAT clusters, a
+  1 KiB-block file system whose blocks do not line up), and on tmpfs,
+  the mapping has a copy as before: written back by `msync`, `munmap` and
+  the end of the program.
 
 ## File systems
 
@@ -84,19 +129,57 @@ The drivers keep their state in an instance (`struct ext2_fs`,
 
 ### ext2
 
-- **Indirect blocks** (item 39): the last block of block numbers read is
-  kept per instance (under its own small lock, since readers run at once),
-  so reading a big file does not read the same indirect block for each of
-  its data blocks.
+- **Indirect blocks** (item 39): the last four blocks of block numbers read
+  are kept per instance (each under its own small lock, since readers run at
+  once), so reading a big file does not read the same indirect block for
+  each of its data blocks.
 - **Contiguous runs** (item 39): a file's new block is taken right after
   its previous one if that is free.
-- **Clean/dirty** (item 40): before its first change after a sync, the
-  driver clears the superblock's VALID bit and writes it out at once; a
-  sync puts everything on the disk, then sets VALID again. A file system
-  found not clean at boot is checked: the free block and inode counts of
-  every group and the superblock are recounted from the bitmaps and fixed,
-  and the root directory must still be a directory (otherwise it is
+- **Clean/dirty** (item 40), without a journal: before its first change after
+  a sync, the driver clears the superblock's VALID bit and writes it out at
+  once; a sync puts everything on the disk, then sets VALID again. A file
+  system found not clean at boot is checked: the free block and inode counts
+  of every group and the superblock are recounted from the bitmaps and
+  fixed, and the root directory must still be a directory (otherwise it is
   mounted read-only). Deeper repairs are `e2fsck`'s job.
+- **Writing at once** (item 85): every change is an operation, between
+  `begin_op` and `end_op`. Writes to different files run at the same time.
+  They take turns only for the metadata (`fs->meta`: the bitmaps, inodes and
+  block pointers), not while the data moves.
+
+#### The journal (`journal.c`, item 87)
+
+A file system made with a journal (`mke2fs -J size=4`, or `-t ext3`) keeps
+one, in ext3's own format. The root disk has one. A crash at any moment then
+leaves every operation done or not done at all: no lost blocks, no file with
+half its name, and no `e2fsck` needed.
+
+1. Operations put the metadata blocks they change in the running
+   **transaction**, in memory. Nothing of it reaches the block cache, so
+   nothing can reach the disk early. Reading metadata asks the transaction
+   first (`journal_read`).
+2. Every 2 seconds, on `sync`, or when it is full, the transaction is
+   **committed**. File data written so far goes to the disk; then the blocks,
+   with a descriptor that says where they belong, go to the journal; then a
+   commit block. The disk is told to flush between these three.
+3. Only then do the blocks go to their places, through the cache.
+
+After a crash `INCOMPAT_RECOVER` is set in the superblock. The next mount
+(ours, Linux's or `e2fsck`'s) copies each complete transaction to its place
+again and ignores one without its commit block. `sync`, `umount` and
+`shutdown` empty the journal and clear the mark.
+
+- File data is not journaled, but it is on the disk before the metadata that
+  points to it (ext3's `data=ordered`), so a file never shows blocks that
+  were someone else's.
+- A freed block is not used again before the commit (`fs->frozen`): the
+  crash could bring back the file that had it.
+- Each operation says beforehand how many blocks it can change at most, so a
+  transaction always has room for whole operations. A write of more than 32
+  blocks is several operations.
+- A journal with features we do not know, one on another disk, or one that
+  is too small for the disk means a read-only mount, with a message. A disk
+  without a journal works as before.
 
 ### FAT32
 
@@ -111,8 +194,16 @@ The drivers keep their state in an instance (`struct ext2_fs`,
   ignored once any chain has been freed since.
 - **Clean/dirty** (item 40): bit 0 of byte 65 of the boot sector, as Linux
   and `fsck.fat` use it. At boot after a crash the whole FAT is walked:
-  entries that point outside the disk end their chain there, and the
-  FSInfo free count is marked unknown.
+  entries that point outside the disk end their chain there, and the free
+  clusters are counted again.
+- **Free count** (item 86): the FSInfo sector's count of free clusters is
+  read at mount (if the disk is clean) and written at each sync, before the
+  clean mark. So `df` need not walk the FAT, and Linux and `fsck.fat` find
+  the right number.
+- **Writing at once** (item 85): as in ext2, writes to different files only
+  take turns for the FAT and the directory entries (`fs->meta`).
+- **Big sectors** (item 88): the boot sector's numbers may count sectors of
+  512 to 4096 bytes.
 
 ### tmpfs (item 46)
 
@@ -134,19 +225,26 @@ memory (`print_into_start`).
   file system below; it shows in its parent's listing anyway.
 - Each mount has a sleeping reader-writer lock (`struct rwmutex`, in
   `mutex.c`): lookups, listings and reads take it shared when the driver
-  allows (`shared_reads`; all four do), every change takes it alone. A
+  allows (`shared_reads`; all four do), changes of names take it alone. A
   slow disk no longer holds up the others. The table has its own
   reader-writer lock, taken shared by every call and alone by
   `mount`/`umount`. Lock order: table, then one mount (a listing may also
-  take a mount inside the one it lists: parent before child).
+  take a mount inside the one it lists: parent before child), then one file.
+- Writing takes the mount shared too if the driver can tell its files apart
+  (`file_key`; ext2 and FAT32), and then the file's own lock, one of 16 per
+  mount: alone to write, shared to read. So programs that write different
+  files do not wait for each other, and one that reads never sees half of
+  a write.
 - A small mutex guards the table's own fields, so that `/proc/mounts` and `/proc/volumes`, which are read with the
   table held shared already, do not take it a second time: that waited for ever if a `mount` got in line in between.
 - A node kept beyond one call (an open file, a mapped program, a shared
   mapping, the swap file) holds its mount (`vfs_hold`/`vfs_release`), and
   `umount` refuses while any is held, or while another mount sits inside.
-- A write at `VFS_APPEND` goes to the end of the file as it is under the mount's lock, so programs
+- A write at `VFS_APPEND` goes to the end of the file as it is under the file's lock, so programs
   that add to one file at once (`O_APPEND`) do not write over each other.
-- `vfs_sync` syncs every mount: the flusher calls it every 2 seconds, and
+- `vfs_commit` makes every mount safe from a crash: the flusher calls it every
+  2 seconds. For a journal that is a commit; the rest is synced.
+  `vfs_sync` also marks everything clean:
   `sync` (the command and the system call), `shutdown`, `reboot` and the end of the self-test call
   `storage_sync`, which also flushes the cache and the disks' own caches.
 
@@ -154,15 +252,18 @@ memory (`print_into_start`).
 
 | Command | What |
 | --- | --- |
-| `disk` | every block device: size, KiB read and written, retries, failures |
+| `disk` | every block device: size, KiB read and written, retries, failures, requests at once (and the most there were), interrupts or polled |
 | `disk fail DEV N` | make DEV's next N transfers fail (to test error handling) |
 | `mount` | the mounts |
 | `mount SRC PATH [TYPE]` | mount a device (`vda1`), `tmpfs` or `proc` at PATH; TYPE is ext2, fat32, tmpfs, proc or auto |
 | `umount PATH` | unmount (synced first) |
 | `sync` | put every change on the disks now |
 | `cache [writeback on\|off]` | cache figures; write-back or write-through |
+| `locks` | how often each lock was waited for: the cache's, the mounts' |
 | `sector [DEV] N`, `write [DEV] N TEXT` | show or overwrite one sector (ata0 if no DEV) |
 | `run diskbench DIR [MiB]` | time writing and reading a big file |
+| `run filestress DIR [ROUNDS [WRITERS]]` | several programs write, rename, read back and delete files at once; `filestress verify DIR` checks what is there |
+| `run mmaptest file DIR` | a mapped file, and the same file read and written, must be one |
 
 Programs have `/bin/mount` and `/bin/umount` (system calls 34 and 35), and people the Disks app ([apps.md](apps.md#disks)).
 
@@ -181,4 +282,15 @@ qemu-system-x86_64 ... \
 # or: -device nvme,serial=x,drive=vd           (NVMe)
 ```
 
-then `disk`, `mount`, and `ls /mnt`.
+then `disk`, `mount`, and `ls /mnt`. For a disk with 4 KiB sectors add
+`,logical_block_size=4096,physical_block_size=4096` to the `nvme` or
+`virtio-blk-pci` device, and `4096` to `make_disk.py`'s arguments if it has
+a partition table.
+
+`make crashtest` tries the journal ([`tests/crash.py`](../tests/crash.py)).
+QEMU logs every write and flush of two ext3 disks while `filestress` works
+on them. For 120 moments in that log (`CRASHES=N`: N on each disk) the test
+makes the disk a power cut would have left: all up to the last flush, and
+any part of what came after. `e2fsck` must replay the journal and find
+nothing else wrong, and every file with its final name must be complete. inos then
+mounts four of these disks itself.

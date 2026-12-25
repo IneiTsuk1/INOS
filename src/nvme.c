@@ -1,7 +1,9 @@
 #include "nvme.h"
 #include "blockdev.h"
+#include "cpu.h"
+#include "lock.h"
 #include "memory.h"
-#include "mutex.h"
+#include "msi.h"
 #include "pci.h"
 #include "pmm.h"
 #include "print.h"
@@ -17,11 +19,13 @@
    new when its phase bit matches the phase the driver expects; the
    expected phase flips each time the queue wraps around.
 
-   Queue 0 is the admin queue (identify, create queues); queue 1 is the
-   one I/O queue this driver makes. Data is described by PRPs: the
-   physical address of the first page (any dword-aligned offset), then
-   of the second page, or of a list of the rest. One command at a time per
-   controller, polled. */
+   Queue 0 is the admin queue (identify, create queues), used one command
+   at a time at start-up, and polled. After it comes an I/O queue for each
+   CPU (item 82), as many as the controller has: a CPU sends to its own, so
+   CPUs do not wait for each other, and its completions interrupt that same
+   CPU (MSI-X). Data is described by PRPs: the physical address of the
+   first page (any dword-aligned offset), then of the second page, or of a
+   list of the rest. */
 
 #define REG_CAP   0x00                  /* 64-bit: capabilities */
 #define REG_CC    0x14                  /* controller configuration */
@@ -39,12 +43,16 @@
 #define ADMIN_CREATE_SQ 0x01
 #define ADMIN_CREATE_CQ 0x05
 #define ADMIN_IDENTIFY  0x06
+#define ADMIN_SET_FEATURES 0x09
+#define FEATURE_QUEUES  0x07            /* how many I/O queues we would like */
 #define IO_FLUSH        0x00
 #define IO_WRITE        0x01
 #define IO_READ         0x02
 
-#define QUEUE_ENTRIES 64                /* both queues; 4 KiB of commands */
-#define MAX_SECTORS   256               /* 128 KiB: 32 pages, PRP list fits easily */
+#define QUEUE_ENTRIES 64                /* every queue; 4 KiB of commands */
+#define MAX_REQUESTS  (QUEUE_ENTRIES - 1)   /* at once: they fit in any one queue */
+#define MAX_QUEUES    16
+#define PRP_BYTES     256               /* a request's PRP list: 32 pages */
 #define MAX_DISKS     4
 #define TIMEOUT_TICKS 500
 
@@ -74,18 +82,24 @@ struct queue {
     uint16_t tail, head;
     uint16_t phase;
     volatile uint32_t *sq_doorbell, *cq_doorbell;
+    struct lock lock;                   /* I/O queues: guards the fields above */
+    struct nvme_disk *disk;
 };
+
+_Static_assert((BLK_MAX_PIECES - 1) * sizeof(uint64_t) <= PRP_BYTES, "a PRP list fits in its place");
 
 struct nvme_disk {
     struct blockdev dev;
     volatile uint8_t *regs;
-    struct queue admin, io;
-    uint64_t *prp_list;                 /* one page */
-    uint64_t prp_list_phys;
-    uint8_t *bounce;                    /* for buffers that are not dword aligned */
+    struct queue admin, io[MAX_QUEUES];
+    int queues;                         /* I/O queues in use */
+    uint8_t *prp_lists;                 /* PRP_BYTES per request */
+    uint64_t prp_lists_phys;
     uint64_t scratch_phys;              /* a page for identify answers */
-    uint16_t next_id;
-    struct mutex lock;
+    uint32_t sector_shift;              /* 512-byte sectors to its own: >> this */
+    uint16_t next_id;                   /* admin commands */
+    struct blk_request *sent[MAX_REQUESTS];     /* by command id, which is the slot */
+    bool dead;
 };
 
 static struct nvme_disk disks[MAX_DISKS];
@@ -136,75 +150,109 @@ static bool submit(struct nvme_disk *n, struct queue *q, struct command *c, uint
     return status == 0;
 }
 
-/* Describe `bytes` at `buffer` with PRPs. False if it cannot be. */
-static bool set_prps(struct nvme_disk *n, struct command *c, void *buffer, uint32_t bytes) {
-    uint64_t virt = (uint64_t)buffer;
-    if (virt & 3) return false;
-    uint64_t first = vmm_translate(virt);
-    if (first == 0) return false;
-    c->prp1 = first;
-    uint32_t in_first = PAGE_SIZE - (uint32_t)(virt & (PAGE_SIZE - 1));
-    if (bytes <= in_first) return true;
-    uint64_t next = virt + in_first;
-    uint32_t left = bytes - in_first;
-    uint32_t pages = (left + PAGE_SIZE - 1) / PAGE_SIZE;
-    if (pages == 1) {
-        c->prp2 = vmm_translate(next);
-        return c->prp2 != 0;
+/* Describe a request's pieces with PRPs. */
+static void set_prps(struct nvme_disk *n, struct command *c, const struct blk_request *r) {
+    c->prp1 = r->piece[0].phys;
+    if (r->pieces == 2) {
+        c->prp2 = r->piece[1].phys;
+    } else if (r->pieces > 2) {
+        uint64_t *list = (uint64_t *)(n->prp_lists + (size_t)r->slot * PRP_BYTES);
+        for (int i = 1; i < r->pieces; i++) list[i - 1] = r->piece[i].phys;
+        c->prp2 = n->prp_lists_phys + (uint64_t)r->slot * PRP_BYTES;
     }
-    if (pages > PAGE_SIZE / 8) return false;
-    for (uint32_t i = 0; i < pages; i++) {
-        n->prp_list[i] = vmm_translate(next + (uint64_t)i * PAGE_SIZE);
-        if (n->prp_list[i] == 0) return false;
-    }
-    c->prp2 = n->prp_list_phys;
-    return true;
 }
 
-static bool io(struct blockdev *d, uint8_t opcode, uint64_t lba, uint32_t count, void *buffer) {
+static void nvme_submit(struct blockdev *d, struct blk_request *r) {
     struct nvme_disk *n = d->driver;
-    uint32_t bytes = count * SECTOR_SIZE;
-    mutex_lock(&n->lock);
-    bool bounce = ((uint64_t)buffer & 3) != 0;
-    if (bounce && opcode == IO_WRITE) memcpy(n->bounce, buffer, bytes);
     struct command c;
     memset(&c, 0, sizeof(c));
-    c.opcode = opcode;
+    c.opcode = r->op == BLK_READ ? IO_READ : r->op == BLK_WRITE ? IO_WRITE : IO_FLUSH;
+    c.id = (uint16_t)r->slot;
     c.nsid = 1;
-    c.cdw10 = (uint32_t)lba;
-    c.cdw11 = (uint32_t)(lba >> 32);
-    c.cdw12 = count - 1;                            /* counts from 0 */
-    bool ok = set_prps(n, &c, bounce ? n->bounce : buffer, bytes) && submit(n, &n->io, &c, NULL);
-    if (ok && bounce && opcode == IO_READ) memcpy(buffer, n->bounce, bytes);
-    mutex_unlock(&n->lock);
-    return ok;
+    if (r->op != BLK_FLUSH) {
+        uint64_t lba = r->lba >> n->sector_shift;
+        c.cdw10 = (uint32_t)lba;
+        c.cdw11 = (uint32_t)(lba >> 32);
+        c.cdw12 = (r->count >> n->sector_shift) - 1;    /* counts from 0 */
+        set_prps(n, &c, r);
+    }
+    /* This CPU's queue. (If the thread moves to another CPU just now, that
+       is only slower: the queue has its lock.) */
+    struct queue *q = &n->io[cpu_current()->index % n->queues];
+    lock_acquire(&q->lock);
+    if (__atomic_load_n(&n->dead, __ATOMIC_ACQUIRE)) {
+        lock_release(&q->lock);
+        blockdev_complete(r, false);
+        return;
+    }
+    __atomic_store_n(&n->sent[r->slot], r, __ATOMIC_RELEASE);
+    q->sq[q->tail] = c;
+    q->tail = (uint16_t)((q->tail + 1) % QUEUE_ENTRIES);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    *q->sq_doorbell = q->tail;
+    lock_release(&q->lock);
 }
 
-static bool nvme_read(struct blockdev *d, uint64_t lba, uint32_t count, void *buffer) {
-    return io(d, IO_READ, lba, count, buffer);
+/* Complete what is new in one completion queue. */
+static void reap(struct queue *q) {
+    struct nvme_disk *n = q->disk;
+    struct blk_request *done = NULL;
+    lock_acquire(&q->lock);
+    bool any = false;
+    while ((q->cq[q->head].status & 1) == q->phase) {
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        uint16_t id = q->cq[q->head].id, status = q->cq[q->head].status >> 1;
+        q->head = (uint16_t)((q->head + 1) % QUEUE_ENTRIES);
+        if (q->head == 0) q->phase ^= 1;
+        any = true;
+        struct blk_request *r = id < MAX_REQUESTS ? __atomic_exchange_n(&n->sent[id], NULL, __ATOMIC_ACQ_REL) : NULL;
+        if (r == NULL) continue;
+        r->ok = status == 0;
+        r->next = done;
+        done = r;
+    }
+    if (any) *q->cq_doorbell = q->head;
+    lock_release(&q->lock);
+    while (done) {
+        struct blk_request *r = done;
+        done = r->next;
+        blockdev_complete(r, r->ok);
+    }
 }
 
-static bool nvme_write(struct blockdev *d, uint64_t lba, uint32_t count, const void *buffer) {
-    return io(d, IO_WRITE, lba, count, (void *)buffer);
+static void nvme_interrupt(void *queue) {
+    reap(queue);
 }
 
-static bool nvme_flush(struct blockdev *d) {
+static void nvme_poll(struct blockdev *d) {
     struct nvme_disk *n = d->driver;
-    mutex_lock(&n->lock);
-    struct command c;
-    memset(&c, 0, sizeof(c));
-    c.opcode = IO_FLUSH;
-    c.nsid = 1;
-    bool ok = submit(n, &n->io, &c, NULL);
-    mutex_unlock(&n->lock);
-    return ok;
+    for (int i = 0; i < n->queues; i++) reap(&n->io[i]);
+}
+
+static void nvme_give_up(struct blockdev *d) {
+    struct nvme_disk *n = d->driver;
+    bool first = !__atomic_exchange_n(&n->dead, true, __ATOMIC_ACQ_REL);
+    d->read_only = true;
+    if (first) {
+        kprintf_error("NVMe: %s does not answer: giving up on it\n", d->name);
+        wr32(n, REG_CC, rd32(n, REG_CC) & ~CC_EN);      /* a stopped controller touches no memory */
+        wait_ready(n, false, TIMEOUT_TICKS);
+    }
+    /* Whoever was sending has seen `dead`, or is in `sent`. */
+    for (int i = 0; i < n->queues; i++) {
+        lock_acquire(&n->io[i].lock);
+        lock_release(&n->io[i].lock);
+    }
+    for (int i = 0; i < MAX_REQUESTS; i++) {
+        struct blk_request *r = __atomic_exchange_n(&n->sent[i], NULL, __ATOMIC_ACQ_REL);
+        if (r) blockdev_complete(r, false);
+    }
 }
 
 static const struct blockdev_ops nvme_ops = {
-    .read = nvme_read,
-    .write = nvme_write,
-    .flush = nvme_flush,
-    .reset = NULL,
+    .submit = nvme_submit,
+    .poll = nvme_poll,
+    .give_up = nvme_give_up,
 };
 
 static bool make_queue(struct nvme_disk *n, struct queue *q, int number, uint32_t stride) {
@@ -246,63 +294,94 @@ static bool setup(struct nvme_disk *n, const struct pci_device *pci) {
     wr32(n, REG_CC, 0);                                     /* reset */
     if (!wait_ready(n, false, timeout)) return false;
     n->scratch_phys = pmm_alloc_page();
-    uint64_t list = pmm_alloc_page();
-    uint64_t bounce = pmm_alloc_contiguous(MAX_SECTORS * SECTOR_SIZE / PAGE_SIZE, PAGE_SIZE);
-    if (!n->scratch_phys || !list || !bounce ||
-        !make_queue(n, &n->admin, 0, stride) || !make_queue(n, &n->io, 1, stride)) return false;
-    n->prp_list = phys_to_virt(list);
-    n->prp_list_phys = list;
-    n->bounce = phys_to_virt(bounce);
+    uint64_t list_pages = align_up(MAX_REQUESTS * PRP_BYTES) / PAGE_SIZE;
+    uint64_t lists = pmm_alloc_contiguous(list_pages, PAGE_SIZE);
+    if (!n->scratch_phys || !lists || !make_queue(n, &n->admin, 0, stride)) return false;
+    n->prp_lists = phys_to_virt(lists);
+    n->prp_lists_phys = lists;
     wr32(n, REG_AQA, (QUEUE_ENTRIES - 1) << 16 | (QUEUE_ENTRIES - 1));
     wr64(n, REG_ASQ, n->admin.sq_phys);
     wr64(n, REG_ACQ, n->admin.cq_phys);
     wr32(n, REG_CC, CC_EN | CC_IOSQES | CC_IOCQES);
     if (!wait_ready(n, true, timeout)) return false;
 
-    /* The controller: its model, bytes 24-63. */
+    /* The controller: its model, bytes 24-63, and the most it moves at once
+       (byte 77: a power of two of its smallest page, 4 KiB; 0: no limit). */
     uint8_t *answer = phys_to_virt(n->scratch_phys);
     if (!identify(n, 1, 0)) return false;
     struct blockdev *d = &n->dev;
     memcpy(d->model, answer + 24, 40);
     d->model[40] = '\0';
+    d->max_sectors = BLK_MAX_SECTORS;
+    if (answer[77] > 0 && answer[77] < 5) d->max_sectors = 8u << answer[77];
     for (int i = 39; i >= 0 && d->model[i] == ' '; i--) d->model[i] = '\0';
 
-    /* Namespace 1: its size, and its sector size (we need 512). */
+    /* Namespace 1: its size, and its sector size (512 to 4096: item 88). */
     if (!identify(n, 0, 1)) return false;
     uint64_t sectors;
     memcpy(&sectors, answer, 8);
     uint8_t format = answer[26] & 0xF;
     uint32_t lbaf;
     memcpy(&lbaf, answer + 128 + 4 * format, 4);
-    if (((lbaf >> 16) & 0xFF) != 9) {
-        kprintf("NVMe: namespace 1 does not use 512-byte sectors: not used\n");
+    uint32_t size_bits = (lbaf >> 16) & 0xFF;
+    if (size_bits < 9 || size_bits > 12 || (lbaf & 0xFFFF) != 0) {
+        kprintf("NVMe: namespace 1 has sectors of a kind we do not know: not used\n");
         return false;
     }
+    n->sector_shift = size_bits - 9;
+    d->sector_size = 1u << size_bits;
+    sectors <<= n->sector_shift;
 
-    /* The I/O queues: the completion queue first, then its submission queue. */
+    /* The I/O queues, one per CPU: ask how many we may have (the answer
+       counts from 0, submission queues low, completion queues high). */
     struct command c;
+    uint32_t granted = 0;
+    int wanted = cpu_count < MAX_QUEUES ? cpu_count : MAX_QUEUES;
     memset(&c, 0, sizeof(c));
-    c.opcode = ADMIN_CREATE_CQ;
-    c.prp1 = n->io.cq_phys;
-    c.cdw10 = (QUEUE_ENTRIES - 1) << 16 | 1;
-    c.cdw11 = 1;                                    /* physically contiguous, no interrupts */
-    if (!submit(n, &n->admin, &c, NULL)) return false;
-    memset(&c, 0, sizeof(c));
-    c.opcode = ADMIN_CREATE_SQ;
-    c.prp1 = n->io.sq_phys;
-    c.cdw10 = (QUEUE_ENTRIES - 1) << 16 | 1;
-    c.cdw11 = 1u << 16 | 1;                         /* completes on CQ 1; contiguous */
-    if (!submit(n, &n->admin, &c, NULL)) return false;
+    c.opcode = ADMIN_SET_FEATURES;
+    c.cdw10 = FEATURE_QUEUES;
+    c.cdw11 = (uint32_t)(wanted - 1) << 16 | (uint32_t)(wanted - 1);
+    if (!submit(n, &n->admin, &c, &granted)) granted = 0;
+    int most = (int)((granted & 0xFFFF) < (granted >> 16) ? granted & 0xFFFF : granted >> 16) + 1;
+    if (wanted > most) wanted = most;
+    /* MSI-X table entry q interrupts CPU q, for queue q + 1. (Entry 0 is the
+       admin queue's too; it stays quiet once this is over.) */
+    void *contexts[MAX_QUEUES];
+    for (int q = 0; q < wanted; q++) {
+        contexts[q] = &n->io[q];
+        n->io[q].disk = n;
+        if (!make_queue(n, &n->io[q], q + 1, stride)) return false;
+    }
+    int vectors = msi_enable(pci, wanted, nvme_interrupt, contexts);
+    if (vectors > 0 && vectors < wanted) wanted = vectors;
+    for (int q = 0; q < wanted; q++) {
+        /* The completion queue first, then its submission queue. */
+        memset(&c, 0, sizeof(c));
+        c.opcode = ADMIN_CREATE_CQ;
+        c.prp1 = n->io[q].cq_phys;
+        c.cdw10 = (QUEUE_ENTRIES - 1) << 16 | (uint32_t)(q + 1);
+        c.cdw11 = (uint32_t)q << 16 | (vectors ? 2 : 0) | 1;    /* its vector, interrupts on; contiguous */
+        if (!submit(n, &n->admin, &c, NULL)) return false;
+        memset(&c, 0, sizeof(c));
+        c.opcode = ADMIN_CREATE_SQ;
+        c.prp1 = n->io[q].sq_phys;
+        c.cdw10 = (QUEUE_ENTRIES - 1) << 16 | (uint32_t)(q + 1);
+        c.cdw11 = (uint32_t)(q + 1) << 16 | 1;                  /* completes on CQ q + 1; contiguous */
+        if (!submit(n, &n->admin, &c, NULL)) return false;
+    }
+    n->queues = wanted;
+    d->no_interrupt = vectors == 0;
 
     int index = (int)(n - disks);
     memcpy(d->name, "nvme", 4);
     d->name[4] = (char)('0' + index);
     d->name[5] = '\0';
     d->sectors = sectors;
-    d->max_sectors = MAX_SECTORS;
+    d->depth = MAX_REQUESTS;
     d->ops = &nvme_ops;
     d->driver = n;
-    kprintf("NVMe: %s: %s, %lu MiB\n", d->name, d->model, sectors / 2048);
+    kprintf("NVMe: %s: %s, %lu MiB, %u-byte sectors, %d queue%s\n", d->name, d->model, sectors / 2048,
+            d->sector_size, n->queues, n->queues == 1 ? "" : "s");
     return true;
 }
 

@@ -21,7 +21,8 @@ import os, random, shutil, subprocess, sys, time
 import hwtest
 from hwtest import BOOT_TIMEOUT, Machine, results
 
-EXT2 = ("test-root.img", "test-vdisk.img", "test-sdisk.img", "test-ndisk.img", "test-udisk.img")
+EXT2 = ("test-root.img", "test-vdisk.img", "test-sdisk.img", "test-ndisk.img", "test-udisk.img", "test-n4disk.img")
+FAT = ("test-disk.img", "test-v4disk.img")
 PARTITION = 1 << 20                                  # where tools/make_disk.py puts the file system
 CRASHES = 4
 
@@ -77,9 +78,10 @@ def all_clean(folder, when):
         code, said = Disk(folder, name).fsck("-n")
         if not check("%s: e2fsck finds nothing wrong in %s" % (when, name), code == 0):
             print(said)
-    done = subprocess.run([tool("fsck.fat"), "-n", os.path.join(folder, "test-disk.img")], capture_output=True, text=True)
-    if not check("%s: fsck.fat finds nothing wrong in test-disk.img" % when, done.returncode == 0):
-        print(done.stdout + done.stderr)
+    for name in FAT:
+        done = subprocess.run([tool("fsck.fat"), "-n", os.path.join(folder, name)], capture_output=True, text=True)
+        if not check("%s: fsck.fat finds nothing wrong in %s" % (when, name), done.returncode == 0):
+            print(done.stdout + done.stderr)
 
 
 def boot(args, what):
@@ -108,7 +110,7 @@ def test_load(folder, args):
     if m is None:
         return
     try:
-        check("load: six file systems written at once, every byte right", script(m, "together", 240), m)
+        check("load: eight file systems written at once, every byte right", script(m, "together", 240), m)
         start = len(m.out)
         m.command("disk", "nvme0")
         check("load: no disk had an error", b"failed 0" in m.out[start:] and b"read-only" not in m.out[start:], m)
@@ -179,7 +181,7 @@ def main():
     folder, args = sys.argv[1], sys.argv[2:]
     random.seed(int(os.environ.get("SEED", time.time())))
     fresh = os.path.join(folder, "fresh")
-    images = EXT2 + ("test-disk.img",)
+    images = EXT2 + FAT
     shutil.rmtree(fresh, ignore_errors=True)
     os.mkdir(fresh)
     for name in images:

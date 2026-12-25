@@ -104,11 +104,15 @@ static bool scsi(struct stick *s, const uint8_t *command, uint8_t command_length
 }
 
 static bool rw(struct stick *s, uint8_t op, uint64_t lba, uint32_t count, void *buffer) {
-    if (lba > 0xFFFFFFFFull || count == 0 || count > MAX_SECTORS) return false;
+    uint32_t per = s->dev.sector_size / 512;            /* a stick with bigger sectors (item 88) */
+    uint32_t bytes = count * 512;
+    lba /= per;
+    count /= per;
+    if (lba > 0xFFFFFFFFull || count == 0 || bytes > MAX_SECTORS * 512) return false;
     uint8_t c[10] = { op, 0, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba,
                       0, (uint8_t)(count >> 8), (uint8_t)count, 0 };
     mutex_lock(&s->lock);
-    bool ok = scsi(s, c, 10, buffer, count * 512, op == 0x28);
+    bool ok = scsi(s, c, 10, buffer, bytes, op == 0x28);
     mutex_unlock(&s->lock);
     return ok;
 }
@@ -179,11 +183,12 @@ static bool stick_start(struct stick *s) {
     if (!scsi(s, c_capacity, 10, capacity, sizeof(capacity), true)) return false;
     uint32_t last = (uint32_t)capacity[0] << 24 | (uint32_t)capacity[1] << 16 | (uint32_t)capacity[2] << 8 | capacity[3];
     uint32_t block = (uint32_t)capacity[4] << 24 | (uint32_t)capacity[5] << 16 | (uint32_t)capacity[6] << 8 | capacity[7];
-    if (block != 512) {
-        kprintf("USB storage: %u-byte blocks: only 512 are supported\n", block);
+    if (block < 512 || block > 4096 || (block & (block - 1))) {
+        kprintf("USB storage: %u-byte blocks: only 512 to 4096 are supported\n", block);
         return false;
     }
-    s->dev.sectors = (uint64_t)last + 1;
+    s->dev.sector_size = block;
+    s->dev.sectors = ((uint64_t)last + 1) * (block / 512);
     return true;
 }
 

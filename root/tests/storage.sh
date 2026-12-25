@@ -7,7 +7,7 @@
 #   storage.sh clean       remove what churn left
 # With -h in front, only two of the disks.
 # The last line says "storage: all well" or "storage: something is wrong".
-disks="/home /fat /mnt/vda1 /mnt/sda1 /mnt/nvme0 /mnt/usb0p1"
+disks="/home /fat /mnt/vda1 /mnt/sda1 /mnt/nvme0 /mnt/usb0p1 /mnt/nvme1p1 /mnt/vdb"
 if [ "$1" = -h ]; then disks="/home /mnt/sda1"; shift; fi
 what=$1
 wrong=0

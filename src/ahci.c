@@ -1,6 +1,8 @@
 #include "ahci.h"
 #include "blockdev.h"
+#include "lock.h"
 #include "memory.h"
+#include "msi.h"
 #include "mutex.h"
 #include "pci.h"
 #include "pmm.h"
@@ -18,14 +20,23 @@
    - the command table: the ATA command itself as a 20-byte "FIS", then
      the PRD table, one entry per piece of physically contiguous memory;
    and sets the slot's bit in the port's Command Issue register. The
-   controller clears the bit when the command is done. This driver uses
-   slot 0 only (one command at a time per disk) and polls for the end. */
+   controller clears the bit when the command is done, and interrupts.
+
+   There are up to 32 slots. A disk with native command queuing (NCQ,
+   item 82) works on many at once, in the order it likes best; each such
+   command also has a bit in the SATA Active register, which the disk
+   clears when that one is done. A disk without it gets several commands
+   too, but does them one after the other. */
 
 /* Global registers. */
 #define HBA_CAP  0x00
 #define HBA_GHC  0x04
 #define HBA_PI   0x0C                   /* ports implemented, one bit each */
+#define HBA_IS   0x08                   /* which ports interrupt, one bit each */
 #define GHC_AE   (1u << 31)             /* AHCI mode (not the old IDE one) */
+#define GHC_IE   (1u << 1)              /* interrupts on */
+#define CAP_NCQ  (1u << 30)
+#define CAP_SLOTS(cap) ((int)(((cap) >> 8) & 31) + 1)
 
 /* Port registers, at 0x100 + port * 0x80. */
 #define PORT_CLB   0x00                 /* command list address    */
@@ -33,11 +44,13 @@
 #define PORT_FB    0x08                 /* received-FIS area       */
 #define PORT_FBU   0x0C
 #define PORT_IS    0x10                 /* interrupt status        */
+#define PORT_IE    0x14                 /* which of those interrupt */
 #define PORT_CMD   0x18
 #define PORT_TFD   0x20                 /* the disk's status, error */
 #define PORT_SIG   0x24
 #define PORT_SSTS  0x28
 #define PORT_SERR  0x30
+#define PORT_SACT  0x34                 /* SATA active: NCQ commands under way */
 #define PORT_CI    0x38                 /* command issue           */
 
 #define CMD_ST   (1u << 0)              /* start processing commands */
@@ -45,6 +58,8 @@
 #define CMD_FR   (1u << 14)
 #define CMD_CR   (1u << 15)
 #define IS_TFES  (1u << 30)             /* task file error           */
+#define IS_ERRORS 0x7D000010            /* that, bus and interface errors, unknown FIS */
+#define IE_WANTED (IS_ERRORS | 0x2F)    /* and every kind of "a FIS came" */
 #define TFD_BSY  0x80
 #define TFD_DRQ  0x08
 #define TFD_ERR  0x01
@@ -52,13 +67,17 @@
 
 #define ATA_READ_DMA_EXT   0x25
 #define ATA_WRITE_DMA_EXT  0x35
+#define ATA_READ_QUEUED    0x60         /* READ FPDMA QUEUED (NCQ) */
+#define ATA_WRITE_QUEUED   0x61
 #define ATA_FLUSH_EXT      0xEA
 #define ATA_IDENTIFY       0xEC
 #define FIS_H2D            0x27
 
-#define MAX_PRDS     64
-#define MAX_SECTORS  128                /* 64 KiB per command */
+#define MAX_PRDS     BLK_MAX_PIECES
+#define MAX_SLOTS    32
+#define TABLE_BYTES  1024               /* a command table's place, by slot */
 #define MAX_DISKS    8
+#define MAX_CONTROLLERS 4
 #define TIMEOUT_TICKS 500               /* 5 s */
 
 struct __attribute__((packed)) command_header {
@@ -84,18 +103,29 @@ struct __attribute__((packed)) command_table {
 
 struct ahci_disk {
     struct blockdev dev;
-    volatile uint8_t *port;             /* its registers */
-    struct command_header *list;        /* 32 headers; we use the first */
-    struct command_table *table;
-    uint64_t table_phys;
-    uint8_t *bounce;                    /* for buffers that are not word aligned */
-    struct mutex lock;
+    volatile uint8_t *hba, *port;       /* the controller's and the port's registers */
+    int port_number;
+    struct command_header *list;        /* 32 headers, one per slot */
+    uint8_t *tables;                    /* TABLE_BYTES per slot */
+    uint64_t tables_phys;
+    bool ncq;
+    struct lock lock;                   /* guards the port's registers, and what follows */
+    struct blk_request *sent[MAX_SLOTS];
+    uint32_t running;                   /* bit n: slot n was given to the controller */
+    bool stopped;                       /* after an error: nothing goes until ahci_reset */
+    struct mutex reset_lock;            /* one reset at a time */
 };
 
-_Static_assert(sizeof(struct command_table) <= PAGE_SIZE, "a command table fits in one page");
+_Static_assert(sizeof(struct command_table) <= TABLE_BYTES, "a command table fits in its place");
 
 static struct ahci_disk disks[MAX_DISKS];
 static int disk_count;
+
+struct controller {
+    volatile uint8_t *hba;
+    bool interrupts;
+};
+static struct controller controllers[MAX_CONTROLLERS];
 
 static uint32_t rd(volatile uint8_t *base, uint32_t reg) {
     return *(volatile uint32_t *)(base + reg);
@@ -129,46 +159,14 @@ static void port_start(volatile uint8_t *port) {
     wr(port, PORT_CMD, rd(port, PORT_CMD) | CMD_ST);
 }
 
-/* Fill the PRD table for `bytes` at `buffer`: one entry per physical
-   piece. False if it cannot be described (an odd address, too many
-   pieces). */
-static bool build_prdt(struct ahci_disk *a, void *buffer, uint32_t bytes, uint16_t *count) {
-    uint64_t virt = (uint64_t)buffer;
-    if (virt & 1) return false;
-    int n = 0;
-    while (bytes > 0) {
-        uint64_t phys = vmm_translate(virt);
-        uint32_t chunk = PAGE_SIZE - (uint32_t)(virt & (PAGE_SIZE - 1));
-        if (chunk > bytes) chunk = bytes;
-        if (phys == 0) return false;
-        if (n > 0) {
-            struct prd *last = &a->table->prdt[n - 1];
-            uint64_t end = ((uint64_t)last->address_high << 32 | last->address_low) + (last->bytes + 1);
-            if (end == phys && last->bytes + 1 + chunk <= (4u << 20)) {
-                last->bytes += chunk;                          /* it continues the last piece */
-                virt += chunk;
-                bytes -= chunk;
-                continue;
-            }
-        }
-        if (n == MAX_PRDS) return false;
-        a->table->prdt[n++] = (struct prd){ (uint32_t)phys, (uint32_t)(phys >> 32), 0, chunk - 1 };
-        virt += chunk;
-        bytes -= chunk;
-    }
-    *count = (uint16_t)n;
-    return true;
-}
-
-/* Run one ATA command on slot 0 and wait for it. */
-static bool run(struct ahci_disk *a, uint8_t command, uint64_t lba, uint32_t count,
-                void *buffer, uint32_t bytes, bool write) {
-    volatile uint8_t *port = a->port;
-    if (!wait_for(port, PORT_TFD, TFD_BSY | TFD_DRQ, 0)) return false;
-    memset(a->table, 0, 128);
-    uint16_t prds = 0;
-    if (bytes && !build_prdt(a, buffer, bytes, &prds)) return false;
-    uint8_t *fis = a->table->fis;
+/* Write slot `slot`'s command: its table's FIS, and its header. The PRD
+   table is filled in already. */
+static void set_command(struct ahci_disk *a, int slot, uint8_t command, uint64_t lba, uint32_t count,
+                        int prds, bool write) {
+    struct command_table *table = (struct command_table *)(a->tables + (size_t)slot * TABLE_BYTES);
+    bool queued = command == ATA_READ_QUEUED || command == ATA_WRITE_QUEUED;
+    uint8_t *fis = table->fis;
+    memset(fis, 0, sizeof(table->fis));
     fis[0] = FIS_H2D;
     fis[1] = 0x80;                                      /* this is a command */
     fis[2] = command;
@@ -179,92 +177,180 @@ static bool run(struct ahci_disk *a, uint8_t command, uint64_t lba, uint32_t cou
     fis[8] = (uint8_t)(lba >> 24);
     fis[9] = (uint8_t)(lba >> 32);
     fis[10] = (uint8_t)(lba >> 40);
-    fis[12] = (uint8_t)count;
-    fis[13] = (uint8_t)(count >> 8);
-    struct command_header *h = &a->list[0];
-    h->flags = (uint16_t)(5 | (write ? 1u << 6 : 0));   /* a 5-dword FIS */
-    h->prdt_length = prds;
-    h->bytes_done = 0;
-    h->table_low = (uint32_t)a->table_phys;
-    h->table_high = (uint32_t)(a->table_phys >> 32);
-    wr(port, PORT_IS, 0xFFFFFFFF);                      /* clear old status */
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    wr(port, PORT_CI, 1);
-    uint64_t start = timer_ticks();
-    for (uint32_t spins = 0; rd(port, PORT_CI) & 1; spins++) {
-        if (rd(port, PORT_IS) & IS_TFES) return false;
-        if (timer_ticks() - start > TIMEOUT_TICKS) return false;
-        if (spins < 1000) __asm__ volatile ("pause");
-        else thread_yield();
+    if (queued) {                                       /* the count is where "features" were, */
+        fis[3] = (uint8_t)count;
+        fis[11] = (uint8_t)(count >> 8);
+        fis[12] = (uint8_t)(slot << 3);                 /* and the tag where the count was */
+    } else {
+        fis[12] = (uint8_t)count;
+        fis[13] = (uint8_t)(count >> 8);
     }
-    return !(rd(port, PORT_IS) & IS_TFES) && !(rd(port, PORT_TFD) & TFD_ERR);
+    uint64_t phys = a->tables_phys + (uint64_t)slot * TABLE_BYTES;
+    struct command_header *h = &a->list[slot];
+    h->flags = (uint16_t)(5 | (write ? 1u << 6 : 0));   /* a 5-dword FIS */
+    h->prdt_length = (uint16_t)prds;
+    h->bytes_done = 0;
+    h->table_low = (uint32_t)phys;
+    h->table_high = (uint32_t)(phys >> 32);
 }
 
-static bool io(struct blockdev *d, uint64_t lba, uint32_t count, void *buffer, bool write) {
+static void set_prd(struct ahci_disk *a, int slot, int n, uint64_t phys, uint32_t bytes) {
+    struct command_table *table = (struct command_table *)(a->tables + (size_t)slot * TABLE_BYTES);
+    table->prdt[n] = (struct prd){ (uint32_t)phys, (uint32_t)(phys >> 32), 0, bytes - 1 };
+}
+
+static void ahci_submit(struct blockdev *d, struct blk_request *r) {
     struct ahci_disk *a = d->driver;
-    uint32_t bytes = count * SECTOR_SIZE;
-    mutex_lock(&a->lock);
-    bool bounce = ((uint64_t)buffer & 1) != 0;
-    if (bounce && write) memcpy(a->bounce, buffer, bytes);
-    bool ok = run(a, write ? ATA_WRITE_DMA_EXT : ATA_READ_DMA_EXT, lba, count,
-                  bounce ? a->bounce : buffer, bytes, write);
-    if (ok && bounce && !write) memcpy(buffer, a->bounce, bytes);
-    mutex_unlock(&a->lock);
-    return ok;
+    int slot = r->slot;
+    bool write = r->op == BLK_WRITE;
+    if (r->op == BLK_FLUSH) {
+        set_command(a, slot, ATA_FLUSH_EXT, 0, 0, 0, false);
+    } else {
+        uint32_t per = d->sector_size / SECTOR_SIZE;
+        for (int i = 0; i < r->pieces; i++) set_prd(a, slot, i, r->piece[i].phys, r->piece[i].bytes);
+        set_command(a, slot, a->ncq ? (write ? ATA_WRITE_QUEUED : ATA_READ_QUEUED)
+                                    : (write ? ATA_WRITE_DMA_EXT : ATA_READ_DMA_EXT),
+                    r->lba / per, r->count / per, r->pieces, write);
+    }
+    lock_acquire(&a->lock);
+    if (a->stopped) {                                   /* tried again after a reset */
+        lock_release(&a->lock);
+        blockdev_complete(r, false);
+        return;
+    }
+    a->sent[slot] = r;
+    a->running |= 1u << slot;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (a->ncq && r->op != BLK_FLUSH) wr(a->port, PORT_SACT, 1u << slot);
+    wr(a->port, PORT_CI, 1u << slot);
+    lock_release(&a->lock);
 }
 
-static bool ahci_read(struct blockdev *d, uint64_t lba, uint32_t count, void *buffer) {
-    return io(d, lba, count, buffer, false);
+static void complete_slots(struct ahci_disk *a, struct blk_request **sent, uint32_t slots, bool ok) {
+    (void)a;
+    for (int slot = 0; slot < MAX_SLOTS; slot++) {
+        if (slots & (1u << slot)) blockdev_complete(sent[slot], ok);
+    }
 }
 
-static bool ahci_write(struct blockdev *d, uint64_t lba, uint32_t count, const void *buffer) {
-    return io(d, lba, count, (void *)buffer, true);
-}
-
-static bool ahci_flush(struct blockdev *d) {
+/* Complete what the port has finished. After an error the port has stopped,
+   and with NCQ the disk has dropped every command it had: all of them
+   fail, and are tried again after a reset (blockdev.c). */
+static void ahci_poll(struct blockdev *d) {
     struct ahci_disk *a = d->driver;
-    mutex_lock(&a->lock);
-    bool ok = run(a, ATA_FLUSH_EXT, 0, 0, NULL, 0, false);
-    mutex_unlock(&a->lock);
-    return ok;
+    struct blk_request *sent[MAX_SLOTS];
+    lock_acquire(&a->lock);
+    uint32_t status = rd(a->port, PORT_IS);
+    wr(a->port, PORT_IS, status);
+    uint32_t done = a->running & ~(rd(a->port, PORT_CI) | rd(a->port, PORT_SACT));
+    uint32_t failed = 0;
+    if ((status & IS_ERRORS) && a->running) {
+        a->stopped = true;
+        failed = a->running;                            /* also `done`: which one it was, we cannot tell */
+        done = 0;
+    }
+    memcpy(sent, a->sent, sizeof(sent));
+    a->running &= ~(done | failed);
+    lock_release(&a->lock);
+    if (failed) {
+        /* Let nothing go on writing to memory we are about to give back. */
+        wr(a->port, PORT_CMD, rd(a->port, PORT_CMD) & ~CMD_ST);
+        for (int i = 0; i < 100000 && (rd(a->port, PORT_CMD) & CMD_CR); i++) __asm__ volatile ("pause");
+    }
+    complete_slots(a, sent, done, true);
+    complete_slots(a, sent, failed, false);
 }
 
-/* After an error: stop the port, clear its error bits, start it again. */
+/* One interrupt for the whole controller: look at each port it names. */
+static void ahci_interrupt(void *context) {
+    struct controller *c = context;
+    uint32_t ports = rd(c->hba, HBA_IS);
+    for (int i = 0; i < __atomic_load_n(&disk_count, __ATOMIC_ACQUIRE); i++) {
+        struct ahci_disk *a = &disks[i];
+        if (a->hba == c->hba && (ports & (1u << a->port_number))) ahci_poll(&a->dev);
+    }
+    wr(c->hba, HBA_IS, ports);                          /* after the ports' own bits */
+}
+
+/* After an error: stop the port, clear its error bits, start it again.
+   Threads whose commands failed together all come here: the first does it,
+   the others find it done. */
 static void ahci_reset(struct blockdev *d) {
     struct ahci_disk *a = d->driver;
-    mutex_lock(&a->lock);
-    port_stop(a->port);
-    wr(a->port, PORT_SERR, 0xFFFFFFFF);
-    wr(a->port, PORT_IS, 0xFFFFFFFF);
-    port_start(a->port);
-    mutex_unlock(&a->lock);
+    mutex_lock(&a->reset_lock);
+    lock_acquire(&a->lock);
+    bool needed = a->stopped;
+    lock_release(&a->lock);
+    if (needed) {
+        port_stop(a->port);
+        wr(a->port, PORT_SERR, 0xFFFFFFFF);
+        wr(a->port, PORT_IS, 0xFFFFFFFF);
+        port_start(a->port);
+        lock_acquire(&a->lock);
+        a->stopped = false;
+        lock_release(&a->lock);
+    }
+    mutex_unlock(&a->reset_lock);
+}
+
+static void ahci_give_up(struct blockdev *d) {
+    struct ahci_disk *a = d->driver;
+    struct blk_request *sent[MAX_SLOTS];
+    mutex_lock(&a->reset_lock);
+    lock_acquire(&a->lock);
+    a->stopped = true;
+    lock_release(&a->lock);
+    port_stop(a->port);                                 /* it forgets its commands */
+    lock_acquire(&a->lock);
+    memcpy(sent, a->sent, sizeof(sent));
+    uint32_t lost = a->running;
+    a->running = 0;
+    lock_release(&a->lock);
+    mutex_unlock(&a->reset_lock);
+    if (lost) kprintf_error("AHCI: %s does not answer: trying again\n", d->name);
+    complete_slots(a, sent, lost, false);
 }
 
 static const struct blockdev_ops ahci_ops = {
-    .read = ahci_read,
-    .write = ahci_write,
-    .flush = ahci_flush,
     .reset = ahci_reset,
+    .submit = ahci_submit,
+    .poll = ahci_poll,
+    .give_up = ahci_give_up,
 };
 
-static bool setup_port(struct ahci_disk *a, volatile uint8_t *port) {
+/* IDENTIFY, in slot 0, before the port has interrupts. */
+static bool identify(struct ahci_disk *a, uint64_t answer_phys) {
+    if (!wait_for(a->port, PORT_TFD, TFD_BSY | TFD_DRQ, 0)) return false;
+    set_prd(a, 0, 0, answer_phys, 512);
+    set_command(a, 0, ATA_IDENTIFY, 0, 0, 1, false);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    wr(a->port, PORT_CI, 1);
+    bool answered = wait_for(a->port, PORT_CI, 1, 0);
+    return answered && !(rd(a->port, PORT_IS) & IS_TFES) && !(rd(a->port, PORT_TFD) & TFD_ERR);
+}
+
+static bool setup_port(struct ahci_disk *a, const struct controller *c, int number) {
+    volatile uint8_t *port = c->hba + 0x100 + number * 0x80;
+    a->hba = c->hba;
     a->port = port;
+    a->port_number = number;
     if (!port_stop(port)) return false;
     uint64_t lists = pmm_alloc_page();                  /* command list (1 KiB) + FIS area (256 B) */
-    uint64_t table = pmm_alloc_page();                  /* 1152 bytes: header, 64 PRDs */
-    uint64_t bounce = pmm_alloc_contiguous(MAX_SECTORS * SECTOR_SIZE / PAGE_SIZE, PAGE_SIZE);
-    if (!lists || !table || !bounce) {
+    uint64_t table_pages = MAX_SLOTS * TABLE_BYTES / PAGE_SIZE;
+    uint64_t tables = pmm_alloc_contiguous(table_pages, PAGE_SIZE);
+    uint64_t answer = pmm_alloc_page();
+    if (!lists || !tables || !answer) {
         if (lists) pmm_free_page(lists);
-        if (table) pmm_free_page(table);
-        if (bounce) pmm_free_contiguous(bounce, MAX_SECTORS * SECTOR_SIZE / PAGE_SIZE);
+        if (tables) pmm_free_contiguous(tables, table_pages);
+        if (answer) pmm_free_page(answer);
         return false;
     }
     memset(phys_to_virt(lists), 0, PAGE_SIZE);
-    memset(phys_to_virt(table), 0, PAGE_SIZE);
+    memset(phys_to_virt(tables), 0, table_pages * PAGE_SIZE);
     a->list = phys_to_virt(lists);
-    a->table = phys_to_virt(table);
-    a->table_phys = table;
-    a->bounce = phys_to_virt(bounce);
+    a->tables = phys_to_virt(tables);
+    a->tables_phys = tables;
+    wr(port, PORT_IE, 0);
     wr(port, PORT_CLB, (uint32_t)lists);
     wr(port, PORT_CLBU, (uint32_t)(lists >> 32));
     wr(port, PORT_FB, (uint32_t)(lists + 1024));
@@ -274,8 +360,14 @@ static bool setup_port(struct ahci_disk *a, volatile uint8_t *port) {
     port_start(port);
 
     /* IDENTIFY: the model, and the size (words 100-103, 48-bit LBA). */
-    uint16_t *id = (uint16_t *)a->bounce;
-    if (!run(a, ATA_IDENTIFY, 0, 0, id, 512, false)) return false;
+    const uint16_t *id = phys_to_virt(answer);
+    if (!identify(a, answer)) {
+        port_stop(port);                                /* before its memory goes */
+        pmm_free_page(answer);
+        pmm_free_page(lists);
+        pmm_free_contiguous(tables, table_pages);
+        return false;
+    }
     struct blockdev *d = &a->dev;
     for (int i = 0; i < 20; i++) {
         d->model[i * 2] = (char)(id[27 + i] >> 8);
@@ -289,23 +381,50 @@ static bool setup_port(struct ahci_disk *a, volatile uint8_t *port) {
     memcpy(d->name, "sd", 2);
     d->name[2] = (char)('a' + index);
     d->name[3] = '\0';
+    /* Words 106 and 117-118: sectors bigger than 512 bytes (item 88). */
+    uint32_t size = SECTOR_SIZE;
+    if ((id[106] & 0xD000) == 0x5000) size = (id[117] | (uint32_t)id[118] << 16) * 2;
+    /* Words 76 and 75: NCQ, and how many commands it queues. */
+    uint32_t cap = rd(c->hba, HBA_CAP);
+    a->ncq = (cap & CAP_NCQ) && id[76] != 0xFFFF && (id[76] & (1u << 8));
+    int depth = CAP_SLOTS(cap);
+    if (a->ncq && (id[75] & 31) + 1 < depth) depth = (id[75] & 31) + 1;
+    pmm_free_page(answer);
+    if (size < SECTOR_SIZE || size > PAGE_SIZE || (size & (size - 1))) {
+        kprintf("AHCI: %s has %u-byte sectors: not used\n", d->name, size);
+        port_stop(port);
+        return false;
+    }
+    d->sector_size = size;
+    sectors *= size / SECTOR_SIZE;
     d->sectors = sectors;
-    d->max_sectors = MAX_SECTORS;
+    d->max_sectors = BLK_MAX_SECTORS;
+    d->depth = depth;
+    d->flush_alone = a->ncq;                            /* ATA: queued and other commands do not mix */
+    d->no_interrupt = !c->interrupts;
     d->ops = &ahci_ops;
     d->driver = a;
-    kprintf("AHCI: %s: %s, %lu MiB\n", d->name, d->model, sectors / 2048);
+    wr(port, PORT_IS, 0xFFFFFFFF);
+    if (c->interrupts) wr(port, PORT_IE, IE_WANTED);
+    kprintf("AHCI: %s: %s, %lu MiB, %s\n", d->name, d->model, sectors / 2048,
+            a->ncq ? "with command queuing" : "no command queuing");
     return true;
 }
 
 int ahci_init(void) {
     struct pci_device pci;
-    for (int c = 0; pci_find_nth(0x01, 0x06, 0x01, c, &pci); c++) {
+    for (int n = 0; n < MAX_CONTROLLERS && pci_find_nth(0x01, 0x06, 0x01, n, &pci); n++) {
         uint64_t abar = pci_bar_address(&pci, 5);
         if (abar == 0) continue;
         pci_enable(&pci);
         volatile uint8_t *hba = pci_map_mmio(abar, 0x1100);
         if (hba == NULL) continue;
+        struct controller *c = &controllers[n];
+        void *context = c;
+        c->hba = hba;
         wr(hba, HBA_GHC, rd(hba, HBA_GHC) | GHC_AE);
+        c->interrupts = msi_enable(&pci, 1, ahci_interrupt, &context) == 1;
+        if (c->interrupts) wr(hba, HBA_GHC, rd(hba, HBA_GHC) | GHC_IE);
         uint32_t implemented = rd(hba, HBA_PI);
         for (int p = 0; p < 32 && disk_count < MAX_DISKS; p++) {
             if (!(implemented & (1u << p))) continue;
@@ -313,11 +432,13 @@ int ahci_init(void) {
             /* DET = 3: a device is there and talking; SIG: it is a disk. */
             if ((rd(port, PORT_SSTS) & 0xF) != 3 || rd(port, PORT_SIG) != SIG_SATA) continue;
             struct ahci_disk *a = &disks[disk_count];
-            if (!setup_port(a, port)) {
+            if (!setup_port(a, c, p)) {
                 kprintf("AHCI: the disk on port %d did not answer\n", p);
+                memset(a, 0, sizeof(*a));
                 continue;
             }
-            disk_count++;
+            /* From here on its interrupts are looked at. */
+            __atomic_store_n(&disk_count, disk_count + 1, __ATOMIC_RELEASE);
             blockdev_add(&a->dev);
         }
     }

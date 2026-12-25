@@ -309,11 +309,40 @@ static bool swap_in_page(struct thread *t, uint64_t page, uint64_t *entry, uint6
     return true;
 }
 
+/* Item 83: the block cache's own page for a page of a private region that is
+   all file, to be mapped read-only and copied on the first write. So
+   programs that run the same file share its pages with each other and with
+   the cache. 0 if there is none to use. */
+static uint64_t cached_file_page(struct vm_area *list, uint64_t page, struct vm_area *a) {
+    if (a == NULL || !a->has_file) return 0;
+    uint64_t at;
+    if (a->image) {
+        if (page < a->seg_vaddr || page + PAGE_SIZE > a->seg_vaddr + a->seg_filesz) return 0;
+        at = a->offset + (page - a->seg_vaddr);
+        for (struct vm_area *other = list; other; other = other->next) {
+            if (other != a && other->image && page < other->end && page + PAGE_SIZE > other->start) return 0;
+        }
+    } else {
+        at = a->offset + (page - a->start);
+    }
+    if (at % PAGE_SIZE || at + PAGE_SIZE > a->file.size) return 0;
+    struct vfs_page cached;
+    return vfs_map_page(&a->file, at, false, &cached) ? cached.frame : 0;
+}
+
 /* Make one page for region `a` (or the heap or stack, for NULL) in
-   `space`: zeroed, then filled from its file. */
+   `space`: zeroed, then filled from its file. If it is not about to be
+   written (`write`), it may be the block cache's. */
 static bool make_page(uint64_t space, struct vm_area *list, uint64_t page, uint64_t flags,
-                      struct vm_area *a) {
-    uint64_t frame = alloc_user_frame();
+                      struct vm_area *a, bool write) {
+    uint64_t frame = write ? 0 : cached_file_page(list, page, a);
+    if (frame) {
+        /* PTE_COW even if the region is read-only: mprotect may change that. */
+        if (vmm_map_user(space, page, frame, (flags & ~PTE_WRITABLE) | PTE_COW)) return true;
+        pmm_page_put(frame);
+        return false;
+    }
+    frame = alloc_user_frame();
     if (frame == 0) return false;
     uint8_t *data = phys_to_virt(frame);
     memset(data, 0, PAGE_SIZE);
@@ -330,8 +359,8 @@ static bool make_page(uint64_t space, struct vm_area *list, uint64_t page, uint6
     return true;
 }
 
-static bool map_page(struct thread *t, uint64_t page, uint64_t flags, struct vm_area *a) {
-    if (!make_page(t->address_space, t->areas, page, flags, a)) {
+static bool map_page(struct thread *t, uint64_t page, uint64_t flags, struct vm_area *a, bool write) {
+    if (!make_page(t->address_space, t->areas, page, flags, a, write)) {
         t->out_of_memory = true;
         return false;
     }
@@ -390,7 +419,7 @@ bool vm_load_image_now(uint64_t space, struct vm_area *list, uint64_t *pages) {
         if (!a->image) continue;
         for (uint64_t page = a->start; page < a->end; page += PAGE_SIZE) {
             if (vmm_translate_user(space, page)) continue;   /* shared with another segment */
-            if (!make_page(space, list, page, pte_for(a->prot, false), a)) return false;
+            if (!make_page(space, list, page, pte_for(a->prot, false), a, false)) return false;
             (*pages)++;
         }
     }
@@ -492,7 +521,8 @@ static bool harvest_dirty(struct thread *t, struct vm_area *a, uint64_t start, u
 /* Write back what region `a` wrote in [start, end) of its file. */
 static int64_t sync_area(struct thread *t, struct vm_area *a, uint64_t start, uint64_t end) {
     if (a->object == NULL || !mem_object_is_file(a->object)) return 0;
-    harvest_dirty(t, a, start, end);
+    /* From here on a write sets the dirty bit again. */
+    if (harvest_dirty(t, a, start, end)) tlb_user_flush(t, start, end);
     uint64_t first = (a->offset + (start - a->start)) / PAGE_SIZE;
     uint64_t last = (a->offset + (end - a->start)) / PAGE_SIZE - 1;
     return mem_object_writeback(a->object, first, last);
@@ -507,7 +537,7 @@ void vm_sync_all(struct thread *t) {
     vm_leave(t, locked);
 }
 
-/* A write to a copy-on-write page (fork). If nobody else maps the frame
+/* A write to a copy-on-write page (fork, or the block cache's). If nobody else maps the frame
    any more, it is simply ours: make it writable. Otherwise copy it. */
 static bool copy_on_write(struct thread *t, uint64_t page, uint64_t *pte) {
     uint64_t old = *pte & PTE_ADDRESS;
@@ -552,7 +582,7 @@ static bool fault(struct thread *t, uint64_t address, bool write, bool missing) 
     if (entry && (*entry & PTE_SWAP)) return swap_in_page(t, page, entry, flags);
     if (a && a->object) return map_object_page(t, page, flags, a);
     if (try_huge_page(t, page, flags, a)) return true;
-    return map_page(t, page, flags, a);
+    return map_page(t, page, flags, a, write);
 }
 
 bool vm_fault(uint64_t address, bool write, bool missing) {
@@ -758,7 +788,7 @@ static int64_t mmap_locked(uint64_t address, uint64_t length, int prot, int flag
         for (uint64_t page = a->start; page < a->end;) {
             uint64_t before = t->resident_pages;
             if (!try_huge_page(t, page, pte_for(prot, a->shared), a) &&
-                !map_page(t, page, pte_for(prot, a->shared), a)) {
+                !map_page(t, page, pte_for(prot, a->shared), a, false)) {
                 break;                                /* the rest come on demand */
             }
             t->page_faults--;                         /* not a fault: asked for */
@@ -908,7 +938,7 @@ bool vm_prepare_fork(struct thread *t) {
         if (!a->shared || a->object || a->prot == PROT_NONE) continue;   /* objects keep their pages */
         for (uint64_t page = a->start; page < a->end; page += PAGE_SIZE) {
             if (vmm_user_pte(t->address_space, page)) continue;
-            if (!map_page(t, page, pte_for(a->prot, true), a)) return false;
+            if (!map_page(t, page, pte_for(a->prot, true), a, true)) return false;
             t->page_faults--;
         }
     }

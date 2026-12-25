@@ -14,6 +14,7 @@ request.
 | `make UBSAN=1 selftest` | 4 min | Undefined behaviour while the kernel runs |
 | `make stress` | 1.5 min | Races, and memory that is not given back |
 | `make storagetest` | 1.5 min | Files that change under load, after a crash or on a damaged disk |
+| `make crashtest` | 1 min | What the ext2 journal does not save when the power goes |
 | `make bench BASE=DIR` | 3 min | What got slower |
 | `make check-docs` | 1 s | System calls that the docs do not have, or have wrong |
 
@@ -89,7 +90,11 @@ work alone.
 3. **Damage:** `debugfs` breaks a disk that is switched off. inos must put wrong
    free counts right, and must not write to a disk whose root is no directory.
 
-`SEED=N` chooses the moments of the crashes again.
+`tests/crash.py` (`make crashtest`) goes further for the journal: it notes every
+write to a disk, builds what the disk would hold after a power cut at many
+moments, and checks each with `e2fsck` and with inos ([storage.md](storage.md)).
+
+`SEED=N` chooses the moments of `storagetest.py`'s crashes again.
 
 ## Benchmarks
 

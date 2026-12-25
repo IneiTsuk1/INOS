@@ -7,6 +7,7 @@
 #define CALL_VECTOR        50     /* "run this function for me" (step 38)    */
 #define MSI_VECTOR         51     /* the edu card's MSI (step 42)            */
 #define MSIX_VECTOR_FIRST  52     /* 52-55: the e1000e's four queues (step 42) */
+#define MSI_POOL_FIRST     56     /* 56-87: drivers' own interrupts (msi.h)  */
 #define SPURIOUS_VECTOR    255    /* a cancelled interrupt: ignore it        */
 
 /* Map the local APIC and let PIC interrupts through on this CPU (the BSP). */

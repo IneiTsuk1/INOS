@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Make a disk image for the storage self-test (make test).
 
-    make_disk.py OUT SIZE_MIB TABLE [FS_IMAGE]
+    make_disk.py OUT SIZE_MIB TABLE [FS_IMAGE [SECTOR_BYTES]]
 
 TABLE is mbr, gpt or none. With mbr or gpt, the disk gets one partition
-that starts at sector 2048 (1 MiB) and runs to the end (GPT: to the
+that starts at 1 MiB and runs to the end (GPT: to the
 backup table), and FS_IMAGE (a file system made by mke2fs or mkfs.fat)
-is copied into it. With none, FS_IMAGE is copied to sector 0.
+is copied into it. With none, FS_IMAGE is copied to sector 0. The tables
+count in sectors of SECTOR_BYTES: 512, or 4096 for a disk with such.
 Only the standard library is used."""
 import struct
 import sys
@@ -14,12 +15,12 @@ import uuid
 import zlib
 
 SECTOR = 512
-START = 2048
+START = 2048                                          # 1 MiB, in sectors
 
 
 def mbr(total, entries):
     """A master boot record: 4 entries of (type, first, count)."""
-    sector = bytearray(SECTOR)
+    sector = bytearray(512)
     for i, (kind, first, count) in enumerate(entries):
         sector[446 + 16 * i:446 + 16 * (i + 1)] = struct.pack(
             "<B3sB3sII", 0, b"\xff\xff\xfe", kind, b"\xff\xff\xfe", first, count)
@@ -50,6 +51,10 @@ def gpt(total, first, last):
 
 
 def main():
+    global SECTOR, START
+    if len(sys.argv) > 5:
+        SECTOR = int(sys.argv[5])
+        START = 1024 * 1024 // SECTOR
     out, size, kind = sys.argv[1], int(sys.argv[2]), sys.argv[3]
     image = open(sys.argv[4], "rb").read() if len(sys.argv) > 4 else b""
     total = size * 1024 * 1024 // SECTOR
@@ -58,7 +63,7 @@ def main():
         writes.append((0, mbr(total, [(0x83, START, total - START)])))
         writes.append((START, image))
     elif kind == "gpt":
-        writes += gpt(total, START, total - 34)
+        writes += gpt(total, START, total - 2 - 128 * 128 // SECTOR)
         writes.append((START, image))
     elif kind == "none":
         writes.append((0, image))

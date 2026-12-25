@@ -216,6 +216,16 @@ class Machine:
         ids = re.findall(rb"\n +(\d+) [^\n]*  %s\r?(?=\n)" % name.encode(), self.out[start:])
         return ids[-1].decode() if ids else None
 
+    def wait_process(self, name, old=None):
+        """The same once it runs, as another process than `old`; None if not within 10 seconds."""
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            now = self.process(name)
+            if now not in (None, old):
+                return now
+            time.sleep(0.3)
+        return None
+
     def launch(self, name):
         """Open the launcher, search for this, and press Enter on it."""
         self.key("meta_l")
@@ -1322,7 +1332,10 @@ def test_disks_and_network(args):
         disks = re.findall(rb"\ndisk (\S+) ", m.out[start:])
         click(*change)
         check("the disk that INOS runs from has no Unmount", m.window("Only root may do this", 1) is None, m)
-        click(x + 100, y + 12 + 4 + 26 * disks.index(b"usb0p1") + 13)
+        click(x + 100, y + 12 + 4 + 13)              # the first; the stick may be further than one can see
+        for _ in range(disks.index(b"usb0p1")):
+            m.key("down")
+        time.sleep(0.4)
         click(*change)
         check("Unmount asks for root's password", m.window("Only root may do this") is not None, m)
         m.keys("wrong\n")
@@ -1571,10 +1584,9 @@ def test_session(args):
         m.command("ps -l", "root:")
 
         for name in ("topbar", "dock", "launcher"):
-            old = m.process(name)
+            old = m.wait_process(name)                  # the desktop may still be starting it
             m.command("kill %s" % old, "root:")
-            time.sleep(1)
-            check("a killed %s starts again" % name, old is not None and m.process(name) not in (None, old), m)
+            check("a killed %s starts again" % name, old is not None and m.wait_process(name, old) is not None, m)
         check("and is there", m.panel("bar") is not None and m.panel("dock") is not None, m)
 
         # The desktop is a program: if it dies, it starts again.

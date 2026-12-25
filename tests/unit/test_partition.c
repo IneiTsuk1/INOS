@@ -10,6 +10,7 @@ void partition_scan(struct blockdev *disk);
 static uint8_t data[64][SECTOR_SIZE];           /* the disk's first sectors */
 static struct blockdev found[16];
 static int count;
+static uint32_t sector_size = SECTOR_SIZE;      /* the disk's own; it is read in pieces of 512 bytes */
 
 bool blockdev_read(struct blockdev *d, uint64_t lba, uint32_t n, void *buffer) {
     (void)d;
@@ -24,7 +25,7 @@ bool blockdev_add(struct blockdev *d) {
 }
 
 static int scan(const char *name) {
-    struct blockdev disk = { .sectors = SECTORS, .max_sectors = 128 };
+    struct blockdev disk = { .sectors = SECTORS, .max_sectors = 128, .sector_size = sector_size };
     memcpy(disk.name, name, strlen(name) + 1);
     count = 0;
     partition_scan(&disk);
@@ -115,4 +116,33 @@ TEST(gpt_damaged) {
     CHECK_INT(scan("sda"), 0);
     memset(data[1], 0, SECTOR_SIZE);            /* no header at all */
     CHECK_INT(scan("sda"), 0);
+}
+
+/* A disk with sectors of 4 KiB: its tables count in those, and we in 512 bytes. */
+TEST(big_sectors) {
+    sector_size = 4096;
+    memset(data, 0, sizeof(data));
+    mbr_entry(0, 0x83, 256, 100);
+    CHECK_INT(scan("vda"), 1);
+    CHECK_INT(found[0].start, 2048);
+    CHECK_INT(found[0].sectors, 800);
+    mbr_entry(0, 0x83, 256, SECTORS / 8);       /* would fit, were they small */
+    CHECK_INT(scan("vda"), 0);
+
+    memset(data, 0, sizeof(data));
+    mbr_entry(0, 0xEE, 1, SECTORS / 8 - 1);
+    memcpy(data[8], "EFI PART", 8);             /* sector 1 is at 4 KiB */
+    put64(data[8] + 72, 2);
+    put32(data[8] + 80, 128);
+    put32(data[8] + 84, 128);
+    data[16][0] = 1;
+    put64(data[16] + 32, 256);
+    put64(data[16] + 40, 511);                  /* the last sector of all */
+    CHECK_INT(scan("nvme1"), 1);
+    CHECK_TEXT(found[0].name, "nvme1p1");
+    CHECK_INT(found[0].start, 2048);
+    CHECK_INT(found[0].sectors, 2048);
+    put64(data[16] + 40, 512);
+    CHECK_INT(scan("nvme1"), 0);
+    sector_size = SECTOR_SIZE;
 }
