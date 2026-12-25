@@ -107,7 +107,7 @@ test.iso: build/kernel tests/limine.conf
 	$(call make_iso,tests/limine.conf,$@)
 
 # Two disks on one IDE channel:
-#   disk 0 (master): root.img, a 48 MiB ext2 image of root/ plus the programs
+#   disk 0 (master): root.img, a 64 MiB ext2 image of root/ plus the programs
 #   disk 1 (slave):  disk.img, the 64 MiB FAT32 image of disk/ from step 12
 DISKFLAGS := -device piix3-ide,id=piix \
              -drive id=root,file=root.img,format=raw,if=none \
@@ -245,6 +245,8 @@ disk.img: $(DISK_FILES)
 # mke2fs -d copies a folder into the new file system. We build the folder
 # in build/root: everything in root/, plus the programs in /bin.
 # If mke2fs is not on your PATH, run: make MKE2FS=/path/to/mke2fs
+# -J adds a journal, as ext3 has (docs/storage.md); with 4 KiB blocks, the
+# pages of a mapped file can be the block cache's own.
 MKE2FS ?= mke2fs
 # debugfs then gives every file inos's owner and mode (tools/disk_owners.py,
 # item 71): it comes with mke2fs (e2fsprogs), from the same folder.
@@ -275,7 +277,7 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) $(PACKAGE_FILES) $
 	cp third_party/dejavu/DejaVuSans.ttf third_party/dejavu/LICENSE build/root/fonts/
 	python3 tools/make_wav.py build/root/sounds/tone.wav 440 0.5 44100 2
 	python3 tools/make_wav.py build/root/sounds/mono.wav 660 0.3 22050 1
-	$(MKE2FS) -q -t ext2 -b 1024 -O ^dir_index -L myroot -d build/root root.img 48M
+	$(MKE2FS) -q -t ext2 -b 4096 -J size=4 -O ^dir_index -L myroot -d build/root root.img 64M
 	python3 tools/disk_owners.py build/root > build/owners.debugfs
 	$(DEBUGFS) -w -f build/owners.debugfs root.img > build/owners.log 2>&1
 	@if grep -q -i "error\|not found\|usage" build/owners.log; then cat build/owners.log; rm -f root.img; exit 1; fi

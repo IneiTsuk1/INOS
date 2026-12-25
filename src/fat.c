@@ -1,6 +1,7 @@
 #include "fat.h"
 #include "blockdev.h"
 #include "heap.h"
+#include "mutex.h"
 #include "print.h"
 #include "string.h"
 #include "rtc.h"
@@ -9,7 +10,8 @@
    (vfs_node.fs), so several FAT disks or partitions can be mounted. */
 struct fat_fs {
     struct blockdev *disk;
-    /* Where things are on the disk, worked out from the boot sector. */
+    /* Where things are on the disk, worked out from the boot sector. All
+       in 512-byte sectors, whatever the file system's own sectors are. */
     uint32_t sectors_per_cluster;
     uint32_t fat_start;             /* first sector of the first FAT        */
     uint32_t data_start;            /* first sector of cluster 2            */
@@ -19,13 +21,17 @@ struct fat_fs {
     uint32_t cluster_count;         /* clusters 2 .. cluster_count + 1 exist */
     uint32_t fsinfo_sector;         /* the FSInfo sector, which counts free clusters */
     uint32_t free_hint;             /* where to start looking for a free cluster */
-    bool fsinfo_cleared;
+    /* Files may be written at the same time (item 85). What they share is
+       guarded by this: the FATs, the directory entries, and the fields
+       below. Not held while file data moves. Whoever has the mount alone
+       (everything that changes names or frees clusters) needs no lock. */
+    struct mutex meta;
     bool dirty;                     /* the boot sector says "not cleanly unmounted" */
     bool read_only;
     /* Bumped whenever clusters are freed: a read position remembered in a
        node (item 2) is only trusted if no chain has changed since. */
     uint32_t free_generation;
-    uint32_t free_clusters;         /* or FREE_UNKNOWN, until fat_usage counts them */
+    uint32_t free_clusters;         /* or FREE_UNKNOWN, until somebody counts them */
 };
 
 #define FREE_UNKNOWN 0xFFFFFFFF
@@ -314,6 +320,21 @@ static bool list_one(const struct found *f, void *context) {
     return l->visit(&f->node, l->context);
 }
 
+/* Count the free clusters, unless we know: fat_set keeps the number right
+   from then on. */
+static bool count_free(struct fat_fs *fs) {
+    if (fs->free_clusters != FREE_UNKNOWN) return true;
+    uint8_t sector[SECTOR_SIZE];
+    uint32_t free = 0;
+    for (uint32_t c = 2; c < fs->cluster_count + 2; c++) {
+        uint32_t at = c % (SECTOR_SIZE / 4);
+        if ((c == 2 || at == 0) && !disk_read(fs, fs->fat_start + c / (SECTOR_SIZE / 4), 1, sector)) return false;
+        if ((read32(sector + at * 4) & 0x0FFFFFFF) == FREE_CLUSTER) free++;
+    }
+    fs->free_clusters = free;
+    return true;
+}
+
 /* ---- Crash safety (item 40) and the boot check ----------------------------- */
 
 /* Set or clear the boot sector's dirty bit, as Linux does: set while
@@ -324,6 +345,40 @@ static bool set_dirty_bit(struct fat_fs *fs, bool dirty) {
     if (dirty) boot[STATE_OFFSET] |= STATE_DIRTY;
     else boot[STATE_OFFSET] &= ~STATE_DIRTY;
     return disk_write(fs, 0, 1, boot);
+}
+
+/* The FSInfo sector: three signatures, and the count of free clusters and
+   where to look for one, which save the next mount a walk through the FAT. */
+#define FSINFO_LEAD      0x41615252     /* at 0   */
+#define FSINFO_STRUCT    0x61417272     /* at 484 */
+#define FSINFO_TRAIL     0xAA550000     /* at 508 */
+#define FSINFO_FREE      488
+#define FSINFO_NEXT      492
+
+static bool fsinfo_load(struct fat_fs *fs, uint8_t *sector) {
+    return fs->fsinfo_sector != 0 && fs->fsinfo_sector < fs->fat_start &&
+           disk_read(fs, fs->fsinfo_sector, 1, sector) && read32(sector) == FSINFO_LEAD &&
+           read32(sector + 484) == FSINFO_STRUCT && read32(sector + 508) == FSINFO_TRAIL;
+}
+
+/* At mount, if the file system is clean: believe what it says. */
+static void fsinfo_read(struct fat_fs *fs) {
+    uint8_t sector[SECTOR_SIZE];
+    if (!fsinfo_load(fs, sector)) return;
+    uint32_t free = read32(sector + FSINFO_FREE), next = read32(sector + FSINFO_NEXT);
+    if (free <= fs->cluster_count) fs->free_clusters = free;    /* else unknown: 0xFFFFFFFF */
+    if (valid_cluster(fs, next)) fs->free_hint = next;
+}
+
+/* At a sync (item 86): bring it up to date. One without a (good) FSInfo
+   sector works as well. */
+static bool fsinfo_write(struct fat_fs *fs) {
+    uint8_t sector[SECTOR_SIZE];
+    if (!fsinfo_load(fs, sector)) return true;
+    if (!count_free(fs)) return false;
+    write32(sector + FSINFO_FREE, fs->free_clusters);
+    write32(sector + FSINFO_NEXT, fs->free_hint);
+    return disk_write(fs, fs->fsinfo_sector, 1, sector);
 }
 
 static bool begin_change(struct fat_fs *fs) {
@@ -338,7 +393,9 @@ static bool begin_change(struct fat_fs *fs) {
 static bool fat_sync(void *instance) {
     struct fat_fs *fs = instance;
     if (fs->read_only || !fs->dirty) return true;
-    if (!blockdev_flush(fs->disk)) return false;    /* everything, then the mark */
+    /* Everything, then the mark. A crash in between leaves the mark, and
+       then nobody believes the count. */
+    if (!fsinfo_write(fs) || !blockdev_flush(fs->disk)) return false;
     if (!set_dirty_bit(fs, false) || !blockdev_flush(fs->disk)) return false;
     fs->dirty = false;
     return true;
@@ -350,12 +407,11 @@ static void fat_unmount(void *instance) {
 }
 
 static bool fat_set(struct fat_fs *fs, uint32_t cluster, uint32_t value);
-static void clear_fsinfo(struct fat_fs *fs);
 
 /* After a crash: walk the whole FAT. An entry that points outside the
    disk can only be a half-written change: end the chain there. Count the
-   free clusters too, and say the FSInfo count is unknown. Lost chains and
-   cross-links are fsck.fat's job. */
+   free clusters too: the FSInfo sector's count is from before the crash.
+   Lost chains and cross-links are fsck.fat's job. */
 static bool check(struct fat_fs *fs) {
     uint8_t sector[SECTOR_SIZE];
     uint32_t fixed = 0, free = 0, sector_number = 0xFFFFFFFF;
@@ -378,7 +434,7 @@ static bool check(struct fat_fs *fs) {
             fixed++;
         }
     }
-    if (!fs->read_only) clear_fsinfo(fs);
+    fs->free_clusters = free;
     kprintf("FAT: check: done, %u of %u clusters free, %u fixed\n", free, fs->cluster_count, fixed);
     return true;
 }
@@ -393,21 +449,25 @@ void *fat_open(struct blockdev *disk) {
         kprintf("FAT: %s does not hold a FAT32 file system\n", disk->name);
         return NULL;
     }
-    if (read16(boot + 11) != SECTOR_SIZE) {
-        kprintf("FAT: only 512-byte sectors are supported\n");
+    /* The boot sector counts in the file system's own sectors, which are as
+       big as the disk's: 512 bytes to 4 KiB (item 88). We count in 512s. */
+    uint32_t sector_bytes = read16(boot + 11);
+    if (sector_bytes < SECTOR_SIZE || sector_bytes > 4096 || (sector_bytes & (sector_bytes - 1))) {
+        kprintf("FAT: %u-byte sectors are not supported\n", sector_bytes);
         return NULL;
     }
-    uint32_t sectors_per_cluster = boot[13];
-    uint32_t reserved   = read16(boot + 14);
+    uint32_t scale      = sector_bytes / SECTOR_SIZE;
+    uint32_t sectors_per_cluster = boot[13] * scale;
+    uint32_t reserved   = read16(boot + 14) * scale;
     uint32_t fat_count  = boot[16];
-    uint32_t fat_size   = read32(boot + 36);
-    uint32_t sectors    = read16(boot + 19) ? read16(boot + 19) : read32(boot + 32);
-    uint64_t data_start = reserved + (uint64_t)fat_count * fat_size;
+    uint64_t fat_size   = (uint64_t)read32(boot + 36) * scale;
+    uint64_t sectors    = (uint64_t)(read16(boot + 19) ? read16(boot + 19) : read32(boot + 32)) * scale;
+    uint64_t data_start = reserved + fat_count * fat_size;
     /* A damaged or hostile boot sector can hold any numbers: check the
        ones the driver divides by or trusts before using them. */
     if (sectors_per_cluster == 0 || (sectors_per_cluster & (sectors_per_cluster - 1)) ||
         sectors_per_cluster > 128 || reserved == 0 || fat_count == 0 || fat_size == 0 ||
-        sectors > disk->sectors || data_start >= sectors) {
+        sectors > disk->sectors || sectors > 0xFFFFFFFF || data_start >= sectors) {
         kprintf("FAT: the boot sector of %s is damaged\n", disk->name);
         return NULL;
     }
@@ -418,17 +478,19 @@ void *fat_open(struct blockdev *disk) {
     fs->disk = disk;
     fs->sectors_per_cluster = sectors_per_cluster;
     fs->fat_count     = fat_count;
-    fs->fat_size      = fat_size;
+    fs->fat_size      = (uint32_t)fat_size;
     fs->root_cluster  = read32(boot + 44);
-    fs->fsinfo_sector = read16(boot + 48);
+    fs->fsinfo_sector = read16(boot + 48) == 0xFFFF ? 0 : read16(boot + 48) * scale;
     fs->fat_start     = reserved;
     fs->data_start    = (uint32_t)data_start;
     fs->cluster_bytes = sectors_per_cluster * SECTOR_SIZE;
-    fs->cluster_count = (sectors - fs->data_start) / sectors_per_cluster;
+    fs->cluster_count = ((uint32_t)sectors - fs->data_start) / sectors_per_cluster;
     fs->free_hint     = 2;
     fs->free_clusters = FREE_UNKNOWN;
     /* The FAT may have room for fewer clusters than the data area holds. */
-    if (fs->cluster_count > fat_size * (SECTOR_SIZE / 4) - 2) fs->cluster_count = fat_size * (SECTOR_SIZE / 4) - 2;
+    if (fs->cluster_count > fat_size * (SECTOR_SIZE / 4) - 2) {
+        fs->cluster_count = (uint32_t)(fat_size * (SECTOR_SIZE / 4) - 2);
+    }
     if (!valid_cluster(fs, fs->root_cluster)) {
         kprintf("FAT: the root directory of %s is outside the disk\n", disk->name);
         kfree(fs);
@@ -438,7 +500,13 @@ void *fat_open(struct blockdev *disk) {
     memcpy(label, boot + 71, 11);
     label[11] = '\0';
     for (int i = 10; i >= 0 && label[i] == ' '; i--) label[i] = '\0';
-    kprintf("FAT: volume %s, %u-byte clusters\n", label, fs->cluster_bytes);
+    kprintf("FAT: volume %s, %u-byte clusters%s\n", label, fs->cluster_bytes,
+            scale > 1 ? ", big sectors" : "");
+    /* A node's id has room for sectors below 2^28 (see NODE_ENTRY). */
+    if (sectors > 1u << 28) {
+        kprintf("FAT: %s is bigger than 128 GiB: mounting it read-only\n", disk->name);
+        fs->read_only = true;
+    }
 
     if (boot[STATE_OFFSET] & STATE_DIRTY) {
         kprintf("FAT: %s was not cleanly unmounted: checking it\n", disk->name);
@@ -448,6 +516,8 @@ void *fat_open(struct blockdev *disk) {
         } else {
             fs->dirty = true;                     /* the next sync clears the bit */
         }
+    } else {
+        fsinfo_read(fs);
     }
     return fs;
 }
@@ -584,23 +654,10 @@ static bool fat_set(struct fat_fs *fs, uint32_t cluster, uint32_t value) {
     return true;
 }
 
-/* FSInfo counts the free clusters, to save a scan. We don't keep it up to
-   date: before the first change, mark the count as unknown (0xFFFFFFFF),
-   which every FAT driver must accept and recount. */
-static void clear_fsinfo(struct fat_fs *fs) {
-    if (fs->fsinfo_cleared || fs->fsinfo_sector == 0 || fs->fsinfo_sector == 0xFFFF) return;
-    uint8_t sector[SECTOR_SIZE];
-    if (!disk_read(fs, fs->fsinfo_sector, 1, sector) || read32(sector) != 0x41615252) return;
-    write32(sector + 488, 0xFFFFFFFF);            /* free clusters: unknown */
-    write32(sector + 492, 0xFFFFFFFF);            /* next free: no hint     */
-    if (disk_write(fs, fs->fsinfo_sector, 1, sector)) fs->fsinfo_cleared = true;
-}
-
 /* Take a free cluster, mark it as the last of its chain, and link it after
    `previous` (0: it starts a new chain). Its contents are zeroed if `zero`.
    Returns it, or 0 if the disk is full. */
 static uint32_t alloc_cluster(struct fat_fs *fs, uint32_t previous, bool zero) {
-    clear_fsinfo(fs);
     /* Right after `previous` if that is free, so files stay in one run. */
     uint32_t from = previous && valid_cluster(fs, previous + 1) ? previous + 1 : fs->free_hint;
     for (uint32_t n = 0; n < fs->cluster_count; n++) {
@@ -624,7 +681,6 @@ static uint32_t alloc_cluster(struct fat_fs *fs, uint32_t previous, bool zero) {
 
 /* Give a whole chain back. */
 static void free_chain(struct fat_fs *fs, uint32_t cluster) {
-    clear_fsinfo(fs);
     __atomic_add_fetch(&fs->free_generation, 1, __ATOMIC_RELAXED);
     for (uint32_t hops = 0; valid_cluster(fs, cluster) && hops <= fs->cluster_count; hops++) {
         uint32_t next = next_cluster(fs, cluster);
@@ -903,88 +959,121 @@ static bool fat_create(const struct vfs_node *dir, const char *name, size_t leng
     return true;
 }
 
-static int64_t fat_write(struct vfs_node *file, uint64_t offset, const void *buffer,
-                         uint64_t length) {
-    struct fat_fs *fs = file->fs;
-    struct dir_entry e;
-    uint32_t position = NODE_ENTRY(file);
-    if (!begin_change(fs)) return -1;
-    if (position == 0 || !entry_read(fs, position, &e)) return -1;
-    if (offset == VFS_APPEND) offset = e.size;
-    if (offset + length > 0xFFFFFFFFull) return -1;       /* FAT files stop at 4 GiB */
-    if (length == 0) return 0;
-    uint8_t *data = kmalloc(fs->cluster_bytes);
-    if (data == NULL) return -1;
-
-    /* Find (or make) the cluster `offset` falls in. A file with no data
-       yet has no cluster at all. */
-    uint32_t first = entry_cluster(&e);
-    bool fresh = false;
+/* The part of a write before the data moves: find (or make) the cluster
+   that `offset` falls in, number `index` of the file. *first: the file's
+   first cluster, given to `e` if it had none yet. *fresh: what we return
+   is new, and holds nothing yet. 0 if the disk is full. fs->meta is held. */
+static uint32_t cluster_for_write(struct fat_fs *fs, const struct vfs_node *file, struct dir_entry *e,
+                                  uint64_t offset, uint32_t *first, bool *fresh) {
     uint64_t index = offset / fs->cluster_bytes, at = 0;
     uint32_t cluster;
-    if (first < 2) {
+    *fresh = false;
+    *first = entry_cluster(e);
+    if (*first < 2) {
         /* Zeroed if the write starts past it: then nobody overwrites it. */
-        first = alloc_cluster(fs, 0, offset >= fs->cluster_bytes);
-        fresh = offset < fs->cluster_bytes;
-        if (first == 0) goto fail;
-        set_cluster(&e, first);
-        cluster = first;
+        *first = alloc_cluster(fs, 0, index > 0);
+        *fresh = index == 0;
+        if (*first == 0) return 0;
+        set_cluster(e, *first);
+        cluster = *first;
     } else {
-        cluster = start_cluster(fs, file, first, index, &at);   /* item 2 */
+        cluster = start_cluster(fs, file, *first, index, &at);   /* item 2 */
     }
     for (; at < index; at++) {
         uint32_t next = next_cluster(fs, cluster);
         if (next >= END_OF_CHAIN || next == FREE_CLUSTER) {
             next = alloc_cluster(fs, cluster, true);  /* a gap: zeroes, as the reader will see */
-            if (next == 0) goto fail;
+            if (next == 0) return 0;
         }
-        fresh = false;
         cluster = next;
     }
+    return cluster;
+}
 
+/* Nothing else reads or changes this file meanwhile (the VFS sees to that:
+   fat_file_key), but other files may be written: fs->meta. */
+static int64_t fat_write(struct vfs_node *file, uint64_t offset, const void *buffer,
+                         uint64_t length) {
+    struct fat_fs *fs = file->fs;
+    struct dir_entry e;
+    uint32_t position = NODE_ENTRY(file);
+    mutex_lock(&fs->meta);
+    bool ok = begin_change(fs) && position != 0 && entry_read(fs, position, &e) &&
+              (uint8_t)e.name[0] != DELETED;      /* renamed or removed while it was open */
+    if (ok && offset == VFS_APPEND) offset = e.size;
+    if (!ok || offset > 0xFFFFFFFFull || length > 0xFFFFFFFFull - offset) {   /* FAT files stop at 4 GiB */
+        mutex_unlock(&fs->meta);
+        return -1;
+    }
+    if (length == 0) {
+        mutex_unlock(&fs->meta);
+        return 0;
+    }
+    uint32_t first;
+    bool fresh;
+    uint64_t index = offset / fs->cluster_bytes;
+    uint32_t cluster = cluster_for_write(fs, file, &e, offset, &first, &fresh);
+    mutex_unlock(&fs->meta);
+
+    uint8_t *data = kmalloc(fs->cluster_bytes);
+    ok = cluster != 0 && data != NULL;
     const uint8_t *in = buffer;
     uint64_t done = 0;
-    while (done < length) {
+    while (ok && done < length) {
         uint64_t start = (offset + done) % fs->cluster_bytes;
         uint64_t chunk = fs->cluster_bytes - start;
         if (chunk > length - done) chunk = length - done;
         uint32_t lba = cluster_to_sector(fs, cluster);
         if (chunk == fs->cluster_bytes) {
             /* A whole cluster: straight from the caller's buffer. */
-            if (!disk_write(fs, lba, fs->sectors_per_cluster, in + done)) goto fail;
+            ok = disk_write(fs, lba, fs->sectors_per_cluster, in + done);
         } else {
             /* Part of one: read the rest of it first (or zeroes, if new). */
             if (fresh) memset(data, 0, fs->cluster_bytes);
-            else if (!disk_read(fs, lba, fs->sectors_per_cluster, data)) goto fail;
-            memcpy(data + start, in + done, chunk);
-            if (!disk_write(fs, lba, fs->sectors_per_cluster, data)) goto fail;
+            else ok = disk_read(fs, lba, fs->sectors_per_cluster, data);
+            if (ok) {
+                memcpy(data + start, in + done, chunk);
+                ok = disk_write(fs, lba, fs->sectors_per_cluster, data);
+            }
         }
         done += chunk;
-        if (done < length) {
+        if (ok && done < length) {
             uint32_t next = next_cluster(fs, cluster);
             fresh = next >= END_OF_CHAIN || next == FREE_CLUSTER;
-            if (fresh && (next = alloc_cluster(fs, cluster, false)) == 0) goto fail;
+            if (fresh) {
+                mutex_lock(&fs->meta);
+                next = alloc_cluster(fs, cluster, false);
+                mutex_unlock(&fs->meta);
+                ok = next != 0;
+            }
             cluster = next;
             index++;
         }
     }
     kfree(data);
-    if (offset + length > e.size) e.size = offset + length;
-    fat_now(e.modified);
-    e.attributes |= ATTR_ARCHIVE;
-    if (!entry_write(fs, position, &e)) return -1;
+
+    /* On failure, keep what was allocated (it is in the chain) and record
+       it, so no cluster is lost; the size says how much is valid. */
+    if (ok) {
+        if (offset + length > e.size) e.size = (uint32_t)(offset + length);
+        fat_now(e.modified);
+        e.attributes |= ATTR_ARCHIVE;
+    }
+    mutex_lock(&fs->meta);
+    bool written = entry_write(fs, position, &e);
+    mutex_unlock(&fs->meta);
+    if (!ok || !written) return -1;
     file->size = e.size;
     file->id = first | ((uint64_t)position << 32);
     file->mtime = fat_time(e.modified);
     save_hint(fs, file, index, cluster);
     return (int64_t)length;
+}
 
-fail:
-    kfree(data);
-    /* Keep what was allocated (it is in the chain) and record it, so no
-       cluster is lost; the size says how much is valid. */
-    entry_write(fs, position, &e);
-    return -1;
+/* What tells one file from another (vfs_ops.file_key): not its first
+   cluster, which an empty file gets with its first write. */
+static uint64_t fat_file_key(const struct vfs_node *file) {
+    return NODE_ENTRY(file);
 }
 
 static bool fat_truncate(struct vfs_node *file) {
@@ -1050,25 +1139,15 @@ static bool fat_rename(const struct vfs_node *from, const char *name, size_t len
     return true;
 }
 
-/* The free clusters are counted once, when somebody asks; after that
-   fat_set keeps the number right. Nothing changes the FAT meanwhile: whoever
-   does has the mount alone. */
 static bool fat_usage(void *instance, struct vfs_usage *out) {
     struct fat_fs *fs = instance;
-    uint32_t free = __atomic_load_n(&fs->free_clusters, __ATOMIC_RELAXED);
-    if (free == FREE_UNKNOWN) {
-        uint8_t sector[SECTOR_SIZE];
-        free = 0;
-        for (uint32_t c = 2; c < fs->cluster_count + 2; c++) {
-            uint32_t at = c % (SECTOR_SIZE / 4);
-            if ((c == 2 || at == 0) && !disk_read(fs, fs->fat_start + c / (SECTOR_SIZE / 4), 1, sector)) return false;
-            if ((read32(sector + at * 4) & 0x0FFFFFFF) == FREE_CLUSTER) free++;
-        }
-        __atomic_store_n(&fs->free_clusters, free, __ATOMIC_RELAXED);
-    }
+    mutex_lock(&fs->meta);
+    bool ok = count_free(fs);
+    out->free = fs->free_clusters;
+    mutex_unlock(&fs->meta);
+    if (!ok) return false;
     out->block_size = fs->cluster_bytes;
     out->blocks = fs->cluster_count;
-    out->free = free;
     out->read_only = fs->read_only || blockdev_disk(fs->disk, &(uint64_t){ 0 })->read_only;
     return true;
 }
@@ -1087,5 +1166,6 @@ const struct vfs_ops fat_ops = {
     .sync     = fat_sync,
     .unmount  = fat_unmount,
     .usage    = fat_usage,
+    .file_key = fat_file_key,
     .shared_reads = true,       /* reads use kmalloc buffers; hints are atomic */
 };

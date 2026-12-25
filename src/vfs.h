@@ -109,6 +109,10 @@ struct vfs_ops {
     bool (*sync)(void *fs);
     void (*unmount)(void *fs);
 
+    /* Optional: make what changed so far safe from a crash, but no more
+       than that: a journal can do this without tidying up. Without it, sync. */
+    bool (*commit)(void *fs);
+
     /* Optional: how full it is. Called as read is, so it may read the disk. */
     bool (*usage)(void *fs, struct vfs_usage *out);
 
@@ -116,6 +120,15 @@ struct vfs_ops {
        long as nothing changes it. Without this, every call takes the
        mount's lock alone. */
     bool shared_reads;
+
+    /* sync and commit see to it themselves that no change is under way. */
+    bool shared_sync;
+
+    /* Optional (item 85): a number for each file, that stays the same as long
+       as it has this name. With it, `write` may run at the same time for
+       files with different numbers, also while `read`, `lookup` and `list`
+       do: only calls for one file wait for each other. Needs shared_reads. */
+    uint64_t (*file_key)(const struct vfs_node *file);
 
     /* A file's content is made when it is read, as in /proc: its size is what
        it was when it was looked up, and it may be longer or shorter by now. */
@@ -141,6 +154,9 @@ int vfs_unmount(const char *path);
 
 /* Sync every mounted file system (shutdown, the sync command). */
 void vfs_sync(void);
+
+/* Only make what changed so far safe (the flusher thread). */
+void vfs_commit(void);
 
 /* Print the mount table. */
 void vfs_list_mounts(void);

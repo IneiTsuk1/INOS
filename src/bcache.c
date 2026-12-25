@@ -656,8 +656,8 @@ bool bcache_set_write_back(bool on) {
 }
 
 /* The flusher thread: changed blocks reach the disk within about
-   FLUSH_SECONDS, and the file systems are marked clean again (vfs_sync),
-   so a crash loses at most that much. When much of the cache is waiting it
+   FLUSH_SECONDS, and the file systems are committed or marked clean again
+   (vfs_commit), so a crash loses at most that much. When much of the cache is waiting it
    starts at once, so that writers find clean blocks to use again and need
    not wait for the disk themselves. */
 #define FLUSH_SECONDS 2
@@ -674,7 +674,7 @@ static void flusher(void *arg) {
         /* Even with nothing waiting here (write-through), a file system
            that changed is marked "not clean" until a sync: do one. A
            file system with no changes returns at once. */
-        vfs_sync();
+        vfs_commit();
         bcache_flush_all();
         synced = tsc_now();
     }
