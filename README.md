@@ -20,7 +20,7 @@ part of it is explained step by step there.
 | Interrupts and time | Local APIC timer on each CPU, calibrated against the HPET or the ACPI PM timer, I/O APIC routing, MSI and MSI-X, interrupt balancing, RTC clock |
 | Tasks | Kernel threads, preemptive scheduling with a run queue per CPU, sleep, spinlocks and mutexes |
 | Programs | User mode, ELF programs loaded from disk, each with its own address space; a table-driven system call layer with POSIX-style calls and error numbers ([docs/syscalls.md](docs/syscalls.md)): `fork` with copy-on-write, `execve` with `argv` and `envp`, `waitpid`, `mmap`/`mprotect`/`brk`, pipes, `poll`, `sigaction` with masks, stop and continue, threads with futexes, floating point (each thread's x87/SSE state is saved); a C library with the standard and POSIX headers, buffered `FILE`s, exact floating-point `printf`, `strtod`, `scanf` and maths; a POSIX-style `/bin/sh` whose pipelines really run at once; the usual tools (`ls`, `grep`, `sort`, `cp` ...) as programs; and Lua 5.4 ([docs/userland.md](docs/userland.md)) |
-| Storage | Block devices for IDE (DMA), virtio-blk, AHCI and NVMe disks, MBR and GPT partitions, retries and read-only after disk errors; a block cache with read-ahead and write-back; read/write ext2 and FAT32 (long names), tmpfs at `/tmp`, `/proc`; a virtual file system with a lock per mount, `mount`/`umount`, clean/dirty marks checked at boot ([docs/storage.md](docs/storage.md)); file descriptors, tar |
+| Storage | Block devices for IDE (DMA), virtio-blk, AHCI (NCQ) and NVMe (a queue per CPU) disks with queued requests and MSI-X, sectors of 512 bytes to 4 KiB, MBR and GPT partitions, retries and read-only after disk errors; a block cache with read-ahead and write-back, whose pages mapped files share; read/write ext2 (with ext3's journal) and FAT32 (long names), tmpfs at `/tmp`, `/proc`; a virtual file system with a lock per mount and per file, `mount`/`umount`, clean/dirty marks checked at boot ([docs/storage.md](docs/storage.md)); file descriptors, tar |
 | Shell | Line editing and history, pipes, redirection, variables, `man`, a full-screen text editor |
 | Security | Users and groups with ext2 permissions checked on every path, `login`, `su` and `passwd` with SHA-256-crypt hashes in `/etc/shadow`, set-user-id programs, a system call fuzzer in the self-test, stack canaries in the kernel and in programs, SMEP/SMAP, ASLR for programs and for the kernel itself (KASLR) ([docs/security.md](docs/security.md)) |
 | Apps | A file manager, a text editor, an image viewer, a calculator, a system monitor, a web browser (`http` only) and an application manager; apps are packages with a manifest, icon and permissions that the kernel enforces, installed with `app` or by a double click ([docs/apps.md](docs/apps.md)) |
@@ -168,10 +168,10 @@ and needs no window. The log is kept in `build/test.log`. GitHub Actions runs
 it on every push and pull request (`.github/workflows/selftest.yml`).
 Besides the two IDE disks it attaches a virtio-blk disk (MBR), a SATA disk
 on the q35 machine's AHCI controller (GPT) and an NVMe disk (no table),
-a USB stick (MBR) on an xHCI controller with a USB keyboard and mouse, and
+two disks with 4 KiB sectors (NVMe with ext3, virtio-blk with FAT32), a USB stick (MBR) on an xHCI controller with a USB keyboard and mouse, and
 an HD Audio card, the disks made by `tools/make_disk.py` (Python 3).
-Afterwards `make test` checks the FAT32 disk the test wrote to with
-`fsck.fat`, checks that the sound QEMU recorded holds both test tones
+Afterwards `make test` checks the FAT32 and ext2 disks the test wrote to
+with `fsck.fat` and `e2fsck`, checks that the sound QEMU recorded holds both test tones
 (`tests/check_audio.py`), and runs `tests/hwtest.py`, which boots the normal
 shell and drives it from outside: typing over the serial port and on the
 USB keyboard, moving the USB mouse, pressing the ACPI power button,
@@ -189,8 +189,8 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
   times (the first time with an empty cache). `bench check` checks that
   `memset`, `memcpy` and `memmove` give the right bytes.
 - `cache` shows the disk block cache: 4 KiB blocks, up to 4 MiB, least
-  recently used first out. Misses in a row read ahead up to 16 blocks in
-  one transfer. Writes are write-back: they wait in the cache and a flusher
+  recently used first out. Reading in order reads up to 16 blocks ahead in
+  one transfer, without waiting for it. Writes are write-back: they wait in the cache and a flusher
   thread puts them on the disk within 2 seconds (`sync` at once;
   `shutdown` and `reboot` sync first). `cache writeback off` makes every
   write go to the disk at once. `cache drop` empties it, `cache off` and
