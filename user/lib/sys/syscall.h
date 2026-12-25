@@ -10,6 +10,13 @@
 #include "inos/syscalls.h"
 #include "inos/errno.h"
 
+#ifdef __clang_analyzer__
+/* clang --analyze (tests/analyze.sh) does not know that the kernel writes
+   through these arguments: to it, they are functions that might. */
+long __syscall6(long n, long a1, long a2, long a3, long a4, long a5, long a6);
+long __syscall3(long n, long a1, long a2, long a3);
+long __syscall4(long n, long a1, long a2, long a3, long a4);
+#else
 static inline long __syscall6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
     long result;
     register long r10 __asm__("r10") = a4;
@@ -40,6 +47,8 @@ static inline long __syscall4(long n, long a1, long a2, long a3, long a4) {
                       : "rcx", "r11", "memory");
     return result;
 }
+
+#endif
 
 #define __syscall0(n)             __syscall3((n), 0, 0, 0)
 #define __syscall1(n, a)          __syscall3((n), (long)(a), 0, 0)

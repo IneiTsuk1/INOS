@@ -165,6 +165,9 @@ run posixtest
 # Channels, pipes, signals, shared memory and init's requests, by many programs
 # and threads at once
 run ipcstress 8
+# Everything at once: programs, pipes, signals, memory, threads and files, and
+# no memory lost afterwards (make stress runs it for a minute)
+run stress 10
 # Threads in programs: pthreads, futexes, and what ends them all
 run threadtest
 # Floating point in programs: each thread has its own x87/SSE registers
@@ -231,12 +234,14 @@ killall spin
 sleep 1
 ps
 
-# Tickless idle: with nothing to run, idle CPUs stop their timers
+# Tickless idle: with nothing to run, idle CPUs stop their timers (not the
+# one that runs this: with one CPU there is none to see)
 sleep 1
-cpus | grep "(stopped)"
+run sh /tests/onecpu.sh || cpus | grep "(stopped)"
 
-# The lockup watchdog: a CPU with interrupts off for 1.5 s is reported
-watchdog test
+# The lockup watchdog: a CPU with interrupts off for 1.5 s is reported (by
+# another one)
+run sh /tests/onecpu.sh || watchdog test
 locks | grep "pmm zone"
 balance | grep "balancer is on"
 syscalls | grep "interrupts on"

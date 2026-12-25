@@ -11,6 +11,7 @@
 #include "heap.h"
 #include "match.h"
 #include "vars.h"
+#include "ubsan.h"
 #include "io.h"
 
 static bool disk_ready;
@@ -1026,6 +1027,7 @@ void shell_selftest(bool have_disk, bool have_files) {
     int failed = files_ready ? run_script(SELFTEST_SCRIPT, &passed) : -1;
     if (failed < 0) kprintf("selftest: cannot read %s\n", SELFTEST_SCRIPT);
     else kprintf("selftest: %d passed, %d failed\n", passed, failed);
+    if (ubsan_list() > 0 && failed == 0) failed = 1;     /* a UBSan kernel (ubsan.h) */
     storage_sync();                         /* fsck.fat checks the disk afterwards */
     kprintf(failed == 0 ? "selftest: PASS\n" : "selftest: FAIL\n");
     /* QEMU's isa-debug-exit ends QEMU with exit code (value << 1) | 1:

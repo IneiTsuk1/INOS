@@ -20,6 +20,15 @@ ifeq ($(DEMO_BUGS),1)
 CFLAGS += -DINOS_DEMO_BUGS
 endif
 
+# `make UBSAN=1` builds a debug kernel that reports undefined behaviour
+# while it runs (item 79; src/ubsan.c). The self-test then fails if there
+# was any. "function" is left out: it needs data in front of every function,
+# which those written in assembly do not have.
+UBSAN ?= 0
+ifeq ($(UBSAN),1)
+CFLAGS += -DINOS_UBSAN -fsanitize=undefined -fno-sanitize=function
+endif
+
 LDFLAGS := -nostdlib -pie --no-dynamic-linker -z text -z max-page-size=0x1000 -T linker.ld
 ASFLAGS := -f elf64 -g -F dwarf
 
@@ -27,12 +36,12 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES))
 
-.PHONY: run-hw all run debug test clean
+.PHONY: run-hw all run debug test selftest hwtest stress storagetest unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
 # KASLR) must not leave old objects behind that no longer link.
-build/%.c.o: src/%.c $(wildcard src/*.h) $(wildcard include/inos/*.h) Makefile
+build/%.c.o: src/%.c $(wildcard src/*.h) $(wildcard include/inos/*.h) Makefile build/ubsan.flag
 	@mkdir -p build
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -70,6 +79,11 @@ build/demo_bugs.flag: FORCE
 	@echo $(DEMO_BUGS) | cmp -s - $@ || echo $(DEMO_BUGS) > $@
 
 build/syscall.c.o: build/demo_bugs.flag
+
+# The same for the UBSan kernel, which every object is part of.
+build/ubsan.flag: FORCE
+	@mkdir -p build
+	@echo $(UBSAN) | cmp -s - $@ || echo $(UBSAN) > $@
 
 .PHONY: FORCE
 FORCE:
@@ -302,43 +316,48 @@ debug: myos.iso root.img disk.img
 # ends QEMU through the isa-debug-exit device. The disks are copies, so the
 # test never changes root.img or disk.img. The log is kept in build/test.log.
 
+# TESTCPUS=1 tests on one CPU, where other races show than on four; TESTDIR
+# is where the disks and logs go, so that two runs can be at work at once.
+TESTCPUS ?= 4
+TESTDIR ?= build
+
 # Four more disks for the storage self-test, one per other disk driver,
 # each holding the small ext2 file system build/part.img:
 #   virtio-blk (vda): an MBR partition table, so it is vda1
 #   AHCI (sda), on the q35 machine's own SATA controller: GPT, so sda1
 #   NVMe (nvme0): no partition table, the file system fills the disk
 #   USB (usb0), a stick on an xHCI controller: MBR, so usb0p1
-TESTDISKFLAGS := -drive id=vd,file=build/test-vdisk.img,format=raw,if=none \
+TESTDISKFLAGS := -drive id=vd,file=$(TESTDIR)/test-vdisk.img,format=raw,if=none \
                  -device virtio-blk-pci,drive=vd,disable-legacy=off,disable-modern=on \
-                 -drive id=sd,file=build/test-sdisk.img,format=raw,if=none \
+                 -drive id=sd,file=$(TESTDIR)/test-sdisk.img,format=raw,if=none \
                  -device ide-hd,drive=sd,bus=ide.0 \
-                 -drive id=nv,file=build/test-ndisk.img,format=raw,if=none \
+                 -drive id=nv,file=$(TESTDIR)/test-ndisk.img,format=raw,if=none \
                  -device nvme,serial=inos0,drive=nv \
                  -device qemu-xhci,id=xhci \
-                 -drive id=ud,file=build/test-udisk.img,format=raw,if=none \
+                 -drive id=ud,file=$(TESTDIR)/test-udisk.img,format=raw,if=none \
                  -device usb-storage,bus=xhci.0,drive=ud
 # The hardware the drivers-and-hardware tests need (item 48-53): a USB
 # keyboard and mouse on the same xHCI controller, and an HD Audio card
-# whose output QEMU writes to build/test-audio.wav.
+# whose output QEMU writes to $(TESTDIR)/test-audio.wav.
 TESTHWFLAGS := -device usb-kbd,bus=xhci.0,id=ukbd -device usb-mouse,bus=xhci.0,id=umouse \
                -device ich9-intel-hda -device hda-output,audiodev=snd0
-TESTQEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -device edu \
+TESTQEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp $(TESTCPUS) -device edu \
                  -nic user,model=e1000e -m 256M -cdrom test.iso -serial stdio \
                  -display none -no-reboot -boot d \
                  -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
                  -device piix3-ide,id=piix \
-                 -drive id=root,file=build/test-root.img,format=raw,if=none \
+                 -drive id=root,file=$(TESTDIR)/test-root.img,format=raw,if=none \
                  -device ide-hd,drive=root,bus=piix.0,unit=0 \
-                 -drive id=disk,file=build/test-disk.img,format=raw,if=none \
+                 -drive id=disk,file=$(TESTDIR)/test-disk.img,format=raw,if=none \
                  -device ide-hd,drive=disk,bus=piix.0,unit=1 \
                  $(TESTDISKFLAGS) $(TESTHWFLAGS) \
-                 -audiodev wav,id=snd0,path=build/test-audio.wav
+                 -audiodev wav,id=snd0,path=$(TESTDIR)/test-audio.wav
 # The hardware tests boot myos.iso (the normal shell) on the same disks.
-HWQEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -m 256M -cdrom myos.iso \
+HWQEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp $(TESTCPUS) -m 256M -cdrom myos.iso \
                -no-reboot -boot d -device piix3-ide,id=piix \
-               -drive id=root,file=build/test-root.img,format=raw,if=none \
+               -drive id=root,file=$(TESTDIR)/test-root.img,format=raw,if=none \
                -device ide-hd,drive=root,bus=piix.0,unit=0 \
-               -drive id=disk,file=build/test-disk.img,format=raw,if=none \
+               -drive id=disk,file=$(TESTDIR)/test-disk.img,format=raw,if=none \
                -device ide-hd,drive=disk,bus=piix.0,unit=1 \
                $(TESTDISKFLAGS) $(TESTHWFLAGS) -audiodev none,id=snd0
 
@@ -347,22 +366,110 @@ build/part.img:
 	echo "found on an extra disk" > build/part/hello.txt
 	$(MKE2FS) -q -t ext2 -b 1024 -L extra -d build/part build/part.img 4M
 
-test: myos.iso test.iso root.img disk.img build/part.img
-	cp root.img build/test-root.img
-	cp disk.img build/test-disk.img
-	python3 tools/make_disk.py build/test-vdisk.img 8 mbr build/part.img
-	python3 tools/make_disk.py build/test-sdisk.img 8 gpt build/part.img
-	python3 tools/make_disk.py build/test-ndisk.img 4 none build/part.img
-	python3 tools/make_disk.py build/test-udisk.img 8 mbr build/part.img
-	rm -f build/test-audio.wav
-	./tests/run-selftest.sh build/test.log $(TESTQEMUFLAGS)
+# $(call test_disks,SCRIPT): new copies of all the disks. With SCRIPT, that
+# file is the self-test's script on them, instead of root/tests/selftest.sh.
+define test_disks
+	@mkdir -p $(TESTDIR)
+	cp root.img $(TESTDIR)/test-root.img
+	cp disk.img $(TESTDIR)/test-disk.img
+	python3 tools/make_disk.py $(TESTDIR)/test-vdisk.img 8 mbr build/part.img
+	python3 tools/make_disk.py $(TESTDIR)/test-sdisk.img 8 gpt build/part.img
+	python3 tools/make_disk.py $(TESTDIR)/test-ndisk.img 4 none build/part.img
+	python3 tools/make_disk.py $(TESTDIR)/test-udisk.img 8 mbr build/part.img
+	rm -f $(TESTDIR)/test-audio.wav
+	$(if $(1),$(DEBUGFS) -w -R "rm /tests/selftest.sh" $(TESTDIR)/test-root.img > /dev/null 2>&1)
+	$(if $(1),$(DEBUGFS) -w -R "write $(1) /tests/selftest.sh" $(TESTDIR)/test-root.img > /dev/null 2>&1)
+endef
+
+test: selftest hwtest
+
+# The tests inside the machine, with no help from outside.
+selftest: test.iso root.img disk.img build/part.img
+	$(call test_disks)
+	./tests/run-selftest.sh $(TESTDIR)/test.log $(TESTQEMUFLAGS)
 	@echo "Checking the FAT32 disk the test wrote to:"
-	fsck.fat -n build/test-disk.img
+	fsck.fat -n $(TESTDIR)/test-disk.img
 	@echo "Checking the sound the test played (two tones, 440 and 660 Hz):"
-	python3 tests/check_audio.py build/test-audio.wav 440 660
+	python3 tests/check_audio.py $(TESTDIR)/test-audio.wav 440 660
+
+# After the self-test, which leaves its disks for this one to find.
+hwtest: myos.iso root.img disk.img build/part.img | selftest
 	@echo "Hardware tests with the host's help (serial, USB input, power button, reset):"
-	cp root.img build/test-root.img
+	cp root.img $(TESTDIR)/test-root.img
 	python3 tests/hwtest.py $(HWQEMUFLAGS)
+
+# Every kind of program at once for a minute, on every CPU, then no memory may
+# be missing (item 76).
+STRESS_SECONDS ?= 60
+stress: test.iso root.img disk.img build/part.img
+	@mkdir -p $(TESTDIR)
+	echo "run stress $(STRESS_SECONDS)" > $(TESTDIR)/stress.sh
+	$(call test_disks,$(TESTDIR)/stress.sh)
+	./tests/run-selftest.sh $(TESTDIR)/stress.log $(TESTQEMUFLAGS)
+
+# Disks under load, after crashes, and damaged (item 92).
+storagetest: myos.iso root.img disk.img build/part.img
+	$(call test_disks)
+	python3 tests/storagetest.py $(TESTDIR) $(HWQEMUFLAGS)
+
+# ---- Checks that need no QEMU -------------------------------------------------
+# The unit tests (item 78): code that needs no machine, built for this
+# computer with the address and undefined-behaviour sanitizers, and run. Two
+# programs, because the kernel and the C library both have a memcpy. Their
+# symbols get "inos_" in front, so they do not replace the host's own.
+UNIT_KERNEL := path match vars string print partition
+UNIT_LIBC := printf strtod scanf malloc utf8 sha256 crypt string stdlib time inflate math getopt
+UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Iinclude \
+               -ffunction-sections -fdata-sections -fno-omit-frame-pointer \
+               -fsanitize=address,undefined -fno-sanitize-recover=undefined
+UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names)
+UNIT_LIBC_OBJECTS := $(patsubst %,build/unit/libc/%.o,$(UNIT_LIBC) test_libc)
+UNIT_HEADERS := $(wildcard tests/unit/*.h src/*.h user/lib/*.h user/lib/sys/*.h include/inos/*.h) Makefile
+
+build/unit/kernel/%.o: src/%.c $(UNIT_HEADERS)
+	@mkdir -p $(dir $@)
+	$(CC) $(UNIT_CFLAGS) -ffreestanding -c $< -o $@
+
+build/unit/kernel/%.o: tests/unit/%.c src/fat.c $(UNIT_HEADERS)
+	@mkdir -p $(dir $@)
+	$(CC) $(UNIT_CFLAGS) -ffreestanding -iquote src -c $< -o $@
+
+build/unit/libc/%.o: user/lib/%.c $(UNIT_HEADERS)
+	@mkdir -p $(dir $@)
+	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc -Iuser -Iuser/lib -c $< -o $@
+
+build/unit/libc/%.o: tests/unit/%.c $(UNIT_HEADERS)
+	@mkdir -p $(dir $@)
+	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc -Iuser -Iuser/lib -c $< -o $@
+
+build/unit/unit.o: tests/unit/unit.c tests/unit/unit.h Makefile
+	@mkdir -p $(dir $@)
+	$(CC) -std=gnu11 -O1 -g -Wall -Wextra -c $< -o $@
+
+# $(call link_unit,OBJECTS,PROGRAM): what the objects define gets the prefix,
+# also where they use it; what is left over comes from the host. What no
+# test calls may need functions that are not here (the disk's, for one): a
+# test that did call one would jump to address 0, and be stopped there.
+define link_unit
+	ld.lld -r $(1) -o $(2).all.o
+	nm --defined-only -g $(2).all.o | awk '$$3 !~ /^(__asan|__odr|__ubsan|asan)/ { print $$3, "inos_" $$3 }' > $(2).names
+	objcopy --redefine-syms=$(2).names $(2).all.o $(2).o
+	$(CC) -fsanitize=address,undefined -fuse-ld=lld -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all $(2).o build/unit/unit.o -lm -o $(2)
+endef
+
+build/unit/test-kernel: $(UNIT_KERNEL_OBJECTS) build/unit/unit.o
+	$(call link_unit,$(UNIT_KERNEL_OBJECTS),$@)
+
+build/unit/test-libc: $(UNIT_LIBC_OBJECTS) build/unit/unit.o
+	$(call link_unit,$(UNIT_LIBC_OBJECTS),$@)
+
+unit: build/unit/test-kernel build/unit/test-libc
+	build/unit/test-kernel
+	build/unit/test-libc
+
+# Static analysis (item 79): what is new in it is an error.
+analyze: src/font8x16.h src/font8x16_more.h
+	ANALYZE_CFLAGS="$(CFLAGS)" ANALYZE_USER_CFLAGS="$(USER_CFLAGS)" tests/analyze.sh $(ANALYZE_FILES)
 
 clean:
 	rm -rf build myos.iso test.iso user/build

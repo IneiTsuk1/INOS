@@ -44,7 +44,7 @@ int64_t process_wait(int64_t id, int *code);
 
 /* execve: become the program at `path` (exactly that path) with
    `args`. Returns only on failure, with -errno. */
-int64_t process_execve(const char *path, const struct program_args *args);
+int64_t process_execve(const char *path, struct program_args *args);
 
 /* A program has ended (thread.c, for exit, a crash or a kill): tell its
    parent. Takes over the thread's reference to `status`. */

@@ -158,20 +158,23 @@ static bool enter_handler(struct thread *t, struct interrupt_frame *frame, int s
 void signal_deliver(struct interrupt_frame *frame) {
     struct thread *t = thread_current();
     if ((frame->cs & 3) != 3) return;
-    while (thread_signal_pending(t)) {
+    for (;;) {
+        /* Look once: another CPU's SIGCONT may take a stop signal back at any
+           moment, and the first bit of nothing would be signal 1, SIGHUP. */
         uint32_t ready = t->signals_pending & ~(t->signal_mask & ~UNBLOCKABLE);
+        if (ready == 0) return;
         int sig = __builtin_ctz(ready) + 1;
-        __atomic_and_fetch(&t->signals_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
         uint64_t handler = thread_process(t)->signal_actions[sig].handler;
+        if (default_stops(sig) && (handler == SIG_DFL || sig == SIGSTOP)) {
+            thread_stop_self(sig);              /* back here after SIGCONT */
+            if (thread_killed_by(t)) exit_program_signal(thread_killed_by(t));
+            continue;
+        }
+        __atomic_and_fetch(&t->signals_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
         if (sig == SIGKILL) exit_program_signal(SIGKILL);
-        if (handler == SIG_IGN && sig != SIGSTOP) continue;
-        if (handler == SIG_DFL || sig == SIGSTOP) {
+        if (handler == SIG_IGN) continue;
+        if (handler == SIG_DFL) {
             if (default_ignores(sig)) continue;
-            if (default_stops(sig)) {
-                thread_stop_self(sig);          /* back here after SIGCONT */
-                if (thread_killed_by(t)) exit_program_signal(thread_killed_by(t));
-                continue;
-            }
             exit_program_signal(sig);
         }
         if (!enter_handler(t, frame, sig)) exit_program_signal(SIGSEGV);   /* no stack left */

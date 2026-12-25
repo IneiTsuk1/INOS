@@ -102,7 +102,7 @@ bool e1000e_init(void) {
     regs = msix_card_registers();
     if (regs == NULL) return false;
 
-    void *ring;
+    void *ring = NULL;
     uint64_t rx_phys = dma_frame(&ring);
     rx_ring = ring;
     uint64_t tx_phys = dma_frame(&ring);

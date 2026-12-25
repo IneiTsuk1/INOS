@@ -779,8 +779,9 @@ int main(int argc, char **argv) {
     }
     if (argc >= 2 && strcmp(argv[1], "args") == 0) {
         /* The execve test's child. */
+        const char *value = getenv("POSIXTEST");
         bool ok = argc == 4 && strcmp(argv[2], "A") == 0 && strcmp(argv[3], "B") == 0 &&
-                  getenv("POSIXTEST") && strcmp(getenv("POSIXTEST"), "yes") == 0 &&
+                  value && strcmp(value, "yes") == 0 &&
                   environ[2] == NULL;
         return ok ? 33 : 1;
     }

@@ -20,7 +20,7 @@ static void write_fs_base(uint64_t value) {
    the frame thread_spawn made. It leaves for user mode at its entry. */
 static void member_entry(void *arg) {
     struct interrupt_frame frame = *(struct interrupt_frame *)arg;
-    kfree(arg);
+    thread_start_done();
     __asm__ volatile ("cli");
     enter_user_frame(&frame);
 }
@@ -50,12 +50,12 @@ int64_t sys_thread_spawn(struct interrupt_frame *f) {
         kfree(start);
         return -EAGAIN;
     }
+    thread_own_start_data(t, start);
     t->fs_base = tls;
     t->clear_tid = tid_address;
     int32_t id = t->id;
     if (tid_address && !copy_to_user(tid_address, &id, sizeof(id))) {
         thread_discard(t);                      /* never ran: the idle thread frees it */
-        kfree(start);
         return -EFAULT;
     }
     thread_resume(t);

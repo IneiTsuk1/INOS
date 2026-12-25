@@ -14,6 +14,7 @@ socket for "pressing buttons", then talks to the shell over the serial
 port. Python's standard library only."""
 import http.server, json, os, re, select, socket, struct, subprocess, sys, tempfile, threading, time, zlib
 
+SUITE = os.path.splitext(os.path.basename(sys.argv[0]))[0]      # hwtest, or storagetest, which uses this too
 BOOT_TIMEOUT = 90
 STEP_TIMEOUT = 30
 
@@ -252,7 +253,7 @@ results = []
 
 def check(name, ok, machine=None):
     results.append(ok)
-    print("hwtest: %s %s" % ("ok    " if ok else "FAILED", name), flush=True)
+    print("%s: %s %s" % (SUITE, "ok    " if ok else "FAILED", name), flush=True)
     if not ok and machine is not None:
         print("---- last output ----")
         print(machine.out[-2000:].decode(errors="replace"))

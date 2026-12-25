@@ -59,7 +59,7 @@ static uint32_t sample(const struct png *png, const uint8_t *row, size_t at) {
 }
 
 static uint32_t pixel_of(const struct png *png, const uint8_t *row, uint32_t x) {
-    uint32_t s[4], most = (1u << png->depth) - 1, alpha = 255;
+    uint32_t s[4] = { 0 }, most = (1u << png->depth) - 1, alpha = 255;
     for (int i = 0; i < png->samples; i++) s[i] = sample(png, row, (size_t)x * (size_t)png->samples + (size_t)i);
     if (png->kind == PALETTE) return s[0] < (uint32_t)png->colours ? png->palette[s[0]] : 0xFF000000;
     bool colour = png->kind & 2;

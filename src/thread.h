@@ -86,6 +86,8 @@ struct thread {
     uint64_t fs_base, gs_base;  /* its program's FS and GS bases (step 45) */
     void (*entry)(void *);      /* the function the thread runs */
     void *arg;
+    void *start_data;           /* memory `entry` frees first; if it never runs, the
+                                   thread's end does (thread_own_start_data)      */
     void *stack;                /* its stack, from kmalloc */
     struct open_file *files[MAX_FILES];   /* a user program's open files */
     uint8_t fd_flags[MAX_FILES];          /* FD_CLOEXEC, per descriptor  */
@@ -267,7 +269,8 @@ int thread_sid_of(int id);
 /* Move program `id` into process group `pgid` (setpgid). */
 bool thread_set_pgid(int id, int pgid);
 
-/* SIGSTOP and friends: stop the running thread until SIGCONT (or a kill). */
+/* SIGSTOP and friends: take the pending signal `sig`, and stop the running
+   thread until SIGCONT (or a kill). Does nothing if a SIGCONT took it back. */
 void thread_stop_self(int sig);
 
 /* The same for every program in a group (Ctrl+C). Returns how many got it. */
@@ -298,6 +301,18 @@ void thread_unblock(struct thread *t);
 /* Start a new thread that runs entry(arg). Returns its id, or -1 if out of
    memory. (Not a pointer: on another CPU it may finish, and be freed,
    before we even look at it.) */
+/* For an entry function whose argument is from kmalloc: give it to a paused
+   thread with thread_own_start_data, so that it is freed even if the thread is
+   killed before it runs. The entry function calls thread_start_done when it has
+   what it needs. */
+void thread_own_start_data(struct thread *t, void *data);
+void thread_start_done(void);
+
+/* Free what is left of ended threads: their stacks, records and, for a
+   program, its memory. The idle threads do this; anyone who waits for it must
+   too, because a busy CPU has no idle time. Call it without locks. */
+void thread_reap(void);
+
 int thread_create(const char *name, void (*entry)(void *), void *arg);
 
 /* The same, but the thread does not run until thread_resume: fill in its

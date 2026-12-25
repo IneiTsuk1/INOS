@@ -134,7 +134,7 @@ int64_t process_spawn(const char *path, const char *args, const int fds[3], int 
    where the parent was, with fork returning 0. */
 static void fork_child_entry(void *arg) {
     struct interrupt_frame frame = *(struct interrupt_frame *)arg;
-    kfree(arg);
+    thread_start_done();
     __asm__ volatile ("cli");
     enter_user_frame(&frame);
 }
@@ -171,6 +171,7 @@ int64_t process_fork(const struct interrupt_frame *frame) {
         kfree(st);
         return -ENOMEM;
     }
+    thread_own_start_data(child, start);
     /* The address space: every page shared, private ones copy-on-write.
        Our own writable pages just became read-only: drop them from the
        TLB. Our other threads must not change the map meanwhile. */
@@ -374,7 +375,7 @@ static const char *program_name(const char *path, char *folder, size_t size) {
     return folder;
 }
 
-int64_t process_execve(const char *given, const struct program_args *args) {
+int64_t process_execve(const char *given, struct program_args *args) {
     struct thread *me = thread_current();
     /* Only a program's first thread may run another program: it keeps the
        process's id (Linux lets any thread, which takes the first's id). */
@@ -391,6 +392,7 @@ int64_t process_execve(const char *given, const struct program_args *args) {
         while (__atomic_load_n(&me->extra_threads, __ATOMIC_SEQ_CST) > 0) {
             if (thread_interrupted()) return -EINTR;
             thread_sleep(1);
+            thread_reap();
         }
     }
     me->threads_ending = false;                 /* the new program may make threads */

@@ -560,7 +560,7 @@ int main(void) {
         }
         if (got != 0) return got < 0;
         bool done = false;
-        for (pid_t pid; (pid = waitpid(-1, NULL, WNOHANG)) > 0; ) done = true;
+        while (waitpid(-1, NULL, WNOHANG) > 0) done = true;
         if (done || now_ms() - looked >= LOOK_MS) {
             looked = now_ms();
             if (count > 0 && !dragging && files_look(folder) != seen) {

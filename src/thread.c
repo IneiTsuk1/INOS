@@ -86,6 +86,16 @@ static void sleepers_remove(struct run_queue *q, struct thread *t);
 
 #define ALL_CPUS (~(uint64_t)0)
 
+/* Ended threads not yet freed. The idle threads free them, but a CPU that is
+   never idle never gets there: whoever makes a new thread then does it. */
+#define MAX_UNREAPED 8
+static int unreaped;
+
+static void mark_dead(struct thread *t) {       /* its queue is locked */
+    t->state = THREAD_DEAD;
+    __atomic_add_fetch(&unreaped, 1, __ATOMIC_RELAXED);
+}
+
 /* May thread t run on CPU `cpu` (its affinity)? */
 static bool allowed_on(const struct thread *t, int cpu) {
     return (t->affinity >> cpu) & 1;
@@ -356,6 +366,7 @@ void threads_run_ap(void) {
 }
 
 struct thread *thread_create_paused(const char *name, void (*entry)(void *), void *arg) {
+    if (__atomic_load_n(&unreaped, __ATOMIC_RELAXED) >= MAX_UNREAPED) thread_reap();
     struct thread *t = new_thread(name, entry, arg);
     if (t == NULL) return NULL;
     t->state = THREAD_NEW;      /* in the list, but in no queue: nobody runs it */
@@ -421,9 +432,20 @@ void thread_resume(struct thread *t) {
     unlock_pair(from, to);
 }
 
+void thread_own_start_data(struct thread *t, void *data) {
+    t->start_data = data;
+}
+
+void thread_start_done(void) {
+    struct thread *me = thread_current();
+    void *data = me->start_data;
+    me->start_data = NULL;
+    kfree(data);
+}
+
 void thread_discard(struct thread *t) {
     struct run_queue *q = lock_home(t);
-    if (t->state == THREAD_NEW) t->state = THREAD_DEAD;
+    if (t->state == THREAD_NEW) mark_dead(t);
     lock_release(&q->lock);
 }
 
@@ -1023,7 +1045,7 @@ uint64_t thread_get_affinity(int id) {
 /* ---- Ending threads ----------------------------------------------------- */
 
 /* Free the stacks and records of finished threads. */
-static void reap_dead_threads(void) {
+void thread_reap(void) {
     struct thread *dead = NULL;
     lock_acquire(&threads_lock);
     struct thread *prev = first;        /* first is main, which never ends */
@@ -1046,6 +1068,7 @@ static void reap_dead_threads(void) {
             prev->next = following;             /* unlink it from the list */
             if (last == t) last = prev;
             id_remove(t);
+            __atomic_sub_fetch(&unreaped, 1, __ATOMIC_RELAXED);
             t->next = dead;                     /* and keep it for below */
             dead = t;
         } else {
@@ -1071,6 +1094,7 @@ static void reap_dead_threads(void) {
             __atomic_sub_fetch(&dead->owner->extra_threads, 1, __ATOMIC_SEQ_CST);
         }
         cpu_times_put(dead->times);             /* never ran to its end */
+        kfree(dead->start_data);                /* never ran at all */
         kstack_free(dead->stack);
         kfree(dead);
         dead = following;
@@ -1143,7 +1167,7 @@ static void idle_halt(struct cpu *c) {
 static void idle_main(void *arg) {
     (void)arg;
     for (;;) {
-        reap_dead_threads();
+        thread_reap();
         if (cpu_current()->queue.length > 0 || steal_a_thread()) {
             thread_yield();             /* run what is in our queue now */
             continue;
@@ -1221,7 +1245,7 @@ void thread_exit(void) {
     process_ended(status);
     __asm__ volatile ("cli");
     spin_lock(&cpu_current()->queue.lock);
-    cpu_current()->current->state = THREAD_DEAD;
+    mark_dead(cpu_current()->current);
     schedule();
     for (;;) __asm__ volatile ("hlt");   /* never reached: nobody runs a dead thread */
 }
@@ -1292,25 +1316,27 @@ static bool kill_locked(struct thread *t, int sig, struct child_status **ended) 
     if (t->address_space == 0 || t->reading_keyboard) return false;
     bool killed = false;
     struct run_queue *q = lock_home(t);
-    if (t->interruptible) {
-        /* In an interruptible wait (a pipe, a child): wake it, and
-           it gives up the wait and ends itself on its way out of
-           the kernel. If it has not blocked yet, the note makes
-           its thread_block return at once. */
-        mark_killed(t, sig);
-        if (t->state == THREAD_BLOCKED) make_ready(t);
-        else t->wakeup_pending = true;
-        killed = true;
-    } else if (t->state == THREAD_RUNNING || t->mutexes_held > 0 || t->waiting_for_mutex) {
+    if (t->interruptible || t->state == THREAD_RUNNING || t->mutexes_held > 0 || t->waiting_for_mutex) {
         /* Running on another CPU, holding a mutex (step 36), or in
            a mutex's line of waiters: it cannot just vanish. It
            ends itself at an interrupt once it holds no mutex. */
         mark_killed(t, sig);
         killed = true;
+        /* In an interruptible wait (a pipe, a child): wake it, and
+           it gives up the wait and ends itself on its way out of
+           the kernel. If it has not blocked yet, the note makes
+           its thread_block return at once. Only after the mark: one that
+           runs may be about to wait. It says so and then looks for the mark,
+           so either it sees the mark or we see that it waits. */
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (t->interruptible) {
+            if (t->state == THREAD_BLOCKED) make_ready(t);
+            else t->wakeup_pending = true;
+        }
     } else if (t->state != THREAD_DEAD) {
         if (t->state == THREAD_READY) queue_remove(q, t);
         sleepers_remove(q, t);           /* asleep, or in a timed block */
-        t->state = THREAD_DEAD;          /* the idle thread frees it */
+        mark_dead(t);                    /* the idle thread frees it */
         add_times(t, t->run_tsc);
         /* 130 for SIGINT; the code of exit() if another thread called it. */
         if (t->exit_code) *t->exit_code = t->group_exiting ? t->group_exit_code : 128 + sig;
@@ -1420,10 +1446,20 @@ bool thread_signal(int id, int sig) {
 void thread_stop_self(int sig) {
     struct thread *me = thread_current();
     if (me->kill_pending) return;
-    me->stopped = true;
+    /* Take the signal and stop in one step, with the lock thread_signal
+       holds: a SIGCONT comes before it, and takes the signal back, or after
+       it, and finds us stopped. */
+    uint64_t flags;
+    lock_my_queue(&flags);
+    bool still_there = (me->signals_pending & SIG_BIT(sig)) != 0;
+    __atomic_and_fetch(&me->signals_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
+    me->stopped = still_there;
+    unlock_my_queue(flags);
+    if (!still_there) return;
     if (me->status) process_stopped(me->status, sig);
     /* Wait for SIGCONT or SIGKILL; other signals stay pending until then. */
     me->interruptible = true;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);     /* pairs with thread_kill's check */
     while (me->stopped && !me->kill_pending) thread_block();
     me->interruptible = false;
 }
