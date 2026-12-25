@@ -392,6 +392,7 @@ int64_t process_execve(const char *given, const struct program_args *args) {
             if (thread_interrupted()) return -EINTR;
             thread_sleep(1);
         }
+        thread_reclaim_wait(me);                /* swap may have begun while there were several */
     }
     me->threads_ending = false;                 /* the new program may make threads */
     char folder[VFS_NAME_MAX] = { 0 };

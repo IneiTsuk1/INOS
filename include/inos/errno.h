@@ -36,9 +36,13 @@
 #define ENOTEMPTY       39   /* directory not empty                  */
 #define ELOOP           40   /* too many symbolic links              */
 #define ENOTSOCK        88   /* not a socket                         */
+#define EPROTOTYPE      91   /* a socket of another type is there    */
+#define EPROTONOSUPPORT 93   /* no such type of socket               */
+#define EOVERFLOW       75   /* the value would be too big           */
 #define EOPNOTSUPP      95   /* not supported                        */
 #define EMSGSIZE        90   /* the message is too long                */
 #define EADDRINUSE      98   /* that port is taken                   */
+#define EISCONN        106   /* connected already                    */
 #define ENOTCONN       107   /* not connected                        */
 #define ETIMEDOUT      110   /* the time ran out                     */
 #define ECONNREFUSED   111   /* nobody is listening there            */

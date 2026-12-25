@@ -77,7 +77,7 @@ int64_t sys_thread_exit(struct interrupt_frame *f) {
     }
     if (me->clear_tid) {
         uint32_t zero = 0;
-        if (copy_to_user(me->clear_tid, &zero, sizeof(zero))) futex_wake(me->clear_tid, UINT64_MAX);
+        if (copy_to_user(me->clear_tid, &zero, sizeof(zero))) futex_wake(me->clear_tid, UINT64_MAX, true);
     }
     syscall_put_borrowed(me);
     thread_exit();
@@ -104,8 +104,9 @@ int64_t sys_set_tls(struct interrupt_frame *f) {
    up to `value` threads. */
 int64_t sys_futex(struct interrupt_frame *f) {
     uint64_t address = ARG1, op = ARG2 & ~(uint64_t)FUTEX_PRIVATE_FLAG;
+    bool own = ARG2 & FUTEX_PRIVATE_FLAG;
     if (address >= USER_SPACE_END) return -EFAULT;
-    if (op == FUTEX_WAKE) return futex_wake(address, ARG3);
+    if (op == FUTEX_WAKE) return futex_wake(address, ARG3, own);
     if (op != FUTEX_WAIT) return -ENOSYS;
     uint64_t ns = 0;
     if (ARG4) {
@@ -116,5 +117,6 @@ int64_t sys_futex(struct interrupt_frame *f) {
         ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
         if (ns == 0) ns = 1;                    /* a zero timeout: look, and time out at once */
     }
-    return futex_wait(address, (uint32_t)ARG3, ns);
+    int64_t result = futex_wait(address, (uint32_t)ARG3, ns, own);
+    return result == -EINTR && ns ? -EINTR_TIMED : result;
 }
