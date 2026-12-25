@@ -303,8 +303,10 @@ ps
 
 # Tickless idle: with nothing to run, idle CPUs stop their timers (not the
 # one that runs this: with one CPU there is none to see)
+# Look first, while nothing else runs: a pipeline would keep other CPUs busy.
 sleep 1
-run sh /tests/onecpu.sh || cpus | grep "(stopped)"
+cpus > /tmp/cpus.txt
+run sh /tests/onecpu.sh || cat /tmp/cpus.txt | grep "(stopped)"
 
 # The lockup watchdog: a CPU with interrupts off for 1.5 s is reported (by
 # another one)
