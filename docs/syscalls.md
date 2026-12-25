@@ -86,12 +86,12 @@ entry, so it returns `ENOSYS`.
 | # | Call | Status | Notes |
 | --- | --- | --- | --- |
 | 0 | `read(fd, buf, n)` | yes | At most 64 KiB per call. Pipes and the terminal give short reads. A pipe gives up to all it holds at once |
-| 1 | `write(fd, buf, n)` | yes | `O_APPEND` writes at the end. A pipe with no reader gives `SIGPIPE`, then `EPIPE` |
+| 1 | `write(fd, buf, n)` | yes | `O_APPEND` writes at the end as it is then, also when others add to the file at once. Up to `PIPE_BUF` (4096) bytes go into a pipe in one piece, or not yet (`EAGAIN` with `O_NONBLOCK`). A pipe with no reader gives `SIGPIPE`, then `EPIPE` |
 | 2 | `open(path, flags, mode)` | yes | `O_RDONLY`, `O_WRONLY`, `O_RDWR`, `O_CREAT`, `O_EXCL`, `O_TRUNC`, `O_APPEND`, `O_DIRECTORY`, `O_CLOEXEC` and `O_NONBLOCK` (pipes) work. The file's mode must allow the access (`EACCES`); a new file belongs to the caller, with `mode` less the umask (FAT keeps no owners or modes) |
 | 3 | `close(fd)` | yes | |
 | 4 | `lseek(fd, off, whence)` | yes | Pipes, sockets and the terminal give `ESPIPE`. On a directory, only `SEEK_SET` works (for `rewinddir`) |
 | 5, 7 | `stat`, `lstat` | yes | `lstat` does not follow a final symbolic link |
-| 6 | `fstat(fd, st)` | yes | Pipes report `S_IFIFO`, the terminal and windows `S_IFCHR`, sockets `S_IFSOCK` |
+| 6 | `fstat(fd, st)` | yes | Pipes report `S_IFIFO`, terminals, windows and other channels `S_IFCHR`, sockets `S_IFSOCK` |
 | 8 | `access(path, mode)` | yes | Checks with the real user and group ids, as POSIX says |
 | 9, 10 | `dup`, `dup2` | yes | The new descriptor shares the offset and flags, and has `FD_CLOEXEC` clear |
 | 11, 12 | `pipe`, `pipe2(fds, flags)` | yes | Each pipe holds 64 KiB. `pipe2` takes `O_CLOEXEC` and `O_NONBLOCK`. `run pipebench` measures one |
@@ -103,15 +103,15 @@ entry, so it returns `ENOSYS`.
 | 21, 22 | `chdir`, `getcwd` | yes | |
 | 23 | `umask(mask)` | yes | Kept, inherited, and applied to new files and directories |
 | 24-27 | `chmod`, `fchmod`, `chown`, `fchown` | yes | Only the owner or root may `chmod`. Only root may give a file away; its owner may change its group to their own. A change of owner drops set-user-id and set-group-id. On ext2 and tmpfs; FAT gives `EPERM` |
-| 28 | `sync()` | yes | The block cache writes through, so there is nothing to wait for |
+| 28 | `sync()` | yes | Writes what the block cache holds and empties the disks' own caches, before it returns |
 | 29 | `fcntl(fd, cmd, arg)` | yes | `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). For shared memory, `F_ADD_SEALS` with `F_SEAL_SHRINK` (it can never get smaller: `ftruncate` gives `EPERM`) and `F_SEAL_SEAL` (no more seals), and `F_GET_SEALS` |
-| 30 | `ftruncate(fd, len)` | partial | Only to 0, or to the current size |
-| 31 | `poll(fds, n, timeout)` | yes | Up to 64 descriptors. `POLLIN`, `POLLOUT`, and `POLLERR`, `POLLHUP`, `POLLNVAL` always. Timeout in ms: 0 just looks, -1 waits for ever. A signal gives `EINTR`. Pipes wake a poll at once; sockets and the keyboard are looked at every 10 ms. Files are always ready; windows never (use `event`) |
+| 30 | `ftruncate(fd, len)` | partial | Shared memory: any size up to 256 MiB. A file: only 0 or its current size, else `ENOTSUP` |
+| 31 | `poll(fds, n, timeout)` | yes | Up to 64 descriptors. `POLLIN`, `POLLOUT`, and `POLLERR`, `POLLHUP`, `POLLNVAL` always. Timeout in ms: 0 just looks, -1 waits for ever. A signal gives `EINTR`. Pipes and channels, and so windows, wake a poll at once; sockets and the keyboard are looked at every 10 ms. A pipe has `POLLOUT` with room for `PIPE_BUF` bytes. Files are always ready |
 | 32 | `ioctl(fd, request, arg)` | partial | For terminals; anything else gives `ENOTTY`. `TCGETS` and `TCSETS` (`tcgetattr`, `tcsetattr`): on the text console only `ECHO` counts; a pseudo-terminal has `ICANON`, `ECHO`, `ECHONL`, `ISIG`, `ICRNL`, `OPOST` and `ONLCR`. `TIOCGWINSZ`: its size in characters. For pseudo-terminals also `TIOCSWINSZ` (sends `SIGWINCH`) and `TIOCSCTTY` (a session leader's group gets its signals) |
 | 33 | `statvfs(path, st)` | yes | How full a file system is. `f_bavail` is `f_bfree`; `f_blocks` is 0 for one that does not count, such as `/proc`. FAT counts its free clusters the first time |
 | 34, 35 | `mount(source, path, type)`, `umount(path)` | inos's own | Root only, with every right (`EPERM`). `source` is a disk's name (`vda1`) or `tmpfs`; `type` may be `NULL`. `EBUSY` for a disk that is mounted, a place that is taken, or an unmount while files are open; `ENODEV`, `EINVAL` for no known file system |
 
-A process can have 32 descriptors open (`RLIMIT_NOFILE`). Its threads share
+A process can have 64 descriptors open (`RLIMIT_NOFILE`). Its threads share
 them: a call that uses a descriptor holds a reference to its open file
 until it returns, so another thread's `close` takes effect then.
 
@@ -119,7 +119,7 @@ until it returns, so another thread's `close` takes effect then.
 
 | # | Call | Status | Notes |
 | --- | --- | --- | --- |
-| 40 | `exit(code)` | yes | |
+| 40 | `exit(code)` | yes | The files are closed before the parent hears of the end |
 | 41 | `fork()` | yes | Copy-on-write: see below |
 | 42 | `execve(path, argv, envp)` | yes | `path` is used exactly as given. The library's `execvp` and `execlp` look in `/bin`. Caught signals go back to `SIG_DFL`, and `FD_CLOEXEC` descriptors close |
 | 43 | `waitpid(pid, status, options)` | yes | `pid` > 0, -1, 0 or < -1 (a process group). Options: `WNOHANG`, `WUNTRACED`, `WCONTINUED`. Status is in POSIX form (`WIFEXITED` ...) |
@@ -276,14 +276,14 @@ accounts.
 
 | # | Call | Status | Notes |
 | --- | --- | --- | --- |
-| 180 | `shm_open(name, flags, mode)` | yes | `O_RDWR` or `O_RDONLY`, with `O_CREAT`, `O_EXCL` and `O_TRUNC`. The descriptor has `FD_CLOEXEC` set. Size it with `ftruncate` (up to 256 MiB), map it with `mmap(MAP_SHARED)`. `fstat` gives its size; `read` and `write` give `EINVAL` |
-| 181 | `shm_unlink(name)` | yes | The name goes at once; the memory when its last mapping and descriptor do |
+| 180 | `shm_open(name, flags, mode)` | yes | `O_RDWR` or `O_RDONLY`, with `O_CREAT`, `O_EXCL` and `O_TRUNC`. The object belongs to who made it, with `mode` less the umask, and the mode must allow the access (`EACCES`), as for a file. The descriptor has `FD_CLOEXEC` set. Size it with `ftruncate` (up to 256 MiB), map it with `mmap(MAP_SHARED)`. `fstat` gives its size; `read` and `write` give `EINVAL` |
+| 181 | `shm_unlink(name)` | yes | For its owner, root, and the process that made it (`EACCES`). The name goes at once; the memory when its last mapping and descriptor do |
 | 182 | `channel_listen(name)` | inos's own | A descriptor on which channels to `name` (a `/` and up to 30 characters) arrive. `EADDRINUSE` if the name is taken; closing it frees the name |
 | 183 | `channel_connect(name)` | inos's own | A new channel to whoever listens; it can be sent on at once. `ECONNREFUSED` if nobody does, `EAGAIN` with 16 waiting |
 | 184 | `channel_accept(listener)` | inos's own | The server's end of the next channel |
 | 185 | `channel_send(channel, data, length, fd)` | inos's own | One message of 1 to 4096 bytes, kept whole and in order. With `fd` >= 0 it carries that open file (a file, a pipe end or shared memory; not a channel). Waits with 64 unread, or `EAGAIN` with `O_NONBLOCK`. `EPIPE` (no signal) once the other end is closed |
 | 186 | `channel_receive(channel, buffer, size, &fd)` | inos's own | The next message's length, or 0 once the other end is closed. `fd` is a new descriptor for the file it carried, or -1. `EMSGSIZE` if `size` is too small: the message stays |
-| 187 | `channel_peer(channel, &peer)` | inos's own | Who has the other end: process id, user and group, from the kernel |
+| 187 | `channel_peer(channel, &peer)` | inos's own | Who has the other end: process id, user, group and the rights it gave up (`denied`), from the kernel |
 | 188 | `openpty(fds)` | inos's own | A pseudo-terminal: `fds[0]` is the master (what is typed, and what to show), `fds[1]` the slave (a terminal for programs). The master reads 0 once every slave descriptor is closed; when the master closes, the group gets `SIGHUP`, and the slave reads 0 and gives `EIO` for writes |
 
 Channel descriptors have `FD_CLOEXEC` set, and work with `poll`.
@@ -326,6 +326,8 @@ They give `ENOSYS`, and will not be used again.
   `run threadtest` the threads.
 - `proctest`, `sigtest`, `mmaptest` and `fattest` cover files, pipes, signals
   and paging.
+- `run ipcstress [SECONDS [SEED]]` has many programs and threads use channels, pipes, signals and
+  shared memory at once, and checks that nothing is lost, mixed up, or left behind.
 - `run admintest` covers `statvfs`, `mount`, `umount`, `ping` and `net_renew`.
 - `make test` runs all of them in QEMU.
 - `syscalls` in the shell shows what every program has called so far.

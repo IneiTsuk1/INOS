@@ -9,7 +9,7 @@ int init_request(enum init_message_type type, const char *name, const char *text
         errno = ENAMETOOLONG;
         return -1;
     }
-    int init = channel_connect(INIT_CHANNEL);
+    int init = channel_connect_wait(INIT_CHANNEL);
     if (init < 0) return -1;
     int error = 0;
     if (channel_send(init, &m, sizeof(m), -1) < 0) error = errno;

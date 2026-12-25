@@ -95,6 +95,15 @@ int display_cursor(int display, int x, int y, bool visible) {
 
 int channel_listen(const char *name) { return (int)__syscall_ret(__syscall1(SYS_CHANNEL_LISTEN, name)); }
 int channel_connect(const char *name) { return (int)__syscall_ret(__syscall1(SYS_CHANNEL_CONNECT, name)); }
+int channel_connect_wait(const char *name) {
+    int channel = channel_connect(name);
+    for (int i = 0; channel < 0 && errno == EAGAIN && i < 200; i++) {
+        usleep(5000);
+        channel = channel_connect(name);
+    }
+    return channel;
+}
+
 int channel_accept(int listener) { return (int)__syscall_ret(__syscall1(SYS_CHANNEL_ACCEPT, listener)); }
 
 ssize_t channel_send(int channel, const void *data, size_t length, int fd) {

@@ -85,7 +85,7 @@ int setting_set(const char *file, const char *name, const char *value) {
 
 int settings_changed(void) {
     struct display_message m = { .type = DISPLAY_SETTINGS };
-    int desktop = channel_connect(DISPLAY_CHANNEL);
+    int desktop = channel_connect_wait(DISPLAY_CHANNEL);
     if (desktop < 0) return -1;
     bool ok = channel_send(desktop, &m, sizeof(m), -1) == sizeof(m) &&
               channel_receive(desktop, &m, sizeof(m), NULL) == sizeof(m);

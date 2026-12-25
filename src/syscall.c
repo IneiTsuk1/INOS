@@ -19,6 +19,7 @@
 #include "memory.h"
 #include "tlb.h"
 #include "socket.h"
+#include "storage.h"
 #include "pipe.h"
 #include "pty.h"
 #include "console.h"
@@ -329,7 +330,7 @@ __attribute__((noreturn)) void exit_program(int64_t code) {
     if (t->prints_for == NULL && t->status == NULL) {   /* started with "start": say so */
         kprintf("[kernel] thread %d exited with code %ld\n", t->id, code);
     }
-    thread_exit();                               /* the idle thread frees its files */
+    thread_exit();                               /* closes its files too */
 }
 
 __attribute__((noreturn)) void exit_program_signal(int sig) {
@@ -458,10 +459,11 @@ static int64_t write_fd(uint64_t fd, uint64_t data, uint64_t length) {
     } else if (is_pty(f)) {
         n = pty_write(f->pty, f->kind == FILE_PTY_MASTER, copy, length, f->flags & O_NONBLOCK);
     } else {
-        if (f->flags & O_APPEND) f->offset = f->node.size;
-        n = vfs_write(&f->node, f->offset, copy, length);
+        bool append = f->flags & O_APPEND;
+        n = vfs_write(&f->node, append ? VFS_APPEND : f->offset, copy, length);
         if (n < 0) n = -EIO;
-        if (n > 0) f->offset += n;
+        if (append) f->offset = f->node.size;
+        else if (n > 0) f->offset += n;
     }
     kfree(copy);
     return n;
@@ -500,6 +502,8 @@ static int64_t sys_open(struct interrupt_frame *f) {
     if (access == 3) return -EINVAL;
     struct open_file *file = new_file(FILE_DISK, flags & (O_ACCMODE | O_APPEND | O_NONBLOCK));
     if (file == NULL) return -ENOMEM;
+again:
+    error = 0;
     bool exists = vfs_find(path, &file->node);
     if (exists && (flags & O_CREAT) && (flags & O_EXCL)) error = -EEXIST;
     else if (!exists && !(flags & O_CREAT)) error = path_error(path);
@@ -510,8 +514,11 @@ static int64_t sys_open(struct interrupt_frame *f) {
             give_to_caller(&file->node, ARG3);  /* the mode argument, less the umask */
         } else {
             error = path_error(path);
-            if (error == -ENOENT && vfs_find(path, &file->node)) error = -EEXIST;
-            else if (error == -ENOENT) {
+            if (error == -ENOENT && vfs_find(path, &file->node)) {
+                /* Another program made it just now. */
+                if (!(flags & O_EXCL)) goto again;
+                error = -EEXIST;
+            } else if (error == -ENOENT) {
                 char parent[PATH_MAX];
                 struct vfs_node dir;
                 parent_of(path, parent);
@@ -521,7 +528,7 @@ static int64_t sys_open(struct interrupt_frame *f) {
     } else if (!perm_may(&file->node, (access != O_WRONLY ? PERM_READ : 0) |
                                       (access != O_RDONLY || (flags & O_TRUNC) ? PERM_WRITE : 0))) {
         error = -EACCES;                        /* its mode does not allow it (item 71) */
-    } else if (devfs_is_audio(&file->node) && perm_denied(DENY_SOUND)) {
+    } else if (devfs_is_sound(&file->node, access != O_RDONLY) && perm_denied(DENY_SOUND)) {
         error = -EACCES;
     } else if (file->node.is_directory) {
         if (access != O_RDONLY) error = -EISDIR;
@@ -546,7 +553,7 @@ static int64_t sys_open(struct interrupt_frame *f) {
 }
 
 /* shm_open(name, flags, mode): a shared memory object, by name. mmap it
-   with MAP_SHARED; ftruncate sets its size. */
+   with MAP_SHARED; ftruncate sets its size. The mode counts as a file's does. */
 static int64_t sys_shm_open(struct interrupt_frame *f) {
     int flags = (int)ARG2;
     char name[64];
@@ -557,7 +564,8 @@ static int64_t sys_shm_open(struct interrupt_frame *f) {
     struct open_file *file = new_file(FILE_SHM, access);
     if (file == NULL) return -ENOMEM;
     error = shm_open_object(name, flags & O_CREAT, flags & O_EXCL,
-                            (flags & O_TRUNC) && access == O_RDWR, &file->object);
+                            (flags & O_TRUNC) && access == O_RDWR, access == O_RDWR,
+                            (uint16_t)(ARG3 & 0777 & ~process_current()->umask), &file->object);
     if (error) {
         kfree(file);
         return error;
@@ -615,8 +623,11 @@ static int64_t sys_close(struct interrupt_frame *f) {
 
 void syscall_close_all(struct thread *t) {
     for (int i = 0; i < MAX_FILES; i++) {
-        if (real_file(t->files[i])) free_file(t->files[i]);
+        lock_acquire(&t->files_lock);           /* its other threads may not have stopped yet */
+        struct open_file *f = t->files[i];
         t->files[i] = NULL;
+        lock_release(&t->files_lock);
+        if (real_file(f)) free_file(f);
     }
 }
 
@@ -1282,7 +1293,8 @@ static int64_t sys_umask(struct interrupt_frame *f) {
 
 static int64_t sys_sync(struct interrupt_frame *f) {
     (void)f;
-    return 0;                       /* the block cache writes through: nothing waits */
+    storage_sync();                 /* the block cache writes back: until now some of it waited */
+    return 0;
 }
 
 /* For spawn (process.c): give the child descriptors 0-2. fds[i] is the

@@ -105,7 +105,7 @@ static void click(int button) {
 }
 
 int main(void) {
-    int connection = channel_connect(DISPLAY_CHANNEL);
+    int connection = channel_connect_wait(DISPLAY_CHANNEL);
     struct display_message m = { .type = DISPLAY_SCREEN };
     if (connection < 0 || channel_send(connection, &m, sizeof(m), -1) < 0 ||
         channel_receive(connection, &m, sizeof(m), NULL) != sizeof(m) || m.error) {

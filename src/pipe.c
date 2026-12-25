@@ -109,7 +109,10 @@ int64_t pipe_write(struct pipe *p, const void *data, uint64_t length, bool nonbl
             error = -EPIPE;
             break;
         }
-        if (p->count == PIPE_SIZE) {
+        /* A small write goes in as a whole (POSIX: up to PIPE_BUF bytes), or
+           those of several writers would be mixed up when the pipe is full. */
+        uint64_t room = PIPE_SIZE - p->count;
+        if (room < (length <= PIPE_BUF ? length : 1)) {
             if (nonblock) {
                 error = -EAGAIN;
                 break;
@@ -120,7 +123,6 @@ int64_t pipe_write(struct pipe *p, const void *data, uint64_t length, bool nonbl
             }
             continue;
         }
-        uint64_t room = PIPE_SIZE - p->count;
         uint64_t n = length - done < room ? length - done : room;
         uint32_t tail = (p->head + p->count) & (PIPE_SIZE - 1);
         uint64_t first = PIPE_SIZE - tail < n ? PIPE_SIZE - tail : n;
@@ -140,7 +142,7 @@ int pipe_poll(struct pipe *p, bool writer) {
     int r = 0;
     if (writer) {
         if (p->readers == 0) r |= POLLERR;
-        else if (p->count < PIPE_SIZE) r |= POLLOUT;
+        else if (PIPE_SIZE - p->count >= PIPE_BUF) r |= POLLOUT;     /* any small write fits */
     } else {
         if (p->count > 0) r |= POLLIN;
         if (p->writers == 0) r |= POLLHUP | (p->count == 0 ? POLLIN : 0);   /* read gives 0: EOF */

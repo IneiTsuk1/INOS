@@ -118,6 +118,7 @@ Programs reach it through `/dev/audio` (a small device file system,
 `run play /sounds/tone.wav` does that; `tools/make_wav.py` made the test
 tones on the root disk. `/dev/volume` is how loud everything plays, 0 to 100
 (`echo 50 > /dev/volume` in `/bin/sh`); `sound.c` works it into the samples.
+An app needs the permission `sound` to write to either.
 
 Try it: `make run-hw` (it adds `-device ich9-intel-hda -device
 hda-duplex`), then `run play /sounds/tone.wav`. `sound` shows the codec

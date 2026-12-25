@@ -6,7 +6,7 @@ describes the desktop as it is today.
 | Layer | What is in it | Runs as |
 | --- | --- | --- |
 | Session | Init, background services, login, starting the desktop | programs |
-| Desktop environment | Wallpaper, taskbar, launcher, desktop icons, system tray, notifications, settings | programs |
+| Desktop environment | Wallpaper, top bar, dock, launcher, desktop icons, quick settings, notifications, settings | programs |
 | Applications | File manager, editor, terminal, system monitor, browser | programs |
 | Toolkit and graphics libraries | Widgets, fonts, drawing, the window API | library (`user/lib`) |
 | Display server | Windows, input, composition, display management | one program |
@@ -17,7 +17,7 @@ The rules:
 - The kernel manages memory and hardware, and lends the display and input to
   one program. It knows nothing about windows.
 - The display server is an ordinary program. If it crashes, the kernel and
-  the disks are fine and the text console is back.
+  the disks are fine, and the session manager starts it again.
 - Applications talk only to the display server, through the library. A
   program draws in shared memory, so its pixels are never copied through a
   system call.
@@ -96,6 +96,9 @@ which process and user it talks to, on the kernel's word. A server should use
 `O_NONBLOCK`, so a client that stops reading cannot stop everyone.
 
 ### Shared memory that cannot shrink (`src/shm.c`)
+
+An object has an owner and a mode, as a file has, so a name that another user's program
+guesses does not give it the memory.
 
 `fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK)` promises that a shared memory object
 will never get smaller. Without that, a client could cut off the memory that

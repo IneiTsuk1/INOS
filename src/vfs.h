@@ -56,6 +56,10 @@ struct vfs_node {
    Return false to stop early. */
 typedef bool (*vfs_visit)(const struct vfs_node *entry, void *context);
 
+/* An offset for write: the file's end, also if someone else made it longer since
+   `file` was looked up. */
+#define VFS_APPEND UINT64_MAX
+
 /* What every file system driver provides. */
 struct vfs_ops {
     const char *type;                                   /* such as "fat32" */
@@ -76,8 +80,8 @@ struct vfs_ops {
     /* Make a new, empty file or directory called `name` in `dir`. */
     bool (*create)(const struct vfs_node *dir, const char *name, size_t length,
                    bool directory, struct vfs_node *out);
-    /* Copy `length` bytes into the file at `offset`, growing it if needed.
-       Updates file->size. Returns bytes written, or -1 on error. */
+    /* Copy `length` bytes into the file at `offset`, growing it if needed; at
+       VFS_APPEND: after its last byte, as it is now. Updates file->size. Returns bytes written, or -1 on error. */
     int64_t (*write)(struct vfs_node *file, uint64_t offset,
                      const void *buffer, uint64_t length);
     /* Make the file empty, giving its blocks back. */

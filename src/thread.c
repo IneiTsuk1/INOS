@@ -1210,6 +1210,11 @@ void thread_exit(void) {
         interrupts_restore(flags);
         add_times(me, run);
     }
+    /* Close its files before its parent hears of the end: who waited for it
+       may count on its pipes, channels and names being gone. The idle thread
+       does the rest, but on a busy machine that can take for ever. */
+    syscall_put_borrowed(me);
+    if (me->owner == NULL && me->address_space) syscall_close_all(me);
     struct child_status *status = me->status;
     me->status = NULL;
     if (status) status->pgid = me->group;

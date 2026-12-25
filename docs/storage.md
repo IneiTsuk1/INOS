@@ -123,14 +123,14 @@ deleted fails cleanly instead of reading freed memory.
 ### /proc (item 47)
 
 `meminfo`, `stat`, `tasks`, `volumes`, `uptime`, `cpuinfo`, `mounts`, `disks`, `interrupts`, `locks`,
-`threads`, `cache`, and a directory per thread with `status`; `self` is the
+`threads`, `cache`, `net`, `netcard`, `cmdline`, and a directory per thread with `status`; `self` is the
 caller. A file's text is made when it is read, by running the same
 printing functions the shell commands use, with the output caught in
 memory (`print_into_start`).
 
 ## The VFS (`vfs.c`, item 4)
 
-- The mount table holds up to 8 mounts. A mount point need not exist in the
+- The mount table holds up to 16 mounts. A mount point need not exist in the
   file system below; it shows in its parent's listing anyway.
 - Each mount has a sleeping reader-writer lock (`struct rwmutex`, in
   `mutex.c`): lookups, listings and reads take it shared when the driver
@@ -144,8 +144,10 @@ memory (`print_into_start`).
 - A node kept beyond one call (an open file, a mapped program, a shared
   mapping, the swap file) holds its mount (`vfs_hold`/`vfs_release`), and
   `umount` refuses while any is held, or while another mount sits inside.
+- A write at `VFS_APPEND` goes to the end of the file as it is under the mount's lock, so programs
+  that add to one file at once (`O_APPEND`) do not write over each other.
 - `vfs_sync` syncs every mount: the flusher calls it every 2 seconds, and
-  `sync`, `shutdown`, `reboot` and the end of the self-test call
+  `sync` (the command and the system call), `shutdown`, `reboot` and the end of the self-test call
   `storage_sync`, which also flushes the cache and the disks' own caches.
 
 ## Shell commands

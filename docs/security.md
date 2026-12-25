@@ -33,6 +33,8 @@ holds the rules, and the system calls apply them:
 - `kill`, `setpriority` and `sched_setaffinity` need the target to be the
   caller's own (same real or effective user). Only root may raise a
   priority (a negative nice) or reboot.
+- Shared memory (`shm_open`) has an owner and a mode too, and they are checked as a file's
+  are. Its owner, root and the process that made it may remove the name.
 - Root (effective user 0) passes every check, except that it cannot run a
   file with no `x` bit at all.
 

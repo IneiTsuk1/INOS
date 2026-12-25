@@ -162,6 +162,9 @@ time run hello | grep "program ended"
 pstree | grep "Kernel threads"
 # POSIX calls through the C library: fork, execve, waitpid, mprotect, signals ...
 run posixtest
+# Channels, pipes, signals, shared memory and init's requests, by many programs
+# and threads at once
+run ipcstress 8
 # Threads in programs: pthreads, futexes, and what ends them all
 run threadtest
 # Floating point in programs: each thread has its own x87/SSE registers
@@ -294,6 +297,8 @@ windows | grep "Terminal: at"
 windows | grep "Clock: at"
 service | grep "session    desktop  running"
 run wintest
+# Many programs that keep the desktop busy, or send it nonsense, at once
+run winstress 8
 run apitest
 run displaytest serve 1 > /tmp/e.txt; grep "cannot take the display" /tmp/e.txt
 start wintest serve 12

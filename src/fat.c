@@ -910,6 +910,7 @@ static int64_t fat_write(struct vfs_node *file, uint64_t offset, const void *buf
     uint32_t position = NODE_ENTRY(file);
     if (!begin_change(fs)) return -1;
     if (position == 0 || !entry_read(fs, position, &e)) return -1;
+    if (offset == VFS_APPEND) offset = e.size;
     if (offset + length > 0xFFFFFFFFull) return -1;       /* FAT files stop at 4 GiB */
     if (length == 0) return 0;
     uint8_t *data = kmalloc(fs->cluster_bytes);

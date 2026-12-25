@@ -7,11 +7,14 @@ struct client {
     int channel;                    /* -1: a free entry */
     struct window *window;
     bool is_panel;
+    bool trusted;                   /* may_manage */
+    int64_t since;                  /* when it connected */
 };
 static struct client clients[MAX_CLIENTS];
 static int listener = -1;
 
 #define MESSAGES_A_TURN 64          /* from one program, before the others get theirs */
+#define CLIENT_US 1000000           /* a new client's place is safe so long */
 
 bool clients_start(int channel) {
     for (int i = 0; i < MAX_CLIENTS; i++) clients[i].channel = -1;
@@ -112,10 +115,20 @@ static uint32_t *map_pixels(int fd, int width, int height) {
     return p == MAP_FAILED ? NULL : p;
 }
 
+static int window_count(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_CLIENTS; i++) if (clients[i].channel >= 0 && clients[i].window && !clients[i].is_panel) n++;
+    return n;
+}
+
 static bool open_window(struct client *c, struct display_message *m, int fd) {
     struct display_message answer = { .type = DISPLAY_OPENED, .error = EINVAL, .version = DISPLAY_VERSION };
     if (m->version > DISPLAY_VERSION) {         /* it may rely on what we do not have */
         answer.error = EOPNOTSUPP;
+        return reply(c, &answer);
+    }
+    if (m->type == DISPLAY_OPEN && c->window == NULL && window_count() >= MAX_WINDOWS) {
+        answer.error = EMFILE;
         return reply(c, &answer);
     }
     uint32_t *pixels = c->window || m->version < 1 ? NULL : map_pixels(fd, m->width, m->height);
@@ -152,9 +165,13 @@ static void update_part(struct window *w, const struct display_message *m) {
 
 /* For root, and for the user whose desktop this is; but not for an app that
    does without some permission: we could be made to do that for it. */
-static bool may_manage(const struct client *c) {
+static bool is_trusted(int channel) {
     struct channel_peer who;
-    return channel_peer(c->channel, &who) == 0 && (who.uid == 0 || who.uid == geteuid()) && !who.denied;
+    return channel_peer(channel, &who) == 0 && (who.uid == 0 || who.uid == geteuid()) && !who.denied;
+}
+
+static bool may_manage(const struct client *c) {
+    return c->trusted;
 }
 
 /* What the panels ask, besides the list. An errno value, or 0. */
@@ -367,20 +384,42 @@ static bool welcome(int channel) {
     return !login_screen || (channel_peer(channel, &who) == 0 && who.uid == 0);
 }
 
+/* A place for one more client, or NULL. If all are taken, it is that of one without a
+   window: of an app before a program that may manage windows, then the oldest. Such a
+   program is given time to say what it wants, and an app cannot drive it out at all. */
+static struct client *place_for(bool trusted) {
+    struct client *place = NULL;
+    int64_t old = now_us() - CLIENT_US;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        struct client *c = &clients[i];
+        if (c->channel < 0) return c;
+        if (c->window || (c->trusted && (!trusted || c->since > old))) continue;
+        if (place == NULL || c->trusted < place->trusted ||
+            (c->trusted == place->trusted && c->since < place->since)) place = c;
+    }
+    return place;
+}
+
+bool clients_have_room(void) {
+    return place_for(true) != NULL;
+}
+
 static void accept_clients(void) {
-    for (;;) {
+    while (clients_have_room()) {               /* else they wait at the door for a turn */
         int channel = channel_accept(listener);
         if (channel < 0) return;
-        struct client *c = NULL;
-        for (int i = 0; i < MAX_CLIENTS && c == NULL; i++) if (clients[i].channel < 0) c = &clients[i];
-        if (c && welcome(channel) && fcntl(channel, F_SETFL, O_NONBLOCK) == 0) *c = (struct client){ .channel = channel };
-        else close(channel);                    /* the program sees it closed */
+        bool trusted = is_trusted(channel);
+        struct client *c = welcome(channel) ? place_for(trusted) : NULL;
+        if (c && fcntl(channel, F_SETFL, O_NONBLOCK) == 0) {
+            if (c->channel >= 0) drop_client(c);
+            *c = (struct client){ .channel = channel, .trusted = trusted, .since = now_us() };
+        } else close(channel);                    /* the program sees it closed */
     }
 }
 
 int clients_poll(struct pollfd *fds) {
     int n = 0;
-    fds[n++] = (struct pollfd){ .fd = listener, .events = POLLIN };
+    fds[n++] = (struct pollfd){ .fd = listener, .events = clients_have_room() ? POLLIN : 0 };
     for (int i = 0; i < MAX_CLIENTS; i++) {
         struct client *c = &clients[i];
         if (c->channel < 0) continue;

@@ -32,6 +32,10 @@ bool perm_may(const struct vfs_node *node, int mask);
 /* The same with its real ids, for access(). */
 bool perm_may_real(const struct vfs_node *node, int mask);
 
+/* May the caller do `mask` to something that is not a file, but has an owner,
+   a group and a mode as one has (shared memory)? */
+bool perm_may_ids(uint32_t uid, uint32_t gid, uint16_t mode, int mask);
+
 /* Is the calling process root, or the owner of `node`? (chmod, utime) */
 bool perm_owns(const struct vfs_node *node);
 

@@ -164,6 +164,7 @@ int display_cursor(int display, int x, int y, bool visible);
    poll works on both kinds of descriptor, and fcntl's O_NONBLOCK. */
 int channel_listen(const char *name);
 int channel_connect(const char *name);
+int channel_connect_wait(const char *name);     /* tries for a second while too many wait (EAGAIN) */
 int channel_accept(int listener);
 ssize_t channel_send(int channel, const void *data, size_t length, int fd);
 ssize_t channel_receive(int channel, void *buffer, size_t size, int *fd);

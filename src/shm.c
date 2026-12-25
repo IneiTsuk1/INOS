@@ -8,9 +8,11 @@
 #include "lock.h"
 #include "memory.h"
 #include "mutex.h"
+#include "perm.h"
 #include "pmm.h"
 #include "print.h"
 #include "string.h"
+#include "thread.h"
 #include "inos/abi.h"
 #include "inos/errno.h"
 
@@ -22,6 +24,9 @@ struct mem_object {
     int refs;                       /* descriptors, mappings, and the name */
     bool named;                     /* a shm object whose name still exists */
     char name[SHM_NAME_MAX];
+    uint32_t uid, gid;              /* a shm object: whose it is, and its mode, */
+    uint16_t mode;                  /* for those who open it by name (perm.h) */
+    int maker;                      /* the process that made it */
     bool is_file;
     bool fixed;                     /* made from given frames: never resized */
     uint32_t seals;                 /* F_SEAL_ bits: what may no longer change; under `mutex` */
@@ -129,10 +134,17 @@ static struct mem_object *find_named(const char *name) {
 }
 
 int64_t shm_open_object(const char *name, bool create, bool exclusive, bool truncate,
-                        struct mem_object **out) {
+                        bool write, uint16_t mode, struct mem_object **out) {
     if (!valid_name(name)) return -EINVAL;
     struct mem_object *fresh = create ? new_object() : NULL;
     if (create && fresh == NULL) return -ENOMEM;
+    if (fresh) {
+        struct thread *p = process_current();
+        fresh->uid = p ? p->euid : 0;
+        fresh->gid = p ? p->egid : 0;
+        fresh->maker = p ? p->id : 0;
+        fresh->mode = mode & 0777;
+    }
     lock_acquire(&objects_lock);
     struct mem_object *obj = find_named(name);
     if (obj && create && exclusive) {
@@ -143,6 +155,11 @@ int64_t shm_open_object(const char *name, bool create, bool exclusive, bool trun
     if (obj == NULL && !create) {
         lock_release(&objects_lock);
         return -ENOENT;
+    }
+    if (obj && !perm_may_ids(obj->uid, obj->gid, obj->mode, PERM_READ | (write ? PERM_WRITE : 0))) {
+        lock_release(&objects_lock);
+        kfree(fresh);
+        return -EACCES;
     }
     if (obj) {
         obj->refs++;
@@ -166,13 +183,23 @@ int64_t shm_open_object(const char *name, bool create, bool exclusive, bool trun
     return 0;
 }
 
+/* Who may take its name away: root and its owner. But a program that gave up
+   its user's files (SYS_DENY) only what it made itself. */
+static bool may_unlink(const struct mem_object *obj) {
+    const struct thread *p = process_current();
+    if (p == NULL || p->id == obj->maker) return true;
+    return !perm_denied(DENY_WRITE) && (p->euid == 0 || p->euid == obj->uid);
+}
+
 int64_t shm_unlink_name(const char *name) {
     if (!valid_name(name)) return -EINVAL;
     lock_acquire(&objects_lock);
     struct mem_object *obj = find_named(name);
-    if (obj) obj->named = false;                /* the name's reference goes below */
+    bool allowed = obj && may_unlink(obj);
+    if (allowed) obj->named = false;            /* the name's reference goes below */
     lock_release(&objects_lock);
     if (obj == NULL) return -ENOENT;
+    if (!allowed) return -EACCES;
     mem_object_put(obj);
     return 0;
 }

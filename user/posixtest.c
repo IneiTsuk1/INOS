@@ -495,11 +495,21 @@ static void test_system(void) {
     uint64_t r1 = 0, r2 = 0;
     check(getrandom(&r1, 8, 0) == 8 && getrandom(&r2, 8, 0) == 8 && r1 != r2, "getrandom");
     struct rlimit lim;
-    check(getrlimit(RLIMIT_NOFILE, &lim) == 0 && lim.rlim_cur == 32, "getrlimit RLIMIT_NOFILE");
+    check(getrlimit(RLIMIT_NOFILE, &lim) == 0 && lim.rlim_cur == 64, "getrlimit RLIMIT_NOFILE");
     check(setpriority(PRIO_PROCESS, 0, 3) == 0 && getpriority(PRIO_PROCESS, 0) == 3, "setpriority / getpriority");
     setpriority(PRIO_PROCESS, 0, 0);
     check(sched_yield() == 0, "sched_yield");
+    char line[64];
+    long waiting = -1;
+    int fd = open("/posixtest-sync.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    write(fd, "text", 4);
+    close(fd);
     sync();
+    FILE *cache = fopen("/proc/cache", "r");
+    while (cache && fgets(line, sizeof(line), cache)) sscanf(line, "dirty: %ld", &waiting);
+    if (cache) fclose(cache);
+    check(waiting == 0, "sync puts every change on the disk");
+    unlink("/posixtest-sync.txt");
 
     struct syscall_stat stats[SYS_COUNT];
     check(syscall_stats(stats, SYS_COUNT) == SYS_COUNT && stats[SYS_FORK].calls > 0,
@@ -598,6 +608,20 @@ static long ms_between(const struct timespec *a, const struct timespec *b) {
 }
 
 static void test_poll(void) {
+    /* Who has waited for a program finds its files closed: not a little later. */
+    bool closed = true;
+    for (int i = 0; i < 50 && closed; i++) {
+        int ends[2], status;
+        char byte;
+        if (pipe2(ends, O_NONBLOCK) < 0) break;
+        pid_t child = fork();
+        if (child == 0) _exit(0);
+        close(ends[1]);
+        closed = child > 0 && waitpid(child, &status, 0) == child && read(ends[0], &byte, 1) == 0;
+        close(ends[0]);
+    }
+    check(closed, "a program's files are closed when waitpid returns");
+
     printf("poll:\n");
     int fds[2];
     pipe(fds);

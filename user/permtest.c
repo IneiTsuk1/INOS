@@ -102,6 +102,12 @@ static int as_guest(void) {
     fd = open("/tmp/permtest-guest", O_WRONLY | O_CREAT, 0644);
     check(fd >= 0 && close(fd) == 0 && unlink("/tmp/permtest-guest") == 0, "may delete its own in /tmp");
 
+    check(failed_with(shm_open("/permtest-private", O_RDONLY, 0), EACCES), "may not open root's 0600 shared memory");
+    fd = shm_open("/permtest-open", O_RDONLY, 0);
+    check(fd >= 0 && failed_with(shm_open("/permtest-open", O_RDWR, 0), EACCES), "may read its 0644, but not write it");
+    if (fd >= 0) close(fd);
+    check(failed_with(shm_unlink("/permtest-open"), EACCES), "nor take its name away");
+
     check(failed_with(kill(getppid(), 0), EPERM), "may not signal root's program");
     check(kill(getpid(), 0) == 0, "may signal itself");
     check(failed_with(setpriority(PRIO_PROCESS, 0, -5), EPERM), "may not raise its priority");
@@ -140,12 +146,17 @@ int main(void) {
         fchmod(fd, 0666);
         close(fd);
     }
+    int private = shm_open("/permtest-private", O_RDWR | O_CREAT, 0600);
+    int open_one = shm_open("/permtest-open", O_RDWR | O_CREAT, 0644);
     pid_t pid = fork();
     if (pid == 0) _exit(as_guest());
     int status = 0;
     waitpid(pid, &status, 0);
     check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "everything the guest user checked");
     unlink("/tmp/permtest-root");
+    check(shm_unlink("/permtest-private") == 0 && shm_unlink("/permtest-open") == 0, "root's shared memory is still there");
+    close(private);
+    close(open_one);
 
     char out[512];
     char *login_args[] = { "login", "guest", NULL };

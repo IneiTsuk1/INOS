@@ -54,7 +54,7 @@ An app may never do more than the user who starts it. It also has to ask for the
 | `files-read` | Only files that everyone may read |
 | `files` | The same, and it changes only what everyone may change |
 | `network` | No sockets |
-| `sound` | No `/dev/audio` |
+| `sound` | No `/dev/audio`, and it cannot change `/dev/volume` |
 | `programs` | It cannot start other programs |
 | `processes` | No signals to, and no priorities for, programs other than itself and its children |
 | `all` | Everything the user may do; the desktop's windows too |
@@ -73,6 +73,8 @@ the desktop start a program for it. The checks are in `src/perm.c`.
   made that way (0644). Keep what is private at 0600.
 - `files` is a lot of trust: an app that can write in your home directory can write
   `.startup` there, whose programs run without limits at the next login.
+- Without `files-read` an app cannot read your settings if your home is closed to others,
+  as root's is (0700). It then has the colours in `/etc/theme`.
 - There is no question at the first use: the manifest is shown when you install the app.
 - A program in `/bin`, or one started by its path, has no limits. Only `app run` sets them.
 - An app sees the clipboard only while its window has the keys, as any program does.

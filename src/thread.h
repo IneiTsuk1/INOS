@@ -6,7 +6,7 @@
 #include "lock.h"
 #include "mutex.h"
 
-#define MAX_FILES 32             /* open files per thread         */
+#define MAX_FILES 64             /* open files per process        */
 #define ARGS_MAX  64             /* bytes of arguments, with '\0'  */
 #define ENV_MAX   512            /* bytes of exported variables    */
 

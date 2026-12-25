@@ -1015,6 +1015,7 @@ static int64_t ext2_write(struct vfs_node *file, uint64_t offset,
     if (!begin_change(fs)) return -1;
     struct inode in;
     if (fs->read_only || !read_inode(fs, file->id, &in)) return -1;
+    if (offset == VFS_APPEND) offset = in.size;
     if (offset + length > 0xFFFFFFFFull) return -1;   /* we only keep 32-bit sizes */
     uint8_t *block_data = kmalloc(fs->block_size);
     if (block_data == NULL) return -1;
