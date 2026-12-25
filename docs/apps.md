@@ -154,7 +154,7 @@ list takes an answer from there. It asks for no permission. `app run calculator 
 ## System Monitor
 
 `user/apps/systemmonitor`: how busy the processors and the memory were in the last two minutes, and the programs, kernel
-threads or services. Percentages are of all processors together. Delete ends a program, after a question; guest can only end its own.
+threads or services, on three tabs, sorted as the drop-down beside them says. Percentages are of all processors together. Delete ends a program, after a question; guest can only end its own.
 It reads `/proc/stat` and `/proc/tasks`, which are made for programs:
 
 - `stat`: `now` and each CPU's `idle` time, in microseconds.

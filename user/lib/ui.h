@@ -1,6 +1,6 @@
 /* A small toolkit for windows on the desktop (item 65): labels, buttons,
-   text boxes and areas, lists, check boxes, radio buttons, sliders,
-   progress bars and a menu bar, drawn straight into the window's shared
+   text boxes and areas, lists, drop-downs, tabs, check boxes, radio
+   buttons, sliders, progress bars and a menu bar, drawn straight into the window's shared
    pixels (window_map), showing only what changed. Ready-made dialogs, such
    as for choosing a file, are in dialog.h.
 
@@ -24,8 +24,15 @@
    presses a button or opens a list's item; Space changes a check box, and
    the arrows a slider or the choice among radio buttons. Clicking a widget
    gives it the keys. In text: Shift with the arrows (or dragging) selects,
-   and Ctrl+C, X, V and A copy, cut, paste and select all. The wheel
+   and Ctrl+C, X, V and A copy, cut, paste and select all; Ctrl+Z takes a
+   change back, and Ctrl+Y (or Ctrl+Shift+Z) makes it again. The wheel
    scrolls the list or text under the pointer.
+
+   A drop-down (UI_CHOICE) shows the chosen one of its `items`; a click,
+   Enter or Space drops the list down, and the arrows or a letter choose
+   without that. Tabs (UI_TABS) choose a page with a click or the arrows,
+   and Ctrl+Tab and Ctrl+Shift+Tab do it from any widget of the window.
+   Which widgets are on a page: ui_page. Both give UI_SELECTED.
 
    Selected text can be dragged to another place, box or window: within one
    text it moves (with Ctrl it is copied). For more than text: a list with
@@ -43,7 +50,7 @@
 #define UI_LINE_H      18          /* one line of a list */
 
 enum ui_kind { UI_LABEL, UI_BUTTON, UI_TEXTBOX, UI_LIST, UI_CHECKBOX, UI_RADIO, UI_SLIDER, UI_PROGRESS, UI_TEXTAREA, UI_ICONS,
-               UI_DRAWING };
+               UI_DRAWING, UI_CHOICE, UI_TABS };
 
 /* How UI_ICONS shows its items. */
 enum ui_view {
@@ -53,6 +60,7 @@ enum ui_view {
 };
 
 struct canvas;
+struct undo;
 
 struct ui_widget {
     enum ui_kind kind;
@@ -65,7 +73,7 @@ struct ui_widget {
     char *area;                    /* text areas: ui_text, on the heap (ui_text_free) */
     int area_length, area_room;
     int left, want_x;              /* text: pixels scrolled away; where Up and Down aim */
-    const char *const *items;      /* lists and icons: the lines, `count` of them */
+    const char *const *items;      /* lists, icons, drop-downs and tabs: the lines, `count` of them */
     int count, selected, top;      /* lists: the chosen line, and the first shown (text areas and drawings too) */
     const char *icon;              /* buttons: a small icon in the place of the label */
     enum ui_view view;             /* icons: */
@@ -84,6 +92,9 @@ struct ui_widget {
     bool secret;                   /* text boxes: show stars, for a password */
     bool read_only;                /* text: it can be selected and copied, not changed */
     bool edited;                   /* text: a key changed it */
+    struct undo *undo;             /* text: what can be taken back */
+    const struct ui_widget *tabs;  /* it is only there while page `page` of these is chosen; or NULL */
+    int page;
     bool disabled;                 /* dim, and takes no keys or mouse */
     bool hidden;
 };
@@ -99,6 +110,8 @@ struct ui_widget {
 #define UI_ICON_BUTTON_INIT(name, text) { .kind = UI_BUTTON, .icon = (name), .label = (text) }
 #define UI_ICONS_INIT(how)              { .kind = UI_ICONS, .view = (how), .selected = -1 }
 #define UI_TEXTAREA_INIT                { .kind = UI_TEXTAREA, .want_x = -1 }
+#define UI_CHOICE_INIT(lines, number)   { .kind = UI_CHOICE, .items = (lines), .count = (number) }
+#define UI_TABS_INIT(titles, number)    { .kind = UI_TABS, .items = (titles), .count = (number) }
 
 /* The program draws this one itself (canvas.h), and gets UI_CLICKED
    (at `x`, `y`; and so does UI_CONTEXT), UI_PULLED, UI_WHEEL and UI_KEY for it.
@@ -126,6 +139,8 @@ struct ui {
     const struct ui_menu *popup;   /* ui_popup's, while it is open, */
     int popup_x, popup_y;          /* and where */
     int menu_line;                 /* the item under the pointer, or -1 */
+    struct ui_widget *choice;      /* the drop-down whose list is open (then open_menu is not -1), */
+    struct ui_widget drop_list;    /* and that list */
     int held;                      /* the widget a mouse button went down on, or -1 */
     bool on_bar;                   /* on its scroll bar; */
     int bar_grab;                  /* and this far below the top of its knob */
@@ -145,13 +160,15 @@ enum ui_action_kind {
     UI_NOTHING,                    /* the time ran out, or nothing for the program */
     UI_CLICKED,                    /* a button was pressed */
     UI_ENTERED,                    /* Enter in a text box */
-    UI_SELECTED,                   /* a list's chosen line changed */
+    UI_SELECTED,                   /* a list's chosen line changed, a drop-down's, or the tab */
     UI_OPENED,                     /* a list's line was double-clicked, or Enter */
     UI_MENU,                       /* a menu item was picked: `id` */
     UI_CHANGED,                    /* text was edited, or a check box, radio button or slider
-                                      changed: its `value` is `id` */
+                                      changed: its `value` is `id`. Text: `id` is -1 if Ctrl+Z
+                                      took a change back, 1 if one was made again, or else 0 */
     UI_RESIZED,                    /* the window has a new size: place the widgets again */
-    UI_KEY,                        /* a key no widget took: `key` */
+    UI_KEY,                        /* a key no widget took: `key`. Ctrl+Z too, when the text with
+                                      the keys has nothing to take back */
     UI_CLOSED,                     /* the close box */
     UI_DRAGGED,                    /* line `id` of a list is dragged away: drag_start */
     UI_THEME,                      /* the user chose other colours, and everything was drawn again */
@@ -196,22 +213,35 @@ void ui_list_set(struct ui_widget *list, const char *const *items, int count);
 /* The same for icons: `icons`, and `notes` and `marks` or NULL. */
 void ui_icons_set(struct ui_widget *w, const char *const *items, const char *const *icons,
                   const char *const *notes, bool *marks, int count);
-/* Choose one item of a list or icons, and scroll to it; -1: none. */
+/* Choose one item of a list or icons, and scroll to it; -1: none. Or of a
+   drop-down or tabs. */
 void ui_choose(struct ui_widget *w, int item);
 
 /* Show a menu where the mouse button went down last (after UI_CONTEXT).
    UI_MENU says what was picked. `menu` must stay valid until then. */
 void ui_popup(struct ui *ui, const struct ui_menu *menu);
 
+/* Put a widget on a page of `tabs`, from 0: it is hidden while another is
+   chosen. `tabs` can be on a page of others. The program adds and places the
+   widget as any other. */
+void ui_page(struct ui_widget *w, const struct ui_widget *tabs, int page);
+
 /* Give a widget the keys. */
 void ui_focus(struct ui *ui, const struct ui_widget *w);
 
-/* The text of a text box or area, and setting it. */
+/* The text of a text box or area, and setting it: then there is nothing to
+   take back. */
 const char *ui_text(const struct ui_widget *w);
 void ui_text_set(struct ui_widget *w, const char *text);
 /* Select from one byte position to another, and scroll there: the cursor is
    at `to`. */
 void ui_text_select(struct ui_widget *w, int from, int to);
+/* Put `text` in the place of what is between two byte positions, as if the
+   user did it: Ctrl+Z takes it back. The cursor goes after it. */
+void ui_text_replace(struct ui_widget *w, int from, int to, const char *text);
+/* What Ctrl+Z does, or (redo) Ctrl+Y: for a menu. Then ui_redraw. False if
+   there is nothing to take back, or to make again. */
+bool ui_text_undo(struct ui_widget *w, bool redo);
 /* Free a text area's text: when the window closes. */
 void ui_text_free(struct ui_widget *area);
 

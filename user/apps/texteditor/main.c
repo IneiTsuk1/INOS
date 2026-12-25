@@ -3,7 +3,6 @@
 #include "libc.h"
 #include "dialog.h"
 #include "ui.h"
-#include "undo.h"
 
 #define LOW_H   26                      /* the line at the bottom */
 #define FIND_H  38                      /* the bar above it, for finding */
@@ -133,7 +132,6 @@ static bool may_go(void) {
 
 static void set_text(const char *text, const char *file) {
     ui_text_set(&area, text);
-    undo_start(text);
     snprintf(path, sizeof(path), "%s", file);
     saved_at = time_of(file);
     modified = false;
@@ -182,25 +180,18 @@ static void open_other(void) {
 
 /* ---- Editing ----------------------------------------------------------------------------------- */
 
-static void changed(void) {
-    undo_note(ui_text(&area));
-    note[0] = '\0';
+static void changed(const char *how) {
     set_modified(true);
-    say();
+    tell(how);
 }
 
 static void step(bool redo) {
-    int from, to;
-    const char *text = undo_step(redo, &from, &to);
-    if (text == NULL) {
+    if (!ui_text_undo(&area, redo)) {
         tell(redo ? "Nothing to redo" : "Nothing to undo");
         return;
     }
-    ui_text_set(&area, text);
-    ui_text_select(&area, to, to);
     ui_redraw(&ui, &area);
-    set_modified(true);
-    tell(redo ? "Redone" : "Undone");
+    changed(redo ? "Redone" : "Undone");
 }
 
 /* The next one from `from` on, in small letters or capitals; or NULL. */
@@ -226,18 +217,10 @@ static void find_next(void) {
 static void replace_one(void) {
     const char *text = ui_text(&area), *what = ui_text(&find), *by = ui_text(&change);
     int from = area.cursor < area.anchor ? area.cursor : area.anchor, to = area.cursor + area.anchor - from;
-    size_t n = strlen(what), m = strlen(by);
+    size_t n = strlen(what);
     if (n > 0 && (size_t)(to - from) == n && strncasecmp(text + from, what, n) == 0) {
-        size_t length = strlen(text);
-        char *new = malloc(length - n + m + 1);
-        if (new == NULL) return;
-        memcpy(new, text, (size_t)from);
-        memcpy(new + from, by, m);
-        memcpy(new + (size_t)from + m, text + to, length - (size_t)to + 1);
-        ui_text_set(&area, new);
-        free(new);
-        ui_text_select(&area, from + (int)m, from + (int)m);
-        changed();
+        ui_text_replace(&area, from, to, by);
+        changed("");
     }
     find_next();
 }
@@ -259,11 +242,11 @@ static void replace_all(void) {
         }
         strcpy(out, text);
         int cursor = area.cursor;
-        ui_text_set(&area, new);
+        ui_text_replace(&area, 0, (int)strlen(ui_text(&area)), new);
         ui_text_select(&area, cursor, cursor);
         free(new);
         ui_redraw(&ui, &area);
-        changed();
+        changed("");
     }
     snprintf(result, sizeof(result), "%d replaced", new ? (int)count : 0);
     tell(count == 0 ? "It is not in the text" : result);
@@ -299,7 +282,10 @@ static bool do_it(int id) {
     return id != QUIT || !may_go();
 }
 
-static bool press_key(int key, int modifiers) {
+/* Ctrl+Z and Ctrl+Y only come here if the text with the keys has nothing to
+   take back; the boxes for finding have changes of their own. */
+static bool press_key(const struct ui_widget *w, int key, int modifiers) {
+    if ((key == CTRL('Z') || key == CTRL('Y')) && (w == &find || w == &change)) return true;
     if (key == CTRL('S')) return do_it(modifiers & INPUT_SHIFT ? SAVE_AS : SAVE);
     if (key == CTRL('Z')) return do_it(modifiers & INPUT_SHIFT ? REDO : UNDO);
     if (key == CTRL('Y')) return do_it(REDO);
@@ -337,8 +323,8 @@ int main(int argc, char **argv) {
         if (a.kind == UI_CLOSED) on = !may_go();
         if (a.kind == UI_RESIZED) place();
         if (a.kind == UI_MENU) on = do_it(a.id);
-        if (a.kind == UI_KEY) on = press_key(a.key, a.modifiers);
-        if (a.kind == UI_CHANGED && a.widget == &area) changed();
+        if (a.kind == UI_KEY) on = press_key(a.widget, a.key, a.modifiers);
+        if (a.kind == UI_CHANGED && a.widget == &area) changed(a.id < 0 ? "Undone" : a.id > 0 ? "Redone" : "");
         if (a.kind == UI_ENTERED || (a.kind == UI_CLICKED && a.widget == &next)) find_next();
         if (a.kind == UI_CLICKED && a.widget == &one) replace_one();
         if (a.kind == UI_CLICKED && a.widget == &all) replace_all();

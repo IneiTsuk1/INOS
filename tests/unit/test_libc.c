@@ -8,6 +8,7 @@
 #include "math.h"
 #include "sha256.h"
 #include "time.h"
+#include "undo.h"
 #include "utf8.h"
 
 /* ---- What the library takes from the kernel ---------------------------------- */
@@ -304,4 +305,120 @@ TEST(inflate) {
         for (int n = 0; n < 3; n++) bad[2 + unit_random() % (sizeof(bad) - 2)] = (uint8_t)unit_random();
         zlib_unpack(bad, sizeof(bad), out, 24);
     }
+}
+
+/* ---- Undo and redo ------------------------------------------------------------- */
+
+#define PAGE 400
+static char page[PAGE + 1];                                     /* a text, and changes to it */
+
+static bool edit(struct undo **u, int at, int out, const char *in, bool typed) {
+    int n = (int)strlen(page), more = (int)strlen(in);
+    bool noted = undo_note(u, at, page + at, out, in, more, at + out, at, typed);
+    memmove(page + at + more, page + at + out, (size_t)(n - at - out + 1));
+    memcpy(page + at, in, (size_t)more);
+    return noted;
+}
+
+/* A whole step back, or (redo) again. False: there is none. */
+static bool step(struct undo *u, bool redo) {
+    struct undo_change c;
+    do {
+        if (!undo_take(u, redo, &c)) return false;
+        int n = (int)strlen(page);
+        CHECK(c.at + c.out_length <= n && memcmp(page + c.at, c.out, (size_t)c.out_length) == 0);
+        memmove(page + c.at + c.in_length, page + c.at + c.out_length, (size_t)(n - c.at - c.out_length + 1));
+        memcpy(page + c.at, c.in, (size_t)c.in_length);
+    } while (c.more);
+    return true;
+}
+
+static void type_in(struct undo **u, const char *text) {
+    for (; *text; text++) edit(u, (int)strlen(page), 0, (char[]){ *text, '\0' }, true);
+}
+
+TEST(undo_words) {
+    struct undo *u = NULL;
+    page[0] = '\0';
+    CHECK(!step(u, false) && !step(u, true));
+    type_in(&u, "one two");
+    CHECK(step(u, false));
+    CHECK_TEXT(page, "one ");                                   /* a word is one step */
+    type_in(&u, "six");                                         /* not one with the letters before the undo */
+    CHECK(!step(u, true));
+    CHECK(step(u, false));
+    CHECK_TEXT(page, "one ");
+    CHECK(step(u, true));
+    CHECK_TEXT(page, "one six");
+    edit(&u, 6, 1, "", true);                                   /* Backspace, twice: one step */
+    edit(&u, 5, 1, "", true);
+    CHECK_TEXT(page, "one s");
+    CHECK(step(u, false));
+    CHECK_TEXT(page, "one six");
+    edit(&u, 0, 1, "", true);                                   /* and Delete */
+    edit(&u, 0, 1, "", true);
+    CHECK(step(u, false));
+    CHECK_TEXT(page, "one six");
+    edit(&u, 4, 3, "", false);
+    type_in(&u, "x");
+    edit(&u, 5, 0, "\xC3\xBC", true);                           /* one letter, of two bytes */
+    CHECK(step(u, false));
+    CHECK_TEXT(page, "one ");
+    CHECK(!edit(&u, 0, 3, "one", false));                       /* that changes nothing */
+    edit(&u, 0, 4, "", false);                                  /* moved: taken out, and put elsewhere */
+    CHECK(edit(&u, 0, 0, " one", false));
+    undo_link(u);
+    CHECK(step(u, false));
+    CHECK_TEXT(page, "one ");
+    CHECK(step(u, true));
+    CHECK_TEXT(page, " one");
+    undo_free(&u);
+    CHECK(u == NULL);
+}
+
+TEST(undo_random) {
+    /* Any changes, all taken back and all made again, give the same texts. */
+    for (int round = 0; round < 300; round++) {
+        struct undo *u = NULL;
+        char first[PAGE + 1], last[PAGE + 1];
+        strcpy(page, "The text as it was.");
+        strcpy(first, page);
+        for (int i = 0; i < 60; i++) {
+            int n = (int)strlen(page), at = (int)(unit_random() % (unsigned)(n + 1));
+            int most = n - at < 5 ? n - at : 5, out = (int)(unit_random() % (unsigned)(most + 1));
+            char in[6] = "";
+            for (size_t k = unit_random() % 6; k > 0; k--) in[k - 1] = "ab c\n"[unit_random() % 5];
+            in[5] = '\0';
+            bool noted = edit(&u, at, out, n > PAGE - 10 ? "" : in, unit_random() % 2);
+            if (noted && unit_random() % 5 == 0) undo_link(u);
+            if (unit_random() % 6 == 0) step(u, unit_random() % 2);
+        }
+        while (step(u, true)) { }
+        strcpy(last, page);
+        while (step(u, false)) { }
+        CHECK_TEXT(page, first);
+        while (step(u, true)) { }
+        CHECK_TEXT(page, last);
+        undo_free(&u);
+    }
+}
+
+TEST(undo_limits) {
+    /* The oldest go when there are too many, or they are too large. */
+    struct undo *u = NULL;
+    page[0] = '\0';
+    for (int i = 0; i < 2500; i++) edit(&u, 0, i % 2, i % 2 ? "" : "x", false);
+    int steps = 0;
+    while (step(u, false)) steps++;
+    CHECK_INT(steps, 1000);
+    undo_free(&u);
+    int size = 4 << 20;
+    char *large = malloc((size_t)size);
+    memset(large, 'x', (size_t)size);
+    for (int i = 0; i < 6; i++) CHECK(undo_note(&u, 0, large, i % 2 ? size : 0, large, i % 2 ? 0 : size, 0, 0, false));
+    struct undo_change c;
+    for (steps = 0; undo_take(u, false, &c); ) steps++;
+    CHECK_INT(steps, 4);
+    undo_free(&u);
+    free(large);
 }
