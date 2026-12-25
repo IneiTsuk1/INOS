@@ -59,6 +59,14 @@ struct cpu {
     struct run_queue queue;     /* its ready threads (step 35)                 */
     uint64_t steals;            /* threads it took from busier CPUs (step 35)  */
     uint64_t moved_in;          /* threads the balancer or affinity moved here */
+    /* Statistics (sched.c), changed in schedule() under the queue's lock. A
+       wait is the time from when a thread is ready until it gets the CPU. */
+    uint64_t switches;          /* times it went from one thread to another    */
+    uint64_t preempted;         /* of those, times the old one could have gone on */
+    uint64_t waits;             /* threads that got this CPU after a wait      */
+    uint64_t wait_tsc;          /* how long all of them waited                 */
+    uint64_t worst_wait_tsc;    /* the longest wait since the start            */
+    uint64_t recent_wait_tsc;   /* the longest since cpu_take_recent_wait      */
     /* A thread that may not run here any more (its affinity changed while
        it ran): schedule() parks it here, and once its registers are saved
        the next thread puts it on a CPU it may use (finish_move). */

@@ -246,6 +246,7 @@ static void make_ready(struct thread *t) {
        Their list is its CPU's, whose lock the caller holds. */
     if (t->on_sleepers) sleepers_remove(&cpus[t->cpu].queue, t);
     t->state = THREAD_READY;
+    t->ready_tsc = tsc_now();
     int to = t->cpu;
     if (!allowed_on(t, to)) {
         int other = least_busy_cpu(t->affinity);
@@ -462,6 +463,25 @@ static void write_msr(uint32_t msr, uint64_t value) {
     __asm__ volatile ("wrmsr" : : "c"(msr), "a"((uint32_t)value), "d"((uint32_t)(value >> 32)));
 }
 
+/* The statistics of a switch from old to next. */
+static void count_switch(struct cpu *c, struct thread *old, struct thread *next, uint64_t now) {
+    c->switches++;
+    if (old->state == THREAD_READY) {           /* it did not ask to stop */
+        c->preempted++;
+        old->preempted++;
+    }
+    if (next == c->idle) return;
+    /* The TSCs of two CPUs may differ by a little: never less than 0. */
+    uint64_t wait = now > next->ready_tsc ? now - next->ready_tsc : 0;
+    next->switches++;
+    next->wait_tsc += wait;
+    if (wait > next->worst_wait_tsc) next->worst_wait_tsc = wait;
+    c->waits++;
+    c->wait_tsc += wait;
+    if (wait > c->worst_wait_tsc) c->worst_wait_tsc = wait;
+    if (wait > c->recent_wait_tsc) c->recent_wait_tsc = wait;
+}
+
 /* Pick the next thread for this CPU and switch to it. Call with THIS CPU's
    queue lock held and interrupts off. It returns in the OLD thread, when
    some CPU switches back to it, holding THAT CPU's queue lock: the lock is
@@ -469,6 +489,7 @@ static void write_msr(uint32_t msr, uint64_t value) {
 static void schedule(void) {
     struct cpu *c = cpu_current();
     struct thread *old = c->current;
+    uint64_t now = tsc_now();
     c->slice_left = TIME_SLICE;     /* whoever runs next gets a full slice */
     c->need_switch = false;
 
@@ -477,6 +498,7 @@ static void schedule(void) {
        there before we let go of the lock, after its registers are saved. */
     if (old->state == THREAD_RUNNING && old != c->idle) {
         old->state = THREAD_READY;
+        old->ready_tsc = now;
         if (allowed_on(old, c->index)) {
             queue_add(&c->queue, old);
         } else {
@@ -493,8 +515,8 @@ static void schedule(void) {
         return;
     }
 
+    count_switch(c, old, next, now);
     /* Charge the old thread for its time on this CPU. */
-    uint64_t now = tsc_now();
     old->run_tsc += now - c->switch_tsc;
     if (old == c->idle) c->idle_tsc += now - c->switch_tsc;
     if (old == c->idle && c->halt_start) {
@@ -1656,6 +1678,10 @@ int thread_snapshot(struct thread_info *out, int max) {
             i->process = p->id;
             i->uid = p->euid;
             i->pages = t->address_space ? p->resident_pages : 0;
+            i->switches = t->switches;
+            i->preempted = t->preempted;
+            i->wait_tsc = t->wait_tsc;
+            i->worst_wait_tsc = t->worst_wait_tsc;
         }
         t = t->next;
     } while (t != first);
@@ -1672,6 +1698,49 @@ uint64_t cpu_idle_tsc(int cpu) {
     spin_unlock(&c->queue.lock);
     interrupts_restore(flags);
     return idle;
+}
+
+void thread_cpu_stats(struct cpu_sched_stats *out) {
+    memset(out, 0, (size_t)cpu_count * sizeof(*out));
+    lock_acquire(&threads_lock);
+    struct thread *t = first;
+    do {
+        /* Without its queue's lock: it may move meanwhile, but not vanish. */
+        struct cpu_sched_stats *s = &out[__atomic_load_n(&t->cpu, __ATOMIC_RELAXED)];
+        switch (t->state) {
+        case THREAD_READY:    s->ready++; break;
+        case THREAD_RUNNING:  s->running = 1; break;
+        case THREAD_SLEEPING: s->sleeping++; break;
+        case THREAD_BLOCKED:  s->blocked++; break;
+        case THREAD_DEAD: case THREAD_NEW: break;
+        }
+        t = t->next;
+    } while (t != first);
+    lock_release(&threads_lock);
+    for (int i = 0; i < cpu_count; i++) {
+        struct cpu *c = &cpus[i];
+        struct cpu_sched_stats *s = &out[i];
+        if (c->idle == NULL) continue;              /* it never started */
+        s->idle_tsc = cpu_idle_tsc(i);
+        s->total_tsc = tsc_now() - c->start_tsc;
+        if (s->idle_tsc > s->total_tsc) s->idle_tsc = s->total_tsc;
+        lock_acquire(&c->queue.lock);
+        s->switches = c->switches;
+        s->preempted = c->preempted;
+        s->waits = c->waits;
+        s->wait_tsc = c->wait_tsc;
+        s->worst_wait_tsc = c->worst_wait_tsc;
+        lock_release(&c->queue.lock);
+    }
+}
+
+uint64_t cpu_take_recent_wait(int cpu) {
+    struct cpu *c = &cpus[cpu];
+    lock_acquire(&c->queue.lock);
+    uint64_t wait = c->recent_wait_tsc;
+    c->recent_wait_tsc = 0;
+    lock_release(&c->queue.lock);
+    return wait;
 }
 
 void cpu_times_get(struct cpu_times *c) {

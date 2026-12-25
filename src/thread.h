@@ -60,6 +60,11 @@ struct thread {
     struct cpu_times *times;    /* where its times go when it ends (time), or NULL */
     int nice;                   /* priority: -10 (first) to 10 (last); 0 normally */
     int passed_over;            /* times it was ready but another was picked (aging) */
+    uint64_t ready_tsc;         /* since when it waits for the CPU, while it is ready */
+    uint64_t switches;          /* times it got a CPU */
+    uint64_t preempted;         /* times it lost one before it was done */
+    uint64_t wait_tsc;          /* time it was ready and waited for a CPU */
+    uint64_t worst_wait_tsc;    /* the longest of those waits */
     int cpu;                    /* its CPU: where it runs, or whose queue it is on (step 35) */
     uint64_t affinity;          /* the CPUs it may run on: bit n is CPU n          */
     struct thread *queue_next;  /* the next thread in that CPU's run queue (step 35) */
@@ -379,6 +384,7 @@ struct thread_info {
     int process;                /* the id of the program's first thread; its own id for those */
     uint32_t uid;               /* who it runs as */
     uint64_t pages;             /* 4 KiB pages in its address space now */
+    uint64_t switches, preempted, wait_tsc, worst_wait_tsc;     /* as in struct thread */
 };
 
 /* Fill `out` with up to `max` live threads (idle threads not included).
@@ -405,6 +411,22 @@ void thread_orphan(int id, int parent);
 
 /* Time CPU `cpu` has spent idle, in TSC ticks, up to now. */
 uint64_t cpu_idle_tsc(int cpu);
+
+/* What the scheduler knows of one CPU (sched.c shows it). Its threads are
+   the ones that run on it, wait in its queue, or slept there last. */
+struct cpu_sched_stats {
+    int running;                /* 1, or 0 while the CPU is idle */
+    int ready, sleeping, blocked;
+    uint64_t switches, preempted, waits, wait_tsc, worst_wait_tsc;      /* as in struct cpu */
+    uint64_t idle_tsc, total_tsc;       /* since the CPU started running threads */
+};
+
+/* Fill out[0] to out[cpu_count - 1]. */
+void thread_cpu_stats(struct cpu_sched_stats *out);
+
+/* The longest wait on `cpu` since the last call, in TSC ticks (balance.c
+   asks once a second). */
+uint64_t cpu_take_recent_wait(int cpu);
 
 /* Set thread `id`'s nice value (-10 to 10). False if there is no such thread. */
 bool thread_set_nice(int id, int nice);

@@ -14,6 +14,7 @@
 #include "net.h"
 #include "pmm.h"
 #include "print.h"
+#include "sched.h"
 #include "string.h"
 #include "swap.h"
 #include "thread.h"
@@ -81,6 +82,7 @@ static void show_disks(int pid)      { (void)pid; blockdev_list(); }
 static void show_interrupts(int pid) { (void)pid; irq_list(); }
 static void show_locks(int pid)      { (void)pid; locks_list(); }
 static void show_threads(int pid)    { (void)pid; thread_list(); }
+static void show_sched(int pid)      { (void)pid; sched_show(); }
 
 static void show_cache(int pid) {
     (void)pid;
@@ -129,14 +131,17 @@ static void show_status(int pid) {
             "Kind:    %s\nCpu:     %d\nNice:    %d\nCpuTime: %lu us\n",
             t.name, state_name(t.state), t.id, t.parent, t.group,
             t.program ? "program" : "kernel thread", t.cpu, t.nice, tsc_to_us(t.run_tsc));
+    kprintf("Switches: %lu\nPreempted: %lu\nWaited:  %lu us\nWorstWait: %lu us\n",
+            t.switches, t.preempted, tsc_to_us(t.wait_tsc), tsc_to_us(t.worst_wait_tsc));
 }
 
-/* For programs that draw how busy the machine is: how long each CPU had
-   nothing to do since the start, and the time now, in microseconds. */
+/* For programs that draw how busy the machine is: the time now in
+   microseconds, and a "cpuN NAME VALUE" line for each thing that is known of
+   each CPU (sched.c). */
 static void show_stat(int pid) {
     (void)pid;
     kprintf("now %lu\n", tsc_to_us(tsc_now()));
-    for (int i = 0; i < cpu_count; i++) kprintf("cpu%d idle %lu\n", i, tsc_to_us(cpu_idle_tsc(i)));
+    sched_show_stat();
 }
 
 /* Every thread, for programs: id, process, parent, user, state, CPU, nice, CPU
@@ -253,6 +258,7 @@ static const struct proc_file files[] = {
     { "volumes",    show_volumes },
     { "stat",       show_stat },
     { "tasks",      show_tasks },
+    { "sched",      show_sched },
     { "cmdline",    show_cmdline },
 };
 #define FILE_COUNT (sizeof(files) / sizeof(files[0]))

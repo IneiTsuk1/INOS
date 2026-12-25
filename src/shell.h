@@ -29,6 +29,7 @@ extern const struct command tar_commands[];      /* tar.c        */
 extern const struct command net_commands[];      /* cmd_net.c (step 46) */
 extern const struct command gfx_commands[];      /* cmd_gfx.c (step 52) */
 extern const struct command perf_commands[];     /* cmd_perf.c */
+extern const struct command sched_commands[];    /* cmd_sched.c */
 
 #define MAX_ARGS 256                /* words after * and {1..9} are expanded */
 
