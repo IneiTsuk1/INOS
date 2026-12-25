@@ -161,6 +161,25 @@ ssize_t sendto(int s, const void *data, size_t length, const struct net_address 
 ssize_t recvfrom(int s, void *buffer, size_t size, struct net_address *from) {
     return __syscall_ret(__syscall4(SYS_RECVFROM, s, (long)buffer, (long)size, (long)from));
 }
+int setsockopt(int s, int level, int option, const void *value, uint32_t size) {
+    return (int)__syscall_ret(__syscall5(SYS_SETSOCKOPT, s, level, option, (long)value, size));
+}
+int getsockopt(int s, int level, int option, void *value, uint32_t *size) {
+    return (int)__syscall_ret(__syscall5(SYS_GETSOCKOPT, s, level, option, (long)value, (long)size));
+}
+int shutdown(int s, int how) { return (int)__syscall_ret(__syscall2(SYS_SHUTDOWN, s, how)); }
+int getsockname(int s, struct net_address *ours) {
+    return (int)__syscall_ret(__syscall2(SYS_GETSOCKNAME, s, ours));
+}
+int getpeername(int s, struct net_address *theirs) {
+    return (int)__syscall_ret(__syscall2(SYS_GETPEERNAME, s, theirs));
+}
+int64_t ping_address(const struct net_address *to, uint64_t ms, uint32_t *ttl) {
+    return __syscall_ret(__syscall3(SYS_PING_ADDRESS, (long)to, (long)ms, (long)ttl));
+}
+int net_configure(const struct net_setup *setup) {
+    return (int)__syscall_ret(__syscall1(SYS_NET_CONFIGURE, setup));
+}
 int timeout(int s, uint64_t ms) { return (int)__syscall_ret(__syscall2(SYS_SOCKTIMEOUT, s, ms)); }
 
 void print(const char *text) {

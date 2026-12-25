@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "libc.h"
+#include "inos/inet.h"
 
 static inline uint64_t text_length(const char *text) {
     uint64_t length = 0;
@@ -83,6 +84,31 @@ static inline char *ip_text(uint32_t ip, char out[16]) {
     return out;
 }
 
+/* "10.0.2.2" or "fe80::2" -> an address (its port stays 0). */
+static inline bool parse_address(const char *text, struct net_address *out) {
+    memset(out, 0, sizeof(*out));
+    if (parse_ip(text, &out->ip)) return true;
+    out->family = NET_IPV6;
+    return inet_from_text(text, out->ip6);
+}
+
+/* The other way. */
+static inline const char *address_text(const struct net_address *a, char out[INET_TEXT]) {
+    return a->family == NET_IPV6 ? inet_to_text(a->ip6, out) : ip_text(a->ip, out);
+}
+
+/* The same, with its port: "10.0.2.2:80" or "[fe80::2]:80". */
+static inline const char *address_port_text(const struct net_address *a, char out[INET_TEXT + 8]) {
+    char address[INET_TEXT];
+    snprintf(out, INET_TEXT + 8, a->family == NET_IPV6 ? "[%s]:%u" : "%s:%u", address_text(a, address), a->port);
+    return out;
+}
+
+static inline bool same_address(const struct net_address *a, const struct net_address *b) {
+    if (a->family != b->family || a->port != b->port) return false;
+    return a->family == NET_IPV6 ? memcmp(a->ip6, b->ip6, 16) == 0 : a->ip == b->ip;
+}
+
 /* Split the program's arguments at spaces into `words`. Returns how many. */
 static inline int split_args(char *text, char **words, int max) {
     int count = 0;
@@ -102,7 +128,7 @@ static inline int split_args(char *text, char **words, int max) {
    /etc/resolv.conf, which the kernel writes after DHCP. */
 
 /* The DNS server named in /etc/resolv.conf ("nameserver 10.0.2.3"). */
-static inline bool dns_server(uint32_t *out) {
+static inline bool dns_server(struct net_address *out) {
     char text[128];
     int file = open("/etc/resolv.conf", O_RDONLY);
     if (file < 0) return false;
@@ -114,7 +140,7 @@ static inline bool dns_server(uint32_t *out) {
     char *ip = text + 11, *end = ip;
     while (*end && *end != '\n' && *end != ' ') end++;
     *end = '\0';
-    return parse_ip(ip, out);
+    return parse_address(ip, out);
 }
 
 /* Turn "github.com" into 6 "github" 3 "com" 0. Returns the length, or 0
@@ -145,70 +171,89 @@ static inline uint64_t dns_skip_name(const uint8_t *m, uint64_t length, uint64_t
     return 0;
 }
 
-/* The first IPv4 address in an answer `a` of `n` bytes, into *out.
+#define DNS_A    1                  /* questions: a name's IPv4 address, */
+#define DNS_AAAA 28                 /* or its IPv6 address               */
+
+/* The first address of `type` in an answer `a` of `n` bytes, into *out.
    Returns NULL, or what went wrong. */
-static inline const char *dns_read_answer(const uint8_t *a, uint64_t n, uint32_t *out) {
+static inline const char *dns_read_answer(const uint8_t *a, uint64_t n, int type, struct net_address *out) {
     if ((a[3] & 0x0F) == 3) return "no such name";
     if ((a[3] & 0x0F) != 0) return "the server failed";
     uint64_t at = dns_skip_name(a, n, 12);              /* past our question's name */
     if (at == 0) return "a broken answer";
     at += 4;                                            /* and its type and class   */
     int answers = a[6] << 8 | a[7];
+    uint64_t wanted = type == DNS_A ? 4 : 16;
     for (int i = 0; i < answers; i++) {
         at = dns_skip_name(a, n, at);
         if (at == 0 || at + 10 > n) break;
-        int type = a[at] << 8 | a[at + 1];
+        int found = a[at] << 8 | a[at + 1];
         uint64_t data_length = (uint64_t)(a[at + 8] << 8 | a[at + 9]);
         at += 10;
-        if (type == 1 && data_length == 4 && at + 4 <= n) {
-            *out = (uint32_t)a[at] << 24 | (uint32_t)a[at + 1] << 16 |
-                   (uint32_t)a[at + 2] << 8 | a[at + 3];
-            return 0;
+        if (found == type && data_length == wanted && at + wanted <= n) {
+            memset(out, 0, sizeof(*out));
+            if (type == DNS_A) {
+                out->ip = (uint32_t)a[at] << 24 | (uint32_t)a[at + 1] << 16 |
+                          (uint32_t)a[at + 2] << 8 | a[at + 3];
+            } else {
+                out->family = NET_IPV6;
+                memcpy(out->ip6, a + at, 16);
+            }
+            return NULL;
         }
         at += data_length;                              /* a CNAME or such: skip it */
     }
-    return "no IPv4 address";
+    return type == DNS_A ? "no IPv4 address" : "no address";
 }
 
-/* Look `name` up. Returns NULL and the address in *out, or what went
-   wrong. A name that is already an address needs no question. */
-static inline const char *resolve(const char *name, uint32_t *out) {
-    if (parse_ip(name, out)) return 0;
-    uint32_t server;
+/* Ask the DNS server for `name`'s address of `type`. */
+static inline const char *dns_ask(const char *name, int type, struct net_address *out) {
+    struct net_address server, from;
     if (!dns_server(&server)) return "no DNS server in /etc/resolv.conf";
-    uint8_t m[512];
-    uint64_t id = (uptime() * 2654435761u) & 0xFFFF;    /* different each time */
-    for (int i = 0; i < 12; i++) m[i] = 0;
-    m[0] = (uint8_t)(id >> 8); m[1] = (uint8_t)id;
+    server.port = 53;
+    uint8_t m[512] = { 0 };
+    if (getrandom(m, 2, 0) != 2) return "no random numbers";     /* the question's number */
     m[2] = 0x01;                                         /* recursion desired */
     m[5] = 1;                                            /* one question      */
     uint64_t name_length = dns_put_name(m + 12, name);
     if (name_length == 0) return "not a valid name";
     uint64_t length = 12 + name_length;
-    m[length++] = 0; m[length++] = 1;                    /* type A: IPv4 */
+    m[length++] = 0; m[length++] = (uint8_t)type;
     m[length++] = 0; m[length++] = 1;                    /* class IN     */
 
     int s = socket(SOCKET_UDP);
     if (s < 0) return "no socket";
     timeout(s, 2000);                                    /* recvfrom waits 2 s at most */
-    struct net_address to = { server, 53, 0 }, from;
     const char *error = "no answer";
     bool answered = false;
     for (int attempt = 0; attempt < 2 && !answered; attempt++) {
-        if (sendto(s, m, length, &to) < 0) break;
+        if (sendto(s, m, length, &server) < 0) break;
         uint8_t a[512];
         int64_t n;
         /* -1 when the 2 seconds are up. Skip anything that is not the
            server answering our question: anyone can send to our port. */
         while ((n = recvfrom(s, a, sizeof(a), &from)) >= 0) {
-            if (from.ip != server || from.port != 53 || n < 12 || a[0] != m[0] || a[1] != m[1]) {
-                continue;
-            }
+            if (!same_address(&from, &server) || n < 12 || a[0] != m[0] || a[1] != m[1]) continue;
             answered = true;
-            error = dns_read_answer(a, (uint64_t)n, out);
+            error = dns_read_answer(a, (uint64_t)n, type, out);
             break;
         }
     }
     close(s);
     return error;
+}
+
+/* Look `name` up. Returns NULL and the address in *out (with port 0), or
+   what went wrong. A name that is already an address needs no question,
+   and "localhost" is this machine. IPv4 comes first: most networks that
+   inos meets have no way out for IPv6. */
+static inline const char *resolve_address(const char *name, struct net_address *out) {
+    if (parse_address(name, out)) return NULL;
+    if (same_text(name, "localhost")) {
+        parse_address("127.0.0.1", out);
+        return NULL;
+    }
+    const char *error = dns_ask(name, DNS_A, out);
+    if (error == NULL || !same_text(error, "no IPv4 address")) return error;
+    return dns_ask(name, DNS_AAAA, out);
 }

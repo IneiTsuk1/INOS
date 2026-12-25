@@ -11,14 +11,14 @@ int main(void) {
         print_error("usage: nslookup NAME\n");
         return 2;
     }
-    uint32_t server, ip;
+    struct net_address server, ip;
+    char a[INET_TEXT];
     if (dns_server(&server)) {
-        char s[16];
         print("Server: ");
-        print(ip_text(server, s));
+        print(address_text(&server, a));
         print(" (from /etc/resolv.conf)\n");
     }
-    const char *error = resolve(words[0], &ip);
+    const char *error = resolve_address(words[0], &ip);
     if (error != 0) {
         print_error("nslookup: ");
         print_error(words[0]);
@@ -27,10 +27,9 @@ int main(void) {
         print_error("\n");
         return 1;
     }
-    char a[16];
     print(words[0]);
     print(" has address ");
-    print(ip_text(ip, a));
+    print(address_text(&ip, a));
     print("\n");
     return 0;
 }
