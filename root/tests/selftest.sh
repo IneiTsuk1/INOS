@@ -158,6 +158,8 @@ run mmaptest
 swapon /swapfile 16
 run mmaptest swap
 swapon | grep "read back"
+# The same for programs with threads: their pages go out, and they make room
+run threadtest swap
 time run hello | grep "program ended"
 pstree | grep "Kernel threads"
 # POSIX calls through the C library: fork, execve, waitpid, mprotect, signals ...
@@ -165,6 +167,8 @@ run posixtest
 # Channels, pipes, signals, shared memory and init's requests, by many programs
 # and threads at once
 run ipcstress 8
+# Calls that start again after a signal, eventfd, semaphores and Unix sockets
+run ipctest
 # Threads in programs: pthreads, futexes, and what ends them all
 run threadtest
 # Floating point in programs: each thread has its own x87/SSE registers

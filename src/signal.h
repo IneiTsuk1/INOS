@@ -33,9 +33,21 @@ int64_t signal_wait_any(void);
 /* sigreturn: the end of a handler. Rewrites the whole frame. */
 void signal_return(struct interrupt_frame *frame);
 
+/* May a system call that a signal ended with -EINTR start again? */
+enum call_restart {
+    RESTART_NEVER,
+    RESTART_NO_HANDLER,             /* only if no handler ran: it stopped and went on (pause) */
+    RESTART_CALL,                   /* also after a handler installed with SA_RESTART */
+};
+
 /* On the way back to user mode: if a signal is waiting, take its action:
    enter its handler, or end, stop or ignore. */
 void signal_deliver(struct interrupt_frame *frame);
+
+/* The same after system call `number`, which returned -EINTR having done
+   nothing: if it may start again, `frame` goes back to the instruction that
+   made it, with the registers it had. */
+void signal_deliver_interrupted(struct interrupt_frame *frame, uint64_t number, enum call_restart restart);
 
 /* A fault in user mode (SIGSEGV, SIGILL, SIGFPE): true if the program has
    a handler for it, which will run on the way back; false to end it. */

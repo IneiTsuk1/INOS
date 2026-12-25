@@ -143,7 +143,7 @@ until it returns, so another thread's `close` takes effect then.
 | 61 | `thread_exit()` | yes | Ends this thread only. In the first thread it waits for the others, then the process exits with 0 |
 | 62 | `gettid()` | yes | The thread's own id. The first thread's is the process id |
 | 63 | `set_tls(addr)` | yes | This thread's FS base (`arch_prctl(ARCH_SET_FS)` on Linux) |
-| 64 | `futex(addr, op, value, timeout)` | partial | `FUTEX_WAIT` (sleep while `*addr == value`, up to `timeout`) and `FUTEX_WAKE` (wake up to `value`). Private futexes only: not in memory shared with another process |
+| 64 | `futex(addr, op, value, timeout)` | partial | `FUTEX_WAIT` (sleep while `*addr == value`, up to `timeout`) and `FUTEX_WAKE` (wake up to `value`). In `MAP_SHARED` memory, one word is one futex for every program that maps it; `FUTEX_PRIVATE_FLAG` says only our own threads use it, which is quicker |
 
 The threads share the process: its address space and memory map, its
 descriptors, signal handlers, working directory, ids, limits and children.
@@ -160,7 +160,8 @@ record holds the process, and the others point at it with `owner`.
   thread it gives `EBUSY`.
 - One thread at a time changes the memory map or takes a page fault (a
   mutex per process), and unmapping sends the other CPUs a TLB shootdown.
-  Swap leaves programs with threads alone.
+  When two touch the same new page at once, the second finds it mapped and
+  goes on. Swap takes the same mutex before it takes a program's pages.
 - `SIGSTOP` stops only the thread that takes it (the first one), and
   `alarm` belongs to the process.
 
@@ -205,7 +206,9 @@ nothing until it is used. A program that touches more than there is gets
 **Swap.** With `swapon PATH [MiB]` in the shell, pages of programs go to a
 swap file when free memory falls below 2 MiB: private 4 KiB pages (heap,
 stack, private mappings), recently used ones last; never shared, locked or
-2 MiB pages. A page in swap is a non-present entry with `PTE_SWAP` (bit 11)
+2 MiB pages. Programs with threads too: whoever needs memory holds the
+other program's `vm_mutex` while it takes the pages, and only if it is free
+(waiting for it could deadlock). A page in swap is a non-present entry with `PTE_SWAP` (bit 11)
 and its slot number. `fork` shares slots; whichever process touches the page
 first reads its own copy back.
 
@@ -218,7 +221,7 @@ and the stack start at random places too.
 
 | # | Call | Status | Notes |
 | --- | --- | --- | --- |
-| 90 | `sigaction(sig, act, old)` | yes | `sa_mask`, `SA_NODEFER`, `SA_RESETHAND`, `SA_ONSTACK`. `SA_RESTART` is accepted, but calls are not restarted. `SA_SIGINFO` is not supported |
+| 90 | `sigaction(sig, act, old)` | yes | `sa_mask`, `SA_NODEFER`, `SA_RESETHAND`, `SA_ONSTACK`. `SA_RESTART`: see below. The library's `signal` sets it. `SA_SIGINFO` is not supported |
 | 91 | `sigprocmask(how, set, old)` | yes | `SIGKILL` and `SIGSTOP` cannot be blocked |
 | 92 | `sigpending(set)` | yes | |
 | 93 | `sigsuspend(mask)` | yes | Always `EINTR`. The old mask comes back after the handler |
@@ -243,6 +246,22 @@ A handler runs on the program's stack, below the red zone, or on the
 `sigaltstack` with `SA_ONSTACK`. Its frame holds the restorer's address, the
 signal mask to put back, and every register. `sigreturn` checks the frame
 before it trusts it.
+
+**A signal during a call.** A call that waits and has done nothing yet
+gives `EINTR` when a handler runs. With `SA_RESTART` on that handler, it is
+made again instead: the kernel sets the program back to its `syscall`
+instruction before the handler runs. If no handler ran (the program was
+stopped and went on), it is always made again. A `read` or `write` that
+moved some bytes returns their count.
+
+- **Made again:** `read`, `write`, `waitpid`, `futex`, and the accept,
+  connect, send and receive calls of sockets, Unix sockets and channels.
+- **Never after a handler:** `poll`, `pause`, `sigsuspend`, and a call with
+  a time limit (`futex` with a timeout, a socket with `socktimeout`), which
+  would wait its whole time again.
+
+So a program that wants a signal to end its `read` must use `sigaction`
+without `SA_RESTART`, not `signal`.
 
 ### Users
 
@@ -281,7 +300,7 @@ accounts.
 | 182 | `channel_listen(name)` | inos's own | A descriptor on which channels to `name` (a `/` and up to 30 characters) arrive. `EADDRINUSE` if the name is taken; closing it frees the name |
 | 183 | `channel_connect(name)` | inos's own | A new channel to whoever listens; it can be sent on at once. `ECONNREFUSED` if nobody does, `EAGAIN` with 16 waiting |
 | 184 | `channel_accept(listener)` | inos's own | The server's end of the next channel |
-| 185 | `channel_send(channel, data, length, fd)` | inos's own | One message of 1 to 4096 bytes, kept whole and in order. With `fd` >= 0 it carries that open file (a file, a pipe end or shared memory; not a channel). Waits with 64 unread, or `EAGAIN` with `O_NONBLOCK`. `EPIPE` (no signal) once the other end is closed |
+| 185 | `channel_send(channel, data, length, fd)` | inos's own | One message of 1 to 4096 bytes, kept whole and in order. With `fd` >= 0 it carries that open file (a file, a pipe end, shared memory or an eventfd; not a channel or a Unix socket). Waits with 64 unread, or `EAGAIN` with `O_NONBLOCK`. `EPIPE` (no signal) once the other end is closed |
 | 186 | `channel_receive(channel, buffer, size, &fd)` | inos's own | The next message's length, or 0 once the other end is closed. `fd` is a new descriptor for the file it carried, or -1. `EMSGSIZE` if `size` is too small: the message stays |
 | 187 | `channel_peer(channel, &peer)` | inos's own | Who has the other end: process id, user, group and the rights it gave up (`denied`), from the kernel |
 | 188 | `openpty(fds)` | inos's own | A pseudo-terminal: `fds[0]` is the master (what is typed, and what to show), `fds[1]` the slave (a terminal for programs). The master reads 0 once every slave descriptor is closed; when the master closes, the group gets `SIGHUP`, and the slave reads 0 and gives `EIO` for writes |
@@ -289,6 +308,31 @@ accounts.
 Channel descriptors have `FD_CLOEXEC` set, and work with `poll`.
 
 The shell's `shm` lists the objects and the shared file mappings.
+
+### Unix sockets, eventfd and semaphores
+
+| # | Call | Status | Notes |
+| --- | --- | --- | --- |
+| 189 | `eventfd(count, flags)` | yes | A counter behind a descriptor. `write` adds a `uint64_t`; `read` gives it and sets it to 0, waiting while it is 0. `EFD_SEMAPHORE`: `read` gives 1 and takes 1 off. `EFD_NONBLOCK`, `EFD_CLOEXEC`. Works with `poll` |
+| 190 | `socketpair(AF_UNIX, type, 0, fds)` | yes | Two connected sockets: `SOCK_STREAM`, `SOCK_SEQPACKET` or `SOCK_DGRAM`, with `SOCK_NONBLOCK` and `SOCK_CLOEXEC` |
+| 191 | `unix_socket(type)` | inos's own | `SOCK_STREAM` (bytes) or `SOCK_SEQPACKET` (whole messages, up to 64 KiB) |
+| 192 | `unix_bind(s, path)` | inos's own | Needs the rights to make a file there, but no file appears: the name goes when the socket closes. `EADDRINUSE` if it is taken |
+| 193, 194 | `unix_listen(s, backlog)`, `unix_accept(s, flags)` | inos's own | At most 64 may wait |
+| 195 | `unix_connect(s, path)` | inos's own | Needs write permission by the server's umask when it bound (`EACCES`). `ECONNREFUSED` if nobody listens, `EPROTOTYPE` for another type. Waits while the backlog is full, or `EAGAIN` with `O_NONBLOCK` |
+| 196, 197 | `unix_send`, `unix_receive` | inos's own | As `write` and `read`, with `MSG_DONTWAIT`, `MSG_PEEK`, `MSG_NOSIGNAL`, and an open file that goes along (a file, pipe, shared memory or eventfd; not a socket or channel, so no two can keep each other alive) |
+| 198 | `unix_shutdown(s, how)` | inos's own | `SHUT_RD`, `SHUT_WR`, `SHUT_RDWR` |
+| 199 | `unix_peer(s, &peer)` | inos's own | Who made the other end: process id, user, group and the rights it gave up |
+
+`read`, `write`, `poll`, `dup` and `O_NONBLOCK` work on all of them. Writing
+to an end nobody reads gives `EPIPE` and `SIGPIPE`. The calls have their own
+names (`sys/un.h`) because `socket`, `bind` and the rest still belong to the
+network calls below.
+
+Semaphores (`semaphore.h`) are in the library, on futexes: `sem_init`,
+`sem_wait`, `sem_trywait`, `sem_timedwait`, `sem_post`, `sem_getvalue`, and
+`sem_open`, `sem_close`, `sem_unlink` for ones with a name, which live in
+shared memory (180). They make a system call only when a thread has to wait
+or be woken.
 
 ### Networking
 
@@ -300,8 +344,7 @@ The shell's `shm` lists the objects and the shared file mappings.
 
 **Next:** the POSIX shapes (`socket(AF_INET, SOCK_STREAM, 0)`, `struct
 sockaddr_in`, `send`, `recv`, `shutdown`, `getsockopt`, `setsockopt`,
-`getsockname`, `getpeername`), Unix domain sockets and `socketpair`, and
-then the rest of IPC: the `sem_` calls and `eventfd`.
+`getsockname`, `getpeername`), and then `AF_UNIX` under those names too.
 
 ### inos's own calls
 
@@ -328,6 +371,8 @@ They give `ENOSYS`, and will not be used again.
   and paging.
 - `run ipcstress [SECONDS [SEED]]` has many programs and threads use channels, pipes, signals and
   shared memory at once, and checks that nothing is lost, mixed up, or left behind.
+- `run ipctest` covers calls that start again after a signal, `eventfd`, semaphores and Unix sockets.
+- `run threadtest swap` (after `swapon`) checks swap with threads.
 - `run admintest` covers `statvfs`, `mount`, `umount`, `ping` and `net_renew`.
 - `make test` runs all of them in QEMU.
 - `syscalls` in the shell shows what every program has called so far.

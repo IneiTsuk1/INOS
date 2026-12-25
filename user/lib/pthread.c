@@ -82,7 +82,7 @@ int pthread_join(pthread_t t, void **result) {
     for (;;) {
         int tid = t->tid;
         if (tid == 0) break;
-        futex(&t->tid, FUTEX_WAIT, tid, NULL);
+        futex(&t->tid, FUTEX_WAIT_PRIVATE, tid, NULL);
     }
     if (result) *result = t->result;
     if (t != &first_thread) {
@@ -118,7 +118,7 @@ int pthread_mutex_lock(pthread_mutex_t *m) {
     /* Held: say there is a waiter (2), and sleep until it looks free. */
     if (c != 2) c = __atomic_exchange_n(&m->state, 2, __ATOMIC_ACQUIRE);
     while (c != 0) {
-        __syscall4(SYS_FUTEX, (long)&m->state, FUTEX_WAIT, 2, 0);
+        __syscall4(SYS_FUTEX, (long)&m->state, FUTEX_WAIT_PRIVATE, 2, 0);
         c = __atomic_exchange_n(&m->state, 2, __ATOMIC_ACQUIRE);
     }
     return 0;
@@ -127,7 +127,7 @@ int pthread_mutex_lock(pthread_mutex_t *m) {
 int pthread_mutex_unlock(pthread_mutex_t *m) {
     if (__atomic_fetch_sub(&m->state, 1, __ATOMIC_RELEASE) != 1) {
         __atomic_store_n(&m->state, 0, __ATOMIC_RELEASE);      /* there were waiters: */
-        __syscall4(SYS_FUTEX, (long)&m->state, FUTEX_WAKE, 1, 0);   /* wake one */
+        __syscall4(SYS_FUTEX, (long)&m->state, FUTEX_WAKE_PRIVATE, 1, 0);   /* wake one */
     }
     return 0;
 }
@@ -151,19 +151,19 @@ int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) {
        condition, as POSIX asks (a wake-up may be spurious). */
     int seen = __atomic_load_n(&c->sequence, __ATOMIC_ACQUIRE);
     pthread_mutex_unlock(m);
-    __syscall4(SYS_FUTEX, (long)&c->sequence, FUTEX_WAIT, seen, 0);
+    __syscall4(SYS_FUTEX, (long)&c->sequence, FUTEX_WAIT_PRIVATE, seen, 0);
     pthread_mutex_lock(m);
     return 0;
 }
 
 int pthread_cond_signal(pthread_cond_t *c) {
     __atomic_add_fetch(&c->sequence, 1, __ATOMIC_RELEASE);
-    __syscall4(SYS_FUTEX, (long)&c->sequence, FUTEX_WAKE, 1, 0);
+    __syscall4(SYS_FUTEX, (long)&c->sequence, FUTEX_WAKE_PRIVATE, 1, 0);
     return 0;
 }
 
 int pthread_cond_broadcast(pthread_cond_t *c) {
     __atomic_add_fetch(&c->sequence, 1, __ATOMIC_RELEASE);
-    __syscall4(SYS_FUTEX, (long)&c->sequence, FUTEX_WAKE, 0x7FFFFFFF, 0);
+    __syscall4(SYS_FUTEX, (long)&c->sequence, FUTEX_WAKE_PRIVATE, 0x7FFFFFFF, 0);
     return 0;
 }

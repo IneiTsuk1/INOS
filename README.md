@@ -132,6 +132,7 @@ set.
 | `unistd.h`, `sys/wait.h`, `sys/resource.h` | `fork`, `execve` and the other `exec` functions, `wait`, `waitpid`, `getpid`, `getppid`, `setsid`, `setpgid`, ids, `getrlimit`, `setpriority` |
 | `sys/mman.h`, `unistd.h` | `mmap`, `munmap`, `mprotect`, `mlock`, `msync`, `madvise`, `brk`, `sbrk` |
 | `pthread.h` | `pthread_create`, `pthread_join`, `pthread_exit`, `pthread_self`, mutexes, condition variables, `gettid`, `futex` |
+| `semaphore.h`, `sys/eventfd.h`, `sys/un.h` | `sem_wait`, `sem_post`, `sem_open` and the other semaphores, `eventfd`, `socketpair`, Unix sockets (`unix_socket`, `unix_bind`, `unix_connect` ...) |
 | `signal.h` | `sigaction`, `signal`, `kill`, `raise`, `sigprocmask`, `sigpending`, `sigsuspend`, `sigaltstack`, `pause`, `alarm` |
 | `time.h`, `sys/time.h`, `sys/utsname.h`, `sys/sysinfo.h`, `sys/random.h` | `clock_gettime`, `nanosleep`, `gettimeofday`, `time`, `uname`, `sysinfo`, `getrandom` |
 | `stdio.h`, `stdlib.h`, `string.h`, `ctype.h` | buffered `FILE`s (`fopen`, `fgets`, `getline`, `fprintf`, `fseek`, `popen`, `tmpfile`), `printf` with `%f %e %g %a`, `scanf`, `strtod`, `qsort`, `bsearch`, `system`, `atexit`, `getenv`, strings |
@@ -146,7 +147,7 @@ made each call and what it cost.
 [docs/gui.md](docs/gui.md) is the plan for the desktop: a display server and
 a desktop environment that are programs, not part of the kernel.
 
-`posixtest`, `ipcstress`, `threadtest`, `proctest`, `sigtest`, `libctest`, `stdiotest`, `fputest`, `mmaptest` and `fattest` show them in use
+`posixtest`, `ipctest`, `ipcstress`, `threadtest`, `proctest`, `sigtest`, `libctest`, `stdiotest`, `fputest`, `mmaptest` and `fattest` show them in use
 (the self-test runs them all). [docs/userland.md](docs/userland.md) describes the C library's
 choices (stdout stays unbuffered unless a program asks), the shell and the tools.
 

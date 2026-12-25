@@ -33,7 +33,8 @@ int main(void) {
     args(arguments, sizeof(arguments));
     if (strcmp(arguments, "wait") == 0) {
         /* Block in a read that never ends, until a signal interrupts it. */
-        signal(SIGUSR1, handler);
+        struct sigaction act = { .sa_handler = handler };       /* (signal would let it start again) */
+        sigaction(SIGUSR1, &act, NULL);
         int fds[2];
         pipe(fds);
         char c;
