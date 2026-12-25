@@ -129,6 +129,7 @@ static void mark_only(struct ui_widget *w, int from, int to) {
 void ui_choose(struct ui_widget *w, int item) {
     if (item >= w->count) item = w->count - 1;
     w->selected = item;
+    if (w->kind == UI_CHOICE || w->kind == UI_TABS) return;     /* they do not scroll */
     if (w->kind != UI_ICONS) {
         int shown = (w->h - 4) / UI_LINE_H;
         if (item >= 0 && item < w->top) w->top = item;

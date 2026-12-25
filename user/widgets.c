@@ -6,11 +6,12 @@
 #include "dialog.h"
 #include "ui.h"
 
-enum { OPEN = 1, SAVE, ABOUT, QUIT };
+enum { OPEN = 1, SAVE, ABOUT, QUIT, UNDO, REDO };
 
 static struct ui ui;
 static struct ui_menu menus[] = {
     { "File", { "Open...", "Save as...", "Quit" }, { OPEN, SAVE, QUIT }, 3 },
+    { "Edit", { "Undo", "Redo" }, { UNDO, REDO }, 2 },
     { "Help", { "About" }, { ABOUT }, 1 },
 };
 static struct ui_widget area = UI_TEXTAREA_INIT;
@@ -21,7 +22,12 @@ static struct ui_widget radios[] = {
 };
 static struct ui_widget slider = UI_SLIDER_INIT(0, 100, 40);
 static struct ui_widget progress = UI_PROGRESS_INIT(100);
+/* Two pages: the list on one, and the drop-downs on the other. */
+static const char *const pages[] = { "List", "Drop-downs" }, *const sizes[] = { "Small", "Medium", "Large" };
+static struct ui_widget tabs = UI_TABS_INIT(pages, 2);
 static struct ui_widget list = UI_LIST_INIT;
+static struct ui_widget size_label = UI_LABEL_INIT("A few"), size = UI_CHOICE_INIT(sizes, 3);
+static struct ui_widget planet_label = UI_LABEL_INIT("Many");
 static struct ui_widget name = UI_TEXTBOX_INIT, rename_it = UI_BUTTON_INIT("Rename...");
 static struct ui_widget status = UI_LABEL_INIT("Everything the toolkit has. Try the wheel, Tab, and Ctrl+C.");
 static char said[160];
@@ -29,6 +35,7 @@ static char path[PATH_MAX];
 
 static char planets[8][32] = { "Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune" };
 static const char *lines[40];
+static struct ui_widget planet = UI_CHOICE_INIT(lines, 40);
 
 static void place(void) {
     int right = ui.width - 172, low = ui.height - 32;
@@ -40,7 +47,12 @@ static void place(void) {
     for (int i = 0; i < 3; i++) ui_place(&radios[i], right, 90 + 24 * i, 160, 22);
     ui_place(&slider, right, 170, 160, 22);
     ui_place(&progress, right, 200, 160, 14);
-    ui_place(&list, right, 226, 160, low - 226 - 4);
+    ui_place(&tabs, right, 222, 160, 26);
+    ui_place(&list, right, 254, 160, low - 254 - 4);
+    ui_place(&size_label, right, 256, 50, 26);
+    ui_place(&size, right + 54, 256, 106, 26);
+    ui_place(&planet_label, right, 290, 50, 26);
+    ui_place(&planet, right + 54, 290, 106, 26);
     ui_place(&status, 12, low, ui.width - 24, 28);
     ui_draw(&ui);
 }
@@ -85,11 +97,14 @@ int main(void) {
         return 1;
     }
     for (int i = 0; i < 40; i++) lines[i] = planets[i % 8];
-    ui_menus(&ui, menus, 2);
+    ui_menus(&ui, menus, 3);
     struct ui_widget *all[] = { &area, &name, &rename_it, &read_only, &disabled, &radios[0], &radios[1], &radios[2],
-                                &slider, &progress, &list, &status };
+                                &slider, &progress, &tabs, &list, &size_label, &size, &planet_label, &planet, &status };
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) ui_add(&ui, all[i]);
     ui_list_set(&list, lines, 40);
+    ui_page(&list, &tabs, 0);
+    struct ui_widget *second[] = { &size_label, &size, &planet_label, &planet };
+    for (size_t i = 0; i < sizeof(second) / sizeof(second[0]); i++) ui_page(second[i], &tabs, 1);
     ui_text_set(&area, "Text over many lines.\nSelect it with Shift and the arrows, or with the mouse.\n\n"
                        "Gr\xC3\xBC\xC3\x9F" "e, se\xC3\xB1or!\n");
     ui_text_set(&name, planets[0]);
@@ -103,8 +118,8 @@ int main(void) {
         if (a.kind == UI_RESIZED) place();
         if (a.kind == UI_MENU && a.id == OPEN && dialog_open_file(&ui, "Open a text file", path)) open_file();
         if (a.kind == UI_DRAGGED) {
-            const char *planet = list.items[a.id];
-            drag_start(ui.window, DRAG_TEXT, planet, strlen(planet), planet);
+            const char *line = list.items[a.id];
+            drag_start(ui.window, DRAG_TEXT, line, strlen(line), line);
         }
         if (a.kind == UI_DROPPED) {                 /* only the first of several files */
             char *files = drag_take(ui.window, NULL);
@@ -117,6 +132,9 @@ int main(void) {
             dialog_message(&ui, "About", "This window shows every widget there is, so that you can try them, and copy "
                                          "from user/widgets.c when you write a program of your own.");
         }
+        if (a.kind == UI_MENU && (a.id == UNDO || a.id == REDO) && !ui_text_undo(&area, a.id == REDO)) {
+            say(a.id == UNDO ? "Nothing to undo%s" : "Nothing to redo%s", "");
+        }
         if (a.kind == UI_MENU) ui_draw(&ui);
         if (a.kind == UI_CHANGED && a.widget == &slider) {
             progress.value = slider.value;
@@ -128,14 +146,15 @@ int main(void) {
             ui_redraw(&ui, &slider);
         }
         if (a.kind == UI_CHANGED && a.widget->kind == UI_RADIO) say("%s it is.", a.widget->label);
-        if (a.kind == UI_SELECTED) {
+        if (a.kind == UI_SELECTED && a.widget->kind == UI_CHOICE) say("%s it is.", a.widget->items[a.id]);
+        if (a.kind == UI_SELECTED && a.widget == &list) {
             ui_text_set(&name, list.items[a.id]);
             ui_redraw(&ui, &name);
         }
         if (a.kind == UI_CLICKED && a.widget == &rename_it && list.selected >= 0) {
-            char *planet = planets[list.selected % 8];
-            if (dialog_input(&ui, "Rename", "A new name for this planet:", planet, sizeof(planets[0]))) {
-                ui_text_set(&name, planet);
+            char *old = planets[list.selected % 8];
+            if (dialog_input(&ui, "Rename", "A new name for this planet:", old, sizeof(planets[0]))) {
+                ui_text_set(&name, old);
                 ui_redraw(&ui, &list);
                 ui_redraw(&ui, &name);
             }

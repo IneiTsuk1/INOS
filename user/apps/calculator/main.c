@@ -53,8 +53,9 @@ static void show_answer(bool complain) {
     ui_redraw(&ui, &answer);
 }
 
+/* Ctrl+Z brings back what was there. */
 static void set_sum(const char *text, int cursor) {
-    ui_text_set(&sum, text);
+    ui_text_replace(&sum, 0, (int)strlen(ui_text(&sum)), text);
     ui_text_select(&sum, cursor, cursor);
     ui_redraw(&ui, &sum);
 }
@@ -106,14 +107,16 @@ static void typed(void) {
         char rest[UI_TEXT_MAX];
         int at = (int)(equals - text);
         snprintf(rest, sizeof(rest), "%.*s%s", at, text, equals + 1);
-        set_sum(rest, at);
+        ui_text_set(&sum, rest);                /* without the '=', also for Ctrl+Z */
+        ui_text_select(&sum, at, at);
         work_out();
         return;
     }
     size_t n = strlen(values[kept > 0 ? kept - 1 : 0]);
     if (fresh && kept > 0 && strncmp(text, values[kept - 1], n) == 0 && strlen(text) == n + 1 && starts_new(text[n])) {
         char first[2] = { text[n], '\0' };
-        set_sum(first, 1);
+        ui_text_set(&sum, first);
+        ui_redraw(&ui, &sum);
     }
     fresh = false;
     show_answer(false);
