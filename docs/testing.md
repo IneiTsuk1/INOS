@@ -8,7 +8,7 @@ request.
 | Command | Time | Finds |
 | --- | --- | --- |
 | `make test` | 6 min | What does not work: the self-test, then the hardware tests |
-| `make TESTCPUS=1 selftest` | 3 min | Code that needs a second CPU to go on |
+| `make TESTCPUS=1 AVX=0 selftest` | 3 min | Code that needs a second CPU to go on, or a CPU with AVX |
 | `make unit` | 10 s | Wrong results, bad memory accesses and undefined behaviour in pure code |
 | `make analyze` | 3 min | Paths that use NULL, uninitialised or freed memory |
 | `make UBSAN=1 selftest` | 4 min | Undefined behaviour while the kernel runs |
@@ -19,7 +19,7 @@ request.
 | `make check-docs` | 1 s | System calls that the docs do not have, or have wrong |
 
 Everything goes in `build/`, on copies of the disks. `TESTCPUS=N` sets the
-number of CPUs (4), and `TESTDIR=DIR` another place than `build/`, so that two
+number of CPUs (4), `AVX=0` leaves AVX out of them, and `TESTDIR=DIR` another place than `build/`, so that two
 runs can go on at once.
 
 ## The self-test

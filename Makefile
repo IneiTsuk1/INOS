@@ -132,15 +132,22 @@ DISKFLAGS := -device piix3-ide,id=piix \
 # to port 5555 on your PC goes on to port 7 here (step 48), and TCP to
 # port 8080 on your PC goes to port 80 here (step 49).
 NIC := -nic user,model=e1000e,hostfwd=udp::5555-:7,hostfwd=tcp::8080-:80
-QEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp 4 -device edu $(NIC) -m 256M -cdrom myos.iso -serial stdio -no-reboot -boot d $(DISKFLAGS)
+# The CPU QEMU plays. AVX=0 leaves AVX out, as on an old machine: the kernel
+# then saves programs' registers with FXSAVE instead of XSAVE (fpu.c).
+# xsaveopt is for QEMU 8.2: with xsave but not xsaveopt, its emulator hangs on
+# the instruction that sets CR4.OSXSAVE.
+AVX ?= 1
+comma := ,
+QEMUCPU := qemu64,+smep,+smap,+rdrand,+fsgsbase$(if $(filter 1,$(AVX)),$(comma)+xsave$(comma)+xsaveopt$(comma)+avx$(comma)+avx2)
+QEMUFLAGS := -M q35 -cpu $(QEMUCPU) -smp 4 -device edu $(NIC) -m 256M -cdrom myos.iso -serial stdio -no-reboot -boot d $(DISKFLAGS)
 
 # ---- User programs ----------------------------------------------------------
 # Each user/NAME.c becomes a separate program, user/build/NAME.elf, linked
 # with start.c and the C library in user/lib (libc.h). Each function is in
 # its own section, and --gc-sections drops the ones a program never calls.
 # They go on the ext2 disk as /bin/NAME.
-# Programs may use floating point (item 66): the kernel saves their x87
-# and SSE state when it switches threads (fpu.c). -nostdlibinc keeps the
+# Programs may use floating point (item 66): the kernel saves their x87,
+# SSE and AVX state when it switches threads (fpu.c). -nostdlibinc keeps the
 # host's /usr/include out: every header comes from user/lib (or is one of
 # the compiler's own, such as stdint.h and float.h).
 # Stack canaries (item 73): the guard is the global __stack_chk_guard in
@@ -352,7 +359,7 @@ TESTDISKFLAGS := -drive id=vd,file=$(TESTDIR)/test-vdisk.img,format=raw,if=none 
 # whose output QEMU writes to $(TESTDIR)/test-audio.wav.
 TESTHWFLAGS := -device usb-kbd,bus=xhci.0,id=ukbd -device usb-mouse,bus=xhci.0,id=umouse \
                -device ich9-intel-hda -device hda-output,audiodev=snd0
-TESTQEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp $(TESTCPUS) -device edu \
+TESTQEMUFLAGS := -M q35 -cpu $(QEMUCPU) -smp $(TESTCPUS) -device edu \
                  -nic user,model=e1000e -m 256M -cdrom $(BENCH_FROM)/test.iso -serial stdio \
                  -display none -no-reboot -boot d \
                  -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
@@ -364,7 +371,7 @@ TESTQEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp $(TESTCPU
                  $(TESTDISKFLAGS) $(TESTHWFLAGS) \
                  -audiodev wav,id=snd0,path=$(TESTDIR)/test-audio.wav
 # The hardware tests boot myos.iso (the normal shell) on the same disks.
-HWQEMUFLAGS := -M q35 -cpu qemu64,+smep,+smap,+rdrand,+fsgsbase -smp $(TESTCPUS) -m 256M -cdrom myos.iso \
+HWQEMUFLAGS := -M q35 -cpu $(QEMUCPU) -smp $(TESTCPUS) -m 256M -cdrom myos.iso \
                -no-reboot -boot d -device piix3-ide,id=piix \
                -drive id=root,file=$(TESTDIR)/test-root.img,format=raw,if=none \
                -device ide-hd,drive=root,bus=piix.0,unit=0 \

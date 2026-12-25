@@ -215,7 +215,7 @@ run stress 10
 run ipctest
 # Threads in programs: pthreads, futexes, and what ends them all
 run threadtest
-# Floating point in programs: each thread has its own x87/SSE registers
+# Floating point in programs: each thread has its own x87, SSE and AVX registers
 run fputest
 # The C library: stdio FILEs, printf's floating point, strtod, maths, popen
 run stdiotest
