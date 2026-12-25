@@ -79,7 +79,8 @@ jobs:
 
       - name: Did programs use AVX?
         if: ${{ !cancelled() }}
-        run: grep "AVX: threads at once keep their ymm registers.*ok" build/test.log
+        run: |
+          grep "AVX: threads at once keep their ymm registers.*ok" build/test.log
 
       - name: Keep the serial log
         if: always()
