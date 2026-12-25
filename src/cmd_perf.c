@@ -573,6 +573,7 @@ static void cmd_cache(int argc, char **argv) {
             s.hits, s.misses, s.evictions, s.read_ahead);
     kprintf("  writes: %s, %lu blocks waiting, %lu written back, %lu sectors written\n",
             s.write_back ? "write-back" : "write-through", s.dirty, s.written_back, s.writes);
+    kprintf("  %lu pages shown by shared mappings of files\n", s.mapped);
 }
 
 /* prof start | stop | [TOP]: the sampling profiler (profile.c). To

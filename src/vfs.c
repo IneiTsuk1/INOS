@@ -1,4 +1,5 @@
 #include "vfs.h"
+#include "bcache.h"
 #include "heap.h"
 #include "mutex.h"
 #include "path.h"
@@ -571,6 +572,38 @@ int64_t vfs_write(struct vfs_node *file, uint64_t offset, const void *buffer, ui
     }
     rwmutex_read_unlock(&table_lock);
     return result;
+}
+
+bool vfs_map_page(const struct vfs_node *file, uint64_t offset, bool shared, struct vfs_page *out) {
+    if (file->is_directory || file->ops->map_page == NULL) return false;
+    rwmutex_read_lock(&table_lock);
+    struct vfs_mount *m = mount_of(file);
+    bool ok = false;
+    if (m) {
+        /* Until the cache has it, the file must not give the block away. */
+        struct held h;
+        lock_file(&h, m, file, false);
+        ok = file->ops->map_page(file, offset, shared, out);
+        unlock_mount(&h);
+    }
+    rwmutex_read_unlock(&table_lock);
+    return ok;
+}
+
+void vfs_page_written(const struct vfs_node *file, uint64_t offset, const struct vfs_page *page) {
+    rwmutex_read_lock(&table_lock);
+    struct vfs_mount *m = mount_of(file);
+    if (m) {
+        struct held h;
+        lock_file(&h, m, file, true);
+        file->ops->page_written(file, offset, page);
+        unlock_mount(&h);
+    }
+    rwmutex_read_unlock(&table_lock);
+}
+
+void vfs_unmap_page(const struct vfs_page *page) {
+    bcache_unmap(page->disk, page->lba, page->frame);
 }
 
 bool vfs_truncate(struct vfs_node *file) {

@@ -1,4 +1,5 @@
 #include "fat.h"
+#include "bcache.h"
 #include "blockdev.h"
 #include "heap.h"
 #include "mutex.h"
@@ -685,6 +686,9 @@ static void free_chain(struct fat_fs *fs, uint32_t cluster) {
     for (uint32_t hops = 0; valid_cluster(fs, cluster) && hops <= fs->cluster_count; hops++) {
         uint32_t next = next_cluster(fs, cluster);
         fat_set(fs, cluster, FREE_CLUSTER);
+        uint64_t start;
+        struct blockdev *whole = blockdev_disk(fs->disk, &start);
+        bcache_unmap_blocks(whole, start + cluster_to_sector(fs, cluster), fs->sectors_per_cluster);  /* item 83 */
         if (cluster < fs->free_hint) fs->free_hint = cluster;
         cluster = next;
     }
@@ -1070,6 +1074,52 @@ static int64_t fat_write(struct vfs_node *file, uint64_t offset, const void *buf
     return (int64_t)length;
 }
 
+/* Item 83: a page of a file, if it lies in one block of the cache. */
+static bool fat_map_page(const struct vfs_node *file, uint64_t offset, bool shared, struct vfs_page *out) {
+    struct fat_fs *fs = file->fs;
+    struct dir_entry e;
+    uint32_t position = NODE_ENTRY(file);
+    if (position == 0 || !entry_read(fs, position, &e) || (uint8_t)e.name[0] == DELETED || offset >= e.size) return false;
+    uint64_t valid = e.size - offset;
+    if (valid > BCACHE_BLOCK_SIZE) valid = BCACHE_BLOCK_SIZE;
+    if (!shared && valid < BCACHE_BLOCK_SIZE) return false;
+    uint64_t index = offset / fs->cluster_bytes, at;
+    uint32_t cluster = start_cluster(fs, file, entry_cluster(&e), index, &at);
+    for (; at < index; at++) cluster = next_cluster(fs, cluster);
+    if (!valid_cluster(fs, cluster)) return false;
+    save_hint(fs, file, index, cluster);
+    uint64_t start;
+    out->disk = blockdev_disk(fs->disk, &start);
+    out->lba = start + cluster_to_sector(fs, cluster) + offset % fs->cluster_bytes / SECTOR_SIZE;
+    for (uint32_t bytes = fs->cluster_bytes; bytes < BCACHE_BLOCK_SIZE; bytes += fs->cluster_bytes) {
+        if (next_cluster(fs, cluster) != cluster + 1) return false;
+        cluster++;
+    }
+    out->frame = bcache_map(out->disk, out->lba, shared, (uint32_t)valid);
+    return out->frame != 0;
+}
+
+static bool fat_page_written(const struct vfs_node *file, uint64_t offset, const struct vfs_page *page) {
+    struct fat_fs *fs = file->fs;
+    struct dir_entry e;
+    uint32_t position = NODE_ENTRY(file);
+    mutex_lock(&fs->meta);
+    bool ok = begin_change(fs) && position != 0 && entry_read(fs, position, &e) &&
+              (uint8_t)e.name[0] != DELETED && offset < e.size;
+    if (ok) {
+        uint64_t valid = e.size - offset;                       /* it may have grown */
+        if (valid > BCACHE_BLOCK_SIZE) valid = BCACHE_BLOCK_SIZE;
+        ok = bcache_mapped_written(page->disk, page->lba, page->frame, (uint32_t)valid);
+    }
+    if (ok) {
+        fat_now(e.modified);
+        e.attributes |= ATTR_ARCHIVE;
+        ok = entry_write(fs, position, &e);
+    }
+    mutex_unlock(&fs->meta);
+    return ok;
+}
+
 /* What tells one file from another (vfs_ops.file_key): not its first
    cluster, which an empty file gets with its first write. */
 static uint64_t fat_file_key(const struct vfs_node *file) {
@@ -1166,6 +1216,8 @@ const struct vfs_ops fat_ops = {
     .sync     = fat_sync,
     .unmount  = fat_unmount,
     .usage    = fat_usage,
+    .map_page = fat_map_page,
+    .page_written = fat_page_written,
     .file_key = fat_file_key,
     .shared_reads = true,       /* reads use kmalloc buffers; hints are atomic */
 };

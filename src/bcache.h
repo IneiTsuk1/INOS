@@ -57,16 +57,18 @@ bool bcache_set_write_back(bool on);
 void bcache_start_flusher(void);
 
 /* Mapping a cached block (item 83). `lba` is a multiple of
-   BCACHE_BLOCK_SECTORS, on a whole disk. All of these may sleep.
+   BCACHE_BLOCK_SECTORS, on a whole disk. All of these but bcache_unmap may
+   sleep. File systems use them for vfs_ops.map_page.
 
    bcache_map: the frame that holds the block, with one more reference for
    the caller (pmm_page_put lets go). Not shared: map it read-only and copy
    it on the first write (PTE_COW). When the block changes later, the cache
    takes a new page and this one stays as it was. Shared: the caller may
    write to it, and everyone sees that; the block stays cached until
-   bcache_unmap. 0 if it cannot be: the disk failed, no memory, the cache
+   bcache_unmap. What is past its first `valid_bytes` is not part of the
+   file, and zeroed. 0 if it cannot be: the disk failed, no memory, the cache
    is off, or (shared) too many are mapped. */
-uint64_t bcache_map(struct blockdev *disk, uint64_t lba, bool shared);
+uint64_t bcache_map(struct blockdev *disk, uint64_t lba, bool shared, uint32_t valid_bytes);
 
 /* A shared mapping wrote to the page: it goes to the disk with the next
    flush. What is past the first `valid_bytes` is not part of the file, and
@@ -74,7 +76,8 @@ uint64_t bcache_map(struct blockdev *disk, uint64_t lba, bool shared);
    it): then nothing is written. */
 bool bcache_mapped_written(struct blockdev *disk, uint64_t lba, uint64_t frame, uint32_t valid_bytes);
 
-/* The shared mapping is over (its reference to the frame stays its own). */
+/* The shared mapping is over (its reference to the frame stays its own).
+   Never sleeps: a program's memory may be freed by the reaper. */
 void bcache_unmap(struct blockdev *disk, uint64_t lba, uint64_t frame);
 
 /* A file gives these sectors back: mappings keep the pages they have, but

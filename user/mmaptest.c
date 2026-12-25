@@ -5,7 +5,10 @@
    and "mmaptest write-readonly" must crash, "mmaptest deep" recurses,
    "mmaptest oom" touches more memory than there is (the kernel must end
    it, and only it), "mmaptest limit" checks RLIMIT_AS. "mmaptest swap"
-   tests swap (when it is on: swapon), and "mmaptest pressure" touches
+   tests swap (when it is on: swapon), "mmaptest file DIR" checks that a
+   mapped file and the same file read and written are one ("mmaptest copied
+   DIR": as far as that goes where the disk's blocks and the pages do not
+   line up, so that the mapping has copies), and "mmaptest pressure" touches
    more than the free memory, which only works with swap. */
 #include "libc.h"
 
@@ -20,6 +23,12 @@ static inline uint64_t rdtsc(void) {
     uint32_t low, high;
     __asm__ volatile ("rdtsc" : "=a"(low), "=d"(high));
     return ((uint64_t)high << 32) | low;
+}
+
+/* Pages there now, besides the program's own: those come when their code first
+   runs, which may be in the middle of a test. */
+static uint64_t not_image(const struct vm_stats *v) {
+    return v->resident_pages - v->image_pages;
 }
 
 static int child(const char *arguments) {
@@ -89,9 +98,76 @@ static int test_swap(void) {
     return failures;
 }
 
+/* Item 83: a mapped file and the same file read and written are one. */
+#define FILE_PAGES 5
+#define FILE_BYTES (FILE_PAGES * 4096 - 1000)
+static unsigned char bytes[FILE_PAGES * 4096], back[FILE_PAGES * 4096];
+
+static bool file_is(int f, long at, long n) {
+    return lseek(f, at, SEEK_SET) == at && read(f, back, (size_t)n) == n && memcmp(back, bytes + at, (size_t)n) == 0;
+}
+
+static bool write_at(int f, long at, long n) {
+    return lseek(f, at, SEEK_SET) == at && write(f, bytes + at, (size_t)n) == n;
+}
+
+static int file_checks(const char *dir, bool one) {
+    char path[64];
+    snprintf(path, sizeof(path), "%s/mapped.dat", dir);
+    for (int i = 0; i < FILE_BYTES; i++) bytes[i] = (unsigned char)(i * 11 + (i >> 12));
+    int f = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    check(f >= 0 && write(f, bytes, FILE_BYTES) == FILE_BYTES, "make a file of 5 pages, the last one not full");
+    unsigned char *mine = mmap(0, sizeof(bytes), PROT_READ | PROT_WRITE, MAP_PRIVATE, f, 0);
+    unsigned char *later = mmap(0, sizeof(bytes), PROT_READ, MAP_PRIVATE, f, 0);
+    unsigned char *all = mmap(0, sizeof(bytes), PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+    if (f < 0 || mine == MAP_FAILED || later == MAP_FAILED || all == MAP_FAILED) return failures + 1;
+    check(memcmp(mine, bytes, FILE_BYTES) == 0 && memcmp(later, bytes, FILE_BYTES) == 0, "private mappings show it");
+    bool zero = true;
+    for (int i = FILE_BYTES; i < FILE_PAGES * 4096; i++) if (mine[i] || all[i]) zero = false;
+    check(zero, "past its end there are zeros");
+
+    /* Private: ours alone. */
+    mine[4096] ^= 0xFF;
+    mine[FILE_BYTES - 1] ^= 0xFF;
+    check(file_is(f, 0, FILE_BYTES) && all[4096] == bytes[4096], "a private write stays private");
+    check(mprotect(later, sizeof(bytes), PROT_READ | PROT_WRITE) == 0, "mprotect lets the other one write");
+    later[2 * 4096 + 5] ^= 0xFF;
+    check(file_is(f, 0, FILE_BYTES), "that stays private too");
+
+    /* Shared: the file itself, both ways, without msync. */
+    all[3 * 4096 + 7] = bytes[3 * 4096 + 7] = 0xA5;
+    all[FILE_BYTES - 1] = bytes[FILE_BYTES - 1] = 0x5A;
+    check(!one || file_is(f, 0, FILE_BYTES), "read sees at once what a shared mapping wrote");
+    memset(bytes + 4000, 0x3C, 5000);
+    if (!one) msync(all, sizeof(bytes), MS_SYNC);
+    check(write_at(f, 4000, 5000) && (!one || memcmp(all, bytes, FILE_BYTES) == 0),
+          "a shared mapping sees at once what write wrote");
+    check(munmap(all, sizeof(bytes)) == 0 && file_is(f, 0, FILE_BYTES), "and it is there after munmap");
+
+    /* The file grows past what the mapping knew; then it goes. */
+    all = mmap(0, sizeof(bytes), PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+    all[0] = bytes[0] = 1;
+    memset(bytes + FILE_BYTES, 0x77, 1000);
+    check(write_at(f, FILE_BYTES, 1000), "the file grows while it is mapped");
+    all[FILE_PAGES * 4096 - 4096] = bytes[FILE_PAGES * 4096 - 4096] = 2;
+    check(msync(all, sizeof(bytes), MS_SYNC) == 0 && file_is(f, 0, FILE_PAGES * 4096), "msync keeps what was added");
+    close(f);
+    f = open(path, O_RDWR | O_TRUNC);
+    all[4096] = 0xEE;                           /* nobody's now */
+    check(munmap(all, sizeof(bytes)) == 0, "munmap after the file was emptied");
+    check(write(f, bytes, FILE_BYTES) == FILE_BYTES && file_is(f, 0, FILE_BYTES), "new bytes are not touched by the old mapping");
+    close(f);
+    munmap(mine, sizeof(bytes));
+    munmap(later, sizeof(bytes));
+    check(unlink(path) == 0, "delete it");
+    return failures;
+}
+
 int main(void) {
     char arguments[32];
     args(arguments, sizeof(arguments));
+    if (strncmp(arguments, "file ", 5) == 0) return file_checks(arguments + 5, true);
+    if (strncmp(arguments, "copied ", 7) == 0) return file_checks(arguments + 7, false);
     if (strcmp(arguments, "after-unmap") == 0) {
         char *p = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         p[0] = 1;
@@ -198,7 +274,7 @@ int main(void) {
     vmstat(&after);
     check(after.faults - before.faults == 4 && after.huge_pages - before.huge_pages == 4,
           "writing all 8 MiB: 4 faults, 4 huge pages");
-    check(after.resident_pages - before.resident_pages == 2048, "2048 pages resident");
+    check(not_image(&after) - not_image(&before) == 2048, "2048 pages resident");
     check(mprotect(h + 4096, 4096, PROT_READ) == 0, "mprotect one 4 KiB page inside one");
     h[8192] = 7;                                /* its neighbours stay writable */
     bool kept = true;
@@ -211,7 +287,7 @@ int main(void) {
           "munmap 4 KiB from the middle of another");
     check(munmap(h, hsize) == 0, "munmap all of it");
     vmstat(&after);
-    check(after.resident_pages == before.resident_pages, "every page went back");
+    check(not_image(&after) == not_image(&before), "every page went back");
     char *n = mmap(0, 4 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     check(madvise(n, 4 << 20, MADV_HUGEPAGE) == 0, "madvise MADV_HUGEPAGE");
     vmstat(&before);

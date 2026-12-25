@@ -1452,6 +1452,46 @@ static int64_t ext2_write(struct vfs_node *file, uint64_t offset,
     return n < 0 && done == 0 ? -1 : (int64_t)done;
 }
 
+/* Item 83: a page of a file, if it lies in one block of the cache. */
+static bool ext2_map_page(const struct vfs_node *file, uint64_t offset, bool shared, struct vfs_page *out) {
+    struct ext2_fs *fs = file->fs;
+    struct inode in;
+    if (!read_inode(fs, (uint32_t)file->id, &in) || (in.mode & MODE_TYPE) != MODE_FILE || offset >= in.size) return false;
+    uint64_t valid = in.size - offset;
+    if (valid > BCACHE_BLOCK_SIZE) valid = BCACHE_BLOCK_SIZE;
+    if (!shared && valid < BCACHE_BLOCK_SIZE) return false;
+    uint32_t index = (uint32_t)(offset / fs->block_size), first = block_of(fs, &in, index);
+    if (first == 0) return false;                               /* a hole */
+    for (uint32_t i = 1; i < BCACHE_BLOCK_SIZE / fs->block_size; i++) {
+        if (block_of(fs, &in, index + i) != first + i) return false;
+    }
+    uint64_t start;
+    out->disk = blockdev_disk(fs->disk, &start);
+    out->lba = start + (uint64_t)first * fs->sectors_per_block;
+    out->frame = bcache_map(out->disk, out->lba, shared, (uint32_t)valid);
+    return out->frame != 0;
+}
+
+static bool ext2_page_written(const struct vfs_node *file, uint64_t offset, const struct vfs_page *page) {
+    struct ext2_fs *fs = file->fs;
+    struct inode in;
+    if (!begin_op(fs, OP_BLOCKS)) return false;
+    mutex_lock(&fs->meta);
+    bool ok = read_inode(fs, (uint32_t)file->id, &in) && in.links_count != 0 && offset < in.size;
+    if (ok) {
+        uint64_t valid = in.size - offset;                      /* it may have grown */
+        if (valid > BCACHE_BLOCK_SIZE) valid = BCACHE_BLOCK_SIZE;
+        ok = bcache_mapped_written(page->disk, page->lba, page->frame, (uint32_t)valid);
+    }
+    if (ok) {
+        in.mtime = in.ctime = rtc_now();
+        ok = write_inode(fs, (uint32_t)file->id, &in, false);
+    }
+    mutex_unlock(&fs->meta);
+    end_op(fs, OP_BLOCKS);
+    return ok;
+}
+
 /* What tells one file from another (vfs_ops.file_key). */
 static uint64_t ext2_file_key(const struct vfs_node *file) {
     return file->id;
@@ -1674,6 +1714,8 @@ const struct vfs_ops ext2_ops = {
     .commit   = ext2_commit,
     .unmount  = ext2_unmount,
     .usage    = ext2_usage,
+    .map_page = ext2_map_page,
+    .page_written = ext2_page_written,
     .file_key = ext2_file_key,
     .shared_reads = true,       /* reads only use kmalloc buffers, and what has its own lock */
     .shared_sync = true,        /* fs->ops keeps changes out */

@@ -21,6 +21,7 @@
 
 struct vfs_ops;
 struct vfs_mount;
+struct blockdev;
 
 /* How full a file system is. */
 struct vfs_usage {
@@ -59,6 +60,13 @@ typedef bool (*vfs_visit)(const struct vfs_node *entry, void *context);
 /* An offset for write: the file's end, also if someone else made it longer since
    `file` was looked up. */
 #define VFS_APPEND UINT64_MAX
+
+/* A page of a file that is the block cache's own (vfs_map_page). */
+struct vfs_page {
+    struct blockdev *disk;
+    uint64_t lba;                   /* where it is on that disk */
+    uint64_t frame;
+};
 
 /* What every file system driver provides. */
 struct vfs_ops {
@@ -120,6 +128,12 @@ struct vfs_ops {
        long as nothing changes it. Without this, every call takes the
        mount's lock alone. */
     bool shared_reads;
+
+    /* Both optional (item 83), for a file system on a disk: see vfs_map_page
+       and vfs_page_written. False if the page does not lie on the disk as
+       one block of the cache, or is not (all) there. */
+    bool (*map_page)(const struct vfs_node *file, uint64_t offset, bool shared, struct vfs_page *out);
+    bool (*page_written)(const struct vfs_node *file, uint64_t offset, const struct vfs_page *page);
 
     /* sync and commit see to it themselves that no change is under way. */
     bool shared_sync;
@@ -210,6 +224,22 @@ bool vfs_create(const char *path, bool directory, struct vfs_node *out);
 
 /* Write to a file: see struct vfs_ops. -1 on error or if read-only. */
 int64_t vfs_write(struct vfs_node *file, uint64_t offset, const void *buffer, uint64_t length);
+
+/* Item 83: the block cache's own page that holds the page of the file at
+   `offset`, for a program to map, with one more reference to its frame for
+   the caller (pmm_page_put). Not shared: to be mapped read-only and copied on
+   the first write; it is all file, and stays as it is now. Shared: to be
+   written by the program, seen by everyone who reads the file; when the
+   mapping goes, vfs_unmap_page. False if that is not possible: then read
+   the file into a page of your own. */
+bool vfs_map_page(const struct vfs_node *file, uint64_t offset, bool shared, struct vfs_page *out);
+
+/* A shared page was written: it goes to the disk as other writes do, and
+   the file is as new. Nothing happens if the file no longer has it. */
+void vfs_page_written(const struct vfs_node *file, uint64_t offset, const struct vfs_page *page);
+
+/* A shared page is no longer mapped. Never sleeps. */
+void vfs_unmap_page(const struct vfs_page *page);
 
 /* Make a file empty. */
 bool vfs_truncate(struct vfs_node *file);

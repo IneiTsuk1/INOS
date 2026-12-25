@@ -686,7 +686,7 @@ void bcache_start_flusher(void) {
 
 /* ---- Pages that programs map (item 83) ---------------------------------------- */
 
-uint64_t bcache_map(struct blockdev *disk, uint64_t lba, bool shared) {
+uint64_t bcache_map(struct blockdev *disk, uint64_t lba, bool shared, uint32_t valid_bytes) {
     uint64_t block = lba / BCACHE_BLOCK_SECTORS;
     if (!enabled || lba % BCACHE_BLOCK_SECTORS || (block + 1) * BCACHE_BLOCK_SECTORS > disk->sectors) return 0;
     bool hit;
@@ -698,6 +698,9 @@ uint64_t bcache_map(struct blockdev *disk, uint64_t lba, bool shared) {
     /* A shared mapping writes to the page: not one that others have mapped
        privately. */
     if (ok && shared) ok = own_page(e);
+    if (ok && shared && valid_bytes < BCACHE_BLOCK_SIZE) {
+        memset(e->data + valid_bytes, 0, BCACHE_BLOCK_SIZE - valid_bytes);
+    }
     lock_acquire(&s->lock);
     if (hit) s->stats.hits++;
     else s->stats.misses++;
@@ -741,13 +744,19 @@ bool bcache_mapped_written(struct blockdev *disk, uint64_t lba, uint64_t frame, 
 }
 
 void bcache_unmap(struct blockdev *disk, uint64_t lba, uint64_t frame) {
-    struct entry *e = acquire_mapped(disk, lba, frame);
-    if (e == NULL) return;
-    struct shard *s = shard_of(e->drive, e->block);
+    uint64_t block = lba / BCACHE_BLOCK_SECTORS;
+    struct shard *s = shard_of(disk->index, block);
     lock_acquire(&s->lock);
-    e->mapped--;
-    s->mapped--;
-    end_busy(s, e);
+    /* Not there, or with another page: the file has let go of the block. */
+    struct entry *e = lookup(s, disk->index, block);
+    if (e && e->mapped > 0 && (uint64_t)e->data - hhdm_offset == frame) {
+        e->mapped--;
+        s->mapped--;
+        if (!e->valid && !e->busy && e->pins == 0 && e->mapped == 0) {
+            forget(s, e);
+            to_free_list(s, e);
+        }
+    }
     lock_release(&s->lock);
 }
 
