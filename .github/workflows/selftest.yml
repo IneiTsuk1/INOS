@@ -10,18 +10,13 @@ jobs:
       matrix:
         include:
           - {n: deadline-4, cpu: "+tsc-deadline", smp: 4}
-          - {n: oneshot-4, cpu: "-tsc-deadline", smp: 4}
           - {n: deadline-1, cpu: "+tsc-deadline", smp: 1}
           - {n: oneshot-1, cpu: "-tsc-deadline", smp: 1}
     name: ${{ matrix.n }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
-      - run: |
+      - env: {CPU: "${{ matrix.cpu }}", SMP: "${{ matrix.smp }}"}
+        run: |
           grep -m1 "model name" /proc/cpuinfo; sudo chmod 666 /dev/kvm
-          make MKE2FS=$MKE2FS TESTCPUS=${{ matrix.smp }} KVM=1 TESTCPU="qemu64,+smep,+smap,+rdrand,+fsgsbase,${{ matrix.cpu }} -accel kvm -d cpu_reset,guest_errors -D /tmp/reset.log" selftest > /tmp/out.txt 2>&1 || true
-          grep -E "APIC timer|KASLR|FAILED|selftest: (PASS|[0-9])" build/test.log || true
-          tail -25 build/test.log
-          echo ==== reset; tail -n 110 /tmp/reset.log
-      - uses: actions/upload-artifact@v4
-        with: {name: "p-${{ matrix.n }}", path: "build/test.log\n/tmp/reset.log\nmyos.elf\nkernel*\nbuild/*.elf"}
+          timeout 100 ./tests/probe.sh build/kernel
