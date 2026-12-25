@@ -4,6 +4,7 @@
 #include "keyboard.h"
 #include "inos/abi.h"
 #include "mouse.h"
+#include "mutex.h"
 #include "print.h"
 #include "string.h"
 #include "thread.h"
@@ -20,7 +21,10 @@
    Keys go where PS/2 keys go (keyboard_event), movements where PS/2
    movements go (mouse_move). A USB keyboard does not repeat a held key
    by itself as a PS/2 one does: we repeat it after 500 ms, 30 times a
-   second. */
+   second.
+
+   A keyboard or mouse that is pulled out lets go of what it held, or a key
+   would stay down for ever. */
 
 #define HID_CLASS        3
 #define HID_BOOT         1
@@ -28,17 +32,19 @@
 #define HID_MOUSE        2
 #define HID_SET_IDLE     0x0A
 #define HID_SET_PROTOCOL 0x0B
-#define MAX_HID          4
+#define MAX_HID          8
 #define POLL_MS          4
+#define EMPTY_POLL_MS    100            /* while there is none */
 #define REPEAT_DELAY_MS  500
 #define REPEAT_EVERY_MS  33
 
 struct hid {
-    struct usb_device *device;
+    struct usb_device *device;          /* NULL: free */
     struct usb_endpoint *ep;
     int protocol;                       /* HID_KEYBOARD or HID_MOUSE */
     uint16_t report_size;
     bool waiting;                       /* a transfer is out */
+    uint8_t buttons;                    /* a mouse's, held */
     uint8_t keys[6];                    /* keys held in the last report */
     uint8_t modifiers;                  /* and the modifier keys, a bit each */
     uint8_t repeat_key;                 /* the last key pressed, while held: its usage */
@@ -47,7 +53,7 @@ struct hid {
 };
 
 static struct hid hids[MAX_HID];
-static int hid_count;
+static struct mutex hids_lock;          /* the table, and while a device in it is used */
 
 /* HID usage (0x04 ..) to characters, US layout; 0: no character. */
 static const char plain[0x39] = {
@@ -134,18 +140,23 @@ static void keyboard_report(struct hid *h, const uint8_t *r, uint32_t length) {
     }
 }
 
-static void mouse_report(const uint8_t *r, uint32_t length) {
+static void mouse_report(struct hid *h, const uint8_t *r, uint32_t length) {
     if (length < 3) return;
+    h->buttons = r[0] & 7;
     /* A fourth byte, where there is one, is the wheel: up is positive. */
     mouse_move((int8_t)r[1], (int8_t)r[2], length > 3 ? -(int8_t)r[3] : 0,
-               r[0] & 7);                        /* USB: down is positive, as on screen */
+               h->buttons);                      /* USB: down is positive, as on screen */
 }
 
 static void hid_thread(void *arg) {
     (void)arg;
     for (;;) {
-        for (int i = 0; i < hid_count; i++) {
+        bool any = false;
+        mutex_lock(&hids_lock);
+        for (int i = 0; i < MAX_HID; i++) {
             struct hid *h = &hids[i];
+            if (h->device == NULL) continue;
+            any = true;
             if (!h->waiting) h->waiting = usb_start(h->ep, h->report_size);
             const void *data;
             uint32_t length;
@@ -153,14 +164,15 @@ static void hid_thread(void *arg) {
                 h->waiting = false;
                 h->reports++;
                 if (h->protocol == HID_KEYBOARD) keyboard_report(h, data, length);
-                else mouse_report(data, length);
+                else mouse_report(h, data, length);
             }
             if (h->repeat_key && tsc_now() >= h->repeat_at) {
                 report_key(h, h->repeat_key, INPUT_REPEATED);
                 h->repeat_at = tsc_now() + tsc_per_ms * REPEAT_EVERY_MS;
             }
         }
-        thread_sleep(POLL_MS);
+        mutex_unlock(&hids_lock);
+        thread_sleep(any ? POLL_MS : EMPTY_POLL_MS);
     }
 }
 
@@ -168,45 +180,50 @@ static bool hid_probe(struct usb_device *d, const struct usb_interface_descripto
                       const uint8_t *config, uint16_t length) {
     if (i->interface_class != HID_CLASS || i->interface_subclass != HID_BOOT) return false;
     if (i->interface_protocol != HID_KEYBOARD && i->interface_protocol != HID_MOUSE) return false;
-    if (hid_count >= MAX_HID) return false;
-    /* Its interrupt IN endpoint: the first endpoint after the interface. */
-    const struct usb_endpoint_descriptor *e = NULL;
-    uint16_t at = (uint16_t)((const uint8_t *)i - config);
-    for (at += i->length; at + 2 <= length && config[at] >= 2; at += config[at]) {
-        if (config[at + 1] == USB_DESC_INTERFACE) break;
-        if (config[at + 1] == USB_DESC_ENDPOINT && at + sizeof(*e) <= length) {
-            const struct usb_endpoint_descriptor *c = (const void *)(config + at);
-            if ((c->address & USB_ENDPOINT_IN) && (c->attributes & 3) == USB_INTERRUPT) {
-                e = c;
-                break;
-            }
-        }
-    }
+    struct hid *h = NULL;
+    for (int n = 0; n < MAX_HID && h == NULL; n++) if (hids[n].device == NULL) h = &hids[n];
+    if (h == NULL) return false;
+    const struct usb_endpoint_descriptor *e = usb_find_endpoint(i, config, length, USB_INTERRUPT, true);
     if (e == NULL) return false;
     uint8_t type = USB_REQ_OUT | USB_REQ_CLASS | USB_REQ_INTERFACE;
     usb_control(d, type, HID_SET_PROTOCOL, 0, i->number, NULL, 0);     /* 0: boot protocol */
     usb_control(d, type, HID_SET_IDLE, 0, i->number, NULL, 0);         /* report changes only */
     struct usb_endpoint *ep = usb_open_endpoint(d, e);
     if (ep == NULL) return false;
-    struct hid *h = &hids[hid_count++];
+    mutex_lock(&hids_lock);
     memset(h, 0, sizeof(*h));
-    h->device = d;
     h->ep = ep;
     h->protocol = i->interface_protocol;
     h->report_size = i->interface_protocol == HID_KEYBOARD ? 8 : (e->max_packet < 8 ? e->max_packet : 8);
-    kprintf("USB: port %d: %s\n", usb_port(d), h->protocol == HID_KEYBOARD ? "keyboard" : "mouse");
+    h->device = d;
+    mutex_unlock(&hids_lock);
+    static bool started;                /* one thread for all, from the first one on */
+    if (!started) started = thread_create("usbhid", hid_thread, NULL) >= 0;
+    kprintf("USB: port %s: %s\n", usb_port_name(d), h->protocol == HID_KEYBOARD ? "keyboard" : "mouse");
     return true;
 }
 
-const struct usb_class_driver usb_hid_driver = { "hid", hid_probe };
-
-void usb_hid_start(void) {
-    if (hid_count > 0) thread_create("usbhid", hid_thread, NULL);
+static void hid_removed(struct usb_device *d) {
+    static const uint8_t nothing[8];            /* no key down, no button */
+    mutex_lock(&hids_lock);
+    for (int i = 0; i < MAX_HID; i++) {
+        struct hid *h = &hids[i];
+        if (h->device != d) continue;
+        if (h->protocol == HID_KEYBOARD) keyboard_report(h, nothing, sizeof(nothing));
+        else if (h->buttons) mouse_report(h, nothing, 3);
+        h->device = NULL;
+    }
+    mutex_unlock(&hids_lock);
 }
 
+const struct usb_class_driver usb_hid_driver = { "hid", hid_probe, hid_removed };
+
 void usb_hid_list(void) {
-    for (int i = 0; i < hid_count; i++) {
-        kprintf("  %s on port %d: %lu reports\n", hids[i].protocol == HID_KEYBOARD ? "keyboard" : "mouse",
-                usb_port(hids[i].device), hids[i].reports);
+    mutex_lock(&hids_lock);
+    for (int i = 0; i < MAX_HID; i++) {
+        if (hids[i].device == NULL) continue;
+        kprintf("  %s on port %s: %lu reports\n", hids[i].protocol == HID_KEYBOARD ? "keyboard" : "mouse",
+                usb_port_name(hids[i].device), hids[i].reports);
     }
+    mutex_unlock(&hids_lock);
 }

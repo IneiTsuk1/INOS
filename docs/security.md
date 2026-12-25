@@ -27,7 +27,8 @@ holds the rules, and the system calls apply them:
   `passwd` work.
 - Only a file's owner may `chmod` it. Only root may give a file to someone
   else; the owner may change its group to their own. A change of owner
-  clears set-user-id and set-group-id.
+  clears set-user-id and set-group-id. On a USB stick they do not count: anyone
+  could have made it.
 - New files and directories belong to their creator, with the mode asked
   for less the umask.
 - `kill`, `setpriority` and `sched_setaffinity` need the target to be the

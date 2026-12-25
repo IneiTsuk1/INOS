@@ -30,7 +30,8 @@ int storage_init(void) {
 /* Does a device have partitions (then it is not mounted itself)? */
 static bool has_partitions(const struct blockdev *d) {
     for (int i = 0; i < blockdev_count(); i++) {
-        if (blockdev_get(i)->parent == d) return true;
+        const struct blockdev *part = blockdev_get(i);
+        if (part && part->parent == d) return true;
     }
     return false;
 }
@@ -67,11 +68,18 @@ static bool is_mounted(const char *source) {
     return s.found;
 }
 
+/* Anyone can plug a stick in, with programs on it that say they are root's. */
+static int mount_flags(struct blockdev *d) {
+    uint64_t offset;
+    return blockdev_disk(d, &offset)->removable ? VFS_NO_SET_IDS : 0;
+}
+
 static struct mutex mounting;       /* so that two cannot open the same disk at once */
 
 static int mount_one(const char *source, const char *path, const char *type) {
     const struct vfs_ops *ops = NULL;
     void *fs = NULL;
+    int flags = 0;
     if (strcmp(source, "tmpfs") == 0 || (type && strcmp(type, "tmpfs") == 0)) {
         fs = tmpfs_new(TMPFS_LIMIT);
         ops = &tmpfs_ops;
@@ -88,8 +96,9 @@ static int mount_one(const char *source, const char *path, const char *type) {
         if (is_mounted(source)) return -EBUSY;      /* two drivers on one disk would fight */
         fs = open_any(d, &ops, type);
         if (fs == NULL) return -EINVAL;
+        flags = mount_flags(d);
     }
-    int error = vfs_mount(path, ops, fs, source);
+    int error = vfs_mount(path, ops, fs, source, flags);
     if (error && ops->unmount) ops->unmount(fs);
     return error;
 }
@@ -99,6 +108,16 @@ int storage_mount(const char *source, const char *path, const char *type) {
     int error = mount_one(source, path, type);
     mutex_unlock(&mounting);
     return error;
+}
+
+/* "/mnt/NAME", where a disk goes by itself. */
+#define PLACE_MAX 32
+static void place_for(const struct blockdev *d, char place[PLACE_MAX]) {
+    memcpy(place, "/mnt/", 5);
+    size_t n = strlen(d->name);
+    if (n > PLACE_MAX - 6) n = PLACE_MAX - 6;
+    memcpy(place + 5, d->name, n);
+    place[5 + n] = '\0';
 }
 
 /* Mount `d` at `path`, saying so. */
@@ -111,6 +130,8 @@ static bool mount_device(struct blockdev *d, const char *path, const char *type)
     return false;
 }
 
+static bool booted;                 /* storage_mount_boot is done */
+
 bool storage_mount_boot(void) {
     bool have_files = false;
     /* The root: ext2 on ata0 (or one of its partitions), else the first
@@ -119,6 +140,7 @@ bool storage_mount_boot(void) {
     for (int pass = 0; pass < 2 && root == NULL; pass++) {
         for (int i = 0; i < blockdev_count() && root == NULL; i++) {
             struct blockdev *d = blockdev_get(i);
+            if (d == NULL) continue;
             uint64_t offset;
             struct blockdev *disk = blockdev_disk(d, &offset);
             if (pass == 0 && strcmp(disk->name, "ata0") != 0) continue;
@@ -133,21 +155,18 @@ bool storage_mount_boot(void) {
     bool fat_done = false;
     for (int i = 0; i < blockdev_count(); i++) {
         struct blockdev *d = blockdev_get(i);
-        if (d == root || has_partitions(d) || is_mounted(d->name)) continue;
+        if (d == NULL || d == root || has_partitions(d) || is_mounted(d->name)) continue;
         const struct vfs_ops *ops;
         void *fs = open_any(d, &ops, NULL);
         if (fs == NULL) continue;
-        char path[32] = "/mnt/";
+        char path[PLACE_MAX];
         if (!fat_done && ops == &fat_ops) {
             memcpy(path, "/fat", 5);
             fat_done = true;
         } else {
-            size_t n = strlen(d->name);
-            if (n > sizeof(path) - 6) n = sizeof(path) - 6;
-            memcpy(path + 5, d->name, n);
-            path[5 + n] = '\0';
+            place_for(d, path);
         }
-        if (vfs_mount(path, ops, fs, d->name) == 0) {
+        if (vfs_mount(path, ops, fs, d->name, mount_flags(d)) == 0) {
             kprintf("VFS: mounted %s (%s) at %s\n", d->name, ops->type, path);
             have_files = true;
         } else if (ops->unmount) {
@@ -164,7 +183,36 @@ bool storage_mount_boot(void) {
         }
     }
     bcache_start_flusher();
+    booted = true;
     return have_files;
+}
+
+/* ---- Disks that come and go ---------------------------------------------------- */
+
+void storage_disk_added(struct blockdev *disk) {
+    if (!booted) return;
+    for (int i = 0; i < blockdev_count(); i++) {
+        struct blockdev *d = blockdev_get(i);
+        if (d == NULL || (d != disk && d->parent != disk) || has_partitions(d)) continue;
+        char path[PLACE_MAX];
+        place_for(d, path);
+        mount_device(d, path, NULL);
+    }
+}
+
+bool storage_disk_removed(struct blockdev *disk) {
+    __atomic_store_n(&disk->gone, true, __ATOMIC_SEQ_CST);  /* who waits for it gives up, and lets us in */
+    bool is_root = false;
+    mutex_lock(&mounting);
+    for (int i = 0; i < blockdev_count(); i++) {
+        struct blockdev *d = blockdev_get(i);
+        if (d == NULL || (d != disk && d->parent != disk)) continue;
+        if (vfs_unmount_lost(d->name) == -EBUSY) is_root = true;
+    }
+    if (is_root) kprintf_error("storage: %s was pulled out, and INOS runs from it\n", disk->name);
+    else blockdev_remove(disk);
+    mutex_unlock(&mounting);
+    return !is_root;
 }
 
 void storage_sync(void) {
@@ -172,6 +220,6 @@ void storage_sync(void) {
     bcache_flush_all();
     for (int i = 0; i < blockdev_count(); i++) {
         struct blockdev *d = blockdev_get(i);
-        if (d->parent == NULL) blockdev_flush(d);
+        if (d && d->parent == NULL) blockdev_flush(d);
     }
 }

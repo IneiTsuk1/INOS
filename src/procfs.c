@@ -217,6 +217,7 @@ static void show_volumes(int pid) {
     (void)pid;
     for (int i = 0; i < blockdev_count(); i++) {
         struct blockdev *d = blockdev_get(i);
+        if (d == NULL) continue;                    /* it was pulled out */
         uint64_t offset;
         const struct blockdev *whole = blockdev_disk(d, &offset);
         kprintf("disk %s %s %lu %s %lu %s\n", d->name, d->parent ? d->parent->name : "-", d->sectors / 2,

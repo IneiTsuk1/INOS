@@ -12,6 +12,8 @@ static size_t printed;
 
 struct thread *thread_current(void) { return &me; }
 void smp_call_poll(void) { }
+void mutex_lock(struct mutex *m) { (void)m; }     /* there is one thread */
+void mutex_unlock(struct mutex *m) { (void)m; }
 
 void *kmalloc(size_t size) { return host_malloc(size); }
 void kfree(void *p) { host_free(p); }

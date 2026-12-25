@@ -182,7 +182,7 @@ the four trusts what it reads. A page may have 4 MiB, and its pictures 8 million
 ## Disks
 
 `user/apps/disks`: every disk and partition, how full it is and where it is mounted. Open shows one in Files; Mount and
-Unmount ask for root's password (below), and are the way to take a USB stick out safely. The disk that INOS runs from cannot be
+Unmount ask for root's password (below), and are the way to take a USB stick out safely. A stick that is plugged in is mounted by itself, and shows here and in Files. The disk that INOS runs from cannot be
 unmounted. It reads `/proc/volumes`, made for programs, and `statvfs`:
 
 - `disk NAME PARENT KB rw|ro FAILED MODEL`: a disk or partition; the parent is `-` for a whole disk; how many transfers failed.

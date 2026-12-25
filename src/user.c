@@ -147,6 +147,7 @@ uint64_t user_memory_limit(void) {
    users may not, under the rules those programs keep. */
 static void apply_set_ids(struct thread *t, const struct vfs_node *file) {
     if (t->denied) return;      /* it gave up rights: nothing may give it others */
+    if (!vfs_may_set_ids(file)) return;     /* on a stick, which anyone may have made */
     if (file->mode & PERM_SETUID) t->euid = file->uid;
     if (file->mode & PERM_SETGID) t->egid = file->gid;
 }

@@ -15,6 +15,7 @@ request.
 | `make UBSAN=1 selftest` | 4 min | Undefined behaviour while the kernel runs |
 | `make stress` | 1.5 min | Races, and memory that is not given back |
 | `make storagetest` | 1.5 min | Files that change under load, after a crash or on a damaged disk |
+| `make usbtest` | 2 min | What goes wrong when USB devices are plugged in and pulled out, and behind hubs |
 | `make crashtest` | 1 min | What the ext2 journal does not save when the power goes |
 | `make bench BASE=DIR` | 3 min | What got slower |
 | `make check-docs` | 1 s | System calls that the docs do not have, or have wrong |
@@ -84,6 +85,13 @@ work alone.
 `ipcstress` and `winstress` do the same for IPC and for windows, and
 `fuzz` makes random system calls. All are in the self-test, for a few seconds each.
 
+## USB
+
+`tests/usbtest.py` has QEMU plug devices in and pull them out while inos runs
+(QMP's `device_add` and `device_del`): sticks that programs are writing to, keyboards
+with a key held, hubs with all that is behind them. `ONLY="stick hubs"` runs only
+those parts (stick, input, hubs, desktop).
+
 ## Storage
 
 `tests/storagetest.py` boots the machine several times on the same disks:
@@ -100,7 +108,7 @@ work alone.
 write to a disk, builds what the disk would hold after a power cut at many
 moments, and checks each with `e2fsck` and with inos ([storage.md](storage.md)).
 
-`SEED=N` chooses the moments of `storagetest.py`'s crashes again.
+`SEED=N` chooses the moments of `storagetest.py`'s crashes, and of `usbtest.py`'s pulls, again.
 
 ## Benchmarks
 

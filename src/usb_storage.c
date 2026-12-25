@@ -4,6 +4,7 @@
 #include "heap.h"
 #include "mutex.h"
 #include "print.h"
+#include "storage.h"
 #include "string.h"
 #include "thread.h"
 
@@ -14,7 +15,11 @@
    every disk knows: INQUIRY (who are you), TEST UNIT READY, READ
    CAPACITY (how big), READ(10), WRITE(10), SYNCHRONIZE CACHE. Each
    device becomes a block device ("usb0", ...), and its partitions and
-   file systems are found as for any disk. */
+   file systems are found as for any disk.
+
+   A stick can be pulled out while it is used. Then its commands fail at
+   once, storage.c unmounts it, and its struct stick waits for the next one:
+   it is never freed, because somebody may still know the block device. */
 
 #define MSC_CLASS     8
 #define MSC_SCSI      6
@@ -22,7 +27,7 @@
 #define MSC_RESET     0xFF          /* class request: bulk-only reset */
 #define CBW_SIGNATURE 0x43425355u   /* "USBC" */
 #define CSW_SIGNATURE 0x53425355u   /* "USBS" */
-#define MAX_STICKS    4
+#define MAX_STICKS    8
 #define MAX_SECTORS   128           /* 64 KiB: one transfer */
 
 struct __attribute__((packed)) cbw {
@@ -38,7 +43,8 @@ struct __attribute__((packed)) csw {
 
 struct stick {
     struct blockdev dev;
-    struct usb_device *device;
+    bool used;                  /* a stick has it, or INOS runs from one that is gone */
+    struct usb_device *device;  /* NULL: pulled out. Guarded by `lock` */
     struct usb_endpoint *in, *out;
     uint8_t in_address, out_address, interface;
     uint32_t tag;
@@ -46,8 +52,7 @@ struct stick {
     uint64_t commands, failures;
 };
 
-static struct stick *sticks[MAX_STICKS];
-static int stick_count;
+static struct stick *sticks[MAX_STICKS];    /* made when they are needed, and kept */
 
 static void clear_halt(struct stick *s, uint8_t address) {
     usb_control(s->device, USB_REQ_OUT | USB_REQ_STANDARD | USB_REQ_ENDPOINT, USB_CLEAR_FEATURE,
@@ -61,10 +66,19 @@ static void reset_recovery(struct stick *s) {
     clear_halt(s, s->out_address);
 }
 
+/* Did a command fail because the stick is not there? Then the block layer need
+   not try again, or complain. s->lock held. */
+static bool is_out(struct stick *s) {
+    if (s->device && !usb_gone(s->device)) return false;
+    s->dev.gone = true;
+    return true;
+}
+
 /* One SCSI command, with `length` bytes of data to or from `data`.
    Called with s->lock held. */
 static bool scsi(struct stick *s, const uint8_t *command, uint8_t command_length,
                  void *data, uint32_t length, bool in) {
+    if (is_out(s)) return false;
     s->commands++;
     struct cbw w;
     memset(&w, 0, sizeof(w));
@@ -76,7 +90,7 @@ static bool scsi(struct stick *s, const uint8_t *command, uint8_t command_length
     memcpy(w.command, command, command_length);
     uint32_t done;
     if (!usb_transfer(s->out, &w, sizeof(w), &done) || done != sizeof(w)) {
-        reset_recovery(s);
+        if (!is_out(s)) reset_recovery(s);
         s->failures++;
         return false;
     }
@@ -87,12 +101,12 @@ static bool scsi(struct stick *s, const uint8_t *command, uint8_t command_length
     }
     struct csw status;
     bool got = usb_transfer(s->in, &status, sizeof(status), &done);
-    if (!got) {                                       /* a stall here: clear it and try once more */
+    if (!got && !is_out(s)) {                                       /* a stall here: clear it and try once more */
         clear_halt(s, s->in_address);
         got = usb_transfer(s->in, &status, sizeof(status), &done);
     }
     if (!got || done != sizeof(status) || status.signature != CSW_SIGNATURE || status.tag != w.tag) {
-        reset_recovery(s);
+        if (!is_out(s)) reset_recovery(s);
         s->failures++;
         return false;
     }
@@ -137,7 +151,7 @@ static bool stick_flush(struct blockdev *d) {
 static void stick_reset(struct blockdev *d) {
     struct stick *s = d->driver;
     mutex_lock(&s->lock);
-    reset_recovery(s);
+    if (!is_out(s)) reset_recovery(s);
     mutex_unlock(&s->lock);
 }
 
@@ -195,56 +209,78 @@ static bool stick_start(struct stick *s) {
 static bool storage_probe(struct usb_device *d, const struct usb_interface_descriptor *i,
                           const uint8_t *config, uint16_t length) {
     if (i->interface_class != MSC_CLASS || i->interface_subclass != MSC_SCSI ||
-        i->interface_protocol != MSC_BULK_ONLY || stick_count >= MAX_STICKS) return false;
-    const struct usb_endpoint_descriptor *in = NULL, *out = NULL;
-    uint16_t at = (uint16_t)((const uint8_t *)i - config);
-    for (at += i->length; at + 2 <= length && config[at] >= 2; at += config[at]) {
-        if (config[at + 1] == USB_DESC_INTERFACE) break;
-        if (config[at + 1] != USB_DESC_ENDPOINT || at + sizeof(*in) > length) continue;
-        const struct usb_endpoint_descriptor *e = (const void *)(config + at);
-        if ((e->attributes & 3) != USB_BULK) continue;
-        if (e->address & USB_ENDPOINT_IN) in = in ? in : e;
-        else out = out ? out : e;
+        i->interface_protocol != MSC_BULK_ONLY) return false;
+    const struct usb_endpoint_descriptor *in = usb_find_endpoint(i, config, length, USB_BULK, true);
+    const struct usb_endpoint_descriptor *out = usb_find_endpoint(i, config, length, USB_BULK, false);
+    int number = 0;
+    while (number < MAX_STICKS && sticks[number] && sticks[number]->used) number++;
+    if (in == NULL || out == NULL || number == MAX_STICKS) return false;
+    struct stick *s = sticks[number];
+    if (s == NULL) {
+        s = kmalloc(sizeof(*s));
+        if (s == NULL) return false;
+        memset(s, 0, sizeof(*s));
+        sticks[number] = s;
     }
-    if (in == NULL || out == NULL) return false;
-    struct stick *s = kmalloc(sizeof(*s));
-    if (s == NULL) return false;
-    memset(s, 0, sizeof(*s));
+    struct usb_endpoint *from = usb_open_endpoint(d, in), *to = usb_open_endpoint(d, out);
+    if (from == NULL || to == NULL) return false;       /* they go with the device */
+    mutex_lock(&s->lock);
     s->device = d;
+    s->in = from;
+    s->out = to;
     s->interface = i->number;
     s->in_address = in->address;
     s->out_address = out->address;
-    s->in = usb_open_endpoint(d, in);
-    s->out = usb_open_endpoint(d, out);
-    if (s->in == NULL || s->out == NULL) {
-        kfree(s);
-        return false;
-    }
+    s->commands = s->failures = 0;
+    mutex_unlock(&s->lock);
     mutex_lock(&s->lock);
     bool started = stick_start(s);
     mutex_unlock(&s->lock);
     if (!started) {
-        kprintf("USB storage on port %d did not get ready\n", usb_port(d));
-        kfree(s);
+        s->device = NULL;
+        kprintf("USB storage on port %s did not get ready\n", usb_port_name(d));
         return false;
     }
-    int number = stick_count++;
-    sticks[number] = s;
     memcpy(s->dev.name, "usb", 3);
     s->dev.name[3] = (char)('0' + number);
     s->dev.max_sectors = MAX_SECTORS;
     s->dev.ops = &stick_ops;
     s->dev.driver = s;
-    kprintf("USB: port %d: %s, %s, %lu MiB\n", usb_port(d), s->dev.name, s->dev.model, s->dev.sectors / 2048);
-    blockdev_add(&s->dev);
+    s->dev.removable = true;
+    kprintf("USB: port %s: %s, %s, %lu MiB\n", usb_port_name(d), s->dev.name, s->dev.model, s->dev.sectors / 2048);
+    if (!blockdev_add(&s->dev)) {
+        s->device = NULL;
+        return false;
+    }
+    s->used = true;
+    storage_disk_added(&s->dev);
     return true;
 }
 
-const struct usb_class_driver usb_storage_driver = { "storage", storage_probe };
+static void storage_removed(struct usb_device *d) {
+    for (int i = 0; i < MAX_STICKS; i++) {
+        struct stick *s = sticks[i];
+        if (s == NULL || !s->used || s->device != d) continue;
+        bool removed = storage_disk_removed(&s->dev);
+        mutex_lock(&s->lock);               /* whoever is in a command is told that it failed */
+        s->device = NULL;
+        s->in = s->out = NULL;
+        mutex_unlock(&s->lock);
+        if (removed) s->used = false;
+    }
+}
+
+const struct usb_class_driver usb_storage_driver = { "storage", storage_probe, storage_removed };
 
 void usb_storage_list(void) {
-    for (int i = 0; i < stick_count; i++) {
-        kprintf("  %s on port %d: %lu SCSI commands, %lu failed\n", sticks[i]->dev.name,
-                usb_port(sticks[i]->device), sticks[i]->commands, sticks[i]->failures);
+    for (int i = 0; i < MAX_STICKS; i++) {
+        struct stick *s = sticks[i];
+        if (s == NULL || !s->used) continue;
+        mutex_lock(&s->lock);
+        if (s->device) {
+            kprintf("  %s on port %s: %lu SCSI commands, %lu failed\n", s->dev.name,
+                    usb_port_name(s->device), s->commands, s->failures);
+        }
+        mutex_unlock(&s->lock);
     }
 }

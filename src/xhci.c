@@ -56,6 +56,7 @@
 #define PORT_POWER     (1u << 9)
 #define PORT_SPEED(v)  (((v) >> 10) & 0xF)
 #define PORT_CHANGES   (0x7Fu << 17)   /* write 1 to clear */
+#define PORT_CONNECT_CHANGE (1u << 17)
 #define PORT_RESET_CHANGE (1u << 21)
 
 /* Interrupter 0, in the runtime registers. */
@@ -72,13 +73,16 @@
 #define TRB_STATUS      4
 #define TRB_LINK        6
 #define TRB_ENABLE_SLOT 9
+#define TRB_DISABLE_SLOT 10
 #define TRB_ADDRESS     11
 #define TRB_CONFIGURE   12
 #define TRB_EVALUATE    13
 #define TRB_RESET_EP    14
+#define TRB_STOP_EP     15
 #define TRB_SET_DEQUEUE 16
 #define TRB_TRANSFER_EVENT 32
 #define TRB_COMMAND_EVENT  33
+#define TRB_PORT_EVENT     34
 
 #define TRB_CYCLE   (1u << 0)
 #define TRB_TOGGLE  (1u << 1)   /* link TRB: flip the cycle bit */
@@ -89,6 +93,8 @@
 #define TRB_IN      (1u << 16)  /* data/status stage direction */
 
 #define CODE_SUCCESS 1
+#define CODE_STALL   6
+#define CODE_NO_SLOTS 9
 #define CODE_SHORT   13
 
 #define EP_CONTROL   4
@@ -98,10 +104,13 @@
 #define EP_INT_IN    7
 
 #define RING_TRBS    256        /* one page */
-#define MAX_SLOTS    16
+#define MAX_SLOTS    32
+#define MAX_DEPTH    5          /* hubs one behind the other: the most USB allows */
+#define MAX_DRIVERS  8          /* interfaces of one device that have a driver */
 #define MAX_PORTS    32
 #define BULK_BUFFER  65536      /* one TRB can move 64 KiB */
 #define TIMEOUT_MS   5000
+#define PORT_LOOK_MS 20         /* how often who waits looks if the device is still there */
 
 struct trb {
     uint64_t parameter;
@@ -133,8 +142,24 @@ struct usb_endpoint {
     bool busy;
 };
 
+/* The slot context's words for a hub. */
+#define SLOT_IS_HUB       (1u << 26)
+#define SLOT_PORTS(n)     ((uint32_t)(n) << 24)
+#define SLOT_THINK_TIME(n) ((uint32_t)(n) << 16)
+
 struct usb_device {
-    int slot, port, speed;
+    int slot, port, speed;      /* port: of `hub` */
+    struct usb_device *hub;     /* the hub it is plugged into; NULL: the controller */
+    int depth;                  /* how many hubs there are in between */
+    int root_port;              /* the controller's port that all this is behind */
+    uint32_t route;             /* the port on each hub, 4 bits each, the first one lowest */
+    /* A low or full speed device behind a high speed hub: that hub talks to
+       it for us (its "transaction translator"). Its slot, and its port. */
+    int translator_slot, translator_port;
+    int hub_ports, think_time;  /* if it is a hub itself (usb_set_hub) */
+    char name[20];              /* "5.2" */
+    volatile bool gone;         /* pulled out: nothing waits for it any more */
+    bool control_busy;          /* endpoint 0 is in use */
     uint8_t *context;           /* the device context (output) */
     uint64_t context_phys;
     uint8_t *input;             /* an input context, reused */
@@ -142,7 +167,7 @@ struct usb_device {
     struct usb_endpoint ep0;
     struct usb_endpoint *endpoints[32];      /* by DCI */
     struct usb_device_descriptor descriptor;
-    const char *drivers[4];                  /* the class drivers that took it */
+    const struct usb_class_driver *drivers[MAX_DRIVERS];     /* the class drivers that took it */
     int driver_count;
 };
 
@@ -158,15 +183,18 @@ static uint64_t events_phys;
 static uint32_t event_index, event_cycle;
 static struct mutex usb_lock;                /* rings, events, devices */
 static struct usb_device *devices[MAX_SLOTS + 1];
-static int device_count;
 static uint64_t event_count, error_count;
 
 /* The last command's completion. */
 static volatile bool command_done;
+static bool command_busy;                    /* a thread waits for one now */
+static uint64_t command_at;                  /* its TRB's physical address */
 static uint8_t command_code;
 static int command_slot;
 
-static const struct usb_class_driver *class_drivers[] = { &usb_hid_driver, &usb_storage_driver };
+static volatile bool ports_changed;          /* a port event came */
+
+static const struct usb_class_driver *class_drivers[] = { &usb_hid_driver, &usb_storage_driver, &usb_hub_driver };
 
 static uint32_t cap32(uint32_t o) { return *(volatile uint32_t *)(cap + o); }
 static uint32_t op32(uint32_t o) { return *(volatile uint32_t *)(op + o); }
@@ -257,7 +285,9 @@ static void process_events(void) {
         uint8_t code = (uint8_t)(e->status >> 24);
         int slot = (int)(e->control >> 24);
         event_count++;
-        if (type == TRB_COMMAND_EVENT) {
+        if (type == TRB_PORT_EVENT) {
+            ports_changed = true;
+        } else if (type == TRB_COMMAND_EVENT && e->parameter == command_at) {    /* not a late one */
             command_code = code;
             command_slot = slot;
             command_done = true;
@@ -279,17 +309,41 @@ static void process_events(void) {
     if (any) rt_write64(ERDP, (events_phys + event_index * sizeof(struct trb)) | ERDP_BUSY);
 }
 
+/* `top` was pulled out, and with it everything behind it. usb_lock held. */
+static void mark_gone(struct usb_device *top) {
+    for (int s = 1; s <= MAX_SLOTS; s++) {
+        for (const struct usb_device *up = devices[s]; up; up = up->hub) {
+            if (up == top) devices[s]->gone = true;
+        }
+    }
+}
+
+/* Is something in the controller's port that all this is behind, and still the
+   same? If not, everything there is gone. usb_lock held. */
+static bool root_there(struct usb_device *d) {
+    uint32_t v = op32(PORTSC(d->root_port));
+    if ((v & PORT_CONNECTED) && !(v & PORT_CONNECT_CHANGE)) return true;
+    while (d->hub) d = d->hub;
+    mark_gone(d);
+    return false;
+}
+
 /* Wait (with usb_lock held, giving it up while we yield) until `flag`
-   is set by an event. */
-static bool wait_event(volatile bool *flag) {
-    uint64_t until = tsc_now() + tsc_per_ms * TIMEOUT_MS;
+   is set by an event. False after 5 seconds, or once `d` (if not NULL) is
+   pulled out. */
+static bool wait_event(volatile bool *flag, struct usb_device *d) {
+    uint64_t until = tsc_now() + tsc_per_ms * TIMEOUT_MS, look = tsc_now() + tsc_per_ms * PORT_LOOK_MS;
     for (uint32_t spins = 0; ; spins++) {
         process_events();
         if (*flag) return true;
-        if (tsc_now() > until) return false;
+        if ((d && d->gone) || tsc_now() > until) return false;
         if (spins < 2000) {
             __asm__ volatile ("pause");
         } else {
+            if (d && tsc_now() > look) {        /* nobody need tell that a device is gone */
+                if (!root_there(d)) return false;
+                look = tsc_now() + tsc_per_ms * PORT_LOOK_MS;
+            }
             mutex_unlock(&usb_lock);
             thread_yield();
             mutex_lock(&usb_lock);
@@ -297,14 +351,31 @@ static bool wait_event(volatile bool *flag) {
     }
 }
 
-/* Send a command and wait for its completion code. */
+/* Have something to ourselves for longer than wait_event lets us keep
+   usb_lock: the command ring, a device's endpoint 0. usb_lock held. */
+static void claim(bool *busy) {
+    while (*busy) {
+        mutex_unlock(&usb_lock);
+        thread_yield();
+        mutex_lock(&usb_lock);
+    }
+    *busy = true;
+}
+
+/* Send a command and wait for its completion code (0: none came). */
 static uint8_t command(uint64_t parameter, uint32_t control, int *slot_out) {
+    claim(&command_busy);
     command_done = false;
-    ring_put(&commands, parameter, 0, control);
+    command_at = ring_put(&commands, parameter, 0, control);
     ring_doorbell(0, 0);
-    if (!wait_event(&command_done)) return 0;
-    if (slot_out) *slot_out = command_slot;
-    return command_code;
+    uint8_t code = wait_event(&command_done, NULL) ? command_code : 0;
+    if (code && slot_out) *slot_out = command_slot;
+    command_busy = false;
+    return code;
+}
+
+static uint8_t slot_command(uint32_t type, uint64_t parameter, int slot, int dci) {
+    return command(parameter, TRB_TYPE(type) | (uint32_t)slot << 24 | (uint32_t)dci << 16, NULL);
 }
 
 /* ---- Contexts ----------------------------------------------------------------- */
@@ -338,33 +409,53 @@ static void fill_endpoint(uint32_t *c, struct usb_endpoint *ep, uint32_t interva
 
 /* ---- Transfers ------------------------------------------------------------------ */
 
+/* A transfer failed (`finished`: the device said so, with ep->code), or
+   nothing came for too long. If the device is there: stop or reset the
+   endpoint, and move its ring past what failed. usb_lock held. */
+static void recover(struct usb_endpoint *ep, bool finished) {
+    struct usb_device *d = ep->device;
+    if (d->gone) return;
+    if (!finished || ep->code != CODE_STALL) {          /* a stall is an answer */
+        if (!root_there(d)) return;
+        if (d->hub) {                                   /* ask the hub */
+            mutex_unlock(&usb_lock);
+            bool there = usb_hub_port_steady(d->hub, d->port);
+            mutex_lock(&usb_lock);
+            if (!there) mark_gone(d);
+        }
+        if (d->gone) return;
+    }
+    slot_command(finished ? TRB_RESET_EP : TRB_STOP_EP, 0, d->slot, ep->dci);
+    uint64_t next = ep->ring.phys + ep->ring.index * sizeof(struct trb);
+    slot_command(TRB_SET_DEQUEUE, next | ep->ring.cycle, d->slot, ep->dci);
+}
+
 bool usb_control(struct usb_device *d, uint8_t request_type, uint8_t request, uint16_t value,
                  uint16_t index, void *data, uint16_t length) {
     if (length > PAGE_SIZE) return false;
     struct usb_endpoint *ep = &d->ep0;
     bool in = request_type & USB_REQ_IN;
     mutex_lock(&usb_lock);
-    if (!in && length) memcpy(ep->buffer, data, length);
-    uint64_t setup = (uint64_t)request_type | (uint64_t)request << 8 | (uint64_t)value << 16 |
-                     (uint64_t)index << 32 | (uint64_t)length << 48;
-    uint32_t transfer_type = length == 0 ? 0 : in ? 3 : 2;
-    ep->done = false;
-    ring_put(&ep->ring, setup, 8, TRB_TYPE(TRB_SETUP) | TRB_IDT | transfer_type << 16);
-    if (length) ring_put(&ep->ring, ep->buffer_phys, length, TRB_TYPE(TRB_DATA) | (in ? TRB_IN : 0));
-    ring_put(&ep->ring, 0, 0, TRB_TYPE(TRB_STATUS) | TRB_IOC | (in && length ? 0 : TRB_IN));
-    ring_doorbell(d->slot, 1);
-    bool ok = wait_event(&ep->done) && (ep->code == CODE_SUCCESS || ep->code == CODE_SHORT);
-    if (ok && in && length) memcpy(data, ep->buffer, length);
+    claim(&d->control_busy);
+    bool ok = false;
+    if (!d->gone) {
+        if (!in && length) memcpy(ep->buffer, data, length);
+        uint64_t setup = (uint64_t)request_type | (uint64_t)request << 8 | (uint64_t)value << 16 |
+                         (uint64_t)index << 32 | (uint64_t)length << 48;
+        uint32_t transfer_type = length == 0 ? 0 : in ? 3 : 2;
+        ep->done = false;
+        ring_put(&ep->ring, setup, 8, TRB_TYPE(TRB_SETUP) | TRB_IDT | transfer_type << 16);
+        if (length) ring_put(&ep->ring, ep->buffer_phys, length, TRB_TYPE(TRB_DATA) | (in ? TRB_IN : 0));
+        ring_put(&ep->ring, 0, 0, TRB_TYPE(TRB_STATUS) | TRB_IOC | (in && length ? 0 : TRB_IN));
+        ring_doorbell(d->slot, 1);
+        bool finished = wait_event(&ep->done, d);
+        ok = finished && (ep->code == CODE_SUCCESS || ep->code == CODE_SHORT);
+        if (ok && in && length) memcpy(data, ep->buffer, length);
+        if (!ok) recover(ep, finished);
+    }
+    d->control_busy = false;
     mutex_unlock(&usb_lock);
     return ok;
-}
-
-/* After a stall: reset the endpoint and move its ring past what failed. */
-static void recover(struct usb_endpoint *ep) {
-    int slot = ep->device->slot;
-    command(0, TRB_TYPE(TRB_RESET_EP) | (uint32_t)slot << 24 | (uint32_t)ep->dci << 16, NULL);
-    uint64_t next = ep->ring.phys + ep->ring.index * sizeof(struct trb);
-    command(next | ep->ring.cycle, TRB_TYPE(TRB_SET_DEQUEUE) | (uint32_t)slot << 24 | (uint32_t)ep->dci << 16, NULL);
 }
 
 static void submit(struct usb_endpoint *ep, uint32_t length) {
@@ -378,15 +469,20 @@ static void submit(struct usb_endpoint *ep, uint32_t length) {
 bool usb_transfer(struct usb_endpoint *ep, void *data, uint32_t length, uint32_t *done) {
     if (length > ep->buffer_size) return false;
     bool in = ep->dci & 1;
+    if (done) *done = 0;
     mutex_lock(&usb_lock);
+    if (ep->device->gone) {
+        mutex_unlock(&usb_lock);
+        return false;
+    }
     if (!in) memcpy(ep->buffer, data, length);
     submit(ep, length);
-    bool finished = wait_event(&ep->done);
+    bool finished = wait_event(&ep->done, ep->device);
     ep->busy = false;
     bool ok = finished && (ep->code == CODE_SUCCESS || ep->code == CODE_SHORT);
     uint32_t moved = ok ? length - (ep->residual <= length ? ep->residual : length) : 0;
     if (ok && in) memcpy(data, ep->buffer, moved);
-    if (!ok) recover(ep);
+    if (!ok) recover(ep, finished);
     mutex_unlock(&usb_lock);
     if (done) *done = moved;
     return ok;
@@ -395,9 +491,10 @@ bool usb_transfer(struct usb_endpoint *ep, void *data, uint32_t length, uint32_t
 bool usb_start(struct usb_endpoint *ep, uint32_t length) {
     if (length > ep->buffer_size) return false;
     mutex_lock(&usb_lock);
-    submit(ep, length);
+    bool there = !ep->device->gone;
+    if (there) submit(ep, length);
     mutex_unlock(&usb_lock);
-    return true;
+    return there;
 }
 
 bool usb_finished(struct usb_endpoint *ep, const void **data, uint32_t *done) {
@@ -409,7 +506,7 @@ bool usb_finished(struct usb_endpoint *ep, const void **data, uint32_t *done) {
         bool ok = ep->code == CODE_SUCCESS || ep->code == CODE_SHORT;
         *done = ok ? ep->asked - (ep->residual <= ep->asked ? ep->residual : ep->asked) : 0;
         *data = ep->buffer;
-        if (!ok) recover(ep);
+        if (!ok) recover(ep, true);
     }
     mutex_unlock(&usb_lock);
     return finished;
@@ -419,6 +516,28 @@ void usb_poll(void) {
     mutex_lock(&usb_lock);
     process_events();
     mutex_unlock(&usb_lock);
+}
+
+static void free_endpoint(struct usb_endpoint *ep) {
+    if (ep->ring.trbs) pmm_free_page(ep->ring.phys);
+    if (ep->buffer_phys && ep->buffer_size > PAGE_SIZE) pmm_free_contiguous(ep->buffer_phys, ep->buffer_size / PAGE_SIZE);
+    else if (ep->buffer_phys) pmm_free_page(ep->buffer_phys);
+}
+
+/* The input slot context: the slot as the controller has it, but with room
+   for endpoints up to `dci`, and with what makes it a hub. */
+static void fill_slot(struct usb_device *d, int dci) {
+    uint32_t *slot = input_ctx(d, 1);
+    memcpy(slot, d->context, ctx_size);
+    uint32_t entries = (slot[0] >> 27) & 0x1F;
+    if ((uint32_t)dci > entries) entries = (uint32_t)dci;
+    slot[0] = (slot[0] & ~(0x1Fu << 27)) | entries << 27;
+    if (d->hub_ports) {
+        slot[0] |= SLOT_IS_HUB;
+        slot[1] = (slot[1] & 0x00FFFFFFu) | SLOT_PORTS(d->hub_ports);
+        if (d->speed == USB_HIGH) slot[2] = (slot[2] & ~SLOT_THINK_TIME(3)) | SLOT_THINK_TIME(d->think_time);
+    }
+    slot[3] = 0;                                                 /* state: the controller's */
 }
 
 struct usb_endpoint *usb_open_endpoint(struct usb_device *d, const struct usb_endpoint_descriptor *e) {
@@ -439,7 +558,8 @@ struct usb_endpoint *usb_open_endpoint(struct usb_device *d, const struct usb_en
         ep->buffer_phys = pmm_alloc_page();
         ep->buffer_size = PAGE_SIZE;
     }
-    if (ep->buffer_phys == 0 || !ring_init(&ep->ring)) {
+    if (ep->buffer_phys == 0 || d->endpoints[ep->dci] || !ring_init(&ep->ring)) {
+        free_endpoint(ep);
         kfree(ep);
         return NULL;
     }
@@ -449,83 +569,198 @@ struct usb_endpoint *usb_open_endpoint(struct usb_device *d, const struct usb_en
     clear_input(d);
     uint32_t *control = input_ctx(d, 0);
     control[1] = 1u << 0 | 1u << ep->dci;                        /* slot, and this endpoint */
-    uint32_t *slot = input_ctx(d, 1);
-    memcpy(slot, d->context, ctx_size);                          /* the slot as it is ... */
-    uint32_t entries = (slot[0] >> 27) & 0x1F;
-    if ((uint32_t)ep->dci > entries) entries = (uint32_t)ep->dci;
-    slot[0] = (slot[0] & ~(0x1Fu << 27)) | entries << 27;        /* ... with room for this one */
-    slot[3] = 0;                                                 /* state: the controller's */
+    fill_slot(d, ep->dci);
     fill_endpoint(input_ctx(d, 1 + ep->dci), ep, kind == USB_INTERRUPT ? interval_of(d, e->interval) : 0);
-    uint8_t code = command(d->input_phys, TRB_TYPE(TRB_CONFIGURE) | (uint32_t)d->slot << 24, NULL);
+    uint8_t code = slot_command(TRB_CONFIGURE, d->input_phys, d->slot, 0);
     if (code == CODE_SUCCESS) d->endpoints[ep->dci] = ep;
     mutex_unlock(&usb_lock);
     if (code != CODE_SUCCESS) {
         kprintf("xHCI: slot %d: endpoint %x refused (code %u)\n", d->slot, e->address, code);
-        return NULL;                                             /* its pages stay: rare */
+        if (code) {                                              /* no answer: it may still use them */
+            free_endpoint(ep);
+            kfree(ep);
+        }
+        return NULL;
     }
     return ep;
 }
 
-int usb_port(const struct usb_device *d) {
-    return d->port;
+const struct usb_endpoint_descriptor *usb_find_endpoint(const struct usb_interface_descriptor *interface,
+                                                        const uint8_t *config, uint16_t config_length,
+                                                        int kind, bool in) {
+    uint16_t at = (uint16_t)((const uint8_t *)interface - config);
+    for (at += interface->length; at + 2 <= config_length && config[at] >= 2; at += config[at]) {
+        if (config[at + 1] == USB_DESC_INTERFACE) break;
+        if (config[at + 1] != USB_DESC_ENDPOINT || at + sizeof(struct usb_endpoint_descriptor) > config_length) continue;
+        const struct usb_endpoint_descriptor *e = (const void *)(config + at);
+        if ((e->attributes & 3) == kind && !!(e->address & USB_ENDPOINT_IN) == in) return e;
+    }
+    return NULL;
+}
+
+const char *usb_port_name(const struct usb_device *d) {
+    return d->name;
+}
+
+bool usb_gone(const struct usb_device *d) {
+    return d->gone;
+}
+
+int usb_depth(const struct usb_device *d) {
+    return d->depth;
+}
+
+int usb_speed(const struct usb_device *d) {
+    return d->speed;
+}
+
+void usb_set_hub(struct usb_device *d, int ports, int think_time) {
+    d->hub_ports = ports;
+    d->think_time = think_time;
 }
 
 const char *usb_speed_name(const struct usb_device *d) {
     switch (d->speed) {
-    case 1: return "full";
-    case 2: return "low";
-    case 3: return "high";
-    case 4: return "super";
+    case USB_FULL: return "full";
+    case USB_LOW: return "low";
+    case USB_HIGH: return "high";
+    case USB_SUPER: return "super";
     default: return "unknown";
     }
 }
 
-/* ---- Finding devices ------------------------------------------------------------- */
+/* ---- The controller's ports ------------------------------------------------------ */
 
-static bool port_reset(int port) {
-    uint32_t v = op32(PORTSC(port));
-    if (!(v & PORT_POWER)) {
-        op_write32(PORTSC(port), PORT_POWER);
-        timer_sleep(20);
-    }
-    v = op32(PORTSC(port)) & ~(PORT_CHANGES | PORT_ENABLED);   /* keep it; touch nothing else */
-    op_write32(PORTSC(port), v | PORT_RESET);
-    uint64_t until = timer_ticks() + 50;                         /* 500 ms */
-    while (!(op32(PORTSC(port)) & PORT_RESET_CHANGE)) {
-        if (timer_ticks() > until) return false;
-        timer_sleep(1);
-    }
-    v = op32(PORTSC(port)) & ~(PORT_CHANGES | PORT_ENABLED);
-    op_write32(PORTSC(port), v | PORT_RESET_CHANGE);            /* clear the change */
-    timer_sleep(10);                                             /* recovery time */
-    return (op32(PORTSC(port)) & PORT_ENABLED) != 0;
+int usb_root_ports(void) {
+    return max_ports;
 }
 
-/* Give the device on `port` a slot and an address, and read its
-   descriptor. NULL if it did not answer. */
-static struct usb_device *address_device(int port) {
-    uint32_t portsc = op32(PORTSC(port));
-    int speed = (int)PORT_SPEED(portsc);
+bool usb_root_ports_changed(void) {
+    usb_poll();
+    return __atomic_exchange_n(&ports_changed, false, __ATOMIC_ACQ_REL);
+}
+
+/* The port's register, to write back with something added: most of its bits
+   stay as they are, but a 1 in these would do something. */
+static uint32_t port_keep(int port) {
+    return op32(PORTSC(port)) & ~(PORT_CHANGES | PORT_ENABLED);
+}
+
+void usb_root_port_look(int port, struct usb_port_state *out) {
+    uint32_t v = op32(PORTSC(port));
+    /* First clear, then read: what changes in between is said again. */
+    if (v & PORT_CHANGES) op_write32(PORTSC(port), port_keep(port) | (v & PORT_CHANGES));
+    out->changed = v & PORT_CONNECT_CHANGE;
+    v = op32(PORTSC(port));
+    out->connected = v & PORT_CONNECTED;
+    out->enabled = v & PORT_ENABLED;
+    out->speed = (int)PORT_SPEED(v);
+}
+
+bool usb_root_port_reset(int port) {
+    op_write32(PORTSC(port), port_keep(port) | PORT_RESET);
+    uint64_t until = tsc_now() + tsc_per_ms * 500;
+    while (!(op32(PORTSC(port)) & PORT_RESET_CHANGE)) {
+        if (tsc_now() > until) return false;
+        thread_sleep(10);
+    }
+    op_write32(PORTSC(port), port_keep(port) | PORT_RESET_CHANGE);     /* clear the change */
+    thread_sleep(10);                                            /* recovery time */
+    return op32(PORTSC(port)) & PORT_ENABLED;
+}
+
+/* ---- Devices that come and go ------------------------------------------------------ */
+
+/* Give back a device's slot and memory. Nobody uses it any more. */
+static void release_device(struct usb_device *d) {
+    bool ours = true;                           /* the controller does not touch its memory */
+    mutex_lock(&usb_lock);
+    if (devices[d->slot] == d) {
+        if (d->ep0.dci) slot_command(TRB_STOP_EP, 0, d->slot, 1);
+        for (int dci = 2; dci < 32; dci++) {
+            if (d->endpoints[dci]) slot_command(TRB_STOP_EP, 0, d->slot, dci);
+        }
+    }
+    ours = slot_command(TRB_DISABLE_SLOT, 0, d->slot, 0) != 0;
+    if (ours) dcbaa[d->slot] = 0;
+    devices[d->slot] = NULL;
+    mutex_unlock(&usb_lock);
+    if (!ours) {
+        kprintf("xHCI: slot %d does not stop: its memory stays taken\n", d->slot);
+        return;
+    }
+    for (int dci = 2; dci < 32; dci++) {
+        if (d->endpoints[dci] == NULL) continue;
+        free_endpoint(d->endpoints[dci]);
+        kfree(d->endpoints[dci]);
+    }
+    free_endpoint(&d->ep0);
+    if (d->context) pmm_free_page(d->context_phys);
+    if (d->input) pmm_free_page(d->input_phys);
+    kfree(d);
+}
+
+/* "5" for port 5 of the controller, "5.2" for port 2 of the hub there. */
+static void name_device(struct usb_device *d) {
+    char digits[4];
+    size_t n = 0, at = 0;
+    if (d->hub) {
+        at = strlen(d->hub->name);
+        memcpy(d->name, d->hub->name, at);
+        d->name[at++] = '.';
+    }
+    for (int v = d->port; v > 0 && n < sizeof(digits); v /= 10) digits[n++] = (char)('0' + v % 10);
+    while (n > 0 && at < sizeof(d->name) - 1) d->name[at++] = digits[--n];
+    d->name[at] = '\0';
+}
+
+/* Where it is, for the controller to find the way (xHCI 4.3.3 and 8.9). */
+static void set_place(struct usb_device *d, struct usb_device *hub, int port, int speed) {
+    d->hub = hub;
+    d->port = d->root_port = port;
+    d->speed = speed;
+    if (hub) {
+        d->depth = hub->depth + 1;
+        d->root_port = hub->root_port;
+        d->route = hub->route | (uint32_t)(port < 15 ? port : 15) << (4 * hub->depth);
+        if (speed == USB_LOW || speed == USB_FULL) {
+            bool here = hub->speed == USB_HIGH;
+            d->translator_slot = here ? hub->slot : hub->translator_slot;
+            d->translator_port = here ? port : hub->translator_port;
+        }
+    }
+    name_device(d);
+}
+
+/* Give the device a slot and an address, and read its descriptor. NULL
+   if it did not answer. */
+static struct usb_device *address_device(struct usb_device *hub, int port, int speed) {
     int slot = 0;
     mutex_lock(&usb_lock);
     uint8_t code = command(0, TRB_TYPE(TRB_ENABLE_SLOT), &slot);
     mutex_unlock(&usb_lock);
-    if (code != CODE_SUCCESS || slot < 1 || slot > MAX_SLOTS) return NULL;
-
+    if (code != CODE_SUCCESS || slot < 1 || slot > MAX_SLOTS) {
+        if (code == CODE_NO_SLOTS) kprintf("xHCI: there are too many devices\n");
+        return NULL;
+    }
     struct usb_device *d = zalloc(sizeof(*d));
-    if (d == NULL) return NULL;
+    if (d == NULL) {
+        mutex_lock(&usb_lock);
+        slot_command(TRB_DISABLE_SLOT, 0, slot, 0);
+        mutex_unlock(&usb_lock);
+        return NULL;
+    }
     d->slot = slot;
-    d->port = port;
-    d->speed = speed;
+    set_place(d, hub, port, speed);
     d->context = dma_page(&d->context_phys);
     d->input = dma_page(&d->input_phys);
     d->ep0.buffer = dma_page(&d->ep0.buffer_phys);
-    if (d->context == NULL || d->input == NULL || d->ep0.buffer == NULL || !ring_init(&d->ep0.ring)) return NULL;
+    if (d->context == NULL || d->input == NULL || d->ep0.buffer == NULL || !ring_init(&d->ep0.ring)) goto fail;
     d->ep0.device = d;
     d->ep0.dci = 1;
     d->ep0.type = EP_CONTROL;
     d->ep0.buffer_size = PAGE_SIZE;
-    d->ep0.max_packet = speed == 4 ? 512 : speed == 3 ? 64 : 8;
+    d->ep0.max_packet = speed >= USB_SUPER ? 512 : speed == USB_HIGH ? 64 : 8;
 
     mutex_lock(&usb_lock);
     devices[slot] = d;
@@ -533,21 +768,22 @@ static struct usb_device *address_device(int port) {
     clear_input(d);
     input_ctx(d, 0)[1] = 1u << 0 | 1u << 1;                      /* add: slot, endpoint 0 */
     uint32_t *s = input_ctx(d, 1);
-    s[0] = (uint32_t)speed << 20 | 1u << 27;                     /* one context entry */
-    s[1] = (uint32_t)port << 16;                                 /* its root hub port */
+    s[0] = d->route | (uint32_t)speed << 20 | 1u << 27;          /* one context entry */
+    s[1] = (uint32_t)d->root_port << 16;
+    s[2] = (uint32_t)d->translator_slot | (uint32_t)d->translator_port << 8;
     fill_endpoint(input_ctx(d, 2), &d->ep0, 0);
-    code = command(d->input_phys, TRB_TYPE(TRB_ADDRESS) | (uint32_t)slot << 24, NULL);
+    code = slot_command(TRB_ADDRESS, d->input_phys, slot, 0);
     mutex_unlock(&usb_lock);
     if (code != CODE_SUCCESS) {
-        kprintf("xHCI: port %d: no address (code %u)\n", port, code);
-        return NULL;
+        kprintf("xHCI: port %s: no address (code %u)\n", d->name, code);
+        goto fail;
     }
+    thread_sleep(2);                                             /* USB gives it 2 ms to get used to it */
 
     /* The first 8 bytes say how big endpoint 0's packets really are. */
-    if (!usb_control(d, USB_REQ_IN, USB_GET_DESCRIPTOR, USB_DESC_DEVICE << 8, 0, &d->descriptor, 8)) {
-        return NULL;
-    }
-    uint16_t mps = speed == 4 ? (uint16_t)(1u << d->descriptor.max_packet0) : d->descriptor.max_packet0;
+    if (!usb_control(d, USB_REQ_IN, USB_GET_DESCRIPTOR, USB_DESC_DEVICE << 8, 0, &d->descriptor, 8)) goto fail;
+    uint8_t size = d->descriptor.max_packet0;
+    uint16_t mps = speed < USB_SUPER ? size : size < 16 ? (uint16_t)(1u << size) : 0;
     if (mps != d->ep0.max_packet && mps >= 8) {
         d->ep0.max_packet = mps;
         mutex_lock(&usb_lock);
@@ -555,14 +791,16 @@ static struct usb_device *address_device(int port) {
         input_ctx(d, 0)[1] = 1u << 1;                            /* only endpoint 0 changes */
         memcpy(input_ctx(d, 2), d->context + ctx_size, ctx_size);
         input_ctx(d, 2)[1] = (input_ctx(d, 2)[1] & 0xFFFF) | (uint32_t)mps << 16;
-        command(d->input_phys, TRB_TYPE(TRB_EVALUATE) | (uint32_t)slot << 24, NULL);
+        slot_command(TRB_EVALUATE, d->input_phys, slot, 0);
         mutex_unlock(&usb_lock);
     }
     if (!usb_control(d, USB_REQ_IN, USB_GET_DESCRIPTOR, USB_DESC_DEVICE << 8, 0, &d->descriptor,
-                     sizeof(d->descriptor))) {
-        return NULL;
-    }
+                     sizeof(d->descriptor))) goto fail;
     return d;
+
+fail:
+    release_device(d);
+    return NULL;
 }
 
 /* Read the first configuration, select it, and offer its interfaces. */
@@ -582,13 +820,35 @@ static void configure(struct usb_device *d) {
         const struct usb_interface_descriptor *i = (const void *)(config + at);
         if (i->alternate != 0) continue;
         for (size_t k = 0; k < sizeof(class_drivers) / sizeof(class_drivers[0]); k++) {
-            if (class_drivers[k]->probe(d, i, config, total)) {
-                if (d->driver_count < 4) d->drivers[d->driver_count++] = class_drivers[k]->name;
+            if (d->driver_count < MAX_DRIVERS && class_drivers[k]->probe(d, i, config, total)) {
+                d->drivers[d->driver_count++] = class_drivers[k];
                 break;
             }
         }
     }
     kfree(config);                              /* the drivers copied what they need */
+}
+
+struct usb_device *usb_attach(struct usb_device *hub, int port, int speed) {
+    if (hub && hub->depth >= MAX_DEPTH) {
+        kprintf("USB: port %s.%d: too many hubs one behind the other\n", hub->name, port);
+        return NULL;
+    }
+    struct usb_device *d = address_device(hub, port, speed);
+    if (d == NULL) return NULL;
+    kprintf("USB: port %s: %x:%x, %s speed\n", d->name, d->descriptor.vendor, d->descriptor.product,
+            usb_speed_name(d));
+    configure(d);
+    return d;
+}
+
+void usb_detach(struct usb_device *d) {
+    mutex_lock(&usb_lock);
+    mark_gone(d);
+    mutex_unlock(&usb_lock);
+    for (int i = 0; i < d->driver_count; i++) d->drivers[i]->removed(d);
+    kprintf("USB: port %s: %x:%x was pulled out\n", d->name, d->descriptor.vendor, d->descriptor.product);
+    release_device(d);
 }
 
 /* Hand the controller over from the firmware (USB legacy support). */
@@ -673,23 +933,18 @@ int usb_init(void) {
         return 0;
     }
     kprintf("xHCI: %d ports, %d slots, %u-byte contexts\n", max_ports, max_slots, ctx_size);
-    timer_sleep(50);                                             /* let ports see their devices */
     for (int port = 1; port <= max_ports; port++) {
-        uint32_t v = op32(PORTSC(port));
-        if (!(v & PORT_CONNECTED)) continue;
-        if (!(v & PORT_ENABLED) && !port_reset(port)) continue;  /* USB 3 ports enable themselves */
-        struct usb_device *d = address_device(port);
-        if (d == NULL) {
-            kprintf("xHCI: port %d: the device did not answer\n", port);
-            continue;
-        }
-        device_count++;
-        kprintf("USB: port %d: %x:%x, %s speed\n", port, d->descriptor.vendor, d->descriptor.product,
-                usb_speed_name(d));
-        configure(d);
+        if (!(op32(PORTSC(port)) & PORT_POWER)) op_write32(PORTSC(port), PORT_POWER);
     }
-    usb_hid_start();
-    return device_count;
+    timer_sleep(50);                                             /* let ports see their devices */
+    usb_hub_scan();
+    int count = 0;
+    for (int s = 1; s <= MAX_SLOTS; s++) count += devices[s] != NULL;
+    return count;
+}
+
+void usb_watch(void) {
+    if (max_ports > 0) usb_hub_start();
 }
 
 void usb_list(void) {
@@ -699,14 +954,17 @@ void usb_list(void) {
     }
     kprintf("xHCI %x:%x at %x:%x.%x: %d ports, %lu events, %lu errors\n", pci.vendor_id, pci.device_id,
             pci.bus, pci.device, pci.function, max_ports, event_count, error_count);
+    mutex_lock(&usb_lock);                      /* none goes away meanwhile */
     for (int s = 1; s <= MAX_SLOTS; s++) {
         struct usb_device *d = devices[s];
         if (d == NULL) continue;
-        kprintf("  port %d: %x:%x, %s speed, class %u", d->port, d->descriptor.vendor,
+        kprintf("  port %s: %x:%x, %s speed, class %u", d->name, d->descriptor.vendor,
                 d->descriptor.product, usb_speed_name(d), d->descriptor.device_class);
-        for (int i = 0; i < d->driver_count; i++) kprintf("%s%s", i ? ", " : "; ", d->drivers[i]);
+        for (int i = 0; i < d->driver_count; i++) kprintf("%s%s", i ? ", " : "; ", d->drivers[i]->name);
         kprintf("\n");
     }
+    mutex_unlock(&usb_lock);
+    usb_hub_list();
     usb_hid_list();
     usb_storage_list();
 }

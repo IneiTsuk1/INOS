@@ -8,7 +8,7 @@
 #include "string.h"
 #include "inos/errno.h"
 
-#define MAX_MOUNTS 16                /* root, /fat, /tmp, /proc, /dev, and disks */
+#define MAX_MOUNTS 24                /* root, /fat, /tmp, /proc, /dev, and disks */
 #define MOUNT_PATH_MAX 32
 #define SOURCE_MAX 16
 #define FILE_LOCKS 16                /* per mount, a power of two */
@@ -29,7 +29,9 @@ struct vfs_mount {
        Reading a file holds its lock shared. Two files may share a lock:
        then they take turns. */
     struct rwmutex files[FILE_LOCKS];
-    int users;                      /* nodes held (open files, mappings) */
+    int users;                      /* nodes held (open files, mappings), also of a file system
+                                       that was pulled out: the slot is free once it is 0 */
+    bool no_set_ids;                /* VFS_NO_SET_IDS */
     uint32_t generation;            /* new for every mount in this slot */
 };
 
@@ -148,14 +150,14 @@ static struct vfs_mount *mount_at(const char *full) {
     return NULL;
 }
 
-int vfs_mount(const char *path, const struct vfs_ops *ops, void *fs, const char *source) {
+int vfs_mount(const char *path, const struct vfs_ops *ops, void *fs, const char *source, int flags) {
     char full[PATH_MAX];
     if (!path_resolve("/", path, full) || strlen(full) >= MOUNT_PATH_MAX) return -EINVAL;
     rwmutex_write_lock(&table_lock);
     int result = 0;
     struct vfs_mount *slot = NULL;
     for (int i = 0; i < MAX_MOUNTS && slot == NULL; i++) {
-        if (!mounts[i].used) slot = &mounts[i];
+        if (!mounts[i].used && __atomic_load_n(&mounts[i].users, __ATOMIC_ACQUIRE) == 0) slot = &mounts[i];
     }
     if (mount_at(full)) result = -EBUSY;
     else if (slot == NULL) result = -ENOSPC;
@@ -170,13 +172,26 @@ int vfs_mount(const char *path, const struct vfs_ops *ops, void *fs, const char 
         slot->source[n] = '\0';
         slot->ops = ops;
         slot->fs = fs;
-        slot->users = 0;
+        slot->no_set_ids = flags & VFS_NO_SET_IDS;
         slot->generation = next_generation++;
         slot->used = true;
         mutex_unlock(&names_lock);
     }
     rwmutex_write_unlock(&table_lock);
     return result;
+}
+
+/* Take a mount out of the table, and let its driver finish. We hold the table
+   alone, so nobody is inside it: every call holds the table. */
+static void take_away(struct vfs_mount *m) {
+    const struct vfs_ops *ops = m->ops;
+    void *fs = m->fs;
+    mutex_lock(&names_lock);
+    m->used = false;
+    m->fs = NULL;
+    m->ops = NULL;
+    mutex_unlock(&names_lock);
+    if (ops->unmount) ops->unmount(fs);
 }
 
 int vfs_unmount(const char *path) {
@@ -198,19 +213,29 @@ int vfs_unmount(const char *path) {
                 inner->path[m->length] == '/') result = -EBUSY;
         }
     }
-    if (result == 0) {
-        /* Nobody is inside it: every call holds the table, which we hold. */
-        const struct vfs_ops *ops = m->ops;
-        void *fs = m->fs;
-        mutex_lock(&names_lock);
-        m->used = false;
-        m->fs = NULL;
-        m->ops = NULL;
-        mutex_unlock(&names_lock);
-        if (ops->unmount) ops->unmount(fs);
+    if (result == 0) take_away(m);
+    rwmutex_write_unlock(&table_lock);
+    return result;
+}
+
+int vfs_unmount_lost(const char *source) {
+    int result = -EINVAL;
+    rwmutex_write_lock(&table_lock);
+    for (int i = 0; i < MAX_MOUNTS; i++) {
+        struct vfs_mount *m = &mounts[i];
+        if (!m->used || strcmp(m->source, source) != 0) continue;
+        result = m->length == 1 ? -EBUSY : 0;
+        if (result) break;
+        kprintf_error("VFS: %s was pulled out while it was mounted at %s: its last changes may be lost\n",
+                      m->source, m->path);
+        take_away(m);
     }
     rwmutex_write_unlock(&table_lock);
     return result;
+}
+
+bool vfs_may_set_ids(const struct vfs_node *file) {
+    return file->mount == NULL || !file->mount->no_set_ids;
 }
 
 static void sync_all(bool commit_only) {
@@ -261,6 +286,7 @@ void vfs_hold(struct vfs_node *node) {
     rwmutex_read_lock(&table_lock);
     struct vfs_mount *m = mount_of(node);
     stamp(node, m);                     /* release finds it without the table */
+    if (m == NULL) node->fs = NULL;     /* unmounted just now: it is never found again */
     if (m) __atomic_add_fetch(&m->users, 1, __ATOMIC_ACQ_REL);
     rwmutex_read_unlock(&table_lock);
 }

@@ -364,7 +364,7 @@ bool journal_commit(struct journal *j) {
     for (struct buffer *b = j->newest; b && ok; b = b->older) ok = write_block(j, b->block, b->data);
     if (!ok) {
         j->failed = true;
-        kprintf_error("journal: %s: cannot commit\n", j->disk->name);
+        if (!blockdev_gone(j->disk)) kprintf_error("journal: %s: cannot commit\n", j->disk->name);
         return false;
     }
     lock_acquire(&j->lock);
