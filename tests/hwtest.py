@@ -1266,7 +1266,10 @@ def test_disks_and_network(args):
         disks = re.findall(rb"\ndisk (\S+) ", m.out[start:])
         click(*change)
         check("the disk that INOS runs from has no Unmount", m.window("Only root may do this", 1) is None, m)
-        click(x + 100, y + 12 + 4 + 26 * disks.index(b"usb0p1") + 13)
+        click(x + 100, y + 12 + 4 + 13)              # the first; the stick may be further than one can see
+        for _ in range(disks.index(b"usb0p1")):
+            m.key("down")
+        time.sleep(0.4)
         click(*change)
         check("Unmount asks for root's password", m.window("Only root may do this") is not None, m)
         m.keys("wrong\n")
