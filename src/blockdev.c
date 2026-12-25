@@ -146,13 +146,27 @@ bool blockdev_request_add(struct blk_request *r, void *data, uint32_t bytes) {
     return true;
 }
 
+/* do_now's request, a page at a time: slower, but it needs no memory. A write that
+   failed for want of some would make a file system read-only. */
+static bool do_pieces(struct blockdev *d, struct blk_request *r) {
+    for (int i = 0; i < r->pieces; i++) if (r->piece[i].bytes % SECTOR_SIZE) return false;
+    uint64_t lba = r->lba;
+    for (int i = 0; i < r->pieces; i++) {
+        uint32_t count = r->piece[i].bytes / SECTOR_SIZE;
+        void *data = phys_to_virt(r->piece[i].phys);
+        if (!(r->op == BLK_WRITE ? d->ops->write(d, lba, count, data) : d->ops->read(d, lba, count, data))) return false;
+        lba += count;
+    }
+    return true;
+}
+
 /* For a driver that cannot queue: do it now. Its buffer must be one block
    of kernel memory, which several pages from here and there are not. */
 static bool do_now(struct blockdev *d, struct blk_request *r) {
     if (r->op == BLK_FLUSH) return d->ops->flush == NULL || d->ops->flush(d);
     uint8_t *buffer = r->pieces == 1 ? phys_to_virt(r->piece[0].phys)
                                      : kmalloc((size_t)r->count * SECTOR_SIZE);
-    if (buffer == NULL) return false;
+    if (buffer == NULL) return do_pieces(d, r);
     bool write = r->op == BLK_WRITE;
     if (r->pieces > 1 && write) {
         for (int i = 0, at = 0; i < r->pieces; at += (int)r->piece[i++].bytes) {
