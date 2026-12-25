@@ -144,6 +144,10 @@ static bool send_message(uint8_t type, ip_addr requested, ip_addr server, ip_add
     return p != NULL && udp_send_from(addr_v4(keep), addr_v4(to), CLIENT_PORT, SERVER_PORT, p);
 }
 
+/* Held while asking, so that the thread and a command do not ask at once. */
+static struct mutex dhcp_lock;
+static bool give_way;               /* somebody sets a fixed address: stop asking */
+
 /* Send `type` and wait up to `ms` for the reply we want. Tries 3 times. */
 static bool ask(uint8_t type, uint8_t wanted, ip_addr requested, ip_addr server, ip_addr keep,
                 ip_addr to, uint64_t ms) {
@@ -154,15 +158,14 @@ static bool ask(uint8_t type, uint8_t wanted, ip_addr requested, ip_addr server,
         uint64_t give_up = timer_ticks() + ms / 10;
         while (timer_ticks() < give_up) {
             if (__atomic_load_n(&reply.arrived, __ATOMIC_ACQUIRE)) return true;
+            if (__atomic_load_n(&give_way, __ATOMIC_ACQUIRE)) return false;
             thread_sleep(10);
         }
     }
     return false;
 }
 
-/* The lease we have. dhcp_lock is held while asking, so that the thread
-   and a command do not ask at once. */
-static struct mutex dhcp_lock;
+/* The lease we have. */
 static ip_addr lease_server;
 static uint64_t lease_start;        /* timer tick */
 static struct thread *lease_thread;
@@ -179,7 +182,8 @@ static void take_lease(void) {
     net_set_address(&next);
 }
 
-static bool configure(void) {
+/* `again`: the thread tries once more, by itself, so say only what is new. */
+static bool configure(bool again) {
     if (!udp_bind(CLIENT_PORT, got_reply, NULL)) return false;
     /* With no address, ip_receive takes any reply. The address we had comes
        back in net_set_address, or below: nobody is told that it went. */
@@ -189,7 +193,7 @@ static bool configure(void) {
     char a[16], b[16], c[16], d[16];
     /* 1. DISCOVER: "is there a DHCP server?"  2. OFFER: "you can have this". */
     if (!ask(DHCPDISCOVER, DHCPOFFER, 0, 0, 0, 0xFFFFFFFF, 1000)) {
-        kprintf("dhcp: no server answered\n");
+        if (!again && !give_way) kprintf("dhcp: no server answered\n");
     } else {
         ip_addr offered = reply.offered, server = reply.server;
         kprintf("dhcp: %s offers %s\n", ip_text(server, a), ip_text(offered, b));
@@ -236,13 +240,23 @@ static bool renew(ip_addr to) {
     return ok;
 }
 
+/* The times have changed: the thread should look at them. */
 static void wake_lease_thread(void) {
-    if (lease_thread != NULL) thread_unblock(lease_thread);     /* the times have changed */
+    if (lease_thread != NULL && lease_thread != thread_current()) thread_unblock(lease_thread);
+}
+
+void dhcp_use_fixed(const struct net_config *config) {
+    __atomic_store_n(&give_way, true, __ATOMIC_RELEASE);        /* whoever asks now, stops */
+    mutex_lock(&dhcp_lock);
+    give_way = false;
+    net_set_address(config);
+    mutex_unlock(&dhcp_lock);
+    wake_lease_thread();
 }
 
 bool dhcp_configure(void) {
     mutex_lock(&dhcp_lock);
-    bool ok = configure();
+    bool ok = configure(false);
     mutex_unlock(&dhcp_lock);
     wake_lease_thread();
     return ok;
@@ -265,6 +279,7 @@ uint32_t dhcp_seconds_left(void) {
 static void lease_main(void *arg) {
     (void)arg;
     uint64_t wait = 0;              /* seconds; it ends early when the lease changes */
+    uint64_t pause = 30;            /* between two tries to find a server */
     for (;;) {
         if (wait != 0) thread_block_timeout(wait * 1000000000ull);
         uint32_t lease = net.lease_seconds;
@@ -273,10 +288,16 @@ static void lease_main(void *arg) {
             continue;
         }
         if (lease == 0) {                           /* no server yet, or it took the address back */
-            wait = 30;
-            if (e1000e_link_up() && dhcp_configure()) dns_save_config();
+            wait = pause;
+            if (!e1000e_link_up()) continue;
+            mutex_lock(&dhcp_lock);
+            bool found = !net.fixed && net.lease_seconds == 0 && configure(true);
+            mutex_unlock(&dhcp_lock);
+            if (found) dns_save_config();
+            else pause = pause < 240 ? pause * 2 : 300;     /* there may be none here at all */
             continue;
         }
+        pause = 30;
         uint64_t past = (timer_ticks() - lease_start) / 100, half = lease / 2, late = lease - lease / 8;
         if (past < half) {
             wait = half - past;

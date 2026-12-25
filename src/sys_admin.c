@@ -107,7 +107,7 @@ int64_t sys_net_configure(struct interrupt_frame *f) {
         .fixed = true,
     };
     if (!net_config_ok(&next)) return -EINVAL;
-    net_set_address(&next);
+    dhcp_use_fixed(&next);
     dns_save_config();
     return 0;
 }

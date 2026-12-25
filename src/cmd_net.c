@@ -64,11 +64,13 @@ static void cmd_ifconfig(int argc, char **argv) {
                 return;
             }
         }
+        /* The router of the network that we were on is of no use on another. */
+        if (argc < 4 && !net_config_ok(&next)) next.gateway = 0;
         if (!net_config_ok(&next)) {
             shell_error("ifconfig: that address, netmask and gateway do not fit together\n");
             return;
         }
-        net_set_address(&next);
+        dhcp_use_fixed(&next);
         dns_save_config();
     }
     char a[INET_TEXT], b[INET_TEXT], c[16], m[18];
