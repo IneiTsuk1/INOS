@@ -250,10 +250,25 @@ static bool run(uint64_t ms, bool tell) {
 
 struct level { long free_kb; long threads; };
 
+/* What the disk cache and the file systems' journals hold counts as free: they
+   fill up, to a limit, while files are written, and that is no leak. */
+static long disk_cache_kb(void) {
+    char line[80];
+    long kb = 0, journals = 0;
+    FILE *f = fopen("/proc/meminfo", "r");
+    while (f && fgets(line, sizeof(line), f)) {
+        sscanf(line, "DiskCache: %ld", &kb);
+        sscanf(line, "Journals: %ld", &journals);
+    }
+    if (f) fclose(f);
+    return kb + journals;
+}
+
 static struct level level(void) {
+    long cache = disk_cache_kb();
     struct sysinfo info = { 0 };
     sysinfo(&info);
-    return (struct level){ (long)(info.freeram * info.mem_unit / 1024), (long)info.procs };
+    return (struct level){ (long)(info.freeram * info.mem_unit / 1024) + cache, (long)info.procs };
 }
 
 int main(int argc, char **argv) {
@@ -278,7 +293,7 @@ int main(int argc, char **argv) {
         usleep(100000);                         /* the idle threads free what has ended */
         after = level();
     }
-    printf("stress: free memory %ld KiB before, %ld KiB after; %ld threads before, %ld after\n",
+    printf("stress: free memory and disk cache %ld KiB before, %ld KiB after; %ld threads before, %ld after\n",
            before.free_kb, after.free_kb, before.threads, after.threads);
     bool kept = before.free_kb - after.free_kb < LEAK_LIMIT_KB, ended = after.threads <= before.threads;
     if (!right) printf("stress: FAILED: a program was wrong (seed %lu)\n", (unsigned long)seed);

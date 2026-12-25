@@ -143,8 +143,8 @@ jobs:
         run: |
           git worktree add ../base "${BEFORE:-origin/main}"
           cp -r limine-binary third_party ../base/
+          cp src/limine.h src/font8x16.h src/font8x16_more.h ../base/src/
           cd ../base
-          ./get-deps.sh
           make -j"$(nproc)" MKE2FS=$MKE2FS test.iso root.img disk.img
 
       - name: Benchmarks

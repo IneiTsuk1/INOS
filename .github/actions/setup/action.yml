@@ -20,7 +20,8 @@ runs:
 
     - name: Download Limine and the font
       shell: bash
-      run: ./get-deps.sh
+      # It goes on where it stopped: a server that is busy for a moment is no failure.
+      run: for i in 1 2 3 4; do ./get-deps.sh && exit 0; sleep $((i * 15)); done; exit 1
 
     - name: Build
       shell: bash

@@ -54,6 +54,8 @@ struct buffer {
     struct buffer *newer, *older;       /* all of the transaction's */
 };
 
+static uint64_t buffers_everywhere;     /* of all journals, for /proc/meminfo */
+
 #define HASH_SIZE  128                  /* a power of two */
 #define CAPACITY_MAX 1024               /* blocks: 4 MiB of memory at most */
 
@@ -167,6 +169,7 @@ fail:
 static void free_buffers(struct buffer *b, bool by_age) {
     while (b) {
         struct buffer *next = by_age ? b->older : b->hash_next;
+        __atomic_sub_fetch(&buffers_everywhere, 1, __ATOMIC_RELAXED);
         kfree(b->data);
         kfree(b);
         b = next;
@@ -189,6 +192,10 @@ uint32_t journal_capacity(const struct journal *j) {
 
 uint32_t journal_used(const struct journal *j) {
     return __atomic_load_n(&j->used, __ATOMIC_ACQUIRE);
+}
+
+uint64_t journal_buffers(void) {
+    return __atomic_load_n(&buffers_everywhere, __ATOMIC_RELAXED);
 }
 
 uint64_t journal_commits(const struct journal *j) {
@@ -224,6 +231,7 @@ enum journal_room journal_reserve(struct journal *j, uint32_t blocks) {
         j->free = b;
         lock_release(&j->lock);
         j->buffers++;
+        __atomic_add_fetch(&buffers_everywhere, 1, __ATOMIC_RELAXED);
     }
     j->reserved += blocks;
     return JOURNAL_OK;
