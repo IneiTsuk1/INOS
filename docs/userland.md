@@ -6,7 +6,7 @@ it. The review items it covers are 1, 11 and 66 to 70.
 
 ## Floating point in programs (item 66)
 
-The kernel is built with `-mno-sse`, so the x87 and SSE registers belong to
+The kernel is built with `-mno-sse`, so the x87, SSE and AVX registers belong to
 user programs only. `src/fpu.c` keeps them per thread:
 
 - Every CPU sets `CR4.OSFXSR` and `CR4.OSXMMEXCPT`, clears `CR0.EM` and
@@ -16,27 +16,39 @@ user programs only. `src/fpu.c` keeps them per thread:
   0x1F80) and marks the thread `fpu_used`. A thread that never computes in
   floating point never pays anything.
 - `schedule()` calls `fpu_switch` before `switch_context`: the old thread's
-  state is saved with `FXSAVE` into `struct thread`'s 512-byte, 16-byte
-  aligned area if it used the FPU, and the next thread's is loaded with
-  `FXRSTOR`, or `CR0.TS` is set again.
+  state is saved into `struct thread` if it used the FPU, and the next
+  thread's is loaded, or `CR0.TS` is set again.
+- If the CPU has AVX, `CR4.OSXSAVE` and `XCR0` turn it on, and the state is
+  saved and loaded with `XSAVE` and `XRSTOR`: 832 bytes, 64-byte aligned
+  (x87 and SSE, a header, the upper halves of ymm0-ymm15). The first CPU
+  decides for them all. Without AVX it is `FXSAVE` and `FXRSTOR`, 512
+  bytes, and an AVX instruction is `SIGILL`.
 - `fork` copies the caller's live state into the child; `execve` drops it;
   a new pthread starts without one.
 - A signal handler starts with a clean state. The interrupted state is
-  saved in the signal frame and comes back with `sigreturn` (MXCSR's
-  reserved bits are cleared first, so a program cannot make `FXRSTOR`
-  fault in the kernel). If the thread had no state, the handler's is
+  saved in the signal frame and comes back with `sigreturn` (reserved bits
+  in MXCSR and in XSAVE's header are cleared first, so a program cannot make
+  the load fault in the kernel). If the thread had no state, the handler's is
   dropped on return.
 - Vectors 16 (x87 error) and 19 (SIMD error) are `SIGFPE`, as divide by
   zero (vector 0) already was. QEMU's emulator (TCG) never raises vector
   19, so the self-test accepts the flag being set there instead.
-- Only the x87 and SSE state is saved (`FXSAVE`, not `XSAVE`). AVX is not
-  enabled in `XCR0`, so an AVX instruction is `SIGILL`, never silently
-  corrupted state.
+- AVX-512 is not enabled in `XCR0`, so it is `SIGILL`, never silently
+  corrupted state. Its registers would make the signal frame larger than
+  the smallest signal stack (`MINSIGSTKSZ`, 2048 bytes).
+
+Programs are built for any x86-64 CPU, so the compiler does not use AVX by
+itself. A program that wants it marks a function with
+`__attribute__((target("avx2")))`, and calls it only after checking that the
+CPU has it (`cpuid`) and the kernel turned it on (`OSXSAVE`, then `xgetbv`),
+as `kernel_has_avx` in `user/fputest.c` does.
 
 `USER_CFLAGS` no longer has `-mno-sse`, and `-nostdlibinc` keeps the host's
 `/usr/include` out of program builds. `fputest` checks threads computing at
 once, a handler that clobbers xmm registers and the rounding mode, fork,
-execve and both kinds of `SIGFPE`.
+execve and both kinds of `SIGFPE`; the same for ymm registers, and a signal
+frame the handler spoiled. `make AVX=0` with any QEMU target leaves AVX out
+of the CPU, to test the other way.
 
 ## The C library (items 66, 67)
 
