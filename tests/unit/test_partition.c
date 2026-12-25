@@ -21,7 +21,7 @@ bool blockdev_read(struct blockdev *d, uint64_t lba, uint32_t n, void *buffer) {
 
 bool blockdev_add(struct blockdev *d) {
     if (count < 16) found[count++] = *d;
-    return false;                               /* so that the caller frees it */
+    return false;                               /* so that the caller can use the struct again */
 }
 
 static int scan(const char *name) {
