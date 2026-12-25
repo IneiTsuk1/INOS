@@ -298,6 +298,7 @@ syscalls | grep "interrupts on"
 # what came out of QEMU's audio afterwards)
 gfx info | grep write-combining
 clocks | grep "Measured against: HPET"
+clocks test
 serial test
 acpi | grep "power button"
 usb | grep "keyboard on port"

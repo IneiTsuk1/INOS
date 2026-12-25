@@ -16,6 +16,7 @@
 #define LAPIC_ID            0x020
 #define LAPIC_EOI           0x0B0   /* write 0: "end of interrupt"            */
 #define LAPIC_SPURIOUS      0x0F0   /* spurious vector + the APIC on/off bit  */
+#define LAPIC_IRR           0x200   /* 256 bits in 8 registers: interrupts waiting */
 #define LAPIC_ICR_LOW       0x300   /* interrupt command: what to send ...    */
 #define LAPIC_ICR_HIGH      0x310   /* ... and to whom                        */
 #define LAPIC_LVT_TIMER     0x320   /* the timer's vector and mode            */
@@ -117,6 +118,27 @@ static void measure_with_pit(uint32_t *counts_10ms) {
     *counts_10ms = (0xFFFFFFFF - left) / 10;
 }
 
+/* Does the TSC-deadline mode do what CPUID says? Without a timer nothing
+   would ever wake, so try it once: arm it for 100 us from now with
+   interrupts off, and watch for its interrupt to wait in the APIC, not
+   before its time. (Once they are on again, it counts as one early tick.) */
+static bool tsc_deadline_works(void) {
+    uint64_t flags = interrupts_off();
+    lapic_write(LAPIC_LVT_TIMER, LAPIC_TIMER_VECTOR | TIMER_TSC_DEADLINE);
+    __asm__ volatile ("mfence" ::: "memory");       /* see lapic_timer_start */
+    uint64_t deadline = tsc_now() + tsc_per_ms / 10;
+    write_msr(MSR_TSC_DEADLINE, deadline);
+    uint64_t now;
+    bool fired;
+    do {
+        fired = lapic_read(LAPIC_IRR + LAPIC_TIMER_VECTOR / 32 * 0x10) & (1u << (LAPIC_TIMER_VECTOR % 32));
+        now = tsc_now();
+    } while (!fired && now < deadline + tsc_per_ms * 50);
+    if (!fired) lapic_write(LAPIC_LVT_TIMER, LVT_MASKED);
+    interrupts_restore(flags);
+    return fired && now >= deadline;
+}
+
 void lapic_timer_init(void) {
     /* The timer runs at the CPU's bus clock, which differs between machines. */
     lapic_write(LAPIC_TIMER_DIVIDE, TIMER_DIVIDE_16);
@@ -127,6 +149,10 @@ void lapic_timer_init(void) {
     uint32_t eax, ebx, ecx, edx;
     __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
     tsc_deadline = (ecx >> 24) & 1;
+    if (tsc_deadline && !tsc_deadline_works()) {
+        kprintf("Local APIC timer: the CPU's TSC-deadline mode does not work\n");
+        tsc_deadline = false;
+    }
     kprintf("Local APIC timer: %u counts per 10 ms; TSC: %lu MHz; %s; measured against %s\n",
             counts_per_tick, tsc_per_ms / 1000, tsc_deadline ? "TSC-deadline mode" : "one-shot mode",
             refclock_name() ? refclock_name() : "the PIT");

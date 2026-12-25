@@ -359,7 +359,14 @@ TESTDISKFLAGS := -drive id=vd,file=$(TESTDIR)/test-vdisk.img,format=raw,if=none 
 # whose output QEMU writes to $(TESTDIR)/test-audio.wav.
 TESTHWFLAGS := -device usb-kbd,bus=xhci.0,id=ukbd -device usb-mouse,bus=xhci.0,id=umouse \
                -device ich9-intel-hda -device hda-output,audiodev=snd0
-TESTQEMUFLAGS := -M q35 -cpu $(QEMUCPU) -smp $(TESTCPUS) -device edu \
+# With KVM=1 the machine runs on the PC's own CPU, through Linux's /dev/kvm.
+# That is the only way QEMU has the local APIC timer's TSC-deadline mode:
+# its emulated CPU has just the one-shot mode.
+TESTCPU := $(QEMUCPU)
+ifeq ($(KVM),1)
+TESTCPU := $(TESTCPU),+tsc-deadline -accel kvm
+endif
+TESTQEMUFLAGS := -M q35 -cpu $(TESTCPU) -smp $(TESTCPUS) -device edu \
                  -nic user,model=e1000e -m 256M -cdrom $(BENCH_FROM)/test.iso -serial stdio \
                  -display none -no-reboot -boot d \
                  -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
@@ -371,7 +378,7 @@ TESTQEMUFLAGS := -M q35 -cpu $(QEMUCPU) -smp $(TESTCPUS) -device edu \
                  $(TESTDISKFLAGS) $(TESTHWFLAGS) \
                  -audiodev wav,id=snd0,path=$(TESTDIR)/test-audio.wav
 # The hardware tests boot myos.iso (the normal shell) on the same disks.
-HWQEMUFLAGS := -M q35 -cpu $(QEMUCPU) -smp $(TESTCPUS) -m 256M -cdrom myos.iso \
+HWQEMUFLAGS := -M q35 -cpu $(TESTCPU) -smp $(TESTCPUS) -m 256M -cdrom myos.iso \
                -no-reboot -boot d -device piix3-ide,id=piix \
                -drive id=root,file=$(TESTDIR)/test-root.img,format=raw,if=none \
                -device ide-hd,drive=root,bus=piix.0,unit=0 \
