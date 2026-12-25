@@ -1097,6 +1097,7 @@ static void reap_dead_threads(void) {
             __atomic_sub_fetch(&dead->owner->extra_threads, 1, __ATOMIC_SEQ_CST);
         }
         cpu_times_put(dead->times);             /* never ran to its end */
+        kfree(dead->start_frame);               /* NULL once it has run */
         kstack_free(dead->stack);
         kfree(dead);
         dead = following;

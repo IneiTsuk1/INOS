@@ -94,6 +94,8 @@ struct thread {
     /* Standard input and output, for a program the shell runs (step 28). */
     struct thread *prints_for;  /* print as this thread (the shell); NULL: screen */
     char *input;                /* what came down a pipe, from kmalloc, or NULL */
+    void *start_frame;          /* fork, thread_spawn: its first registers, from kmalloc, until
+                                   it runs; one killed before that never frees them itself */
     uint64_t input_length, input_offset;
     bool keyboard_input;        /* no pipe: read standard input from the keyboard */
     bool reading_keyboard;      /* inside a keyboard read now: let it end itself */
