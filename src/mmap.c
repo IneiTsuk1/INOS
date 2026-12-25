@@ -77,11 +77,16 @@ static struct vm_area *find_in(struct vm_area *list, uint64_t address) {
 /* A program's threads share its memory map (sys_thread.c): one at a time
    may change it, or fault, holding its process's vm_mutex. A program
    with one thread needs no lock: nothing else uses its map (swap keeps
-   out by reclaim_busy). The holder may come back in (a fault inside
-   mmap's own work, a copy to user memory): it goes straight on. */
+   out while it is in a system call or a fault; but if swap began when there
+   were more threads, it is still busy, and we wait for its end). The
+   holder may come back in (a fault inside mmap's own work, a copy to user
+   memory): it goes straight on. */
 bool vm_enter(struct thread *p) {
     struct thread *me = thread_current();
-    if (me == p && __atomic_load_n(&p->extra_threads, __ATOMIC_SEQ_CST) == 0) return false;
+    if (me == p && __atomic_load_n(&p->extra_threads, __ATOMIC_SEQ_CST) == 0) {
+        if (__atomic_load_n(&p->reclaim_busy, __ATOMIC_SEQ_CST)) thread_reclaim_wait(p);
+        return false;
+    }
     if (__atomic_load_n(&p->vm_mutex.owner, __ATOMIC_ACQUIRE) == me) return false;
     mutex_lock(&p->vm_mutex);
     return true;
@@ -93,6 +98,11 @@ void vm_leave(struct thread *p, bool locked) {
 
 static struct vm_area *find_area(struct thread *t, uint64_t address) {
     return find_in(t->areas, address);
+}
+
+bool vm_address_shared(struct thread *t, uint64_t address) {
+    struct vm_area *a = find_area(t, address);
+    return a != NULL && a->shared;
 }
 
 /* The page table bits for a region's rights. PROT_NONE pages are mapped
@@ -173,7 +183,7 @@ static uint64_t pageout_range(struct thread *t, bool self, uint64_t start, uint6
     struct taken taken[BATCH];
     int count = 0;
     uint64_t done = 0, low = 0, high = 0;
-    for (uint64_t page = start; page < end && done + (uint64_t)count < want; page += PAGE_SIZE) {
+    for (uint64_t page = start; page < end && done + (uint64_t)count < want && swap_has_room(); page += PAGE_SIZE) {
         uint64_t *pte = vmm_user_entry(t->address_space, page);
         if (pte == NULL) {                      /* no page table (or a 2 MiB page): skip it all */
             page = ((page + HUGE_SIZE) & ~(HUGE_SIZE - 1)) - PAGE_SIZE;
@@ -228,12 +238,20 @@ static uint64_t pageout_thread(struct thread *t, bool self, uint64_t want) {
     return done;
 }
 
+/* Does this thread hold a mutex, other than the one of its own process's
+   memory map? Writing to the swap file takes the file system's, and it may
+   be the one. (Whoever has a file system's mutex never waits for a map's.) */
+static bool holds_other_mutex(void) {
+    struct thread *me = thread_current(), *p = thread_process(me);
+    bool map = __atomic_load_n(&p->vm_mutex.owner, __ATOMIC_ACQUIRE) == me;
+    return me->mutexes_held > (map ? 1 : 0);
+}
+
 /* Make room: write up to `want` pages of programs to swap, other programs
-   first (round robin), then our own. Not while we hold a mutex: writing
-   to the swap file takes the file system's, and it may be the one. */
+   first (round robin), then our own. */
 uint64_t vm_reclaim(uint64_t want) {
     struct thread *me = thread_current();
-    if (!swap_enabled() || me == NULL || me->mutexes_held > 0) return 0;
+    if (!swap_has_room() || me == NULL || holds_other_mutex()) return 0;
     me = thread_process(me);                    /* our own pages: our process's */
     __atomic_add_fetch(&reclaim_runs, 1, __ATOMIC_RELAXED);
     uint64_t done = 0;
@@ -244,7 +262,11 @@ uint64_t vm_reclaim(uint64_t want) {
         done += pageout_thread(victim, false, want - done);
         thread_reclaim_end(victim);
     }
-    if (done < want && me->address_space && !me->no_swap) done += pageout_thread(me, true, want - done);
+    if (done < want && me->address_space && !me->no_swap) {
+        bool locked = vm_enter(me);             /* held already, if this is for a page fault */
+        done += pageout_thread(me, true, want - done);
+        vm_leave(me, locked);
+    }
     return done;
 }
 
@@ -536,11 +558,15 @@ static bool copy_on_write(struct thread *t, uint64_t page, uint64_t *pte) {
     return true;
 }
 
-static bool fault(struct thread *t, uint64_t address, bool write) {
+static bool fault(struct thread *t, uint64_t address, bool write, bool missing) {
     uint64_t page = address & ~(uint64_t)(PAGE_SIZE - 1);
     struct vm_area *a;
     uint64_t flags = promised(t, page, &a);
     if (flags == 0 || (write && !(flags & PTE_WRITABLE))) return false;
+    /* While we waited for the map, another thread may have faulted on the same
+       page and put it there, or copied it: then ours is done too. (Not when a
+       page was there and did not allow a read or a jump: that is real.) */
+    if ((missing || write) && vmm_is_user_page(page, write)) return true;
     uint64_t *pte = vmm_user_pte(t->address_space, page);
     if (pte) {
         /* There already: only a write to a copy-on-write page is ours to
@@ -559,7 +585,7 @@ static bool fault(struct thread *t, uint64_t address, bool write) {
     return map_page(t, page, flags, a, write);
 }
 
-bool vm_fault(uint64_t address, bool write) {
+bool vm_fault(uint64_t address, bool write, bool missing) {
     struct thread *me = thread_current();
     struct thread *t = thread_process(me);      /* the memory map is the process's */
     t->out_of_memory = false;
@@ -570,7 +596,7 @@ bool vm_fault(uint64_t address, bool write) {
     __atomic_add_fetch(&t->in_fault, 1, __ATOMIC_SEQ_CST);
     thread_reclaim_wait(t);
     bool locked = vm_enter(t);
-    bool ok = fault(t, address, write);
+    bool ok = fault(t, address, write, missing);
     vm_leave(t, locked);
     __atomic_sub_fetch(&t->in_fault, 1, __ATOMIC_SEQ_CST);
     me->sys_tsc += tsc_now() - start;           /* kernel time (time command) */
@@ -583,7 +609,7 @@ bool vm_is_stack_guard(const struct thread *t, uint64_t address) {
 }
 
 bool vm_populate(uint64_t address, bool write) {
-    return vm_fault(address, write);
+    return vm_fault(address, write, true);
 }
 
 static bool overlaps(struct thread *t, uint64_t start, uint64_t end) {
@@ -844,7 +870,7 @@ static int64_t range_call_locked(uint64_t address, uint64_t length, int what) {
         for (uint64_t page = address; page < end; page += PAGE_SIZE) {
             struct vm_area *a;
             if (promised(t, page, &a) == 0) return -ENOMEM;
-            if (!vmm_user_pte(t->address_space, page) && !vm_fault(page, false)) return -ENOMEM;
+            if (!vmm_user_pte(t->address_space, page) && !vm_fault(page, false, true)) return -ENOMEM;
         }
         if (what == VM_MLOCK) {
             if (!split_at(t, address) || !split_at(t, end)) return -ENOMEM;
@@ -871,7 +897,7 @@ static int64_t range_call_locked(uint64_t address, uint64_t length, int what) {
         /* MADV_PAGEOUT: write the range's private pages to swap now. */
         if (!covered(t, address, end)) return -ENOMEM;
         if (!swap_enabled()) return 0;          /* advice: nothing to do */
-        if (t->mutexes_held > 0) return -EAGAIN;
+        if (holds_other_mutex()) return -EAGAIN;
         for (struct vm_area *a = t->areas; a; a = a->next) {
             uint64_t from = a->start > address ? a->start : address;
             uint64_t to = a->end < end ? a->end : end;

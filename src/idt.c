@@ -180,6 +180,12 @@ static void dispatch(struct interrupt_frame *frame) {
         return;
     }
 
+    /* The address a page fault was about. Read once, before anything can
+       sleep: another thread's fault on this CPU changes it. (A double fault, 8,
+       comes from one on a stack's guard page.) */
+    uint64_t cr2 = 0;
+    if (frame->vector == 14 || frame->vector == 8) __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+
     /* A page fault on a page that is promised but not there yet (demand
        paging), or a write to a copy-on-write page after fork (mmap.c):
        map or copy it, and the instruction runs again. A present page
@@ -187,9 +193,7 @@ static void dispatch(struct interrupt_frame *frame) {
        buffer before it writes there, so its own fault on one is a bug
        (SMAP), reported below. */
     if (frame->vector == 14 && (!(frame->error_code & 1) || (frame->error_code & 4))) {
-        uint64_t cr2;
-        __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
-        if (vm_fault(cr2, frame->error_code & 2)) return;
+        if (vm_fault(cr2, frame->error_code & 2, !(frame->error_code & 1))) return;
         /* No memory for the page it needs: the program cannot go on, and
            a handler could not run either (it would need memory too). End
            it with SIGKILL, as Linux's out-of-memory killer does. */
@@ -217,8 +221,6 @@ static void dispatch(struct interrupt_frame *frame) {
         if (signal_fault(sig)) return;
         /* As errors: if the program's output goes into a pipe, this
            message should still reach the screen. */
-        uint64_t cr2 = 0;
-        if (frame->vector == 14) __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
         if (frame->vector == 14 && vm_is_stack_guard(thread_current(), cr2)) {
             kprintf_error("\n[user] thread %d: stack overflow at %p: it ran past the bottom of "
                           "its %d KiB stack (touched %p)\n", thread_current()->id,
@@ -240,8 +242,6 @@ static void dispatch(struct interrupt_frame *frame) {
        forever. (Linux cannot be sure either, so after an oops it marks
        itself "tainted": something may be left half done.) */
     if (frame->vector == 14) {
-        uint64_t cr2;
-        __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
         struct thread *t = thread_current();
         if (cr2 < USER_SPACE_END && t->address_space != 0 && t->mutexes_held == 0) {
             const char *what =
@@ -262,8 +262,6 @@ static void dispatch(struct interrupt_frame *frame) {
        Linux stops the whole machine here; we end the thread, so that the
        demo can carry on. */
     if (frame->vector == 8) {
-        uint64_t cr2;
-        __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
         struct thread *t = thread_current();
         if (kstack_is_guard(cr2) && t->stack != NULL && t->mutexes_held == 0) {
             kprintf_error("\n[kernel] thread %d (%s): kernel stack overflow, it touched the guard page at %p\n",
@@ -285,11 +283,7 @@ static void dispatch(struct interrupt_frame *frame) {
     kprintf("\n*** KERNEL PANIC: %s (vector %lu) ***\n",
             exception_names[frame->vector], frame->vector);
     kprintf("Error code: 0x%lx\n", frame->error_code);
-    if (frame->vector == 14) {
-        uint64_t cr2;
-        __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
-        kprintf("Bad address (CR2): %p\n", (void *)cr2);
-    }
+    if (frame->vector == 14) kprintf("Bad address (CR2): %p\n", (void *)cr2);
     kprintf("RIP=%p  RSP=%p  RFLAGS=0x%lx\n", (void *)frame->rip, (void *)frame->rsp, frame->rflags);
     kprintf("RAX=%016lx RBX=%016lx RCX=%016lx RDX=%016lx\n", frame->rax, frame->rbx, frame->rcx, frame->rdx);
     kprintf("RSI=%016lx RDI=%016lx RBP=%016lx\n", frame->rsi, frame->rdi, frame->rbp);

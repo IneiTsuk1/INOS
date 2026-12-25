@@ -41,7 +41,9 @@ static const struct { int number; const char *text; } messages[] = {
     { ELOOP, "Too many levels of symbolic links" }, { ENOTSOCK, "Not a socket" },
     { EOPNOTSUPP, "Operation not supported" }, { EADDRINUSE, "Address already in use" },
     { ENOTCONN, "Not connected" }, { ETIMEDOUT, "Connection timed out" },
-    { ECONNREFUSED, "Connection refused" },
+    { ECONNREFUSED, "Connection refused" }, { EOVERFLOW, "Value too large" },
+    { EPROTOTYPE, "Protocol wrong type for socket" }, { EPROTONOSUPPORT, "Protocol not supported" },
+    { EISCONN, "Already connected" },
 };
 
 char *strerror(int error) {

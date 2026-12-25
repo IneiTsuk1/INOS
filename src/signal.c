@@ -155,7 +155,20 @@ static bool enter_handler(struct thread *t, struct interrupt_frame *frame, int s
     return true;
 }
 
+/* Go back to the instruction that made system call `number`, to make it
+   again: syscall and int 0x80 are both two bytes long, and the frame still
+   has every argument. */
+#define CALL_INSTRUCTION 2
+static void call_again(struct interrupt_frame *frame, uint64_t number) {
+    frame->rip -= CALL_INSTRUCTION;
+    frame->rax = number;
+}
+
 void signal_deliver(struct interrupt_frame *frame) {
+    signal_deliver_interrupted(frame, 0, RESTART_NEVER);
+}
+
+void signal_deliver_interrupted(struct interrupt_frame *frame, uint64_t number, enum call_restart restart) {
     struct thread *t = thread_current();
     if ((frame->cs & 3) != 3) return;
     while (thread_signal_pending(t)) {
@@ -174,9 +187,14 @@ void signal_deliver(struct interrupt_frame *frame) {
             }
             exit_program_signal(sig);
         }
+        /* The handler's sigreturn goes to where the frame says now. */
+        if (restart == RESTART_CALL && (thread_process(t)->signal_actions[sig].flags & SA_RESTART)) {
+            call_again(frame, number);
+        }
         if (!enter_handler(t, frame, sig)) exit_program_signal(SIGSEGV);   /* no stack left */
         return;                                 /* one handler at a time */
     }
+    if (restart != RESTART_NEVER) call_again(frame, number);
 }
 
 void signal_return(struct interrupt_frame *frame) {

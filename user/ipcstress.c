@@ -330,23 +330,25 @@ static void on_signal(int sig) {
 }
 
 /* Both ends wait a lot and are interrupted all the time. A call that says EINTR
-   has done nothing: the same message is sent again, and must not arrive twice. */
+   has done nothing, so the kernel makes it again (the sender's, SA_RESTART) or we
+   do (the receiver's): no message may be lost, or arrive twice. */
 static void interrupted(uint64_t ms) {
     int listener = channel_listen(NAME);
     uint64_t end = uptime() + ms;
     pid_t sender = start();
     if (sender == 0) {
-        signal(SIGUSR1, on_signal);
+        signal(SIGUSR1, on_signal);             /* with SA_RESTART: its calls never say EINTR */
         int server = channel_connect(NAME);
         close(listener);
         uint32_t number = 0;
         while (uptime() < end) {
             if (channel_send(server, &number, sizeof(number), -1) == sizeof(number)) number++;
-            else if (errno != EINTR) _exit(1);
+            else _exit(1);
         }
         _exit(signals > 0 ? 0 : 2);
     }
-    signal(SIGUSR1, on_signal);
+    struct sigaction act = { on_signal, 0, 0 };
+    sigaction(SIGUSR1, &act, NULL);
     int client = channel_accept(listener);
     pid_t me = getpid(), pest = start();
     if (pest == 0) {

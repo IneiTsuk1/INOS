@@ -21,6 +21,8 @@ struct mutex {
 };
 
 void mutex_lock(struct mutex *m);
+/* Take it only if it is free now: false if not. Never sleeps. */
+bool mutex_trylock(struct mutex *m);
 void mutex_unlock(struct mutex *m);
 
 /* A sleeping reader-writer lock: many threads may hold it shared (to
