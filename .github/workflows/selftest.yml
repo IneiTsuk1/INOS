@@ -9,9 +9,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {n: deadline-4, cpu: "+tsc-deadline", smp: 4}
-          - {n: deadline-1, cpu: "+tsc-deadline", smp: 1}
-          - {n: oneshot-1, cpu: "-tsc-deadline", smp: 1}
+          - {n: deadline-4, cpu: "qemu64,+smep,+smap,+rdrand,+fsgsbase,+tsc-deadline", smp: 4}
+          - {n: deadline-1, cpu: "qemu64,+smep,+smap,+rdrand,+fsgsbase,+tsc-deadline", smp: 1}
+          - {n: oneshot-4, cpu: "qemu64,+smep,+smap,+rdrand,+fsgsbase,-tsc-deadline", smp: 4}
+          - {n: host-4, cpu: "host", smp: 4}
     name: ${{ matrix.n }}
     steps:
       - uses: actions/checkout@v4
@@ -19,4 +20,4 @@ jobs:
       - env: {CPU: "${{ matrix.cpu }}", SMP: "${{ matrix.smp }}"}
         run: |
           grep -m1 "model name" /proc/cpuinfo; sudo chmod 666 /dev/kvm
-          timeout 100 ./tests/probe.sh build/kernel
+          ./tests/probe.sh

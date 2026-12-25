@@ -2401,7 +2401,7 @@ void syscall_init_cpu(void) {
        and 0x10). Bits 48-63: sysret loads SS from it + 8 and CS from it
        + 16, with RPL 3: 0x18 and 0x20, our user data and code. That is
        why the GDT has user data before user code. */
-    msr_write(MSR_STAR, ((uint64_t)(USER_DATA - 8) << 48) | ((uint64_t)KERNEL_CODE << 32));
+    msr_write(MSR_STAR, ((uint64_t)((USER_DATA - 8) | 3) << 48) | ((uint64_t)KERNEL_CODE << 32));
     msr_write(MSR_LSTAR, (uint64_t)syscall_entry);
     /* Interrupts off, like int 0x80's interrupt gate; no single-stepping
        into the kernel; the direction flag clear for C; and AC clear, so
