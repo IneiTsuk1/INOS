@@ -30,8 +30,14 @@ int umount(const char *path);
    microseconds, or -1: ETIMEDOUT after `ms`, ENODEV without a network card,
    ENOTCONN without an address. `ttl` may be NULL. */
 int64_t ping(uint32_t ip, uint64_t ms, uint32_t *ttl);
+/* The same, for IPv4 and IPv6 (the port does not matter). */
+int64_t ping_address(const struct net_address *to, uint64_t ms, uint32_t *ttl);
 /* Ask the network for an address again (DHCP). Root only. */
 int net_renew(void);
+/* Use a fixed IPv4 address from now on, or DHCP. Root only. -1 with EINVAL
+   if the address, netmask and gateway do not fit together. It is gone after
+   a restart, unless /etc/network says the same. */
+int net_configure(const struct net_setup *setup);
 
 /* ---- Programs ---- */
 /* Start the program `request->path` as a child (a bare name is looked for
@@ -170,7 +176,10 @@ ssize_t channel_send(int channel, const void *data, size_t length, int fd);
 ssize_t channel_receive(int channel, void *buffer, size_t size, int *fd);
 int channel_peer(int channel, struct channel_peer *peer);
 
-/* ---- Sockets (step 51), still in their first shapes ---- */
+/* ---- Sockets (step 51), still in their first shapes ----
+   With O_NONBLOCK (fcntl), calls that would wait fail with EAGAIN, and
+   connect with EINPROGRESS: poll says POLLOUT when it is done, and SO_ERROR
+   how it went. docs/network.md has the details. */
 int socket(int type);                         /* SOCKET_TCP or SOCKET_UDP */
 int bind(int s, uint16_t port);
 int listen(int s);
@@ -179,6 +188,11 @@ int connect(int s, const struct net_address *to);
 ssize_t sendto(int s, const void *data, size_t length, const struct net_address *to);
 ssize_t recvfrom(int s, void *buffer, size_t size, struct net_address *from);
 int timeout(int s, uint64_t ms);              /* reads give up after ms (0: never) */
+int setsockopt(int s, int level, int option, const void *value, uint32_t size);
+int getsockopt(int s, int level, int option, void *value, uint32_t *size);
+int shutdown(int s, int how);                 /* SHUT_WR: we send no more, but still read */
+int getsockname(int s, struct net_address *ours);
+int getpeername(int s, struct net_address *theirs);
 
 /* ---- Printing without printf ---- */
 void print(const char *text);

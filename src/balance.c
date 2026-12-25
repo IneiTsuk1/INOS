@@ -34,7 +34,7 @@ static bool ioapic_route(int n, int cpu) { return irq_route(n, cpu); }
 static uint64_t msi_count(int n) { (void)n; return edu_total(); }
 static int msi_target(int n) { (void)n; return edu_target(); }
 static bool msi_route(int n, int cpu) { (void)n; return edu_route(cpu); }
-static uint64_t queue_count(int n) { return msix_count(n); }
+static uint64_t queue_count(int n) { return msix_total(n); }
 static int queue_target(int n) { return msix_target(n); }
 static bool queue_route(int n, int cpu) { return msix_route(n, cpu); }
 

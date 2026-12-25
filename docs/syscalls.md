@@ -106,7 +106,7 @@ entry, so it returns `ENOSYS`.
 | 28 | `sync()` | yes | Writes what the block cache holds and empties the disks' own caches, before it returns |
 | 29 | `fcntl(fd, cmd, arg)` | yes | `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). For shared memory, `F_ADD_SEALS` with `F_SEAL_SHRINK` (it can never get smaller: `ftruncate` gives `EPERM`) and `F_SEAL_SEAL` (no more seals), and `F_GET_SEALS` |
 | 30 | `ftruncate(fd, len)` | partial | Shared memory: any size up to 256 MiB. A file: only 0 or its current size, else `ENOTSUP` |
-| 31 | `poll(fds, n, timeout)` | yes | Up to 64 descriptors. `POLLIN`, `POLLOUT`, and `POLLERR`, `POLLHUP`, `POLLNVAL` always. Timeout in ms: 0 just looks, -1 waits for ever. A signal gives `EINTR`. Pipes and channels, and so windows, wake a poll at once; sockets and the keyboard are looked at every 10 ms. A pipe has `POLLOUT` with room for `PIPE_BUF` bytes. Files are always ready |
+| 31 | `poll(fds, n, timeout)` | yes | Up to 64 descriptors. `POLLIN`, `POLLOUT`, and `POLLERR`, `POLLHUP`, `POLLNVAL` always. Timeout in ms: 0 just looks, -1 waits for ever. A signal gives `EINTR`. Pipes, channels (and so windows) and sockets wake a poll at once; the keyboard is looked at every 10 ms. A pipe has `POLLOUT` with room for `PIPE_BUF` bytes. Files are always ready |
 | 32 | `ioctl(fd, request, arg)` | partial | For terminals; anything else gives `ENOTTY`. `TCGETS` and `TCSETS` (`tcgetattr`, `tcsetattr`): on the text console only `ECHO` counts; a pseudo-terminal has `ICANON`, `ECHO`, `ECHONL`, `ISIG`, `ICRNL`, `OPOST` and `ONLCR`. `TIOCGWINSZ`: its size in characters. For pseudo-terminals also `TIOCSWINSZ` (sends `SIGWINCH`) and `TIOCSCTTY` (a session leader's group gets its signals) |
 | 33 | `statvfs(path, st)` | yes | How full a file system is. `f_bavail` is `f_bfree`; `f_blocks` is 0 for one that does not count, such as `/proc`. FAT counts its free clusters the first time |
 | 34, 35 | `mount(source, path, type)`, `umount(path)` | inos's own | Root only, with every right (`EPERM`). `source` is a disk's name (`vda1`) or `tmpfs`; `type` may be `NULL`. `EBUSY` for a disk that is mounted, a place that is taken, or an unmount while files are open; `ENODEV`, `EINVAL` for no known file system |
@@ -338,13 +338,17 @@ or be woken.
 
 | # | Call | Status | Notes |
 | --- | --- | --- | --- |
-| 150-157 | `socket`, `bind`, `listen`, `accept`, `connect`, `sendto`, `recvfrom`, `socktimeout` | partial | Still in their step-51 forms: `socket(SOCKET_TCP or SOCKET_UDP)`, ports and `struct net_address` instead of `struct sockaddr_in`. They now go through the table and return `-errno` |
+| 150-157 | `socket`, `bind`, `listen`, `accept`, `connect`, `sendto`, `recvfrom`, `socktimeout` | partial | Still in their step-51 forms: `socket(SOCKET_TCP or SOCKET_UDP)`, ports and `struct net_address` (IPv4 or IPv6) instead of `struct sockaddr_in`. `O_NONBLOCK` and `poll` work ([network.md](network.md)) |
 | 158 | `ping(ip, ms, &ttl)` | inos's own | One ICMP echo: the round trip in microseconds. `ETIMEDOUT` after `ms` (at most 5000), `ENODEV` without a card, `ENOTCONN` without an address, `EPERM` for an app without the network |
 | 159 | `net_renew()` | inos's own | Ask DHCP for an address again. Root only |
+| 160, 161 | `setsockopt`, `getsockopt` | partial | `SO_BROADCAST`, `SO_ERROR`, `SO_TYPE`, `TCP_NODELAY`; every value is an `int`. Others give `ENOPROTOOPT` |
+| 162 | `shutdown(s, how)` | partial | `SHUT_WR` and `SHUT_RDWR` end our side. `SHUT_RD` alone gives `EOPNOTSUPP` |
+| 163, 164 | `getsockname`, `getpeername` | partial | With `struct net_address` |
+| 165 | `ping_address(&to, ms, &ttl)` | inos's own | `ping`, for IPv6 too |
+| 166 | `net_configure(&setup)` | inos's own | A fixed IPv4 address, or DHCP. Root only. `EINVAL` if the address, netmask and gateway do not fit together |
 
 **Next:** the POSIX shapes (`socket(AF_INET, SOCK_STREAM, 0)`, `struct
-sockaddr_in`, `send`, `recv`, `shutdown`, `getsockopt`, `setsockopt`,
-`getsockname`, `getpeername`), and then `AF_UNIX` under those names too.
+sockaddr_in`, `send`, `recv`), and then `AF_UNIX` under those names too.
 
 ### inos's own calls
 
@@ -373,6 +377,7 @@ They give `ENOSYS`, and will not be used again.
   shared memory at once, and checks that nothing is lost, mixed up, or left behind.
 - `run ipctest` covers calls that start again after a signal, `eventfd`, semaphores and Unix sockets.
 - `run threadtest swap` (after `swapon`) checks swap with threads.
-- `run admintest` covers `statvfs`, `mount`, `umount`, `ping` and `net_renew`.
+- `run admintest` covers `statvfs`, `mount`, `umount`, `ping`, `net_renew` and `net_configure`.
+- `run nettest` covers the sockets.
 - `make test` runs all of them in QEMU.
 - `syscalls` in the shell shows what every program has called so far.

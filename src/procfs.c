@@ -3,10 +3,13 @@
 #include "bcache.h"
 #include "cmdline.h"
 #include "cpu.h"
+#include "dhcp.h"
 #include "e1000e.h"
 #include "heap.h"
+#include "ipv6.h"
 #include "irq.h"
 #include "mutex.h"
+#include "neighbour.h"
 #include "net.h"
 #include "pmm.h"
 #include "print.h"
@@ -150,8 +153,15 @@ static void show_tasks(int pid) {
 /* How this machine is set up on the network; nothing if it is not. */
 static void show_net(int pid) {
     (void)pid;
-    char text[16];
+    char text[INET_TEXT];
+    struct ipv6_config v6;
+    ipv6_get_config(&v6);
+    if (!addr_is_zero(v6.link_local)) kprintf("IPv6 here: %s\n", addr_text(v6.link_local, text));
+    if (!addr_is_zero(v6.address)) kprintf("IPv6: %s/%d\n", addr_text(v6.address, text), v6.prefix_length);
+    if (!addr_is_zero(v6.gateway)) kprintf("IPv6 gateway: %s\n", addr_text(v6.gateway, text));
+    if (!addr_is_zero(v6.dns)) kprintf("IPv6 DNS: %s\n", addr_text(v6.dns, text));
     if (net.address == 0) return;
+    kprintf("From:    %s\n", net.fixed ? "a fixed setting" : net.lease_seconds ? "DHCP" : "the built-in setting");
     kprintf("Address: %s\n", ip_text(net.address, text));
     kprintf("Netmask: %s\n", ip_text(net.netmask, text));
     kprintf("Gateway: %s\n", ip_text(net.gateway, text));
@@ -169,7 +179,22 @@ static void show_netcard(int pid) {
     kprintf("MAC:      %s\n", mac_text(net.mac, text));
     kprintf("Link:     %s\n", e1000e_link_up() ? "up" : "down");
     kprintf("Lease:    %u s\n", net.lease_seconds);
+    kprintf("Left:     %u s\n", dhcp_seconds_left());
     kprintf("Sent:     %lu\nReceived: %lu\nDropped:  %lu\n", sent, received, dropped);
+}
+
+/* Every TCP connection and UDP port, for netstat: PROTOCOL LOCAL REMOTE STATE,
+   and the bytes that nobody read or acknowledged yet. */
+static void show_connections(int pid) {
+    (void)pid;
+    net_list_connections(false);
+}
+
+/* The machines on our network that we know, for arp: ADDRESS MAC STATE, and
+   the seconds since we heard from it. */
+static void show_neighbours(int pid) {
+    (void)pid;
+    neighbour_list();
 }
 
 /* The disks and what is mounted, for programs. A line for each disk and
@@ -217,6 +242,8 @@ static const struct proc_file files[] = {
     { "cache",      show_cache },
     { "net",        show_net },
     { "netcard",    show_netcard },
+    { "connections", show_connections },
+    { "neighbours", show_neighbours },
     { "volumes",    show_volumes },
     { "stat",       show_stat },
     { "tasks",      show_tasks },

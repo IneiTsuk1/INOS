@@ -180,7 +180,7 @@ static bool read_answer(struct fetch *f, int s, char to[URL_MAX]) {
     if (!ok) return false;
     if (wanted != SIZE_MAX) {
         /* Let the server close first: the side that does has to remember the
-           connection for a while, and the kernel has only a few. */
+           connection for a while. */
         if (got > 0 && f->length == wanted && read_some(f, s, CLOSE_MS) < 0) f->problem[0] = '\0';
         f->length = wanted;
     }
@@ -188,12 +188,13 @@ static bool read_answer(struct fetch *f, int s, char to[URL_MAX]) {
 }
 
 static bool get(struct fetch *f, const struct url *url, char to[URL_MAX]) {
-    struct net_address address = { 0, (uint16_t)url->port, 0 };
-    const char *wrong = resolve(url->host, &address.ip);
+    struct net_address address;
+    const char *wrong = resolve_address(url->host, &address);
     if (wrong) {
         snprintf(f->problem, sizeof(f->problem), "%.100s was not found: %s.", url->host, wrong);
         return false;
     }
+    address.port = (uint16_t)url->port;
     int s = socket(SOCKET_TCP);
     if (s < 0) return say(f, "This program may not use the network.");
     bool ok = false;

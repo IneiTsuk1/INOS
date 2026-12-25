@@ -134,6 +134,14 @@ enum syscall_number {
     SYS_PING        = 158,  /* one ICMP echo, and how long the answer took   */
     SYS_NET_RENEW   = 159,  /* ask DHCP for an address again (root only)     */
 
+    SYS_SETSOCKOPT  = 160,
+    SYS_GETSOCKOPT  = 161,
+    SYS_SHUTDOWN    = 162,
+    SYS_GETSOCKNAME = 163,
+    SYS_GETPEERNAME = 164,
+    SYS_PING_ADDRESS = 165, /* ping, for IPv6 too: takes a net_address       */
+    SYS_NET_CONFIGURE = 166,/* a fixed IPv4 address, or DHCP (root only)     */
+
     /* IPC (180-199) */
     SYS_SHM_OPEN    = 180,
     SYS_SHM_UNLINK  = 181,

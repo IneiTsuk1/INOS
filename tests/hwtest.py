@@ -12,7 +12,7 @@ Each test boots QEMU with the given arguments (myos.iso, not the
 self-test image), plus a serial port on our stdin/stdout and a QMP
 socket for "pressing buttons", then talks to the shell over the serial
 port. Python's standard library only."""
-import http.server, json, os, re, select, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import http.client, http.server, json, os, re, select, socket, struct, subprocess, sys, tempfile, threading, time, zlib
 
 BOOT_TIMEOUT = 90
 STEP_TIMEOUT = 30
@@ -1223,6 +1223,61 @@ def test_browser(args):
         server.shutdown()
 
 
+def test_web_server(args):
+    """httpd, asked from outside: QEMU sends a port of this machine to its port 80."""
+    with socket.socket() as s:                       # one that is free now
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    m = Machine(args + ["-nic", "user,model=e1000e,hostfwd=tcp:127.0.0.1:%d-:80" % port])
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (web server test)", False, m)
+            return
+        m.command("service stop session", "root:")
+        check("httpd starts", m.command("service start httpd", "on port 80"), m)
+
+        def ask(connection, path, method="GET"):
+            connection.request(method, path)
+            answer = connection.getresponse()
+            return answer.status, answer.read(), answer
+
+        first = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        status, page, answer = ask(first, "/")
+        ours = first.sock.getsockname()
+        check("a page arrives", status == 200 and b"Hello from" in page and
+              answer.getheader("Content-Type").startswith("text/html"), m)
+        check("a second one, on the same connection", ask(first, "/style.css")[0] == 200 and first.sock.getsockname() == ours, m)
+        check("one that is not there", ask(first, "/nothing")[0] == 404 and ask(first, "/../etc/shadow")[0] == 403, m)
+        status, page, answer = ask(first, "/", "HEAD")
+        check("HEAD says how long it is, and no more", status == 200 and page == b"" and int(answer.getheader("Content-Length")) > 100, m)
+
+        # Two requests at once, and one in small pieces.
+        with socket.create_connection(("127.0.0.1", port), 10) as s:
+            s.sendall(b"GET /status HTTP/1.1\r\nHost: x\r\n\r\nGET /style.css HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            data = b"".join(iter(lambda: s.recv(65536), b""))
+        check("two requests in one packet get two answers", data.count(b"HTTP/1.1 200 OK") == 2, m)
+        with socket.create_connection(("127.0.0.1", port), 10) as s:
+            for part in (b"GET /sta", b"tus HTTP/1.0\r", b"\n\r", b"\n"):
+                s.sendall(part)
+                time.sleep(0.1)
+            data = b"".join(iter(lambda: s.recv(65536), b""))
+        check("a request in pieces", data.startswith(b"HTTP/1.1 200 OK") and b"requests served" in data, m)
+        with socket.create_connection(("127.0.0.1", port), 10) as s:
+            s.sendall(b"nonsense\r\n\r\n")
+            data = b"".join(iter(lambda: s.recv(65536), b""))
+        check("nonsense gets an error", data.startswith(b"HTTP/1.1 400 "), m)
+
+        # Clients that say nothing must not keep others out.
+        silent = [socket.create_connection(("127.0.0.1", port), 10) for _ in range(60)]
+        check("60 silent clients do not stop another", ask(http.client.HTTPConnection("127.0.0.1", port, timeout=10), "/")[0] == 200, m)
+        for s in silent:
+            s.close()
+    except (OSError, http.client.HTTPException) as error:
+        check("the web server answers (%r)" % error, False, m)
+    finally:
+        m.stop()
+
+
 def test_disks_and_network(args):
     """What mount, umount and ping do, in windows: guest unmounts and mounts a
     disk with root's password, and asks the router to answer."""
@@ -1901,6 +1956,7 @@ def main():
     test_icons(args)
     test_app_manager(args)
     test_browser(args)
+    test_web_server(args)
     test_settings(args)
     test_session(args)
     test_restart(args)

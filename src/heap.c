@@ -460,8 +460,13 @@ void vfree(void *pointer) {
     if (pointer == NULL) return;
     uint64_t a = (uint64_t)pointer;
     uint64_t first = (a - VMALLOC_START) / PAGE_SIZE;
-    if (!is_vmalloc(pointer) || (a & (PAGE_SIZE - 1)) || !bit_get(vm_used, first) ||
-        (first > 0 && bit_get(vm_used, first - 1) && !bit_get(vm_last, first - 1))) {
+    /* With the lock: the area before this one may be taken or given back right
+       now, and half of that would look like a pointer into its middle. */
+    lock_acquire(&vmalloc_lock);
+    bool ok = is_vmalloc(pointer) && (a & (PAGE_SIZE - 1)) == 0 && bit_get(vm_used, first) &&
+              (first == 0 || !bit_get(vm_used, first - 1) || bit_get(vm_last, first - 1));
+    lock_release(&vmalloc_lock);
+    if (!ok) {
         kprintf("vfree: %p is not from vmalloc\n", pointer);
         return;
     }

@@ -1,5 +1,5 @@
-/* admintest: checks statvfs, mount, umount, ping and net_renew, and who may
-   use them. The self-test runs it as root, with the disk nvme0 and QEMU's
+/* admintest: checks statvfs, mount, umount, ping, net_renew and
+   net_configure, and who may use them. The self-test runs it as root, with the disk nvme0 and QEMU's
    network. */
 #include "libc.h"
 #include "sys/statvfs.h"
@@ -36,7 +36,9 @@ static bool in_child(bool (*test)(void), bool guest, int denied) {
 }
 
 static bool may_not_manage(void) {
-    return fails(mount("tmpfs", ELSEWHERE, NULL), EPERM) && fails(umount(PLACE), EPERM) && fails(net_renew(), EPERM);
+    struct net_setup setup = { .use_dhcp = 1 };
+    return fails(mount("tmpfs", ELSEWHERE, NULL), EPERM) && fails(umount(PLACE), EPERM) && fails(net_renew(), EPERM) &&
+           fails(net_configure(&setup), EPERM);
 }
 
 static bool may_not_ping(void) {
@@ -114,6 +116,13 @@ int main(void) {
     check("the router answers", ping(ROUTER, 1000, &ttl) >= 0 && ttl > 0);
     check("nobody answers", fails(ping(0x0A0002C8, 200, NULL), ETIMEDOUT));
     check("too long a wait", fails(ping(ROUTER, 1000000, NULL), EINVAL));
+    struct net_setup setup = { .address = 0x0A00024D, .netmask = 0xFFFFFF00, .gateway = ROUTER, .dns = 0x0A000203 };
+    check("a fixed address", net_configure(&setup) == 0 && ping(ROUTER, 1000, NULL) >= 0);
+    setup.netmask = 0xFF00FF00;
+    check("a netmask that is none", fails(net_configure(&setup), EINVAL));
+    setup.netmask = 0xFFFFFF00;
+    setup.gateway = 0x0B000001;
+    check("a router on another network", fails(net_configure(&setup), EINVAL));
     check("a new address", net_renew() == 0 && ping(ROUTER, 1000, NULL) >= 0);
 
     check("guest may not mount, unmount or renew", in_child(may_not_manage, true, 0));

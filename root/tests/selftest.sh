@@ -385,6 +385,29 @@ ping 10.0.2.2 2
 
 run ping 10.0.2.2 1 > /tmp/p.txt; grep "1 sent, 1 received" /tmp/p.txt
 cat /proc/netcard | grep "Link:     up"
+# The loopback interface, IPv6, and the socket calls (over loopback)
+ping 127.0.0.1 1
+ping ::1 1
+ping fec0::2 1
+cat /proc/neighbours | grep "10.0.2.2"
+run nettest
+# TCP on a line that loses and reorders packets: every byte still arrives
+badline 3 3
+run nettest bulk 1
+badline
+# A fixed address, and back to DHCP
+ifconfig 10.0.2.77 255.255.255.0 10.0.2.2 10.0.2.3
+cat /proc/net | grep "Address: 10.0.2.77"
+ping 10.0.2.2 1
+run ifconfig dhcp
+cat /proc/net | grep "Address: 10.0.2.15"
+dhcp renew
+# The web server, with many connections that stay open, and with new ones
+service start httpd
+run httpload -c 24 -t 2 localhost 80 /index.html
+run httpload -c 8 -t 2 -1 ::1 80 /status
+run get localhost 80 /index.html > /tmp/h.txt; grep "Hello from" /tmp/h.txt
+service stop httpd
 cat /proc/volumes | grep "mount ata0 ext2"
 run mount > /tmp/p.txt; grep "/tmp  (tmpfs on tmpfs)" /tmp/p.txt
 cat /proc/cmdline | grep selftest

@@ -1,18 +1,22 @@
 #include "e1000e.h"
+#include "ip.h"
 #include "msix.h"
 #include "net.h"
 #include "pmm.h"
 #include "memory.h"
+#include "random.h"
 #include "string.h"
 #include "lock.h"
-#include "timer.h"
 
 /* More of the card's registers (Intel 82574 datasheet, chapter 10). */
 #define REG_CTRL   0x0000
 #define REG_STATUS 0x0008           /* bit 1: the link is up                */
+#define REG_IMS    0x00D0           /* write: allow these interrupt causes  */
+#define REG_IMC    0x00D8           /* write: mask them                     */
 #define REG_RCTL   0x0100           /* receive control                      */
 #define REG_TCTL   0x0400           /* transmit control                     */
 #define REG_TIPG   0x0410           /* gaps between frames                  */
+#define RX_QUEUE   0x0100           /* add for the second receive queue     */
 #define REG_RDBAL  0x2800           /* receive ring: address (low, high),   */
 #define REG_RDBAH  0x2804           /*   length in bytes, head and tail     */
 #define REG_RDLEN  0x2808
@@ -23,8 +27,14 @@
 #define REG_TDLEN  0x3808
 #define REG_TDH    0x3810
 #define REG_TDT    0x3818
+#define REG_RXCSUM 0x5000           /* receive checksums                    */
+#define REG_RFCTL  0x5008           /* receive filters: the descriptor type */
+#define REG_MTA    0x5200           /* 128 words: a bit for each hash of a multicast MAC */
 #define REG_RAL0   0x5400           /* receive address 0: our MAC address   */
 #define REG_RAH0   0x5404
+#define REG_MRQC   0x5818           /* receive-side scaling                 */
+#define REG_RETA   0x5C00           /* 128 bytes: which queue for each hash */
+#define REG_RSSRK  0x5C80           /* 40 bytes: the hash's key             */
 
 #define CTRL_SLU   (1u << 6)        /* set link up                          */
 #define RCTL_EN    (1u << 1)        /* receive enable                       */
@@ -32,50 +42,102 @@
 #define RCTL_SECRC (1u << 26)       /* strip the CRC; buffer size 00 = 2048 */
 #define TCTL_EN    (1u << 1)        /* transmit enable                      */
 #define TCTL_PSP   (1u << 3)        /* pad short frames to 64 bytes         */
+#define RFCTL_EXTEN (1u << 15)      /* extended receive descriptors         */
+#define RXCSUM_IP  (1u << 8)        /* check IPv4 headers,                  */
+#define RXCSUM_TCP (1u << 9)        /* and TCP and UDP                      */
+#define RXCSUM_PCSD (1u << 13)      /* the descriptor holds the RSS hash    */
+#define MRQC_ENABLE 1u
+#define MRQC_HASHES (0x1Fu << 16)   /* over TCP/IPv4, IPv4, and three for IPv6 */
 
-/* "Legacy" descriptors: the card's original 16-byte format. */
-struct rx_desc {
-    uint64_t address;               /* physical address of a 2 KiB buffer */
-    uint16_t length;                /* filled in by the card              */
-    uint16_t checksum;
-    uint8_t status;                 /* bit 0, DD: the card is done with it */
-    uint8_t errors;
-    uint16_t special;
-} __attribute__((packed));
+static const uint32_t rx_cause[E1000E_RX_QUEUES] = { 1u << 20, 1u << 21 };     /* as in msix.c */
+#define TX_CAUSE   (1u << 22)
 
-struct tx_desc {
-    uint64_t address;
-    uint16_t length;
-    uint8_t cso;
-    uint8_t command;                /* EOP, IFCS, RS: see e1000e_send      */
-    uint8_t status;                 /* bit 0, DD: sent                     */
-    uint8_t css;
-    uint16_t special;
-} __attribute__((packed));
+/* "Extended" receive descriptors: we write an address, and the card writes
+   back what it received over it. Receive-side scaling needs this kind. */
+union rx_desc {
+    struct {
+        uint64_t address;
+        uint64_t zero;              /* status is in here: 0 until the card is done */
+    } ask;
+    struct {
+        uint32_t queues;
+        uint32_t hash;
+        uint32_t status;            /* and errors, from bit 20 */
+        uint16_t length;
+        uint16_t vlan;
+    } done;
+};
+_Static_assert(sizeof(union rx_desc) == 16, "a receive descriptor is 16 bytes");
 
-#define RING_SIZE  32               /* descriptors in each ring: 512 bytes */
-#define BUFFER_SIZE 2048
-#define DESC_DONE  0x01
-#define TX_EOP     0x01             /* end of packet: this is the last piece */
-#define TX_IFCS    0x02             /* insert the CRC                        */
-#define TX_RS      0x08             /* report status: set DD when sent       */
+#define RX_DONE      0x01           /* the card is done with it */
+#define RX_LAST      0x02           /* end of packet: all of it is in this one */
+#define RX_UNCHECKED 0x04           /* it did not look at the checksums */
+#define RX_UDP_OK    0x10
+#define RX_TCP_OK    0x20
+#define RX_BAD       (1u << 24 | 1u << 25 | 1u << 26 | 1u << 31)   /* damaged on the wire */
+#define RX_BAD_SUM   (1u << 29 | 1u << 30)      /* TCP or UDP, and IPv4 */
+
+/* A transmit descriptor is a frame, or a "context": where the checksums of
+   the frames after it are. */
+union tx_desc {
+    struct {
+        uint64_t address;
+        uint32_t command;           /* and the length, in the low 20 bits */
+        uint32_t status;            /* bit 0: sent. We set bits 8 and 9: do checksums */
+    } data;
+    struct {
+        uint8_t ip_start, ip_offset;
+        uint16_t ip_end;
+        uint8_t start, offset;      /* add up from `start`, put the sum at `offset` */
+        uint16_t end;               /* 0: up to the end of the packet */
+        uint32_t command;
+        uint32_t segment;
+    } context;
+};
+_Static_assert(sizeof(union tx_desc) == 16, "a transmit descriptor is 16 bytes");
+
+#define TX_DATA    (1u << 20)       /* the type: a frame                     */
+#define TX_EOP     (1u << 24)       /* end of packet: this is the last piece */
+#define TX_IFCS    (1u << 25)       /* insert the CRC                        */
+#define TX_RS      (1u << 27)       /* report status: set "sent"             */
+#define TX_DEXT    (1u << 29)       /* not the old kind of descriptor        */
+#define TX_C_TCP   (1u << 24)       /* context: TCP (else UDP), IPv4 (else IPv6) */
+#define TX_C_IPV4  (1u << 25)
+#define TX_SENT    1u
+#define TX_SUM     (2u << 8)
+
+#define RING_SIZE    256            /* descriptors in each ring: a page */
+#define RETURN_AFTER 32             /* tell the card about empty buffers in batches: each
+                                       write to it is slow, most of all in QEMU */
+#define MOST_WAITING 1024           /* frames kept while the transmit ring is full */
+
+struct rx_queue {
+    volatile union rx_desc *ring;
+    struct packet *packets[RING_SIZE];
+    uint32_t next;                  /* the next descriptor the card fills */
+    uint32_t returned;              /* the tail, as the card knows it     */
+    uint64_t frames, interrupts;
+};
 
 static volatile uint32_t *regs;
-static volatile struct rx_desc *rx_ring;
-static volatile struct tx_desc *tx_ring;
-static uint8_t *rx_buffers[RING_SIZE], *tx_buffers[RING_SIZE];
-static uint32_t rx_next;            /* the next descriptor the card fills   */
-static uint32_t tx_next;            /* the next descriptor we fill          */
-static struct lock tx_lock;
+static struct rx_queue rx[E1000E_RX_QUEUES];
+static uint64_t dropped, received_bad;
+
+static struct lock tx_lock;         /* guards everything below */
 LOCK_STATS(e1000e_tx, &tx_lock, "e1000e send");
-static uint64_t sent, received, dropped;
+static volatile union tx_desc *tx_ring;
+static struct packet *tx_packets[RING_SIZE];    /* what each descriptor sends; NULL: a context */
+static uint32_t tx_next, tx_clean;  /* the next we fill; the oldest not given back */
+static uint32_t tx_context;         /* the last context we sent: 0 none */
+static struct packet *tx_first, *tx_last;       /* waiting for room in the ring */
+static uint32_t tx_waiting;
+static uint64_t sent, checksums, waited;
 
 static uint32_t reg_read(uint32_t reg) { return regs[reg / 4]; }
 static void reg_write(uint32_t reg, uint32_t value) { regs[reg / 4] = value; }
 
-/* A frame of memory for the card: its physical address, and where the
-   kernel can reach it. */
-static uint64_t dma_frame(void **virt) {
+/* A page of memory for a ring: where the card and the kernel find it. */
+static uint64_t ring_page(void **virt) {
     uint64_t phys = pmm_alloc_page();
     if (phys == 0) return 0;
     *virt = phys_to_virt(phys);
@@ -83,19 +145,19 @@ static uint64_t dma_frame(void **virt) {
     return phys;
 }
 
-/* Two 2 KiB buffers fit in a page. */
-static bool make_buffers(uint8_t **buffers, volatile uint64_t *addresses, size_t stride) {
-    for (int i = 0; i < RING_SIZE; i += 2) {
-        void *page;
-        uint64_t phys = dma_frame(&page);
-        if (phys == 0) return false;
-        for (int j = 0; j < 2; j++) {
-            buffers[i + j] = (uint8_t *)page + j * BUFFER_SIZE;
-            *(volatile uint64_t *)((volatile uint8_t *)addresses + (i + j) * stride) =
-                phys + j * BUFFER_SIZE;
-        }
-    }
-    return true;
+static void rx_give(struct rx_queue *q, uint32_t i, struct packet *p) {
+    q->packets[i] = p;
+    q->ring[i].ask.zero = 0;
+    q->ring[i].ask.address = packet_physical(p);
+}
+
+/* The hash's key, and which queue each hash goes to: half to each. The key
+   is random, so that nobody outside can aim everything at one queue. */
+static void init_scaling(void) {
+    for (uint32_t i = 0; i < 10; i++) reg_write(REG_RSSRK + 4 * i, (uint32_t)random_u64());
+    for (uint32_t i = 0; i < 32; i++) reg_write(REG_RETA + 4 * i, 0x80008000);      /* bit 7: the queue */
+    reg_write(REG_RXCSUM, RXCSUM_IP | RXCSUM_TCP | RXCSUM_PCSD);
+    reg_write(REG_MRQC, MRQC_ENABLE | MRQC_HASHES);
 }
 
 bool e1000e_init(void) {
@@ -103,35 +165,49 @@ bool e1000e_init(void) {
     if (regs == NULL) return false;
 
     void *ring;
-    uint64_t rx_phys = dma_frame(&ring);
-    rx_ring = ring;
-    uint64_t tx_phys = dma_frame(&ring);
+    uint64_t rx_phys[E1000E_RX_QUEUES], tx_phys = ring_page(&ring);
+    if (tx_phys == 0) return false;
     tx_ring = ring;
-    if (rx_phys == 0 || tx_phys == 0) return false;
-    if (!make_buffers(rx_buffers, &rx_ring[0].address, sizeof(struct rx_desc)) ||
-        !make_buffers(tx_buffers, &tx_ring[0].address, sizeof(struct tx_desc))) return false;
+    for (int n = 0; n < E1000E_RX_QUEUES; n++) {
+        rx_phys[n] = ring_page(&ring);
+        if (rx_phys[n] == 0) return false;
+        rx[n].ring = ring;
+        for (uint32_t i = 0; i < RING_SIZE; i++) {
+            struct packet *p = packet_alloc_receive();
+            if (p == NULL) return false;
+            rx_give(&rx[n], i, p);
+        }
+    }
 
     reg_write(REG_CTRL, reg_read(REG_CTRL) | CTRL_SLU);
+    for (uint32_t i = 0; i < 128; i++) reg_write(REG_MTA + 4 * i, 0);
 
     /* Receive: the card owns every descriptor from head up to, but not
        including, tail. Giving it all but one leaves head == tail meaning
        "empty", never "full". */
-    reg_write(REG_RDBAL, (uint32_t)rx_phys);
-    reg_write(REG_RDBAH, (uint32_t)(rx_phys >> 32));
-    reg_write(REG_RDLEN, RING_SIZE * sizeof(struct rx_desc));
-    reg_write(REG_RDH, 0);
-    reg_write(REG_RDT, RING_SIZE - 1);
-    rx_next = 0;
+    reg_write(REG_RFCTL, reg_read(REG_RFCTL) | RFCTL_EXTEN);
+    init_scaling();
+    for (uint32_t n = 0; n < E1000E_RX_QUEUES; n++) {
+        reg_write(REG_RDBAL + n * RX_QUEUE, (uint32_t)rx_phys[n]);
+        reg_write(REG_RDBAH + n * RX_QUEUE, (uint32_t)(rx_phys[n] >> 32));
+        reg_write(REG_RDLEN + n * RX_QUEUE, RING_SIZE * sizeof(union rx_desc));
+        reg_write(REG_RDH + n * RX_QUEUE, 0);
+    }
     reg_write(REG_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
+    for (uint32_t n = 0; n < E1000E_RX_QUEUES; n++) {
+        rx[n].returned = RING_SIZE - 1;
+        reg_write(REG_RDT + n * RX_QUEUE, RING_SIZE - 1);
+    }
 
     /* Transmit: empty, head == tail. We add frames at the tail. */
     reg_write(REG_TDBAL, (uint32_t)tx_phys);
     reg_write(REG_TDBAH, (uint32_t)(tx_phys >> 32));
-    reg_write(REG_TDLEN, RING_SIZE * sizeof(struct tx_desc));
+    reg_write(REG_TDLEN, RING_SIZE * sizeof(union tx_desc));
     reg_write(REG_TDH, 0);
     reg_write(REG_TDT, 0);
-    tx_next = 0;
-    for (int i = 0; i < RING_SIZE; i++) tx_ring[i].status = DESC_DONE;   /* all free */
+    /* We look for ourselves which frames have been sent, when we need the
+       room: no interrupt for each. */
+    reg_write(REG_IMC, TX_CAUSE);
     /* Collision threshold 15 and distance 63 (bits 4-11 and 12-21) only
        matter on half-duplex links, but the datasheet asks for them. */
     reg_write(REG_TCTL, TCTL_EN | TCTL_PSP | (15u << 4) | (63u << 12));
@@ -141,7 +217,7 @@ bool e1000e_init(void) {
 }
 
 bool e1000e_present(void) {
-    return regs != NULL && rx_ring != NULL;
+    return regs != NULL && rx[E1000E_RX_QUEUES - 1].returned != 0;
 }
 
 bool e1000e_link_up(void) {
@@ -155,56 +231,190 @@ void e1000e_mac(uint8_t mac[6]) {
     mac[5] = high >> 8;
 }
 
-bool e1000e_send(const void *frame, size_t length) {
-    if (!e1000e_present() || length > FRAME_MAX) return false;
-    lock_acquire(&tx_lock);
-    volatile struct tx_desc *d = &tx_ring[tx_next];
-    if (!(d->status & DESC_DONE)) {             /* the card has not sent it yet: full */
-        lock_release(&tx_lock);
-        dropped++;
-        return false;
+void e1000e_accept_multicast(const uint8_t mac[6]) {
+    if (!e1000e_present()) return;
+    /* A 12-bit hash: the top bits of the address (datasheet, 7.1.1.3). It
+       lets some others through as well; ipv6.c looks at the real address. */
+    uint32_t hash = ((uint32_t)mac[5] << 4 | mac[4] >> 4) & 0xFFF;
+    uint32_t reg = REG_MTA + 4 * (hash >> 5);
+    reg_write(reg, reg_read(reg) | 1u << (hash & 31));
+}
+
+/* ---- Sending ------------------------------------------------------------------ */
+
+/* With tx_lock held: give back the packets the card has sent. */
+static void tx_reclaim(void) {
+    while (tx_clean != tx_next) {
+        uint32_t i = tx_clean;
+        if (tx_packets[i] == NULL) i = (i + 1) % RING_SIZE;     /* a context: look at its frame */
+        if (!(tx_ring[i].data.status & TX_SENT)) break;
+        packet_free(tx_packets[i]);
+        tx_packets[i] = NULL;
+        tx_clean = (i + 1) % RING_SIZE;
     }
-    memcpy(tx_buffers[tx_next], frame, length);
-    d->length = length;
-    d->command = TX_EOP | TX_IFCS | TX_RS;
-    d->status = 0;
+}
+
+static uint32_t tx_room(void) {
+    return (tx_clean + RING_SIZE - tx_next - 1) % RING_SIZE;
+}
+
+/* With tx_lock held and room for two descriptors: put `p` in the ring. The
+   card sees it once the tail moves. */
+static void tx_add(struct packet *p) {
+    uint32_t options = 0;
+    if (p->checksum_start != NULL) {
+        uint8_t start = (uint8_t)(p->checksum_start - p->data);
+        const struct ethernet_header *h = (const struct ethernet_header *)p->data;
+        bool v4 = ntohs(h->type) == ETHERTYPE_IPV4, tcp = p->checksum_offset == 16;
+        /* The card remembers the last context, and most frames want the same. */
+        uint32_t context = 1u << 31 | (uint32_t)v4 << 9 | (uint32_t)tcp << 8 | start;
+        if (context != tx_context) {
+            volatile union tx_desc *c = &tx_ring[tx_next];
+            c->context.ip_start = ETHERNET_HEADER;
+            c->context.ip_offset = ETHERNET_HEADER + 10;        /* not used: ip_send does this one */
+            c->context.ip_end = (uint16_t)(start - 1);
+            c->context.start = start;
+            c->context.offset = (uint8_t)(start + p->checksum_offset);
+            c->context.end = 0;
+            c->context.segment = 0;
+            c->context.command = TX_DEXT | (tcp ? TX_C_TCP : 0) | (v4 ? TX_C_IPV4 : 0);
+            tx_packets[tx_next] = NULL;
+            tx_next = (tx_next + 1) % RING_SIZE;
+            tx_context = context;
+        }
+        options = TX_SUM;
+        checksums++;
+    }
+    volatile union tx_desc *d = &tx_ring[tx_next];
+    d->data.address = packet_physical(p);
+    d->data.status = options;
+    d->data.command = p->length | TX_DATA | TX_EOP | TX_IFCS | TX_RS | TX_DEXT;
+    tx_packets[tx_next] = p;
     tx_next = (tx_next + 1) % RING_SIZE;
-    /* Make sure the card sees the descriptor before the new tail. */
+    sent++;
+}
+
+static void tx_tell(void) {
+    /* Make sure the card sees the descriptors before the new tail. */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     reg_write(REG_TDT, tx_next);                /* "there is more to send" */
-    sent++;
+}
+
+bool e1000e_send(struct packet *p) {
+    if (!e1000e_present() || p->length > FRAME_MAX) {
+        packet_free(p);
+        return false;
+    }
+    lock_acquire(&tx_lock);
+    if (tx_room() < RING_SIZE / 2) tx_reclaim();
+    if (tx_first == NULL && tx_room() >= 2) {
+        tx_add(p);
+        tx_tell();
+        lock_release(&tx_lock);
+        return true;
+    }
+    if (tx_waiting >= MOST_WAITING) {
+        dropped++;
+        lock_release(&tx_lock);
+        packet_free(p);
+        return false;
+    }
+    /* Full: keep it, and ask for an interrupt when the card has sent some. */
+    p->next = NULL;
+    if (tx_first == NULL) tx_first = p;
+    else tx_last->next = p;
+    tx_last = p;
+    tx_waiting++;
+    waited++;
+    reg_write(REG_IMS, TX_CAUSE);
     lock_release(&tx_lock);
     return true;
 }
 
-int e1000e_receive(void (*deliver)(const uint8_t *frame, size_t length)) {
-    if (!e1000e_present()) return 0;
+void e1000e_transmit_interrupt(void) {
+    if (!e1000e_present()) return;
+    lock_acquire(&tx_lock);
+    tx_reclaim();
+    bool any = false;
+    while (tx_first != NULL && tx_room() >= 2) {
+        struct packet *p = tx_first;
+        tx_first = p->next;
+        tx_waiting--;
+        tx_add(p);
+        any = true;
+    }
+    if (any) tx_tell();
+    if (tx_first == NULL) reg_write(REG_IMC, TX_CAUSE);
+    lock_release(&tx_lock);
+}
+
+/* ---- Receiving ---------------------------------------------------------------- */
+
+int e1000e_receive(int queue, void (*deliver)(struct packet *p)) {
+    struct rx_queue *q = &rx[queue];
     int count = 0;
-    /* Only the net thread calls this, so no lock. */
-    while (rx_ring[rx_next].status & DESC_DONE) {
-        volatile struct rx_desc *d = &rx_ring[rx_next];
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);    /* read the length after DD */
-        if (d->errors == 0 && d->length <= FRAME_MAX) {
-            deliver(rx_buffers[rx_next], d->length);
-            received++;
+    /* Only this queue's net thread calls this, so no lock. */
+    while (count < RING_SIZE) {
+        uint32_t i = q->next, status = q->ring[i].done.status;
+        if (!(status & RX_DONE)) break;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);    /* read the length after "done" */
+        uint32_t length = q->ring[i].done.length;
+        struct packet *p = q->packets[i];
+        bool good = (status & RX_LAST) && !(status & RX_BAD) && length <= FRAME_MAX;
+        /* A new packet takes its place; without one this frame is dropped,
+           and its packet used again. */
+        struct packet *fresh = good ? packet_alloc_receive() : NULL;
+        if (fresh != NULL) {
+            p->length = length;
+            p->checksum_ok = !(status & (RX_UNCHECKED | RX_BAD_SUM)) && (status & (RX_TCP_OK | RX_UDP_OK));
         } else {
-            dropped++;
+            __atomic_add_fetch(good ? &dropped : &received_bad, 1, __ATOMIC_RELAXED);
         }
-        d->status = 0;
-        /* Give the buffer back: it becomes the new tail, one behind rx_next. */
-        reg_write(REG_RDT, rx_next);
-        rx_next = (rx_next + 1) % RING_SIZE;
+        rx_give(q, i, fresh != NULL ? fresh : p);
+        q->next = (i + 1) % RING_SIZE;
+        /* Give the buffers back: the last one is the new tail, one behind next. */
+        if ((i + RING_SIZE - q->returned) % RING_SIZE >= RETURN_AFTER) {
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            reg_write(REG_RDT + (uint32_t)queue * RX_QUEUE, i);
+            q->returned = i;
+        }
         count++;
+        if (fresh != NULL) {
+            q->frames++;
+            deliver(p);
+        }
     }
     return count;
 }
 
-void e1000e_receive_interrupt(void) {
-    net_wake();                     /* let the net thread do the work */
+bool e1000e_receive_done(int queue) {
+    struct rx_queue *q = &rx[queue];
+    reg_write(REG_IMS, rx_cause[queue]);
+    /* One that came just before may have been counted as told already. */
+    if (!(q->ring[q->next].done.status & RX_DONE)) return true;
+    reg_write(REG_IMC, rx_cause[queue]);
+    return false;
+}
+
+void e1000e_receive_interrupt(int queue) {
+    if (!e1000e_present()) return;
+    reg_write(REG_IMC, rx_cause[queue]);        /* quiet, until e1000e_receive_done */
+    rx[queue].interrupts++;
+    net_wake(queue);                            /* let its net thread do the work */
 }
 
 void e1000e_counts(uint64_t *s, uint64_t *r, uint64_t *d) {
     *s = sent;
-    *r = received;
-    *d = dropped;
+    *r = 0;
+    for (int i = 0; i < E1000E_RX_QUEUES; i++) *r += rx[i].frames;
+    *d = dropped + received_bad;
+}
+
+void e1000e_stats(struct e1000e_stats *out) {
+    for (int i = 0; i < E1000E_RX_QUEUES; i++) {
+        out->queue_frames[i] = rx[i].frames;
+        out->queue_interrupts[i] = rx[i].interrupts;
+    }
+    out->checksums = checksums;
+    out->waited = waited;
 }
