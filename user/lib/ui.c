@@ -9,6 +9,8 @@
 #define MARK 16                    /* the box of a check box, the circle of a radio button */
 #define DRAG_AWAY 4                /* pixels: less is a click by an unsteady hand */
 #define KNOB 12                    /* a slider's */
+#define CTRL_Y ('Y' & 0x1F)
+#define CTRL_Z ('Z' & 0x1F)
 
 static int64_t now_ms(void) {
     struct timespec t;
@@ -45,6 +47,17 @@ static void box(struct canvas *p, int x, int y, int w, int h, int radius, uint32
 static int lines_shown(const struct ui_widget *w) {
     int n = (w->h - 4) / UI_LINE_H;
     return n > 0 ? n : 1;
+}
+
+/* Hidden, or on a page of tabs that is not the one that shows. */
+static bool gone(const struct ui_widget *w) {
+    for (; w; w = w->tabs) if (w->hidden || (w->tabs && w->tabs->selected != w->page)) return true;
+    return false;
+}
+
+void ui_page(struct ui_widget *w, const struct ui_widget *tabs, int page) {
+    w->tabs = tabs;
+    w->page = page;
 }
 
 /* ---- Scroll bars: in lists, icons, text areas and drawings ---------------------------------- */
@@ -134,10 +147,64 @@ static int knob_x(const struct ui_widget *w) {
     return range > 0 ? (int)((int64_t)(w->w - KNOB) * (w->value - w->min) / range) : 0;
 }
 
+#define ARROW_W 26                 /* the right end of a drop-down */
+
+static void draw_choice(struct canvas *c, const struct ui_widget *w, uint32_t outline, uint32_t ink) {
+    const struct theme *th = theme();
+    bool any = w->selected >= 0 && w->selected < w->count;
+    box(c, w->x, w->y, w->w, w->h, ROUND, th->button, outline);
+    if (any) text_in(c, w->x + 8, w->y, w->w - 8 - ARROW_W, w->h, w->items[w->selected], ink);
+    int x = w->x + w->w - ARROW_W / 2 - 1, y = w->y + w->h / 2 + 2;
+    for (int i = 0; i < 2; i++) {
+        canvas_line(c, x - 4, y - 4 + i, x, y + i, ink);
+        canvas_line(c, x, y + i, x + 4, y - 4 + i, ink);
+    }
+}
+
+#define TAB_PAD 14                 /* at each side of a tab's title */
+
+/* Tab `i`: how wide it is, and its left edge in the window. They get
+   narrower together when they do not fit. */
+static int tab_place(const struct ui_widget *w, int i, int *x) {
+    int all = 0, before = 0, wide = 0;
+    for (int n = 0; n < w->count; n++) {
+        int tab = width_of(w->items[n]) + 2 * TAB_PAD;
+        if (n < i) before += tab;
+        if (n == i) wide = tab;
+        all += tab;
+    }
+    if (all > w->w) {
+        wide = w->w / w->count;
+        before = i * wide;
+    }
+    *x = w->x + before;
+    return wide;
+}
+
+static int tab_at(const struct ui_widget *w, int x) {
+    for (int i = 0, left; i < w->count; i++) {
+        int wide = tab_place(w, i, &left);
+        if (x >= left && x < left + wide) return i;
+    }
+    return -1;
+}
+
+static void draw_tabs(struct canvas *c, const struct ui_widget *w, bool focused) {
+    const struct theme *th = theme();
+    canvas_fill(c, w->x, w->y + w->h - 1, w->w, 1, th->pressed);
+    for (int i = 0, x; i < w->count; i++) {
+        int wide = tab_place(w, i, &x), room = wide - 2 * TAB_PAD;
+        bool chosen = i == w->selected;
+        if (chosen && focused) canvas_round(c, x + 2, w->y + 1, wide - 4, w->h - 6, ROUND, th->pressed, 255);
+        text_in(c, x + TAB_PAD, w->y, room, w->h - 4, w->items[i], chosen && !w->disabled ? th->ink : th->dim);
+        if (chosen) canvas_round(c, x + TAB_PAD - 4, w->y + w->h - 3, room + 8, 3, 2, w->disabled ? th->edge : th->accent, 255);
+    }
+}
+
 static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
     struct canvas p = canvas(ui);
     uint32_t outline = focused || w == ui->drop_on ? theme()->accent : theme()->edge;
-    if (w->hidden || w->w <= 0 || w->h <= 0) return;
+    if (gone(w) || w->w <= 0 || w->h <= 0) return;
     const struct theme *th = theme();
     uint32_t ink = w->disabled ? th->dim : th->ink;
     canvas_fill(&p, w->x, w->y, w->w, w->h, th->face);      /* around round corners */
@@ -165,6 +232,12 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
         box(&p, w->x, w->y, w->w, w->h, ROUND, w->disabled ? th->face : th->field, outline);
         ui_text_draw(&p, w, focused);
         draw_scroll_bar(&p, w);
+        break;
+    case UI_CHOICE:
+        draw_choice(&p, w, outline, ink);
+        break;
+    case UI_TABS:
+        draw_tabs(&p, w, focused);
         break;
     case UI_CHECKBOX: case UI_RADIO: {
         int x = w->x + 1, y = w->y + (w->h - MARK) / 2;
@@ -253,10 +326,11 @@ static int menu_x(struct ui *ui, int menu) {
 }
 
 #define POPUP 1000                 /* open_menu, when it is not one of the menu bar's */
+#define CHOICE 1001                /* or not a menu, but the list of a drop-down */
 
 /* The menu that is open, or NULL, and where it is. */
 static const struct ui_menu *open_one(struct ui *ui, int *x, int *y) {
-    if (ui->open_menu < 0) return NULL;
+    if (ui->open_menu < 0 || ui->open_menu == CHOICE) return NULL;
     *x = ui->open_menu == POPUP ? ui->popup_x : menu_x(ui, ui->open_menu);
     *y = ui->open_menu == POPUP ? ui->popup_y : UI_MENU_BAR_H;
     return ui->open_menu == POPUP ? ui->popup : &ui->menus[ui->open_menu];
@@ -285,6 +359,31 @@ static void draw_open_menu(struct ui *ui) {
     }
 }
 
+#define DROP_LINES 8               /* more than these scroll */
+
+/* The open list of a drop-down: under it, or above it where there is more
+   room. The program may have given it other lines since it opened. */
+static void draw_open_choice(struct ui *ui) {
+    struct ui_widget *w = ui->choice, *list = &ui->drop_list;
+    if (ui->open_menu != CHOICE) return;
+    if (gone(w) || w->disabled || w->count == 0) {
+        ui->open_menu = -1;
+        return;
+    }
+    list->items = w->items;
+    list->count = w->count;
+    if (list->selected >= w->count) list->selected = w->count - 1;
+    int lines = w->count < DROP_LINES ? w->count : DROP_LINES;
+    int below = ui->height - (w->y + w->h + 2), above = w->y - 2;
+    bool up = lines * UI_LINE_H + 4 > below && above > below;
+    int room = ((up ? above : below) - 4) / UI_LINE_H;
+    if (lines > room) lines = room > 1 ? room : 1;
+    int h = lines * UI_LINE_H + 4;
+    ui_place(list, w->x, up ? w->y - 2 - h : w->y + w->h + 2, w->w, h);
+    scroll_to_line(list, list->top);
+    draw_widget(ui, list, true);
+}
+
 void ui_popup(struct ui *ui, const struct ui_menu *menu) {
     int h = menu->count * UI_LINE_H + 4;
     ui->popup = menu;
@@ -303,6 +402,7 @@ void ui_draw(struct ui *ui) {
     draw_menu_bar(ui);
     for (int i = 0; i < ui->count; i++) draw_widget(ui, ui->widgets[i], i == ui->focus);
     draw_open_menu(ui);
+    draw_open_choice(ui);
     show(ui, 0, 0, ui->width, ui->height);
 }
 
@@ -343,12 +443,13 @@ int ui_open_dialog(struct ui *ui, struct ui *owner, const char *title, int width
 }
 
 void ui_close(struct ui *ui) {
+    for (int i = 0; i < ui->count; i++) ui_text_forget(ui->widgets[i]);
     window_unmap(ui->pixels, ui->width, ui->height);
     window_close(ui->window);
 }
 
 static bool takes_keys(const struct ui_widget *w) {
-    return w->kind != UI_LABEL && w->kind != UI_PROGRESS && !w->hidden && !w->disabled;
+    return w->kind != UI_LABEL && w->kind != UI_PROGRESS && !gone(w) && !w->disabled;
 }
 
 void ui_add(struct ui *ui, struct ui_widget *w) {
@@ -377,13 +478,14 @@ void ui_list_set(struct ui_widget *list, const char *const *items, int count) {
 }
 
 void ui_text_free(struct ui_widget *area) {
+    ui_text_forget(area);
     free(area->area);
     area->area = NULL;
     area->area_length = area->area_room = area->cursor = area->anchor = 0;
 }
 
 static bool inside(const struct ui_widget *w, int x, int y) {
-    return !w->hidden && x >= w->x && y >= w->y && x < w->x + w->w && y < w->y + w->h;
+    return !gone(w) && x >= w->x && y >= w->y && x < w->x + w->w && y < w->y + w->h;
 }
 
 static void set_focus(struct ui *ui, int index) {
@@ -447,6 +549,89 @@ static struct ui_action next_radio(struct ui *ui, int way) {
     return act(UI_NOTHING, NULL, 0);
 }
 
+/* A key that moves the chosen line of a list. False if it does not. */
+static bool list_key(struct ui_widget *w, int key) {
+    int page = lines_shown(w), to = w->selected;
+    if (w->count == 0) return false;
+    if (key == KEY_UP) to--;
+    else if (key == KEY_DOWN) to++;
+    else if (key == KEY_PAGE_UP) to -= page;
+    else if (key == KEY_PAGE_DOWN) to += page;
+    else if (key == KEY_HOME) to = 0;
+    else if (key == KEY_END) to = w->count - 1;
+    else return false;
+    w->selected = to < 0 ? 0 : to >= w->count ? w->count - 1 : to;
+    scroll_to(w);
+    return true;
+}
+
+/* ---- Drop-downs and tabs ------------------------------------------------------------------ */
+
+static void open_choice(struct ui *ui, struct ui_widget *w) {
+    if (w->count == 0) return;
+    ui->choice = w;
+    ui->drop_list = (struct ui_widget)UI_LIST_INIT;
+    ui->drop_list.selected = w->selected;
+    ui->open_menu = CHOICE;
+    ui->on_bar = false;
+    ui_draw(ui);                                    /* this places it, */
+    if (ui->open_menu != CHOICE || w->selected < 0) return;
+    scroll_to(&ui->drop_list);
+    if (ui->drop_list.top > 0) ui_draw(ui);         /* and then the chosen line can be in view */
+}
+
+/* Close the list, and choose this line; -1: leave it as it was. */
+static struct ui_action close_choice(struct ui *ui, int line) {
+    struct ui_widget *w = ui->choice;
+    bool other = line >= 0 && line < w->count && line != w->selected;
+    if (other) w->selected = line;
+    ui->open_menu = -1;
+    ui_draw(ui);
+    return act(other ? UI_SELECTED : UI_NOTHING, w, w->selected);
+}
+
+/* The next line that starts with this letter, typed over a list. */
+static bool list_letter(struct ui_widget *w, int key, int modifiers) {
+    if (key <= ' ' || key >= 0x7F || (modifiers & INPUT_ALT)) return false;
+    for (int step = 1; step <= w->count; step++) {
+        int i = ((w->selected < 0 ? -1 : w->selected) + step) % w->count;
+        if (tolower((unsigned char)w->items[i][0]) != tolower(key)) continue;
+        w->selected = i;
+        scroll_to(w);
+        return true;
+    }
+    return false;
+}
+
+/* A key while the list is open. */
+static struct ui_action choice_key(struct ui *ui, int key, int modifiers) {
+    struct ui_widget *list = &ui->drop_list;
+    if (key == '\n' || key == ' ') return close_choice(ui, list->selected);
+    if (list_key(list, key) || list_letter(list, key, modifiers)) ui_draw(ui);
+    return act(UI_NOTHING, ui->choice, 0);
+}
+
+static struct ui_action choose_tab(struct ui *ui, struct ui_widget *w, int tab) {
+    if (tab < 0 || tab >= w->count || tab == w->selected) return act(UI_NOTHING, w, w->selected);
+    bool pages = false;
+    w->selected = tab;
+    for (int i = 0; i < ui->count; i++) {
+        if (ui->widgets[i]->tabs != NULL) pages = true;
+        if (ui->widgets[i] == w && ui->focus >= 0 && gone(ui->widgets[ui->focus])) ui->focus = i;
+    }
+    if (pages) ui_draw(ui);
+    else ui_redraw(ui, w);
+    return act(UI_SELECTED, w, tab);
+}
+
+/* Ctrl+Tab: the tabs of the window, or NULL. */
+static struct ui_widget *tabs_of(struct ui *ui) {
+    for (int i = 0; i < ui->count; i++) {
+        if (ui->widgets[i]->kind == UI_TABS && ui->widgets[i]->count > 0 && takes_keys(ui->widgets[i])) return ui->widgets[i];
+    }
+    return NULL;
+}
+
 /* After something happened to a text: show it, and say if it changed. */
 static struct ui_action show_text(struct ui *ui, struct ui_widget *w) {
     bool edited = w->edited;
@@ -456,6 +641,11 @@ static struct ui_action show_text(struct ui *ui, struct ui_widget *w) {
 }
 
 static struct ui_action key_for(struct ui *ui, int key, int modifiers) {
+    if (key == '\t' && (modifiers & INPUT_CTRL)) {
+        struct ui_widget *tabs = tabs_of(ui);
+        int way = modifiers & INPUT_SHIFT ? -1 : 1;
+        if (tabs) return choose_tab(ui, tabs, (tabs->selected + way + tabs->count) % tabs->count);
+    }
     if (key == '\t') {                              /* the next widget that takes keys */
         int way = modifiers & INPUT_SHIFT ? -1 : 1, from = ui->focus < 0 ? 0 : ui->focus;
         for (int step = 1; step <= ui->count; step++) {
@@ -478,7 +668,26 @@ static struct ui_action key_for(struct ui *ui, int key, int modifiers) {
     case UI_TEXTBOX: case UI_TEXTAREA:
         if (key == '\n' && w->kind == UI_TEXTBOX) return act(UI_ENTERED, w, 0);
         if (!ui_text_key(ui, w, key, modifiers)) return unused;
-        return show_text(ui, w);
+        struct ui_action a = show_text(ui, w);
+        if (a.kind == UI_CHANGED && key == CTRL_Z) a.id = modifiers & INPUT_SHIFT ? 1 : -1;
+        if (a.kind == UI_CHANGED && key == CTRL_Y) a.id = 1;
+        return a;
+    case UI_CHOICE: {
+        int was = w->selected;
+        if (w->count > 0 && (key == '\n' || key == ' ')) {
+            open_choice(ui, w);
+            return act(UI_NOTHING, w, 0);
+        }
+        if (!list_key(w, key) && !list_letter(w, key, modifiers)) return unused;
+        ui_redraw(ui, w);
+        return act(w->selected != was ? UI_SELECTED : UI_NOTHING, w, w->selected);
+    }
+    case UI_TABS:
+        if (key == KEY_LEFT) return choose_tab(ui, w, w->selected - 1);
+        if (key == KEY_RIGHT) return choose_tab(ui, w, w->selected + 1);
+        if (key == KEY_HOME) return choose_tab(ui, w, 0);
+        if (key == KEY_END) return choose_tab(ui, w, w->count - 1);
+        break;
     case UI_CHECKBOX:
         if (key == ' ' || key == '\n') return set_value(ui, w, !w->value);
         break;
@@ -498,17 +707,8 @@ static struct ui_action key_for(struct ui *ui, int key, int modifiers) {
     case UI_LIST: {
         if (w->count == 0) break;
         if (key == '\n' && w->selected >= 0) return act(UI_OPENED, w, w->selected);
-        int was = w->selected, page = lines_shown(w);
-        if (key == KEY_UP) w->selected--;
-        else if (key == KEY_DOWN) w->selected++;
-        else if (key == KEY_PAGE_UP) w->selected -= page;
-        else if (key == KEY_PAGE_DOWN) w->selected += page;
-        else if (key == KEY_HOME) w->selected = 0;
-        else if (key == KEY_END) w->selected = w->count - 1;
-        else break;
-        if (w->selected < 0) w->selected = 0;
-        if (w->selected >= w->count) w->selected = w->count - 1;
-        scroll_to(w);
+        int was = w->selected;
+        if (!list_key(w, key)) break;
         ui_redraw(ui, w);
         return act(w->selected != was ? UI_SELECTED : UI_NOTHING, w, w->selected);
     }
@@ -525,14 +725,56 @@ static struct ui_action key_for(struct ui *ui, int key, int modifiers) {
     return unused;
 }
 
+/* The pointer is at `y` with a scroll bar's knob. */
+static void pull_bar(struct ui *ui, struct ui_widget *w, int y) {
+    struct scroll s;
+    if (!scroll_of(w, &s)) return;
+    int room = s.track - s.knob, at = y - w->y - 2 - ui->bar_grab;
+    if (room > 0) scroll_to_line(w, (int)(((int64_t)at * (s.total - s.shown) + room / 2) / room));
+}
+
+/* The mouse went down at (x, y). True if that is on a scroll bar: on its
+   knob, or the place it should go to. */
+static bool grab_bar(struct ui *ui, const struct ui_widget *w, int x, int y) {
+    struct scroll s;
+    ui->on_bar = x >= w->x + w->w - UI_BAR_W && scroll_of(w, &s);
+    if (!ui->on_bar) return false;
+    int at = y - w->y - 2 - s.at;
+    ui->bar_grab = at >= 0 && at < s.knob ? at : s.knob / 2;
+    return true;
+}
+
+/* The mouse, while the list of a drop-down is open. */
+static struct ui_action choice_mouse(struct ui *ui, int x, int y, bool pressed, bool down) {
+    struct ui_widget *list = &ui->drop_list;
+    if (ui->on_bar && !pressed) {
+        if (!down) ui->on_bar = false;
+        else pull_bar(ui, list, y);
+        if (down) ui_draw(ui);
+        return act(UI_NOTHING, NULL, 0);
+    }
+    bool here = inside(list, x, y);
+    if (pressed && here && grab_bar(ui, list, x, y)) {
+        pull_bar(ui, list, y);
+        ui_draw(ui);
+        return act(UI_NOTHING, NULL, 0);
+    }
+    int line = here ? list->top + (y - list->y - 2) / UI_LINE_H : -1;
+    if (line >= list->count || line >= list->top + lines_shown(list)) line = -1;
+    if (pressed) return close_choice(ui, line);     /* beside it: that only closes it */
+    if (line >= 0 && line != list->selected && x < list->x + list->w - UI_BAR_W) {
+        list->selected = line;                      /* the one under the pointer is lit */
+        ui_draw(ui);
+    }
+    return act(UI_NOTHING, NULL, 0);
+}
+
 /* The mouse moved with the button down since it was on widget `held`. */
 static struct ui_action dragged(struct ui *ui, int x, int y) {
     struct ui_widget *w = ui->widgets[ui->held];
-    struct scroll s;
     bool far = abs(x - ui->press_x) > DRAG_AWAY || abs(y - ui->press_y) > DRAG_AWAY;
-    if (ui->on_bar && scroll_of(w, &s)) {
-        int room = s.track - s.knob, at = y - w->y - 2 - ui->bar_grab;
-        if (room > 0) scroll_to_line(w, (int)(((int64_t)at * (s.total - s.shown) + room / 2) / room));
+    if (ui->on_bar) {
+        pull_bar(ui, w, y);
         ui_redraw(ui, w);
     } else if (w->kind == UI_SLIDER) {
         int room = w->w - KNOB, at = x - w->x - KNOB / 2;
@@ -571,6 +813,10 @@ static bool double_click(struct ui *ui, int x, int y) {
 }
 
 static struct ui_action wheel_for(struct ui *ui, int x, int y, int steps) {
+    if (ui->open_menu == CHOICE && inside(&ui->drop_list, x, y)) {
+        scroll_to_line(&ui->drop_list, ui->drop_list.top + steps * WHEEL_LINES);
+        ui_draw(ui);
+    }
     for (int i = 0; i < ui->count && ui->open_menu < 0; i++) {
         struct ui_widget *w = ui->widgets[i];
         if (inside(w, x, y) && w->kind == UI_DRAWING) return act_at(UI_WHEEL, w, steps, x, y);
@@ -587,6 +833,7 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
     bool right = (buttons & MOUSE_RIGHT) && !(ui->last_buttons & MOUSE_RIGHT);
     ui->last_buttons = buttons;
 
+    if (ui->open_menu == CHOICE) return choice_mouse(ui, x, y, down || right, buttons & MOUSE_LEFT);
     if (ui->open_menu >= 0 && !down && !right) {    /* the item under the pointer is lit */
         int line = menu_item_at(ui, x, y);
         if (line == ui->menu_line) return act(UI_NOTHING, NULL, 0);
@@ -642,13 +889,7 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
             ui->press_x = x;
             ui->press_y = y;
             set_focus(ui, i);
-            struct scroll s;
-            ui->on_bar = x >= w->x + w->w - UI_BAR_W && scroll_of(w, &s);
-            if (ui->on_bar) {                       /* its knob, or the place it should go to */
-                int at = y - w->y - 2 - s.at;
-                ui->bar_grab = at >= 0 && at < s.knob ? at : s.knob / 2;
-                return dragged(ui, x, y);
-            }
+            if (grab_bar(ui, w, x, y)) return dragged(ui, x, y);
             if (w->kind == UI_DRAWING) ui->may_choose = true;
             if (w->kind == UI_BUTTON) {
                 w->pressed = true;
@@ -666,6 +907,12 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
                 ui_redraw(ui, w);
             } else if (w->kind == UI_SLIDER) {
                 return dragged(ui, x, y);
+            } else if (w->kind == UI_CHOICE) {
+                ui->held = -1;
+                open_choice(ui, w);
+            } else if (w->kind == UI_TABS) {
+                ui->held = -1;
+                return choose_tab(ui, w, tab_at(w, x));
             } else if (w->kind == UI_ICONS) {
                 int item = ui_icons_at(w, x, y);
                 bool twice = double_click(ui, x, y) && item == ui->last_click_line;
@@ -786,7 +1033,12 @@ struct ui_action ui_wait(struct ui *ui, uint64_t ms) {
                 ui_draw(ui);
                 continue;
             }
-            a = key_for(ui, e.key, e.modifiers);
+            if (ui->open_menu == CHOICE && e.key != '\t') {
+                a = choice_key(ui, e.key, e.modifiers);
+            } else {
+                if (ui->open_menu == CHOICE) close_choice(ui, -1);
+                a = key_for(ui, e.key, e.modifiers);
+            }
         } else if (e.type == EVENT_MOUSE) {
             a = mouse_for(ui, e.x, e.y, e.buttons, e.modifiers);
         } else if (e.type == EVENT_WHEEL) {

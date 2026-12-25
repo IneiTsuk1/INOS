@@ -34,6 +34,7 @@ jobs:
           if-no-files-found: ignore
 
   # Other races show on one CPU: nobody else does the work meanwhile.
+  # And this CPU has no AVX, where programs' registers are saved with FXSAVE.
   one-cpu:
     name: selftest (1 CPU)
     runs-on: ubuntu-24.04
@@ -43,13 +44,49 @@ jobs:
       - uses: ./.github/actions/setup
 
       - name: Boot and run the self-test on one CPU
-        run: make MKE2FS=$MKE2FS TESTCPUS=1 selftest
+        run: make MKE2FS=$MKE2FS TESTCPUS=1 AVX=0 selftest
 
       - name: Keep the serial log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: selftest-1cpu-log
+          path: build/test.log
+          if-no-files-found: ignore
+
+  # On the runner's own CPU, Intel or AMD, through KVM: where they differ from
+  # QEMU's emulated CPU, and the local APIC timer's TSC-deadline mode, which it
+  # does not have.
+  kvm:
+    name: selftest (KVM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+
+      - name: Let this user open /dev/kvm
+        run: |
+          grep -m1 "model name" /proc/cpuinfo
+          sudo chmod 666 /dev/kvm
+
+      - name: Boot and run the self-test
+        run: make MKE2FS=$MKE2FS KVM=1 test
+
+      - name: Was it the TSC-deadline mode?
+        if: ${{ !cancelled() }}
+        run: grep "Local APIC timer:.*TSC-deadline mode" build/test.log
+
+      - name: Did programs use AVX?
+        if: ${{ !cancelled() }}
+        run: |
+          grep "AVX: threads at once keep their ymm registers.*ok" build/test.log
+
+      - name: Keep the serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-kvm-log
           path: build/test.log
           if-no-files-found: ignore
 

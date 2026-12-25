@@ -45,6 +45,15 @@ the PM timer's 24 or 32 bits.
 Try it: `clocks` shows the reference clock and what each CPU's timer
 measured. `-machine hpet=off` makes it use the PM timer.
 
+The timer runs in TSC-deadline mode where the CPU has it (CPUID says so):
+the kernel writes the TSC value of the next thing to do into an MSR,
+instead of a count. `lapic_timer_init` tries it once first, and stays with
+the one-shot mode if no interrupt comes. QEMU's emulated CPU has only
+the one-shot mode; with KVM (`make KVM=1 selftest`) both exist.
+`clocks test` checks every CPU's timer in the mode it is in: no sleep may
+end early or much too late, by the reference clock, and the time-slice
+ticks must come at 100 Hz.
+
 ## ACPI power button and reset (item 50)
 
 `acpi_power_button_init()` turns on the power button event in PM1, turns

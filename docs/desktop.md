@@ -408,15 +408,24 @@ one of them, and its source is the example to copy from.
 | List | Lines to choose from; a double click or Enter opens one |
 | Icons | Files or places, as a grid, as rows with notes, or as a sidebar; several can be chosen |
 | Drawing | What the program draws itself; it gets the wheel and the mouse there |
+| Drop-down | One of a few or many lines; it drops down for a click, Enter or Space |
+| Tabs | Pages: `ui_page` puts a widget on one, and it is hidden on the others |
 | Check box, radio buttons | On or off; one of a `group` |
 | Slider, progress bar | A `value` from `min` to `max` |
 | Menu bar | Drop-down menus |
 
 - **Keys:** Tab and Shift+Tab move between widgets, the arrows and Space change
-  the one that has the keys.
+  the one that has the keys. A letter chooses the next line of a drop-down that
+  begins with it. Ctrl+Tab and Ctrl+Shift+Tab go to another page from anywhere.
 - **Text:** Shift with the arrows, Home or End selects, and so does dragging;
   a double click selects a word. Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+A copy, cut,
   paste and select all. Ctrl with the left and right arrows moves by words.
+- **Undo:** Ctrl+Z takes a change back, and Ctrl+Y or Ctrl+Shift+Z makes it again,
+  in every text box and area. A word that was typed is one step, and so is text
+  that was dragged. Each text remembers its last 1000 changes, up to 16 MiB
+  (`user/lib/undo.c`); `ui_text_set` starts again with none, `ui_text_replace`
+  is a change like the user's, and `ui_text_undo` is for a menu. Nothing is
+  remembered of a password.
 - **The wheel** scrolls the list or text under the pointer. Scroll bars can be
   dragged.
 - **Dragging:** selected text moves within its box and is copied to any other;
@@ -425,7 +434,6 @@ one of them, and its source is the example to copy from.
 - **Your loop:** `ui_wait` says what happened (clicked, entered, changed,
   selected, opened, menu item, dragged, dropped, right-clicked, pasted, resized, closed).
 - **Menus** can also open at the pointer: `ui_popup`.
-- **Not there yet:** drop-down choices, tabs and undo.
 
 ### Dialogs
 

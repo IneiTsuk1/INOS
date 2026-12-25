@@ -11,6 +11,7 @@
 
 #define PAD      10
 #define GRAPH_H  116
+#define TABS_H   28                     /* what the list shows, and in which order */
 #define HEAD_H   22
 #define LOW_H    40
 #define ROW_H    26                     /* of UI_ICONS as rows, */
@@ -32,6 +33,9 @@ static void draw_busy(struct canvas *c, const struct ui_widget *w);
 static void draw_memory(struct canvas *c, const struct ui_widget *w);
 static struct ui_widget busy_graph = UI_DRAWING_INIT(draw_busy), memory_graph = UI_DRAWING_INIT(draw_memory);
 static struct ui_widget list = UI_ICONS_INIT(UI_VIEW_ROWS), status = UI_LABEL_INIT(""), end = UI_BUTTON_INIT("End");
+static const char *const views[] = { "Programs", "Kernel threads too", "Services" };     /* PROGRAMS and on */
+static const char *const orders[] = { "By processor", "By memory", "By name" };         /* BY_BUSY and on */
+static struct ui_widget tabs = UI_TABS_INIT(views, 3), sort = UI_CHOICE_INIT(orders, 3);
 static struct ui_widget heads[4] = { UI_LABEL_INIT("Program"), UI_LABEL_INIT(""), UI_LABEL_INIT(""), UI_LABEL_INIT("") };
 
 static struct machine machine;
@@ -216,9 +220,12 @@ static void end_chosen(bool at_once) {
 /* ---- The window -------------------------------------------------------------------------------- */
 
 static void place(void) {
-    int top = UI_MENU_BAR_H + 6, wide = (ui.width - 3 * PAD) / 2, heads_y = top + GRAPH_H + 8, list_y = heads_y + HEAD_H;
+    int top = UI_MENU_BAR_H + 6, wide = (ui.width - 3 * PAD) / 2, tabs_y = top + GRAPH_H + 8;
+    int list_y = tabs_y + TABS_H + 6 + HEAD_H;
     ui_place(&busy_graph, PAD, top, wide, GRAPH_H);
     ui_place(&memory_graph, 2 * PAD + wide, top, ui.width - 3 * PAD - wide, GRAPH_H);
+    ui_place(&tabs, PAD, tabs_y, ui.width - 3 * PAD - 130, TABS_H);
+    ui_place(&sort, ui.width - PAD - 130, tabs_y, 130, TABS_H - 2);
     ui_place(&list, PAD, list_y, ui.width - 2 * PAD, ui.height - list_y - LOW_H);
     ui_place(&status, PAD + 4, ui.height - LOW_H + 6, ui.width - 2 * PAD - 90, 28);
     ui_place(&end, ui.width - PAD - 72, ui.height - LOW_H + 6, 72, 28);
@@ -235,6 +242,9 @@ static bool do_it(int id) {
         list.top = 0;
         place();
     }
+    ui_choose(&tabs, show - PROGRAMS);
+    ui_choose(&sort, order - BY_BUSY);
+    sort.disabled = show == SERVICES;           /* those stay in the order of their file */
     refresh();
     ui_draw(&ui);
     return true;
@@ -247,12 +257,12 @@ static int64_t now_ms(void) {
 }
 
 int main(void) {
-    if (ui_open(&ui, "System Monitor", 600, 520, WINDOW_RESIZABLE) < 0) {
+    if (ui_open(&ui, "System Monitor", 600, 554, WINDOW_RESIZABLE) < 0) {
         fprintf(stderr, "systemmonitor: no desktop\n");
         return 1;
     }
     ui_menus(&ui, menus, 2);
-    struct ui_widget *all[] = { &list, &busy_graph, &memory_graph, &heads[0], &heads[1], &heads[2], &heads[3], &status, &end };
+    struct ui_widget *all[] = { &list, &busy_graph, &memory_graph, &tabs, &sort, &heads[0], &heads[1], &heads[2], &heads[3], &status, &end };
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) ui_add(&ui, all[i]);
     place();
     refresh();
@@ -267,7 +277,9 @@ int main(void) {
             place_heads();
             ui_draw(&ui);
         }
-        if (a.kind == UI_SELECTED) {
+        if (a.kind == UI_SELECTED && a.widget == &tabs) do_it(PROGRAMS + a.id);
+        if (a.kind == UI_SELECTED && a.widget == &sort) do_it(BY_BUSY + a.id);
+        if (a.kind == UI_SELECTED && a.widget == &list) {
             say();
             ui_redraw(&ui, &status);
             ui_redraw(&ui, &end);

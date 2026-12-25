@@ -17,7 +17,7 @@ struct signal_frame {
     uint64_t saved_mask;
     struct interrupt_frame saved;
     uint64_t fpu_saved;                         /* item 66: `fpu` holds the interrupted state */
-    uint8_t fpu[FPU_AREA] __attribute__((aligned(16)));
+    uint8_t fpu[FPU_AREA] __attribute__((aligned(FPU_ALIGN)));
 };
 
 /* Flags a program may set for itself: carry, parity, adjust, zero, sign,
@@ -132,7 +132,13 @@ static bool enter_handler(struct thread *t, struct interrupt_frame *frame, int s
         saved_mask = t->saved_mask;
         t->saved_mask_valid = false;
     }
-    struct signal_frame sf = { a->restorer, saved_mask, *frame, 0, { 0 } };
+    /* All of it goes to the program: clear the padding too, and the bytes
+       of the FPU area that the CPU does not write. */
+    struct signal_frame sf;
+    memset(&sf, 0, sizeof(sf));
+    sf.return_address = a->restorer;
+    sf.saved_mask = saved_mask;
+    sf.saved = *frame;
     sf.fpu_saved = fpu_signal_save(sf.fpu);
     uint64_t top = frame->rsp - 128;            /* below the red zone */
     bool on_alt = t->altstack_size && frame->rsp >= t->altstack_sp &&

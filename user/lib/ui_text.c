@@ -2,6 +2,7 @@
    selected part is between the cursor and the anchor, whichever is first.
    Both are byte positions, always between two characters. */
 #include "ui_internal.h"
+#include "undo.h"
 
 #define CTRL_KEY(c) ((c) & 0x1F)
 #define INSET 5                     /* pixels between the edge and the text */
@@ -49,31 +50,86 @@ static bool make_room(struct ui_widget *w, int n) {
     return true;
 }
 
+/* How a change is remembered, to take it back later. */
+enum note { NOT_NOTED, NOTED, TYPED };          /* TYPED: with a key; a word of those is one step */
+
 /* Put `n` bytes in the place of what is between `from` and `to`: as many as
-   fit, in whole characters. The cursor goes after them. */
-static void replace(struct ui_widget *w, int from, int to, const char *bytes, size_t n) {
+   fit, in whole characters. The cursor goes after them. False if there is
+   nothing to take back. */
+static bool replace(struct ui_widget *w, int from, int to, const char *bytes, size_t n, enum note note) {
     int length = length_of(w), most = w->kind == UI_TEXTAREA ? UI_AREA_MAX : UI_TEXT_MAX - 1;
     size_t room = (size_t)(most - (length - (to - from)));
     if (n > room) {
         n = room;
         while (n > 0 && ((unsigned char)bytes[n] & 0xC0) == 0x80) n--;
     }
-    if (w->kind == UI_TEXTAREA && !make_room(w, length - (to - from) + (int)n)) return;
+    if (w->kind == UI_TEXTAREA && !make_room(w, length - (to - from) + (int)n)) return false;
     char *text = w->kind == UI_TEXTAREA ? w->area : w->text;
+    /* Nothing keeps a password. */
+    bool noted = note != NOT_NOTED && !w->secret &&
+                 undo_note(&w->undo, from, text + from, to - from, bytes, (int)n, w->cursor, w->anchor, note == TYPED);
     memmove(text + from + n, text + to, (size_t)(length - to + 1));
     memcpy(text + from, bytes, n);
     if (w->kind == UI_TEXTAREA) w->area_length = length - (to - from) + (int)n;
     w->edited = true;
     put_cursor(w, from + (int)n, false);
+    return noted;
 }
 
-/* Text from another program, in the place of what is between two places. */
-static void insert(struct ui_widget *w, int from, int to, const char *text, size_t length) {
-    if (!ui_text_can_edit(w) || length == 0) return;
+/* Take the last step back, or make it again. False if there is none. */
+static bool take_back(struct ui_widget *w, bool redo) {
+    struct undo_change c;
+    bool did = false;
+    if (!ui_text_can_edit(w)) return false;
+    do {
+        if (!undo_take(w->undo, redo, &c)) break;
+        /* A program may have written in `text` by itself: then none of it fits. */
+        int length = length_of(w);
+        if (c.at > length || c.out_length > length - c.at || memcmp(ui_text(w) + c.at, c.out, (size_t)c.out_length) != 0) {
+            undo_free(&w->undo);
+            break;
+        }
+        replace(w, c.at, c.at + c.out_length, c.in, (size_t)c.in_length, NOT_NOTED);
+        if (!redo) {
+            w->cursor = c.cursor;
+            w->anchor = c.anchor;
+        }
+        did = true;
+    } while (c.more);
+    w->want_x = -1;
+    show_cursor(w);
+    return did;
+}
+
+bool ui_text_undo(struct ui_widget *w, bool redo) {
+    bool did = take_back(w, redo);
+    w->edited = false;                          /* the program knows */
+    return did;
+}
+
+void ui_text_replace(struct ui_widget *w, int from, int to, const char *text) {
+    int n = length_of(w);
+    if (from < 0) from = 0;
+    if (to > n) to = n;
+    if (from > to) return;
+    replace(w, from, to, text, strlen(text), NOTED);
+    w->edited = false;
+    w->want_x = -1;
+    show_cursor(w);
+}
+
+void ui_text_forget(struct ui_widget *w) {
+    undo_free(&w->undo);
+}
+
+/* Text from another program, in the place of what is between two places.
+   False if there is nothing to take back. */
+static bool insert(struct ui_widget *w, int from, int to, const char *text, size_t length) {
+    if (!ui_text_can_edit(w) || length == 0) return false;
     /* Only what can be typed: a '\0' would end the text early, and a box
        has one line. */
     char *clean = malloc(length);
-    if (clean == NULL) return;
+    if (clean == NULL) return false;
     size_t n = 0;
     for (size_t i = 0; i < length; i++) {
         unsigned char c = (unsigned char)text[i];
@@ -81,10 +137,11 @@ static void insert(struct ui_widget *w, int from, int to, const char *text, size
         bool keep = (c >= ' ' && c != 0x7F) || (w->kind == UI_TEXTAREA && (c == '\n' || c == '\t'));
         clean[n++] = keep ? (char)c : ' ';
     }
-    replace(w, from, to, clean, n);
+    bool noted = replace(w, from, to, clean, n, NOTED);
     free(clean);
     w->want_x = -1;
     show_cursor(w);
+    return noted;
 }
 
 void ui_text_paste(struct ui_widget *w, const char *text, size_t length) {
@@ -95,17 +152,20 @@ void ui_text_paste(struct ui_widget *w, const char *text, size_t length) {
 
 void ui_text_drop(struct ui_widget *w, int at, const char *text, size_t length, bool move) {
     int from, to;
+    bool moved = false;
     if (!ui_text_can_edit(w)) return;
     if (move && selection(w, &from, &to)) {
         if (at >= from && at <= to) return;     /* where it was */
-        replace(w, from, to, "", 0);
+        moved = replace(w, from, to, "", 0, NOTED);
         if (at > to) at -= to - from;
     }
-    insert(w, at, at, text, length);
+    if (insert(w, at, at, text, length) && moved) undo_link(w->undo);
     w->anchor = at;                             /* it is selected where it is now */
 }
+
 void ui_text_set(struct ui_widget *w, const char *text) {
-    replace(w, 0, length_of(w), text, strlen(text));
+    ui_text_forget(w);
+    replace(w, 0, length_of(w), text, strlen(text), NOT_NOTED);
     if (w->kind == UI_TEXTAREA) put_cursor(w, 0, false);    /* from its first line */
     w->top = w->left = 0;
     w->want_x = -1;
@@ -409,17 +469,19 @@ bool ui_text_key(struct ui *ui, struct ui_widget *w, int key, int modifiers) {
     if (key == CTRL_KEY('V')) {
         clipboard_ask(ui->window);              /* EVENT_PASTE comes back */
         return true;
+    } else if (key == CTRL_KEY('Z') || key == CTRL_KEY('Y')) {
+        return take_back(w, key == CTRL_KEY('Y') || shift);
     } else if (key == CTRL_KEY('X')) {
         copy(ui, w);
-        if (selected && !w->secret) replace(w, from, to, "", 0);
+        if (selected && !w->secret) replace(w, from, to, "", 0, NOTED);
     } else if (key == '\b' || key == KEY_DELETE) {
         if (!selected && key == '\b') from = (int)utf8_before(text, (size_t)w->cursor);
         if (!selected && key == KEY_DELETE && w->cursor < n) to = (int)utf8_after(text, (size_t)w->cursor);
-        replace(w, from, to, "", 0);
+        replace(w, from, to, "", 0, TYPED);
     } else if (key == '\n' && area) {
-        replace(w, from, to, "\n", 1);
+        replace(w, from, to, "\n", 1, TYPED);
     } else if ((key >= ' ' && key < 0x7F) || key >= 0xA0) {
-        replace(w, from, to, bytes, (size_t)utf8_put(bytes, key));
+        replace(w, from, to, bytes, (size_t)utf8_put(bytes, key), TYPED);
     } else {
         return false;
     }
