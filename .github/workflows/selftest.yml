@@ -53,6 +53,36 @@ jobs:
           path: build/test.log
           if-no-files-found: ignore
 
+  # On the runner's own CPU, through KVM: real caches and memory ordering, and
+  # the local APIC timer's TSC-deadline mode, which QEMU cannot emulate.
+  kvm:
+    name: selftest (KVM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+
+      - name: Let this user open /dev/kvm
+        run: |
+          grep -m1 "model name" /proc/cpuinfo
+          sudo chmod 666 /dev/kvm
+
+      - name: Boot and run the self-test
+        run: make MKE2FS=$MKE2FS KVM=1 test
+
+      - name: Was it the TSC-deadline mode?
+        if: ${{ !cancelled() }}
+        run: grep "Local APIC timer:.*TSC-deadline mode" build/test.log
+
+      - name: Keep the serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-kvm-log
+          path: build/test.log
+          if-no-files-found: ignore
+
   # The kernel looks for undefined behaviour while the self-test runs.
   ubsan:
     name: selftest (UBSan)
