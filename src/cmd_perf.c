@@ -395,10 +395,67 @@ static void cmd_hugepages(int argc, char **argv) {
     kprintf("Huge pages: %s\n", what[vm_huge_mode()]);
 }
 
-/* idle [hlt|mwait]: how idle CPUs wait (mwait only if the CPU has it). */
-/* clocks: the reference clocks found, and the rates measured with them. */
+/* clocks test, on one CPU (this thread is pinned there): sleeps must end
+   after their time, and soon after. Measured with the reference clock, not
+   the TSC the timer itself goes by. A moment already past when the timer is
+   armed counts too: 1 ns. And the time-slice ticks must come at 100 Hz. */
+#define TEST_ROUNDS 20
+#define TEST_LATE_US 2000       /* the best round of each length: well under a 10 ms tick */
+static bool clocks_test_cpu(int cpu) {
+    static const uint32_t sleep_us[] = { 0, 200, 1000, 3000, 12000 };
+    uint64_t hz = refclock_hz();
+    bool ok = cpu_current()->index == cpu;
+    uint64_t early = 0, worst = 0, best_worst = 0;
+    for (size_t i = 0; i < sizeof(sleep_us) / sizeof(sleep_us[0]); i++) {
+        uint64_t best = ~0ull;
+        for (int round = 0; round < TEST_ROUNDS; round++) {
+            uint64_t start = refclock_read();
+            thread_sleep_ns(sleep_us[i] ? sleep_us[i] * 1000ull : 1);
+            uint64_t took = (refclock_read() - start) * 1000000 / hz;
+            /* The TSC's rate is only measured: allow it 0.1 % and 2 us. */
+            if (took + took / 1000 + 2 < sleep_us[i]) early++;
+            uint64_t late = took > sleep_us[i] ? took - sleep_us[i] : 0;
+            if (late < best) best = late;
+            if (late > worst) worst = late;
+        }
+        if (best > best_worst) best_worst = best;
+    }
+    struct cpu *c = cpu_current();
+    uint64_t ticks = 0;
+    /* A busy host can take the CPU away from a virtual machine: try again. */
+    for (int i = 0; i < 5 && (ticks < 18 || ticks > 22); i++) {
+        uint64_t before = c->timer_ticks, start = refclock_read();
+        while (refclock_read() - start < hz / 5) __asm__ volatile ("pause");    /* 200 ms */
+        ticks = c->timer_ticks - before;
+    }
+    ok = ok && early == 0 && best_worst <= TEST_LATE_US && ticks >= 18 && ticks <= 22;
+    kprintf("CPU %d: %s: %lu sleeps ended early, late by %lu us at best and %lu us at worst; "
+            "%lu ticks in 200 ms\n", cpu, ok ? "ok" : "WRONG", early, best_worst, worst, ticks);
+    return ok;
+}
+
+/* clocks [test]: the reference clocks found, and the rates measured with
+   them; or check every CPU's timer against the reference. */
 static void cmd_clocks(int argc, char **argv) {
-    (void)argv;
+    if (argc == 2 && strcmp(argv[1], "test") == 0) {
+        if (refclock_name() == NULL) {
+            shell_error("clocks: no HPET or ACPI PM timer to test against\n");
+            return;
+        }
+        int id = thread_current()->id;
+        uint64_t before = thread_get_affinity(id), online = cpus_online_mask();
+        bool ok = true;
+        lapic_timer_list();
+        for (int cpu = 0; cpu < cpu_count; cpu++) {
+            if (!(online & (1ull << cpu))) continue;
+            if (thread_set_affinity(id, 1ull << cpu) == 0) ok = clocks_test_cpu(cpu) && ok;
+            else ok = false;
+        }
+        thread_set_affinity(id, before);
+        if (ok) kprintf("Every timer is right.\n");
+        else shell_error("clocks: a timer is wrong\n");
+        return;
+    }
     if (argc != 1) {
         shell_usage("clocks");
         return;
@@ -407,6 +464,7 @@ static void cmd_clocks(int argc, char **argv) {
     lapic_timer_list();
 }
 
+/* idle [hlt|mwait]: how idle CPUs wait (mwait only if the CPU has it). */
 static void cmd_idle(int argc, char **argv) {
     if (argc == 2 && (strcmp(argv[1], "hlt") == 0 || strcmp(argv[1], "mwait") == 0)) {
         if (!idle_set_mwait(argv[1][0] == 'm')) {
@@ -919,7 +977,7 @@ static void cmd_killall(int argc, char **argv) {
 const struct command perf_commands[] = {
     { "bench", "bench [mem|disk|alloc|pages|check]", "measure memory copies, disk reads and allocators", NEEDS_NOTHING, cmd_bench },
     { "idle",   "idle [hlt|mwait]",  "how idle CPUs wait", NEEDS_NOTHING, cmd_idle },
-    { "clocks", "clocks",            "the HPET and ACPI PM timer, and the TSC and APIC timer rates measured with them", NEEDS_NOTHING, cmd_clocks },
+    { "clocks", "clocks [test]",     "the HPET and ACPI PM timer, and the TSC and APIC timer rates measured with them; or test every CPU's timer", NEEDS_NOTHING, cmd_clocks },
     { "shm",    "shm",               "list shared memory objects and shared file mappings", NEEDS_NOTHING, cmd_shm },
     { "hugepages", "hugepages [never|madvise|always]", "when programs get 2 MiB pages", NEEDS_NOTHING, cmd_hugepages },
     { "loader", "loader [lazy|eager]", "load programs page by page as they run, or all at once", NEEDS_NOTHING, cmd_loader },
