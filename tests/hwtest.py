@@ -63,10 +63,26 @@ class Machine:
             self.proc.stdin.flush()
             time.sleep(0.005)
 
+    def settle(self):
+        """Read until nothing has come for a moment: the end of a command's
+        output, and the prompt after it. Whoever waits for the next prompt would
+        take this one for it, and look at the answer before it is there."""
+        end = time.time() + 0.5
+        while time.time() < end and select.select([self.proc.stdout], [], [], 0.04)[0]:
+            data = os.read(self.proc.stdout.fileno(), 65536)
+            if not data:
+                return
+            self.out += data
+
     def command(self, line, expect, timeout=STEP_TIMEOUT):
+        self.settle()
         start = len(self.out)
         self.type(line + "\r")
-        return self.read_until(expect, timeout, start)
+        found = self.read_until(expect, timeout, start)
+        if found and expect == "root:":              # that may be the echo: wait for the next prompt
+            self.read_until("\nroot:", 2, start)
+        self.settle()
+        return found
 
     def qmp_command(self, name, arguments=None):
         if self.qmp is None:
@@ -182,6 +198,7 @@ class Machine:
         """(x, y, width, height) of a window, from the windows command
         (asked again for a few seconds while it is not there yet)."""
         for _ in range(tries):
+            self.settle()
             start = len(self.out)
             self.type("windows\r")
             self.read_until("\nroot:", 10, start)
@@ -195,6 +212,7 @@ class Machine:
     def panel(self, name):
         """(x, y, width, height) of the bar, the dock or another panel, or None:
         it does not show."""
+        self.settle()
         start = len(self.out)
         self.type("windows panels\r")
         self.read_until("\n  menu: ", 10, start)
@@ -1924,6 +1942,7 @@ def test_apps(args):
 
         def says(line, expect):                      # what a command prints, not its echo
             for _ in range(4):
+                m.settle()
                 start = len(m.out)
                 m.type(line + "\r")
                 m.read_until("\nroot:", 5, start)

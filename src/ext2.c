@@ -173,6 +173,8 @@ struct ext2_fs {
 
     /* Item 87: NULL if the disk has none. */
     struct journal *journal;
+    uint8_t *super_block;           /* room for the block with the superblock: a
+                                       commit must not need memory */
     /* Blocks given back in the running transaction, one bitmap per group
        (NULL: none). A crash could still bring back the file that had them,
        so nobody gets them before the commit. */
@@ -253,6 +255,7 @@ static const char *superblock_problem(struct ext2_fs *fs) {
 static void ext2_free(struct ext2_fs *fs) {
     if (fs == NULL) return;
     journal_close(fs->journal);
+    kfree(fs->super_block);
     if (fs->frozen) for (uint32_t g = 0; g < fs->group_count; g++) if (fs->frozen[g] != ALL_FROZEN) kfree(fs->frozen[g]);
     kfree(fs->frozen);
     kfree(fs->groups);
@@ -538,15 +541,10 @@ static bool save_tables(struct ext2_fs *fs) {
         if (!save_groups(fs) || !save_superblock(fs)) return false;
     } else {
         /* The superblock is in block 1, or with bigger blocks, in block 0 at 1024. */
-        uint8_t *buffer = kmalloc(fs->block_size);
         uint32_t block = fs->sb.first_data_block;
-        bool ok = buffer != NULL && read_data(fs, block, buffer);
-        if (ok) {
-            memcpy(buffer + 1024 % fs->block_size, &fs->sb, sizeof(fs->sb));
-            ok = write_block(fs, block, buffer) && save_groups(fs);
-        }
-        kfree(buffer);
-        if (!ok) return false;
+        if (!read_data(fs, block, fs->super_block)) return false;
+        memcpy(fs->super_block + 1024 % fs->block_size, &fs->sb, sizeof(fs->sb));
+        if (!write_block(fs, block, fs->super_block) || !save_groups(fs)) return false;
     }
     fs->tables_changed = false;
     return true;
@@ -1153,8 +1151,10 @@ static void open_journal(struct ext2_fs *fs, const uint8_t *raw) {
         fs->journal = NULL;
         return;
     }
-    /* save_tables always has room. */
-    if (journal_reserve(fs->journal, table_blocks(fs)) != JOURNAL_OK) fs->read_only = true;
+    /* save_tables always has room, and its memory: a commit that failed for
+       want of a page would make the disk read-only for good. */
+    fs->super_block = kmalloc(fs->block_size);
+    if (fs->super_block == NULL || journal_reserve(fs->journal, table_blocks(fs)) != JOURNAL_OK) fs->read_only = true;
 }
 
 /* Count the 0 bits among the first `count` of a bitmap block. -1 if it
