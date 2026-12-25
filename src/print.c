@@ -13,15 +13,17 @@
 static struct lock print_lock;
 LOCK_STATS(print, &print_lock, "print");
 
-/* Where a capturing thread's output and errors go, and which thread
-   that is. */
-static struct captured *capture;
-static struct captured *error_capture;
-static struct thread *capture_thread;
+/* The captures going on now, the newest first. Guarded by print_lock. */
+static struct print_capture *captures;
 
 /* What the kvprintf running now prints: set while holding print_lock. */
 enum stream { TO_OUTPUT, TO_ERRORS, TO_SCREEN };
 static enum stream printing_to;
+/* The capture whose output it added to, if any: is it time to call ready? */
+static struct print_capture *printed_into;
+
+/* `ready` is called for this much text, if no line ends before that. */
+#define CAPTURE_READY 4096
 
 /* Add a character to a capture, growing it when it is full. */
 static void capture_char(struct captured *into, char c) {
@@ -49,26 +51,62 @@ static void put_char(char c) {
     /* A program the shell is running prints as if it were the shell, so
        "run cat x | wc" catches the program's output too. */
     if (t && t->prints_for) t = t->prints_for;
-    if (capture_thread && t == capture_thread && printing_to != TO_SCREEN) {
-        struct captured *into = printing_to == TO_ERRORS ? error_capture : capture;
-        if (into) {
-            capture_char(into, c);
-            return;
-        }
+    for (struct print_capture *p = printing_to == TO_SCREEN ? NULL : captures; p; p = p->next) {
+        struct captured *into = printing_to == TO_ERRORS ? p->errors : p->output;
+        if (p->thread != t || into == NULL) continue;
+        capture_char(into, c);
+        if (printing_to == TO_OUTPUT) printed_into = p;
+        return;
     }
     serial_putc(c);
     console_putc(c);
 }
 
-void print_capture_start(struct captured *output, struct captured *errors) {
-    capture = output;
-    error_capture = errors;
-    capture_thread = thread_current();
+void print_capture_start(struct print_capture *c) {
+    c->thread = thread_current();
+    lock_acquire(&print_lock);
+    c->next = captures;
+    captures = c;
+    lock_release(&print_lock);
 }
 
-void print_capture_stop(void) {
-    capture_thread = NULL;
-    capture = error_capture = NULL;
+void print_capture_stop(struct print_capture *c) {
+    lock_acquire(&print_lock);
+    for (struct print_capture **link = &captures; *link; link = &(*link)->next) {
+        if (*link == c) {
+            *link = c->next;
+            break;
+        }
+    }
+    lock_release(&print_lock);
+}
+
+struct captured print_capture_take(struct print_capture *c) {
+    lock_acquire(&print_lock);
+    struct captured taken = *c->output;
+    *c->output = (struct captured){ NULL, 0, 0 };
+    lock_release(&print_lock);
+    return taken;
+}
+
+/* May the running thread sleep now? Not in an interrupt or with a spinlock
+   (interrupts are off then), nor with a mutex that others may wait for. */
+static bool may_sleep(void) {
+    uint64_t flags = interrupts_off();
+    interrupts_restore(flags);
+    return (flags & 0x200) != 0 && thread_current()->mutexes_held == 0;    /* bit 9: IF */
+}
+
+/* Finish printing: let go of print_lock, then tell the capture that was
+   printed into, if it is this thread's own, that there is text to pass on. */
+static void end_printing(void) {
+    struct print_capture *p = printed_into;
+    bool ready = p && p->ready && p->thread == thread_current() && p->output->length > 0 &&
+                 (p->output->length >= CAPTURE_READY || p->output->data[p->output->length - 1] == '\n');
+    printed_into = NULL;
+    printing_to = TO_OUTPUT;
+    lock_release(&print_lock);
+    if (ready && may_sleep()) p->ready(p);
 }
 
 struct captured *print_into_start(struct captured *into) {
@@ -83,7 +121,13 @@ void print_into_stop(struct captured *before) {
 }
 
 bool print_capturing(void) {
-    return capture && capture_thread && thread_current() == capture_thread;
+    bool capturing = false;
+    lock_acquire(&print_lock);
+    for (struct print_capture *p = captures; p; p = p->next) {
+        if (p->thread == thread_current() && p->output) capturing = true;
+    }
+    lock_release(&print_lock);
+    return capturing;
 }
 
 static void put_string(const char *s) {
@@ -138,8 +182,7 @@ void print_bytes(const char *data, size_t length, bool error) {
     lock_acquire(&print_lock);
     printing_to = error ? TO_ERRORS : TO_OUTPUT;
     for (size_t i = 0; i < length; i++) put_char(data[i]);
-    printing_to = TO_OUTPUT;
-    lock_release(&print_lock);
+    end_printing();
 }
 
 static void kvprint(enum stream stream, const char *format, va_list args) {
@@ -198,8 +241,7 @@ static void kvprint(enum stream stream, const char *format, va_list args) {
         }
     }
 
-    printing_to = TO_OUTPUT;
-    lock_release(&print_lock);
+    end_printing();
 }
 
 bool print_busy(void) {

@@ -139,13 +139,27 @@ split at `IFS`, matched against files, and their quotes removed.
 - Not there yet: job control (`fg`, `bg`, Ctrl+Z), aliases, arrays, `printf`
   as a builtin, `trap`, `getopts`, tilde forms other than `~` and `~/`.
 
-The kernel shell (`src/shell.c`) also gained real pipes where it can: a
-line whose every command is `run PROGRAM ...` (no redirections), such as
-`run seq 100 | run grep 5 | run wc -l`, starts all the programs at once,
-joined by kernel pipes (`shell_run_programs` in `cmd_system.c`,
-`syscall_give_pipe` in `syscall.c`). Lines that mix in built-in commands
-still pass the whole output of one command to the next, because built-in
-commands print through the kernel's `kprintf` rather than a file. The
+The kernel shell (`src/shell.c`) has real pipes too, for its built-in
+commands as well as for programs (`run PROGRAM ...`), in any mix. All the
+commands of `a | b | c` run at once, joined by kernel pipes (`run_stages`):
+
+- A command that reads input (`READS_INPUT` in its table: `cat`, `grep`,
+  `head`, `tail`, `wc`, `less`, `run`, `time` ...) gets a kernel thread of its
+  own. It reads with `shell_input_line` or `shell_input_piece`, which wait for
+  the pipe, and may keep nothing in static data.
+- The others run one after another on the shell's thread, so `cd` and
+  `export` still change the shell. They read nothing, so their end of the pipe
+  is closed first: `run seq 1 1000000000 | echo done` ends at once.
+- Built-in commands print through `kprintf`. A `print_capture` (`print.h`)
+  catches that and, at the end of each line, hands it to the pipe, waiting
+  while the pipe is full. A command never waits like that with a mutex: what
+  it prints then stays in memory until it lets go.
+- When nobody reads a command's output any more, a program gets `SIGPIPE`,
+  and a built-in command stops at its next `shell_stopped()`.
+- `run` gives a program the pipes themselves (`syscall_give_pipe`).
+- Ctrl+C reaches every command of the pipeline (`shell_interrupted`).
+
+The output of `> file` is still written when the command ends. The
 kernel passes a program's arguments as one string split at spaces, so
 quotes do not survive `run sh -c '...'`: put such commands in a script
 and use `run sh FILE`.
@@ -177,6 +191,9 @@ for f in /tests/*; do wc -l $f; done
 x=0; while [ $x -lt 5 ]; do x=$((x + 1)); done; echo $x
 exit
 run seq 100 | run grep 5 | run wc -l     # the kernel shell's pipe of programs
+run seq 1 1000000000 | grep 99 | head -n 3   # and of built-in commands
+ping 127.0.0.1 100 | cat -n     # a line each second; Ctrl+C ends both
+cat | run upper                 # each line comes back at once; Ctrl+D ends
 run lua                         # Lua's prompt; print(math.pi, 2^0.5) then Ctrl+D
 run lua /tests/luatest.lua
 run sh /tests/shtest.sh

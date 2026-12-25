@@ -309,6 +309,46 @@ def test_serial_and_power_button(args):
         m.stop()
 
 
+def test_pipelines(args):
+    """Pipelines of the kernel's shell, with keys typed while they run."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (pipelines test)", False, m)
+            return
+        m.command("desktop", "The desktop has ended.")
+
+        def prompt_after(keys):                      # they end the pipeline, and the shell goes on
+            start = len(m.out)
+            m.type(keys)
+            return m.read_until("root:/home> ", STEP_TIMEOUT, start) and m.command("echo it goes on", "\nit goes on")
+
+        check("a typed line goes down the pipe at once",
+              m.command("cat | run upper", "(Type lines.") and m.command("first line", "FIRST LINE"), m)
+        check("and the next one", m.command("second", "SECOND"), m)
+        check("Ctrl+D ends the pipeline", prompt_after("\x04"), m)
+        m.command("cat | grep x | run upper", "(Type lines.")
+        check("Ctrl+C ends one that waits for keys", prompt_after("\x03"), m)
+        m.command("run seq 1 1000000000 | cat | grep nothing", "\n")
+        time.sleep(1)
+        check("Ctrl+C ends a program and built-in commands", prompt_after("\x03"), m)
+        check("ping's replies come down the pipe one by one",
+              m.command("ping 127.0.0.1 100 | cat | grep seq", "seq=2", 10), m)
+        check("Ctrl+C ends ping in a pipeline", prompt_after("\x03"), m)
+        check("less shows a page of output that has no end",
+              m.command("run seq 1 1000000000 | cat | less", "-- more:"), m)
+        check("q ends it, and what comes before it", prompt_after("q"), m)
+        m.command("run seq 1 1000000000 | less", "-- more:")
+        check("and so does Ctrl+C", prompt_after("\x03"), m)
+        start = len(m.out)
+        m.command("ps", "\nroot:")
+        listing = m.out[start:]
+        check("nothing of them is left", not any(re.search(rb"\b%s\b" % n, listing) for n in
+                                                 (b"seq", b"cat", b"grep", b"less", b"upper", b"ping")), m)
+    finally:
+        m.stop()
+
+
 def test_boot_to_desktop(args):
     """What people meet first: a quiet boot to the login screen, then a
     user's desktop, and its launcher."""
@@ -1952,6 +1992,7 @@ def test_apps(args):
 def main():
     args = sys.argv[1:]
     test_serial_and_power_button(args)
+    test_pipelines(args)
     test_boot_to_desktop(args)
     test_user_display_server(args)
     test_acpi_reset(args)

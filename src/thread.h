@@ -12,6 +12,7 @@
 
 struct open_file;                /* defined in syscall.c          */
 struct captured;                 /* print.h                       */
+struct shell_stage;              /* shell.c                       */
 
 enum thread_state {
     THREAD_READY,       /* waiting for its turn on the CPU */
@@ -68,6 +69,7 @@ struct thread {
     bool waiting_for_mutex;     /* asleep in mutex_lock (step 36) */
     struct thread *wait_next;   /* the next waiter for the same mutex (step 36) */
     struct captured *print_into;  /* print_into_start: printing goes here */
+    struct shell_stage *shell_stage;  /* the shell command it runs, in a pipeline */
     bool rw_wants_write;        /* waiting for an rwmutex: alone, or shared */
     bool rw_granted;            /* set by the thread that handed it the rwmutex */
     uint64_t wake_tsc;          /* when a sleeping thread wakes up (TSC) */

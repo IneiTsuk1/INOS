@@ -548,7 +548,7 @@ static void find_in(const char *path, const char *shown, const struct find_optio
                     int depth) {
     struct vfs_node node;
     /* Links are not followed, so a link back up the tree cannot loop. */
-    if (depth > 16 || !vfs_find_link(path, &node)) return;
+    if (depth > 16 || shell_stopped() || !vfs_find_link(path, &node)) return;
     struct listing l = { NULL, 0, 0, true };
     if (node.is_directory) gather(path, &l);
 
