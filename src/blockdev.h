@@ -17,7 +17,7 @@
    carrying on with half-written data. */
 
 #define SECTOR_SIZE      512
-#define BLOCKDEV_MAX     16
+#define BLOCKDEV_MAX     32
 #define BLOCKDEV_RETRIES 3          /* tries per transfer before it fails     */
 #define BLOCKDEV_MAX_ERRORS 8       /* failed transfers before read-only      */
 
@@ -98,7 +98,10 @@ struct blockdev {
     void *driver;                   /* the driver's own data */
     struct blockdev *parent;        /* a partition: sectors start.. of parent */
     uint64_t start;
-    int index;                      /* set by blockdev_add */
+    int index;                      /* set by blockdev_add; -1: removed */
+    bool removable;                 /* it can be pulled out (a USB stick) */
+    volatile bool gone;             /* a whole disk that was: every transfer fails at once */
+    int users;                      /* calls that work on it now (blockdev_remove waits for them) */
     /* Requests (whole disks only). The driver sets depth: how many at once. */
     int depth;
     bool flush_alone;               /* a flush may not be queued with other commands (NCQ) */
@@ -123,7 +126,19 @@ struct blockdev {
    is full. Disks are also scanned for partitions (partition.c). */
 bool blockdev_add(struct blockdev *d);
 
-/* Look one up: by number (0..count-1) or by name. NULL if there is none. */
+/* A disk was pulled out: forget it, its partitions, and what the block cache
+   has of it. Nothing on it may be mounted any more (storage_disk_removed sees
+   to that first). It waits for whoever is still reading or writing. After
+   that the driver may add the same struct again for another disk, but never
+   free it: somebody may have looked it up just before. Such a late caller
+   gets an error. */
+void blockdev_remove(struct blockdev *disk);
+
+/* Was the disk that this is, or is a part of, pulled out? */
+bool blockdev_gone(const struct blockdev *d);
+
+/* Look one up: by number (0..count-1) or by name. NULL if there is none, also
+   for a number in between, whose disk was removed. */
 int blockdev_count(void);
 struct blockdev *blockdev_get(int index);
 struct blockdev *blockdev_find(const char *name);

@@ -158,13 +158,23 @@ static inline bool vfs_is_link(const struct vfs_node *node) {
    `source` names where it comes from ("ata0", "tmpfs"), for the mount
    list. The path need not exist below: a mount point shows up in its
    parent's listing anyway. 0, or -EBUSY if something is mounted there
-   already, -ENOSPC if the table is full, -EINVAL for a bad path. */
-int vfs_mount(const char *path, const struct vfs_ops *ops, void *fs, const char *source);
+   already, -ENOSPC if the table is full, -EINVAL for a bad path.
+   VFS_NO_SET_IDS: programs on it do not become their file's owner. */
+#define VFS_NO_SET_IDS 1
+int vfs_mount(const char *path, const struct vfs_ops *ops, void *fs, const char *source, int flags);
 
 /* Take the file system at `path` away (it is synced first). -EBUSY while
    files on it are open, or another mount sits inside it; -EINVAL if
    nothing is mounted there. "/" cannot be unmounted. */
 int vfs_unmount(const char *path);
+
+/* The disk `source` was pulled out: take what is mounted from it away, used or
+   not. Open files and mappings of it stay, but every later call for one fails.
+   -EINVAL if it is not mounted, -EBUSY if it is "/", which stays. */
+int vfs_unmount_lost(const char *source);
+
+/* May a program in this file run as the file's owner or group? */
+bool vfs_may_set_ids(const struct vfs_node *file);
 
 /* Sync every mounted file system (shutdown, the sync command). */
 void vfs_sync(void);

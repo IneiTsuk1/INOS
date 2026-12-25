@@ -13,7 +13,11 @@ DESCRIPTION
 
     Disks with a file system that are there at boot are mounted by themselves:
     the first IDE disk at /, the first FAT one at /fat, the others at
-    /mnt/NAME. Only root may mount and unmount.
+    /mnt/NAME. So are USB sticks that are plugged in later. Only root may mount
+    and unmount.
+
+    Unmount a stick before you pull it out, or its last changes can be lost.
+    Set-user-id programs on a stick run as whoever starts them.
 
     umount fails while a file on it is open, a program runs from it, or
     something is mounted inside it.

@@ -999,7 +999,9 @@ static bool begin_change(struct ext2_fs *fs) {
    have fs->ops alone. */
 static bool commit(struct ext2_fs *fs) {
     if (!save_tables(fs) || (fs->journal && !journal_commit(fs->journal))) {
-        kprintf_error("ext2: %s: cannot write: read-only from now on\n", fs->disk->name);
+        if (!blockdev_gone(fs->disk)) {
+            kprintf_error("ext2: %s: cannot write: read-only from now on\n", fs->disk->name);
+        }
         fs->read_only = true;
         return false;
     }

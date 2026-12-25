@@ -59,6 +59,27 @@ static void partition_name(const char *disk, int number, char *out, size_t size)
     out[n] = '\0';
 }
 
+/* A struct for a new partition. Those of a disk that was pulled out are used
+   again, not freed: somebody may have looked one up just before. */
+static struct blockdev *new_partition(void) {
+    static struct blockdev *all[BLOCKDEV_MAX];
+    static struct mutex lock;
+    struct blockdev *p = NULL;
+    mutex_lock(&lock);
+    for (int i = 0; i < BLOCKDEV_MAX && p == NULL; i++) {
+        if (all[i] == NULL) {
+            p = all[i] = kmalloc(sizeof(*p));
+            if (p == NULL) break;
+            memset(p, 0, sizeof(*p));
+        } else if (__atomic_load_n(&all[i]->index, __ATOMIC_ACQUIRE) < 0) {
+            p = all[i];
+        }
+    }
+    if (p) p->index = 0;                /* taken */
+    mutex_unlock(&lock);
+    return p;
+}
+
 static void add_partition(struct blockdev *disk, int number, uint64_t first, uint64_t count,
                           const char *kind) {
     if (number > 9 || count == 0 || first == 0 || first >= disk->sectors ||
@@ -66,9 +87,8 @@ static void add_partition(struct blockdev *disk, int number, uint64_t first, uin
         kprintf("partition: %s entry %d is outside the disk: ignored\n", disk->name, number);
         return;
     }
-    struct blockdev *p = kmalloc(sizeof(*p));
+    struct blockdev *p = new_partition();
     if (p == NULL) return;
-    memset(p, 0, sizeof(*p));
     partition_name(disk->name, number, p->name, sizeof(p->name));
     size_t k = strlen(kind);
     if (k >= sizeof(p->model)) k = sizeof(p->model) - 1;
@@ -80,7 +100,7 @@ static void add_partition(struct blockdev *disk, int number, uint64_t first, uin
     p->start = first;
     kprintf("partition: %s: %s, sectors %lu-%lu (%lu MiB)\n", p->name, kind, first,
             first + count - 1, count / 2048);
-    if (!blockdev_add(p)) kfree(p);
+    if (!blockdev_add(p)) p->index = -1;
 }
 
 static bool all_zero(const uint8_t *p, size_t n) {

@@ -224,10 +224,17 @@ int64_t shm_unlink_name(const char *name) {
 
 /* ---- Files mapped MAP_SHARED ---------------------------------------------------- */
 
+/* The generation: the file system may have been unmounted under the object (a
+   stick was pulled out), and another one be in its memory now. */
+static bool same_file(const struct mem_object *o, const struct vfs_node *file) {
+    return o->is_file && o->file.ops == file->ops && o->file.fs == file->fs && o->file.id == file->id &&
+           o->file.mount_generation == file->mount_generation;
+}
+
 struct mem_object *mem_object_for_file(const struct vfs_node *file) {
     lock_acquire(&objects_lock);
     for (struct mem_object *o = objects; o; o = o->next) {
-        if (o->is_file && o->file.ops == file->ops && o->file.fs == file->fs && o->file.id == file->id) {
+        if (same_file(o, file)) {
             o->refs++;
             lock_release(&objects_lock);
             return o;
@@ -246,7 +253,7 @@ struct mem_object *mem_object_for_file(const struct vfs_node *file) {
     lock_acquire(&objects_lock);
     /* Someone may have made one for the same file meanwhile: use theirs. */
     for (struct mem_object *o = objects; o; o = o->next) {
-        if (o->is_file && o->file.ops == file->ops && o->file.fs == file->fs && o->file.id == file->id) {
+        if (same_file(o, file)) {
             o->refs++;
             lock_release(&objects_lock);
             kfree(obj->frames);

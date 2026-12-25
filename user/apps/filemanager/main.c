@@ -13,7 +13,7 @@
 #define PAD       10
 #define MOST      5000                  /* items shown of a folder */
 #define HISTORY   40
-#define PLACES    16
+#define PLACES    32
 #define LOOK_MS   2000                  /* how often to see if something changed */
 #define CTRL(c)   ((c) & 0x1F)
 
@@ -180,6 +180,22 @@ static void add_place(const char *label, const char *path, const char *icon) {
     p->icon = icon;
     place_names[place_count] = p->label;
     place_icons[place_count++] = p->icon;
+}
+
+/* Did a disk come or go, such as a stick? /proc/mounts also counts what is in
+   use, so only what the lines begin with matters. */
+static bool disks_changed(void) {
+    static uint64_t before;
+    uint64_t now = 14695981039346656037u;       /* FNV-1a */
+    char line[300];
+    FILE *f = fopen("/proc/mounts", "re");
+    while (f && fgets(line, sizeof(line), f)) {
+        for (const char *p = line; *p && *p != ',' && *p != ')'; p++) now = (now ^ (unsigned char)*p) * 1099511628211u;
+    }
+    if (f) fclose(f);
+    bool changed = now != before;
+    before = now;
+    return changed;
 }
 
 static void find_places(void) {
@@ -685,6 +701,11 @@ static void look_again(void) {
         go_to(above, NULL);
     } else if (files_look(dir) != seen) {
         refresh(NULL);
+    }
+    if (disks_changed()) {
+        find_places();
+        show_place();
+        ui_draw(&ui);
     }
 }
 

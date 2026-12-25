@@ -28,7 +28,7 @@ part of it is explained step by step there.
 | Apps | A file manager, a text editor, an image viewer, a calculator, a system monitor, a web browser (`http` only) and an application manager; apps are packages with a manifest, icon and permissions that the kernel enforces, installed with `app` or by a double click ([docs/apps.md](docs/apps.md)) |
 | Sessions | `/bin/init` runs the background services and starts crashed ones again; a login screen, a desktop that runs as the user, startup programs, and programs that close before the machine goes off ([docs/session.md](docs/session.md)) |
 | Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
-| Devices | USB through xHCI (keyboards, mice, sticks as block devices), Intel HD Audio playing WAV files through `/dev/audio`, a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
+| Devices | USB through xHCI (keyboards, mice, sticks as block devices), also behind hubs, plugged in and pulled out at any time, Intel HD Audio playing WAV files through `/dev/audio`, a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
 | Network | e1000e driver with two receive queues and checksums done by the card, a loopback interface, ARP, IPv4, IPv6 (neighbour discovery, SLAAC), ICMP (ping), UDP, DHCP with renewal or a fixed address, DNS, TCP with window scaling, SACK, timestamps and congestion control, non-blocking sockets with `poll`, a web server for many clients at once with a load generator ([docs/network.md](docs/network.md)) |
 | Graphics | A write-combining framebuffer, back-buffered drawing, the Spleen 8x16 font, smooth text in DejaVu Sans at any size, UTF-8, light and dark themes, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a desktop that is a program itself: a display server in user space that redraws only what changed, windows that can be moved, resized by any edge, maximised, snapped to halves and quarters, spread over four workspaces and minimised to a dock, a launcher with search, whose pixels programs share with it, a terminal window on a pseudo-terminal, and a small toolkit (buttons, text, lists, menus, sliders, dialogs for files and questions) a clipboard, and drag and drop between programs ([docs/desktop.md](docs/desktop.md), [docs/gui.md](docs/gui.md)) |
 
@@ -200,6 +200,7 @@ Actions runs too:
 | `make analyze` | `clang --analyze` on the kernel and the programs |
 | `make UBSAN=1 selftest` | The self-test on a kernel that reports undefined behaviour |
 | `make stress` | Everything at once for a minute, then a check that no memory is missing |
+| `make usbtest` | USB devices that are plugged in and pulled out, and hubs |
 | `make storagetest` | Disks under load, crashes, and damaged disks |
 | `make crashtest` | The ext2 journal after a power cut at many moments |
 | `make bench BASE=../other` | Benchmarks, next to another checkout |

@@ -36,7 +36,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES))
 
-.PHONY: run-hw all run debug test testdisks crashtest selftest hwtest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
+.PHONY: run-hw all run debug test testdisks crashtest usbtest selftest hwtest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -453,6 +453,13 @@ bench-once:
 storagetest: myos.iso root.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 	python3 tests/storagetest.py $(TESTDIR) $(HWQEMUFLAGS)
+
+# USB devices that are plugged in and pulled out, and hubs (item 52). ONLY="stick
+# hubs" in the environment runs only those parts.
+usbtest: myos.iso root.img disk.img $(TESTDISKIMAGES)
+	$(call test_disks)
+	for i in 1 2; do python3 tools/make_disk.py $(TESTDIR)/test-stick$$i.img 8 mbr build/part.img; done
+	python3 tests/usbtest.py $(TESTDIR) $(HWQEMUFLAGS)
 
 # Cuts the power at many moments and checks what is left (tests/crash.py).
 crashtest: test.iso root.img

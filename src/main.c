@@ -258,6 +258,7 @@ __attribute__((no_stack_protector)) void kmain(void) {
     bool have_disk = storage_init() > 0;
     usb_init();                             /* USB keyboards, mice and sticks (item 52) */
     bool have_files = storage_mount_boot();
+    usb_watch();                            /* and those that are plugged in later */
     if (!power_init()) kprintf("ACPI: no power button events\n");   /* after storage: a press syncs */
     /* A fixed address instead of DHCP's, if /etc/network says so (item 59). */
     if (have_files) net_load_config();

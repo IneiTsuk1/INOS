@@ -75,12 +75,11 @@ they come back through the interrupt.
 ## USB: xHCI, keyboards, mice, sticks (item 52)
 
 `xhci.c` drives the xHCI controller (USB 3, also used for USB 1 and 2
-devices on QEMU's `qemu-xhci` and most PCs since 2012). At boot it resets
-every connected port, gives each device an address, reads its
-descriptors, picks the first configuration, and offers each interface to
-the class drivers. The interface for class drivers is in `usb.h`:
-control transfers, opening an endpoint, and bulk or interrupt transfers,
-waited for or started and checked later.
+devices on QEMU's `qemu-xhci` and most PCs since 2012). `usb_attach` gives
+a device an address, reads its descriptors, picks the first configuration,
+and offers each interface to the class drivers. Their interface is in
+`usb.h`: control transfers, opening an endpoint, and bulk or interrupt
+transfers, waited for or started and checked later.
 
 - `usb_hid.c`: keyboards and mice in the BIOS "boot protocol". A thread
   polls them every 4 ms; keys go into the keyboard buffer (US layout,
@@ -89,9 +88,32 @@ waited for or started and checked later.
   commands). Each becomes a block device `usb0`, `usb1`, ..., so
   partitions, the block cache, the file systems and `mount` work as for
   any disk.
+- `usb_hub.c`: hubs, and every port.
 
-Not yet: plugging devices in after boot, hubs, isochronous transfers,
-USB 3 streams, and sticks with sectors larger than 512 bytes.
+**Plugging in and pulling out.** The thread `usbhub` looks after the
+controller's ports and those of every hub. The controller reports a change
+with an event, a hub through its interrupt endpoint. What is new must sit still
+for 100 ms; then the port is reset and `usb_attach` called. At boot
+`usb_init` does the same once, so that a stick is there when the disks are
+mounted; the thread starts after that (`usb_watch`).
+
+A device that is pulled out is marked `gone`, with everything behind it if it
+is a hub. Then its transfers fail at once instead of after 5 seconds, also those
+that a thread is waiting for: who waits looks at the controller's port every
+20 ms, and after a failed transfer asks the hub. `usb_detach` calls each class
+driver's `removed`, stops the endpoints, gives the slot back and frees the memory.
+A keyboard lets go of the keys it held. What happens to a stick's disk is in
+[storage.md](storage.md#disks-that-are-pulled-out).
+
+**Hubs.** A hub is a device with a class driver, whose ports the thread then looks
+after too, so hubs behind hubs need nothing more: up to five, as USB allows. The
+controller finds a device by its route (the port on each hub), and a low or full
+speed device behind a high speed hub through that hub's transaction translator.
+
+QEMU has only a full speed hub, so high speed and USB 3 hubs follow the
+specification but were not tried. Not there: isochronous transfers, USB 3 streams,
+several transaction translators in one hub (it is used as if it had one), and
+more than one xHCI controller.
 
 Try it: `make run-hw`, then `usb` lists the controller and devices, and
 the stick is mounted at `/mnt/usb0p1`. The flags are
@@ -99,6 +121,16 @@ the stick is mounted at `/mnt/usb0p1`. The flags are
 ```
 -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0
 -drive id=usbstick,file=build/usb.img,format=raw,if=none -device usb-storage,bus=xhci.0,drive=usbstick
+```
+
+In the QEMU monitor (Ctrl+Alt+2), this adds a hub with a stick behind it, and
+pulls both out again:
+
+```
+drive_add 0 id=more,file=build/usb2.img,format=raw,if=none
+device_add usb-hub,id=hub,bus=xhci.0,port=4
+device_add usb-storage,id=stick,bus=xhci.0,port=4.1,drive=more
+device_del hub
 ```
 
 ## Sound: Intel HD Audio and a WAV player (item 53)
@@ -126,6 +158,9 @@ path and the counts.
 
 ## Tests
 
+- `make usbtest` (`tests/usbtest.py`): plugging in and pulling out sticks (unmounted,
+  with a file open, and while programs write and map files), keyboards and mice,
+  and hubs behind hubs, at boot and later.
 - `root/tests/selftest.sh`: the USB stick (read, write, unmount, mount),
   the framebuffer caching, the clocks, `serial test`, the power button
   being armed, the USB keyboard and mouse being found, `/dev/audio`, and

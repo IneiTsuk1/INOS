@@ -85,6 +85,10 @@ void bcache_unmap(struct blockdev *disk, uint64_t lba, uint64_t frame);
    what is written there next is no longer theirs. */
 void bcache_unmap_blocks(struct blockdev *disk, uint64_t lba, uint32_t count);
 
+/* The disk was pulled out, and no new calls for it come (blockdev_remove):
+   forget all its blocks, also changed ones, once nobody uses them. */
+void bcache_forget_disk(struct blockdev *disk);
+
 /* Forget every cached block (their pages stay ready for reuse). */
 void bcache_drop(void);
 

@@ -547,7 +547,7 @@ static bool settle(struct blk_request *r) {
     bool ok = blockdev_wait(r), all = true;
     if (!ok) {
         __atomic_add_fetch(&disk->retries, 1, __ATOMIC_RELAXED);
-        if (disk->ops->reset) disk->ops->reset(disk);
+        if (disk->ops->reset && !disk->gone) disk->ops->reset(disk);
     }
     for (int i = 0; i < r->items; i++) {
         struct entry *e = r->item[i];
@@ -796,6 +796,39 @@ void bcache_drop(void) {
         }
         lock_release(&s->lock);
     }
+}
+
+void bcache_forget_disk(struct blockdev *disk) {
+    for (int i = 0; i < SHARDS; i++) {
+        struct shard *s = &shards[i];
+        lock_acquire(&s->lock);
+        for (struct entry *e = s->oldest; e; ) {
+            struct entry *next = e->newer;
+            if (e->drive == disk->index) {
+                if (e->pins > 0 || e->busy) {
+                    /* The flusher has it, or an eviction. Their transfer fails
+                       at once. The list may have changed then: start again. */
+                    lock_release(&s->lock);
+                    thread_sleep(1);
+                    lock_acquire(&s->lock);
+                    e = s->oldest;
+                    continue;
+                }
+                set_dirty(s, e, false);
+                s->mapped -= (uint64_t)e->mapped;       /* programs keep the page they see */
+                e->mapped = 0;
+                e->valid = false;
+                forget(s, e);
+                to_free_list(s, e);
+            }
+            e = next;
+        }
+        lock_release(&s->lock);
+    }
+    /* Another disk may get this number. */
+    lock_acquire(&readers[disk->index].lock);
+    memset(readers[disk->index].stream, 0, sizeof(readers[disk->index].stream));
+    lock_release(&readers[disk->index].lock);
 }
 
 void bcache_enable(bool on) {

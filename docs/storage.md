@@ -248,6 +248,29 @@ memory (`print_into_start`).
   `sync` (the command and the system call), `shutdown`, `reboot` and the end of the self-test call
   `storage_sync`, which also flushes the cache and the disks' own caches.
 
+## Disks that are pulled out
+
+A USB stick can go at any moment (item 52). `usb_storage.c` then calls
+`storage_disk_removed`:
+
+1. The disk is marked `gone`. Transfers fail at once, with no retries and no
+   messages, so whoever waits for it lets go of its locks.
+2. `vfs_unmount_lost` takes its mounts away, used or not. An open file or a
+   mapping stays, but its node belongs to no mount any more, and every call for
+   it fails (`EIO`). The mount's slot is free again once the last one is closed.
+3. `blockdev_remove` waits until nobody is inside a call for the disk (`users`),
+   has the cache forget its blocks (`bcache_forget_disk`), changed ones too, and
+   takes the disk and its partitions out of the table. The structs are used again
+   for the next stick, never freed: somebody may just have looked one up.
+
+A stick that comes after boot is mounted at `/mnt/NAME` (`storage_disk_added`).
+One that was pulled out while mounted is checked then, or its journal is replayed.
+To lose nothing, unmount it first (`umount`, or the Disks app).
+
+Set-user-id programs on a stick run as whoever starts them (`VFS_NO_SET_IDS`):
+anyone could make a stick with a root shell on it. If the disk that INOS runs from
+is pulled out, `/` stays, and every call for it fails.
+
 ## Shell commands
 
 | Command | What |

@@ -1,6 +1,8 @@
 #pragma once
 #include <stdbool.h>
 
+struct blockdev;
+
 /* Disks and file systems at boot, and the mount command.
 
    storage_init finds the disks (IDE, virtio-blk, AHCI, NVMe) and their
@@ -17,6 +19,14 @@ bool storage_mount_boot(void);       /* false if nothing could be mounted */
    "tmpfs" or "proc"; TYPE is ext2, fat32, tmpfs, proc or auto (the
    default: whatever the device holds). 0 or -errno. */
 int storage_mount(const char *source, const char *path, const char *type);
+
+/* A driver has added a disk (blockdev_add). At boot storage_mount_boot does the
+   rest; later, what is on it is mounted now, at /mnt/NAME. */
+void storage_disk_added(struct blockdev *disk);
+
+/* A disk was pulled out: unmount what is on it, and remove it. False if it
+   cannot go, because INOS runs from it: then its struct stays in use. */
+bool storage_disk_removed(struct blockdev *disk);
 
 /* Put every change on the disks (shutdown, reboot, the end of a test). */
 void storage_sync(void);

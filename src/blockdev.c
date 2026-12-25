@@ -7,8 +7,9 @@
 #include "tsc.h"
 #include "vmm.h"
 
-static struct blockdev *devices[BLOCKDEV_MAX];
-static int device_count;
+static struct blockdev *devices[BLOCKDEV_MAX];     /* NULL: free, or its disk was removed */
+static int device_count;                            /* entries that were ever used */
+static struct lock table_lock;                      /* for changing the two */
 
 void partition_scan(struct blockdev *disk);     /* partition.c */
 
@@ -30,34 +31,101 @@ static bool make_requests(struct blockdev *d) {
     return true;
 }
 
+static void drop_requests(struct blockdev *d) {
+    kfree(d->requests);
+    d->requests = d->free_requests = NULL;
+}
+
 bool blockdev_add(struct blockdev *d) {
     if (d->parent == NULL && !make_requests(d)) {
         kprintf_error("blockdev: no memory for %s\n", d->name);
         return false;
     }
-    int index = __atomic_fetch_add(&device_count, 1, __ATOMIC_SEQ_CST);
-    if (index >= BLOCKDEV_MAX) {
-        __atomic_fetch_sub(&device_count, 1, __ATOMIC_SEQ_CST);
+    lock_acquire(&table_lock);
+    int index = 0;
+    while (index < BLOCKDEV_MAX && devices[index] != NULL) index++;
+    if (index < BLOCKDEV_MAX) {
+        d->index = index;
+        __atomic_store_n(&d->gone, false, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&devices[index], d, __ATOMIC_RELEASE);
+        if (index >= device_count) __atomic_store_n(&device_count, index + 1, __ATOMIC_RELEASE);
+    }
+    lock_release(&table_lock);
+    if (index == BLOCKDEV_MAX) {
         kprintf_error("blockdev: no room for %s\n", d->name);
+        if (d->parent == NULL) drop_requests(d);
         return false;
     }
-    d->index = index;
-    devices[index] = d;
     if (d->parent == NULL) partition_scan(d);
     return true;
 }
 
+/* ---- Disks that are pulled out ---------------------------------------------- */
+
+/* Begin to work on a disk: false if it is gone. Counting first and looking
+   then, while blockdev_remove does it the other way round, means that one of
+   the two sees the other. */
+static bool enter(struct blockdev *disk) {
+    __atomic_add_fetch(&disk->users, 1, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&disk->gone, __ATOMIC_SEQ_CST)) return true;
+    __atomic_sub_fetch(&disk->users, 1, __ATOMIC_SEQ_CST);
+    return false;
+}
+
+static void leave(struct blockdev *disk) {
+    __atomic_sub_fetch(&disk->users, 1, __ATOMIC_SEQ_CST);
+}
+
+bool blockdev_gone(const struct blockdev *d) {
+    while (d->parent) d = d->parent;
+    return __atomic_load_n(&d->gone, __ATOMIC_SEQ_CST);
+}
+
+static bool all_requests_free(struct blockdev *disk) {
+    int count = 0;
+    lock_acquire(&disk->queue_lock);
+    for (const struct blk_request *r = disk->free_requests; r; r = r->next) count++;
+    lock_release(&disk->queue_lock);
+    return count == disk->depth;
+}
+
+void blockdev_remove(struct blockdev *disk) {
+    __atomic_store_n(&disk->gone, true, __ATOMIC_SEQ_CST);
+    /* From here on nobody new gets in, and who is inside fails soon. Then the
+       flusher may still have some of its blocks, until the cache has let go
+       of them all. */
+    while (__atomic_load_n(&disk->users, __ATOMIC_SEQ_CST) > 0) thread_sleep(1);
+    bcache_forget_disk(disk);
+    while (!all_requests_free(disk)) thread_sleep(1);
+
+    lock_acquire(&table_lock);
+    for (int i = 0; i < device_count; i++) {
+        struct blockdev *d = devices[i];
+        if (d == NULL || (d != disk && d->parent != disk)) continue;
+        __atomic_store_n(&devices[i], NULL, __ATOMIC_RELEASE);
+        d->sectors_read = d->sectors_written = d->retries = d->failures = d->completed = 0;
+        d->last_bad_sector = 0;
+        d->most_active = 0;
+        d->fail_next = 0;
+        d->read_only = false;
+        __atomic_store_n(&d->index, -1, __ATOMIC_RELEASE);  /* partition.c may use it again */
+    }
+    lock_release(&table_lock);
+    drop_requests(disk);
+}
+
 int blockdev_count(void) {
-    return device_count;
+    return __atomic_load_n(&device_count, __ATOMIC_ACQUIRE);
 }
 
 struct blockdev *blockdev_get(int index) {
-    return index >= 0 && index < device_count ? devices[index] : NULL;
+    return index >= 0 && index < blockdev_count() ? __atomic_load_n(&devices[index], __ATOMIC_ACQUIRE) : NULL;
 }
 
 struct blockdev *blockdev_find(const char *name) {
-    for (int i = 0; i < device_count; i++) {
-        if (strcmp(devices[i]->name, name) == 0) return devices[i];
+    for (int i = 0; i < blockdev_count(); i++) {
+        struct blockdev *d = blockdev_get(i);
+        if (d && strcmp(d->name, name) == 0) return d;
     }
     return NULL;
 }
@@ -79,7 +147,9 @@ bool blockdev_read(struct blockdev *d, uint64_t lba, uint32_t count, void *buffe
     if (d == NULL || !in_range(d, lba, count)) return false;
     uint64_t offset;
     struct blockdev *disk = blockdev_disk(d, &offset);
+    if (!enter(disk)) return false;
     bool ok = bcache_read(disk, lba + offset, count, buffer);
+    leave(disk);
     if (ok) __atomic_add_fetch(&d->sectors_read, count, __ATOMIC_RELAXED);
     return ok;
 }
@@ -88,8 +158,9 @@ bool blockdev_write(struct blockdev *d, uint64_t lba, uint32_t count, const void
     if (d == NULL || !in_range(d, lba, count)) return false;
     uint64_t offset;
     struct blockdev *disk = blockdev_disk(d, &offset);
-    if (d->read_only || disk->read_only) return false;
+    if (d->read_only || disk->read_only || !enter(disk)) return false;
     bool ok = bcache_write(disk, lba + offset, count, buffer);
+    leave(disk);
     if (ok) __atomic_add_fetch(&d->sectors_written, count, __ATOMIC_RELAXED);
     return ok;
 }
@@ -200,7 +271,7 @@ void blockdev_submit(struct blk_request *r) {
     if (disk->active > disk->most_active) disk->most_active = disk->active;
     lock_release(&disk->queue_lock);
 
-    if (made_to_fail(disk)) blockdev_complete(r, false);
+    if (disk->gone || made_to_fail(disk)) blockdev_complete(r, false);
     else if (disk->ops->submit) disk->ops->submit(disk, r);
     else blockdev_complete(r, do_now(disk, r));
 }
@@ -248,9 +319,7 @@ bool blockdev_wait(struct blk_request *r) {
     return r->ok;
 }
 
-bool blockdev_flush(struct blockdev *d) {
-    uint64_t offset;
-    struct blockdev *disk = blockdev_disk(d, &offset);
+static bool flush(struct blockdev *disk) {
     if (!bcache_flush(disk)) return false;
     if (disk->ops->submit == NULL && disk->ops->flush == NULL) return true;
     struct blk_request *r = blockdev_request_get(disk, true);
@@ -263,10 +332,19 @@ bool blockdev_flush(struct blockdev *d) {
     return ok;
 }
 
+bool blockdev_flush(struct blockdev *d) {
+    uint64_t offset;
+    struct blockdev *disk = blockdev_disk(d, &offset);
+    if (!enter(disk)) return false;
+    bool ok = flush(disk);
+    leave(disk);
+    return ok;
+}
+
 /* One command, tried up to BLOCKDEV_RETRIES times. `buffer` fits the rules
    for pieces. */
 static bool try_transfer(struct blockdev *disk, bool write, uint64_t lba, uint32_t count, void *buffer) {
-    for (int attempt = 0; attempt < BLOCKDEV_RETRIES; attempt++) {
+    for (int attempt = 0; attempt < BLOCKDEV_RETRIES && !disk->gone; attempt++) {
         if (attempt > 0) {
             __atomic_add_fetch(&disk->retries, 1, __ATOMIC_RELAXED);
             if (disk->ops->reset) disk->ops->reset(disk);
@@ -298,6 +376,7 @@ static bool transfer_direct(struct blockdev *disk, bool write, uint64_t lba, uin
     while (count > 0) {
         uint32_t n = count < disk->max_sectors ? count : disk->max_sectors;
         if (!try_transfer(disk, write, lba, n, at)) {
+            if (disk->gone) return false;       /* no fault of the disk's, and said elsewhere */
             uint64_t failures = __atomic_add_fetch(&disk->failures, 1, __ATOMIC_RELAXED);
             disk->last_bad_sector = lba;
             kprintf_error("[disk] %s: %s error at sector %lu (%u sectors), after %d tries\n",
@@ -353,7 +432,7 @@ static bool transfer_bounced(struct blockdev *disk, bool write, uint64_t lba, ui
 }
 
 bool blockdev_transfer(struct blockdev *disk, bool write, uint64_t lba, uint32_t count, void *buffer) {
-    if (!in_range(disk, lba, count) || disk->ops == NULL) return false;
+    if (!in_range(disk, lba, count) || disk->ops == NULL || disk->gone) return false;
     if (write && disk->read_only) return false;
     uint32_t unit = disk->sector_size / SECTOR_SIZE;
     if (((uint64_t)buffer & 3) || (lba | count) % unit) return transfer_bounced(disk, write, lba, count, buffer);
@@ -367,8 +446,9 @@ static void pad(size_t used, size_t width) {
 /* One line per device, each figure with its name, so it greps well:
    ata0     32 MiB  read 1234 KiB  written 56 KiB  retries 0  failed 0  QEMU HARDDISK */
 void blockdev_list(void) {
-    for (int i = 0; i < device_count; i++) {
-        struct blockdev *d = devices[i];
+    for (int i = 0; i < blockdev_count(); i++) {
+        struct blockdev *d = blockdev_get(i);
+        if (d == NULL) continue;
         kprintf("%s", d->name);
         pad(strlen(d->name), 8);
         kprintf("%6lu MiB  read %lu KiB  written %lu KiB  retries %lu  failed %lu  ",
