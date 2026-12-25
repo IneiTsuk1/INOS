@@ -1,0 +1,16 @@
+NAME
+    taskset - which CPUs a thread may run on
+
+USAGE
+    taskset ID|NAME             show it
+    taskset CPUS ID|NAME        set it
+
+DESCRIPTION
+    CPUS is a list: 1, or 0,2, or 0-3. Programs that the thread starts later
+    get the same. Programs can do it themselves with sched_setaffinity.
+
+EXAMPLES
+    taskset 0-1 spin
+
+SEE ALSO
+    balance, cpus, nice

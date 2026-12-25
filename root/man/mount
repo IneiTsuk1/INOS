@@ -1,0 +1,25 @@
+NAME
+    mount, umount - add a file system to the tree of files, and take it away
+
+USAGE
+    mount                       list what is mounted
+    mount SOURCE PATH [TYPE]
+    umount PATH
+
+DESCRIPTION
+    SOURCE is a disk or partition that disk lists, or tmpfs (a file system in
+    memory). PATH is a directory. The type of a disk is found out if not given:
+    ext2 or fat32.
+
+    Disks with a file system that are there at boot are mounted by themselves:
+    the first IDE disk at /, the first FAT one at /fat, the others at
+    /mnt/NAME. Only root may mount and unmount.
+
+    umount fails while a file on it is open, a program runs from it, or
+    something is mounted inside it.
+
+EXAMPLES
+    umount /mnt/vda1; mount vda1 /home/disk
+
+SEE ALSO
+    disk, sync

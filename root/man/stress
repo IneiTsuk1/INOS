@@ -1,0 +1,21 @@
+NAME
+    stress - everything at once, and then nothing may be left
+
+USAGE
+    run stress [SECONDS [SEED [KIND]]]
+
+DESCRIPTION
+    For SECONDS (10) twelve programs start programs, talk through pipes, send
+    signals, map and copy memory, count with threads and change files. Then it
+    checks that all of them are gone, and that as much memory is free as
+    before.
+
+    The same SEED makes the same choices, though not the same timing. KIND does
+    one kind of work alone, to find which one is at fault: 0 programs, 1 pipes,
+    2 signals, 3 memory, 4 threads, 5 files.
+
+EXIT STATUS
+    0 if all is well.
+
+SEE ALSO
+    slabs, fuzz

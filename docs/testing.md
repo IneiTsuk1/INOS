@@ -1,0 +1,111 @@
+# Testing inos
+
+Most tests run inside inos, under QEMU. The machine's own shell runs a script,
+and the kernel ends QEMU with the verdict. GitHub Actions
+(`.github/workflows/selftest.yml`) runs everything below on each push and pull
+request.
+
+| Command | Time | Finds |
+| --- | --- | --- |
+| `make test` | 6 min | What does not work: the self-test, then the hardware tests |
+| `make TESTCPUS=1 selftest` | 3 min | Code that needs a second CPU to go on |
+| `make unit` | 10 s | Wrong results, bad memory accesses and undefined behaviour in pure code |
+| `make analyze` | 3 min | Paths that use NULL, uninitialised or freed memory |
+| `make UBSAN=1 selftest` | 4 min | Undefined behaviour while the kernel runs |
+| `make stress` | 1.5 min | Races, and memory that is not given back |
+| `make storagetest` | 1.5 min | Files that change under load, after a crash or on a damaged disk |
+| `make bench BASE=DIR` | 3 min | What got slower |
+| `make check-docs` | 1 s | System calls that the docs do not have, or have wrong |
+
+Everything goes in `build/`, on copies of the disks. `TESTCPUS=N` sets the
+number of CPUs (4), and `TESTDIR=DIR` another place than `build/`, so that two
+runs can go on at once.
+
+## The self-test
+
+[`root/tests/selftest.sh`](../root/tests/selftest.sh) is a list of commands for
+the kernel's shell. A line passes when its exit status is 0, so
+`COMMAND | grep TEXT` checks what it printed. The log is `build/test.log`:
+look for `FAILED`.
+
+Big tests are programs of their own (`user/*test.c`), which print a line per
+check and end with 1 if one failed. To run only yours while you work on it, boot
+`make run` and type `run NAME`, or put it in a script of its own as
+`make stress` does.
+
+The two lines that need a second CPU ask `/tests/onecpu.sh` first.
+
+`tests/hwtest.py` tests from the outside what a script inside cannot: typing,
+the mouse, the power button, the picture on the screen.
+
+## Unit tests
+
+`tests/unit/` builds a few of the kernel's and the library's files for the host:
+paths, wildcards, numbers and text, partition tables, FAT names, `printf`,
+`malloc` and others. They run with the address and undefined-behaviour
+sanitizers. `printf` and `strtod` are compared with the host's own.
+
+Both kinds of source define `memcpy` and friends, and so does the host. So each
+program's symbols get `inos_` in front (`link_unit` in the `Makefile`), and
+`tests/unit/kernel_stubs.c` stands in for what the kernel's files call. A new
+test is a `test_*.c` with functions that `unit.h` describes.
+
+Needs clang's runtime: `libclang-rt-18-dev` on Ubuntu 24.04.
+
+## Static analysis
+
+`tests/analyze.sh` runs `clang --analyze` on every C file. Warnings that were
+looked at and are false alarms are in `tests/analyze-known.txt`, each with the
+reason. A new warning fails: repair the code, or if it is wrong too, add a
+line there that says why.
+
+## Undefined behaviour in the kernel
+
+`make UBSAN=1` builds the kernel with `-fsanitize=undefined`, and `src/ubsan.c`
+prints what the checks find: overflow, bad shifts, misaligned pointers, array
+bounds. Each place is reported once, on the serial port. The self-test fails if there
+was one. The next `make` without it builds the ordinary kernel again.
+
+## Stress
+
+`stress [SECONDS [SEED [KIND]]]` is a program: twelve others start programs, use
+pipes, signals, `mmap`, threads and files at the same time. Then everything has to
+be gone and the free memory as before. Longer runs find rarer faults:
+`make stress STRESS_SECONDS=600`. When it fails, `KIND` (0 to 5) runs one kind of
+work alone.
+
+`ipcstress` and `winstress` do the same for IPC and for windows, and
+`fuzz` makes random system calls. All are in the self-test, for a few seconds each.
+
+## Storage
+
+`tests/storagetest.py` boots the machine several times on the same disks:
+
+1. **Load:** every disk driver and file system is busy at once. After a clean
+   shutdown `e2fsck` and `fsck.fat` must find nothing to repair.
+2. **Crash:** QEMU is killed in the middle of many small changes, four times. inos
+   must notice and mount the disks, what was synced must be whole, and
+   `e2fsck` must be able to repair the rest.
+3. **Damage:** `debugfs` breaks a disk that is switched off. inos must put wrong
+   free counts right, and must not write to a disk whose root is no directory.
+
+`SEED=N` chooses the moments of the crashes again.
+
+## Benchmarks
+
+`tests/bench.sh` runs the benchmarks that inos has, and `tests/benchmark.py`
+makes a table of them. With `BASE`, the folder of another checkout that is built
+already, both versions run in turns on the same computer, five times
+each, and the best runs are compared:
+
+```bash
+git worktree add ../inos-main origin/main
+(cd ../inos-main && ./get-deps.sh && make test.iso root.img disk.img)
+make bench BASE=../inos-main
+```
+
+In GitHub Actions the table is on the run's summary page, compared with `main`.
+QEMU without KVM on a shared computer is noisy: the same code differs by a factor of
+two between runs. So a number is marked only if every run was slower than each
+of the other version's and the best by more than 30%, and it is a warning, never
+a failure.

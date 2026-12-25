@@ -1,0 +1,13 @@
+NAME
+    diskbench - how fast a file system writes and reads a big file
+
+USAGE
+    run diskbench DIR [MiB]
+
+DESCRIPTION
+    Writes DIR/dbench.dat (4 MiB if not given) in pieces of 4 KiB, reads it
+    back twice, checks every byte, and deletes it. Run cache drop first
+    for a first read that comes from the disk.
+
+SEE ALSO
+    bench, cache

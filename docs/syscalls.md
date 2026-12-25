@@ -77,6 +77,10 @@ spaces. `argv[0]` is the program's name.
 
 ## The calls
 
+[syscall-table.md](syscall-table.md) lists them by number with the kernel
+function that answers each. It is made from the source, and `make check-docs`
+checks this page against it.
+
 Status: **yes** means implemented, **partial** means implemented with the limit
 given, **no** means not implemented yet. A call marked **no** has no table
 entry, so it returns `ENOSYS`.

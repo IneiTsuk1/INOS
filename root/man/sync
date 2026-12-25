@@ -1,0 +1,13 @@
+NAME
+    sync - put every change on the disks now
+
+USAGE
+    sync
+
+DESCRIPTION
+    Writes everything that waits in the block cache, and tells the disks to
+    empty their own caches. When it returns, what was written before it
+    survives a power cut.
+
+SEE ALSO
+    cache, umount, shutdown

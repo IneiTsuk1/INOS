@@ -11,6 +11,8 @@ This is the finished code of the last step (step 56, "Let programs open
 windows") of the **Build your own OS** guide on the OSDev learning site. Every
 part of it is explained step by step there.
 
+[docs/architecture.md](docs/architecture.md) shows how the parts fit together.
+
 ## What it can do
 
 | Area | What is in it |
@@ -37,6 +39,8 @@ You need Linux (WSL on Windows works) with these tools:
 ```bash
 sudo apt install build-essential clang lld nasm xorriso qemu-system-x86 git curl dosfstools mtools e2fsprogs
 ```
+
+(and `libclang-rt-18-dev`, or the one of your clang's version, for `make unit`).
 
 Then, from this folder:
 
@@ -85,7 +89,8 @@ The kernel has a shell too, with many more commands. It is on the screen in
 recovery mode, and always on the serial port, which is the terminal
 that you started QEMU from. At its `root:/home>` prompt:
 
-- `help` lists every command, and `man COMMAND` explains one.
+- `help` lists every command, and `man COMMAND` explains one. The longer pages are
+  text files in `/man` (`root/man` here), and `man` shows them in `/bin/sh` too.
 - `desktop` starts the login screen, or ends it and the desktop. `desktop root`
   starts the desktop as root. `service` lists what runs in the background. `paint`, `view` and `gfx balls`
   need the whole screen, so end it first.
@@ -184,6 +189,20 @@ the screen with QEMU's `screendump`.
 
 To test something new, add a command to `selftest.sh`: a line passes when
 its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
+
+[docs/testing.md](docs/testing.md) describes the other tests, which GitHub
+Actions runs too:
+
+| Command | What it does |
+| --- | --- |
+| `make TESTCPUS=1 selftest` | The self-test on one CPU, where other races show |
+| `make unit` | Unit tests of pure code on your computer, with sanitizers; a few seconds, no QEMU |
+| `make analyze` | `clang --analyze` on the kernel and the programs |
+| `make UBSAN=1 selftest` | The self-test on a kernel that reports undefined behaviour |
+| `make stress` | Everything at once for a minute, then a check that no memory is missing |
+| `make storagetest` | Disks under load, crashes, and damaged disks |
+| `make bench BASE=../other` | Benchmarks, next to another checkout |
+| `make check-docs` | Does the system call reference match the kernel? |
 
 ## Performance
 
@@ -301,8 +320,8 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 | `tools/make_wallpaper.py`, `tools/make_icons.py` | Make the desktop's wallpaper and icons, when `root.img` is built |
 | `tools/make_wav.py` | Makes the test tones put in `/sounds` on the root disk |
 | `tools/bdf_to_c.py` | Turns the downloaded BDF font into `src/font8x16.h` and `src/font8x16_more.h` (run by `get-deps.sh`) |
-| `docs/` | The system call ABI, the storage stack, the network, drivers and hardware, and the desktop |
-| `tests/` | The self-test's boot menu and the script that runs it, the sound check and the host-driven hardware tests (`make test`) |
+| `docs/` | [How it fits together](docs/architecture.md), the system call ABI, the storage stack, the network, drivers and hardware, and the desktop |
+| `tests/` | The self-test's boot menu and the script that runs it, the sound check, the host-driven hardware and storage tests, the unit tests (`tests/unit/`), the static analysis and the benchmarks ([docs/testing.md](docs/testing.md)) |
 | `limine.conf`, `linker.ld` | Boot menu and kernel link script |
 
 ## Credits

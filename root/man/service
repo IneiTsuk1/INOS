@@ -1,0 +1,16 @@
+NAME
+    service - what init runs in the background
+
+USAGE
+    service
+    service start NAME [ARGUMENT]
+    service stop NAME
+    service restart NAME
+
+DESCRIPTION
+    init, the first program, starts the services that /etc/services lists, and
+    starts one that crashes again. service alone lists them, with
+    those that failed. Only root may start and stop.
+
+SEE ALSO
+    shutdown, recovery

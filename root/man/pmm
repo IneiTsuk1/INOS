@@ -1,0 +1,15 @@
+NAME
+    pmm - the page allocator's free blocks
+
+USAGE
+    pmm
+
+DESCRIPTION
+    Free memory is kept in blocks of 1 to 1024 pages of 4 KiB, with a list for
+    each size. pmm shows how many blocks each list has. Many small blocks and
+    no large ones mean that memory is broken up.
+
+    The last line counts the pages in the CPUs' own caches, which are free too.
+
+SEE ALSO
+    mem, slabs, bench

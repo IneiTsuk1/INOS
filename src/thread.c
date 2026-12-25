@@ -696,6 +696,9 @@ void thread_sleep_ns(uint64_t ns) {
     lock_my_queue(&flags);
     struct cpu *c = cpu_current();
     struct thread *t = c->current;
+    /* Killed on the way here (kill_locked could not end it then): only a
+       short sleep, so that it gets to its end soon. */
+    if (t->kill_pending && ns > 1000000) ns = 1000000;
     t->wake_tsc = tsc_now() + ns_to_tsc(ns);
     t->state = THREAD_SLEEPING;
     sleepers_add(&c->queue, t);
@@ -1213,10 +1216,11 @@ void thread_preempt(void) {
     if (c->current == NULL) return;
     /* Killed while it could not stop (step 36): end it now, unless it
        holds a mutex, which nobody could ever unlock again, or is inside a
-       system call (interrupts are on there): it may be halfway through
-       changing something, so syscall_dispatch ends it on its way out. */
+       system call (interrupts are on there) or a page fault: it may be
+       halfway through changing something, so syscall_dispatch ends it on its
+       way out, or the next interrupt after the fault. */
     struct thread *t = c->current;
-    if (t->kill_pending && t->mutexes_held == 0 && t->in_syscall == 0) thread_exit();
+    if (t->kill_pending && t->mutexes_held == 0 && t->in_syscall == 0 && t->in_fault == 0) thread_exit();
     if (c->need_switch) thread_yield();
 }
 
@@ -1331,10 +1335,13 @@ static bool kill_locked(struct thread *t, int sig, struct child_status **ended) 
     if (t->address_space == 0 || t->reading_keyboard) return false;
     bool killed = false;
     struct run_queue *q = lock_home(t);
-    if (t->interruptible || t->state == THREAD_RUNNING || t->mutexes_held > 0 || t->waiting_for_mutex) {
-        /* Running on another CPU, holding a mutex (step 36), or in
-           a mutex's line of waiters: it cannot just vanish. It
-           ends itself at an interrupt once it holds no mutex. */
+    /* Its time slice ended in the middle of a system call or a page fault: it
+       may hold memory that nobody else knows of. */
+    bool halfway = t->state == THREAD_READY && (t->in_syscall > 0 || t->in_fault > 0);
+    if (t->interruptible || t->state == THREAD_RUNNING || t->mutexes_held > 0 || t->waiting_for_mutex || halfway) {
+        /* Running on another CPU, holding a mutex (step 36), in a mutex's
+           line of waiters, or halfway: it cannot just vanish. It ends itself
+           at an interrupt or the end of its call, once it holds no mutex. */
         mark_killed(t, sig);
         killed = true;
         /* In an interruptible wait (a pipe, a child): wake it, and

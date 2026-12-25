@@ -1,0 +1,17 @@
+NAME
+    cache - the disk block cache
+
+USAGE
+    cache                       show it: hits, misses, blocks waiting
+    cache drop                  write what waits, and empty it
+    cache on|off                use it or not
+    cache writeback on|off      when writes go to the disk
+
+DESCRIPTION
+    Holds blocks of 4 KiB of every disk. With write-back on (the normal way) a
+    write waits in the cache, and a kernel thread puts it on the disk within 2
+    seconds. With it off, every write goes to the disk at once: slower, but a
+    power cut loses less.
+
+SEE ALSO
+    sync, disk, bench

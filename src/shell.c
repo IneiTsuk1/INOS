@@ -253,11 +253,29 @@ static void cmd_help(int argc, char **argv) {
     kprintf("Patterns: * and ? match names, {1..10} counts. Try: man ls\n");
 }
 
+/* The page in /man (root/man here), if there is one: more than the table has. */
+static bool print_manual_file(const char *name) {
+    static const char folder[] = "/man/";
+    char path[PATH_MAX];
+    if (!files_ready || strlen(name) + sizeof(folder) > sizeof(path)) return false;
+    for (const char *p = name; *p; p++) if (*p == '/') return false;
+    memcpy(path, folder, sizeof(folder) - 1);
+    memcpy(path + sizeof(folder) - 1, name, strlen(name) + 1);
+    struct vfs_node file;
+    if (!vfs_find(path, &file) || file.is_directory) return false;
+    char *text = (char *)vfs_read_file(&file);
+    if (text == NULL) return false;
+    kprintf("%s", text);
+    kfree(text);
+    return true;
+}
+
 static void cmd_man(int argc, char **argv) {
     if (argc != 2) {
         shell_usage(argv[0]);
         return;
     }
+    if (print_manual_file(argv[1])) return;
     const struct command *c = find_command(argv[1]);
     if (c == NULL) {
         shell_error("man: no manual page for %s\n", argv[1]);

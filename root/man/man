@@ -1,0 +1,12 @@
+NAME
+    man - the manual page of a command
+
+USAGE
+    man COMMAND
+
+DESCRIPTION
+    Shows /man/COMMAND, a text file. Commands of the kernel's shell that
+    have no page there get a short one made from the list that help prints.
+
+SEE ALSO
+    help, COMMAND --help (in the kernel's shell)

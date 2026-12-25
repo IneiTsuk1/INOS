@@ -1,0 +1,22 @@
+NAME
+    shutdown - switch the computer off
+
+USAGE
+    shutdown            switch off
+    shutdown -r         start again (the program /bin/shutdown)
+    reboot              start again (the kernel's shell)
+
+DESCRIPTION
+    Asks init to end the machine: the desktop asks its programs to close, the
+    services stop, every program that is left gets SIGTERM and then SIGKILL,
+    the disks are synced and unmounted clean, and ACPI switches the power
+    off (state S5). The computer's own power button does the same.
+
+    From the kernel's shell it works without init too. If ACPI cannot switch
+    the machine off, shutdown says so and the shell goes on.
+
+EXIT STATUS
+    1 if init could not be asked, or if the machine is still on.
+
+SEE ALSO
+    sync, service

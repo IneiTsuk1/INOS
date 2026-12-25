@@ -1,0 +1,24 @@
+NAME
+    slabs - the kernel heap's caches of small objects
+
+USAGE
+    slabs               list the caches
+    slabs flush         give back what is spare
+    slabs on|off        use them, or the old heap, to compare
+
+DESCRIPTION
+    kmalloc serves sizes up to 1 KiB from slab caches, one for each power of
+    two. In front of each cache every CPU has a small stack of free objects,
+    which it uses without a lock.
+
+    Those stacks keep pages from being given back, even when all their objects
+    are free. slabs flush empties them on every CPU, and gives the pages that
+    are then empty to the page allocator. It changes nothing but how much is
+    free: use it before comparing mem's numbers, for example to look for a
+    leak.
+
+EXAMPLES
+    slabs flush; mem; run stress 10; slabs flush; mem
+
+SEE ALSO
+    mem, pmm, bench

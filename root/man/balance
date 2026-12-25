@@ -1,0 +1,14 @@
+NAME
+    balance - the thread balancer
+
+USAGE
+    balance [on|off]
+
+DESCRIPTION
+    Every quarter of a second it moves waiting threads from busy CPUs to less
+    busy ones. An idle CPU also takes a waiting thread from another by itself.
+    balance alone shows how many threads have moved. irqbalance is the same for
+    interrupts.
+
+SEE ALSO
+    cpus, taskset

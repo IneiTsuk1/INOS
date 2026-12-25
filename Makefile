@@ -36,7 +36,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES))
 
-.PHONY: run-hw all run debug test selftest hwtest stress bench bench-once storagetest unit analyze clean
+.PHONY: run-hw all run debug test selftest hwtest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -426,6 +426,14 @@ storagetest: myos.iso root.img disk.img build/part.img
 	python3 tests/storagetest.py $(TESTDIR) $(HWQEMUFLAGS)
 
 # ---- Checks that need no QEMU -------------------------------------------------
+# docs/syscall-table.md is made from the headers and the kernel (item 80), and
+# docs/syscalls.md must have every call.
+syscall-docs:
+	python3 tools/syscall_docs.py
+
+check-docs:
+	python3 tools/syscall_docs.py check
+
 # The unit tests (item 78): code that needs no machine, built for this
 # computer with the address and undefined-behaviour sanitizers, and run. Two
 # programs, because the kernel and the C library both have a memcpy. Their

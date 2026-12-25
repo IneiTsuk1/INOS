@@ -34,7 +34,7 @@ if [ -s "$out/new" ]; then
     echo "clang --analyze found something new:"
     cat "$out/new"
     echo
-    cat "$out"/src_* "$out"/user_* 2> /dev/null
+    cut -d: -f1 "$out/new" | sort -u | while read -r file; do cat "$out/$(echo "$file" | tr / _)"; done
     echo "Fix it, or add its line to tests/analyze-known.txt if it is a false alarm."
     exit 1
 fi

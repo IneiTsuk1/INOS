@@ -1,5 +1,6 @@
 # Build inos and boot it in QEMU with "selftest" on the kernel command line.
-# The kernel runs root/tests/selftest.sh and ends QEMU with its verdict.
+# The kernel runs root/tests/selftest.sh and ends QEMU with its verdict. The
+# other jobs are described in docs/testing.md.
 name: Self-test
 
 on:
@@ -7,28 +8,22 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+env:
+  MKE2FS: /sbin/mke2fs
+
 jobs:
   selftest:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install the tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential clang lld nasm xorriso qemu-system-x86 \
-            dosfstools mtools e2fsprogs curl
-
-      - name: Download Limine and the font
-        run: ./get-deps.sh
-
-      - name: Build
-        run: make -j"$(nproc)" MKE2FS=/sbin/mke2fs myos.iso test.iso root.img disk.img
+      - uses: ./.github/actions/build
 
       - name: Boot and run the self-test
-        run: make MKE2FS=/sbin/mke2fs test
+        run: make MKE2FS=$MKE2FS test
 
       - name: Keep the serial log
         if: always()
@@ -36,4 +31,124 @@ jobs:
         with:
           name: selftest-log
           path: build/test.log
+          if-no-files-found: ignore
+
+  # Other races show on one CPU: nobody else does the work meanwhile.
+  one-cpu:
+    name: selftest (1 CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/build
+
+      - name: Boot and run the self-test on one CPU
+        run: make MKE2FS=$MKE2FS TESTCPUS=1 selftest
+
+      - name: Keep the serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-1cpu-log
+          path: build/test.log
+          if-no-files-found: ignore
+
+  # The kernel looks for undefined behaviour while the self-test runs.
+  ubsan:
+    name: selftest (UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/build
+        with:
+          make-arguments: UBSAN=1
+
+      - name: Boot and run the self-test
+        run: make MKE2FS=$MKE2FS UBSAN=1 selftest
+
+      - name: Keep the serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-ubsan-log
+          path: build/test.log
+          if-no-files-found: ignore
+
+  # No QEMU: unit tests, clang's static analysis, and the docs.
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Does the system call reference match the kernel?
+        run: make check-docs
+
+      - uses: ./.github/actions/build
+
+      - name: Unit tests
+        run: |
+          sudo apt-get install -y --no-install-recommends libclang-rt-18-dev
+          make unit
+
+      - name: Static analysis
+        run: make analyze
+
+  # A minute of everything at once, then disks under load, after crashes and
+  # damaged.
+  stress:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/build
+
+      - name: Stress test
+        run: make MKE2FS=$MKE2FS stress
+
+      - name: Storage tests
+        if: always()
+        run: make MKE2FS=$MKE2FS storagetest
+
+      - name: Keep the serial logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-logs
+          path: build/*.log
+          if-no-files-found: ignore
+
+  # The table is on the run's summary page. Slower than before is a warning.
+  # Not on a branch's own pushes: its pull request has the same run.
+  benchmarks:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/build
+
+      - name: Build what it is compared with
+        env:
+          # A pull request: main as it is now. A push to main: main before it.
+          BEFORE: ${{ github.event.before }}
+        run: |
+          git worktree add ../base "${BEFORE:-origin/main}"
+          cp -r limine-binary third_party ../base/
+          cd ../base
+          ./get-deps.sh
+          make -j"$(nproc)" MKE2FS=$MKE2FS test.iso root.img disk.img
+
+      - name: Benchmarks
+        run: make MKE2FS=$MKE2FS bench BASE=../base
+
+      - name: Keep the serial logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-logs
+          path: build/bench/*/bench.log
           if-no-files-found: ignore

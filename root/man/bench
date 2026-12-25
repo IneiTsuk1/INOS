@@ -1,0 +1,18 @@
+NAME
+    bench - measure the kernel
+
+USAGE
+    bench               memory copies, and reading every program in /bin
+    bench mem|disk      only one of those
+    bench alloc         kmalloc: slab caches against the old heap
+    bench pages         the page allocator
+    bench check         are memset, memcpy and memmove right?
+
+DESCRIPTION
+    Times are from the CPU's time stamp counter. Under QEMU without KVM they
+    say how fast QEMU is as much as how fast inos is: compare them only with
+    runs on the same computer. On the host, make bench does that for two
+    versions of inos.
+
+SEE ALSO
+    prof, diskbench, cache

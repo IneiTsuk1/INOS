@@ -10,6 +10,12 @@ mem
 cpus
 ps
 
+# Manual pages: the text files in /man, and the short ones made from the table
+man slabs | grep "slabs flush"
+man uptime | grep "how long since"
+run man shutdown | grep "shutdown -r"
+run man no-such-command 2> /tmp/e.txt; grep "no manual page" /tmp/e.txt
+
 # memset, memcpy and memmove must give the same bytes as a byte loop
 bench check
 
