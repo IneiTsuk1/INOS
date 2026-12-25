@@ -15,38 +15,61 @@
 
 struct socket;
 
+/* Every call returns a negative errno when it fails. Those that can wait
+   take `nonblock`: then they return -EAGAIN instead of waiting. A signal
+   ends a wait with -EINTR. */
+
 /* A new socket of `type`, not yet connected or bound. NULL if the type is
    wrong or memory ran out. */
 struct socket *socket_new(int type);
 
-/* Choose our port. A TCP socket listens there once socket_listen is
-   called; a UDP socket gets the datagrams sent to it from now on. */
-bool socket_bind(struct socket *s, uint16_t port);
+/* Choose our port (0: any free one, UDP only). A TCP socket listens there
+   once socket_listen is called; a UDP socket gets the datagrams sent to it
+   from now on. */
+int64_t socket_bind(struct socket *s, uint16_t port);
 
 /* TCP: accept connections to the bound port from now on. */
-bool socket_listen(struct socket *s);
+int64_t socket_listen(struct socket *s);
 
-/* TCP: wait for the next connection to a listening socket. Returns a new
-   socket for it and says who it is from, or NULL. */
-struct socket *socket_accept(struct socket *s, ip_addr *from, uint16_t *from_port);
+/* TCP: wait for the next connection to a listening socket. *out is a new
+   socket for it. */
+int64_t socket_accept(struct socket *s, bool nonblock, struct socket **out);
 
-/* TCP: open a connection, waiting up to 3 seconds for the handshake. */
-bool socket_connect(struct socket *s, ip_addr to, uint16_t port);
+/* TCP: open a connection, waiting up to 3 seconds for the handshake.
+   With nonblock it returns -EINPROGRESS at once: poll says POLLOUT when it
+   is done, and SO_ERROR how it went. UDP: send there, and only receive from
+   there, from now on. */
+int64_t socket_connect(struct socket *s, struct net_addr to, uint16_t port, bool nonblock);
 
-/* Send `length` bytes. TCP: on the connection, and `to` is not used.
-   UDP: as one datagram to `to`:`port`, from the bound port, or from a
-   port picked now if there is none. Returns `length`, or -1. */
-int64_t socket_send(struct socket *s, const void *data, size_t length, ip_addr to, uint16_t port);
+/* TCP: bytes, in any pieces. UDP: whole datagrams. */
+bool socket_is_stream(const struct socket *s);
+
+/* Send `length` bytes, and return how many were taken. TCP: on the
+   connection (`more`: as for tcp_write), and `to` is not used. UDP: as one datagram to `to`:`port`, or
+   to where the socket is connected if `port` is 0; from the bound port, or
+   from a port picked now if there is none. */
+int64_t socket_send(struct socket *s, const void *data, size_t length, struct net_addr to, uint16_t port,
+                    bool nonblock, bool more);
 
 /* Receive up to `size` bytes, waiting no longer than the socket's
-   timeout. TCP: some bytes of the stream, 0 when it ended. UDP: one
-   datagram (cut to `size`), and who sent it if `from` is not NULL.
-   -1 if the time ran out or the connection broke. */
-int64_t socket_receive(struct socket *s, void *buffer, size_t size,
-                       ip_addr *from, uint16_t *from_port);
+   timeout (then -ETIMEDOUT). TCP: some bytes of the stream, 0 when it
+   ended. UDP: one datagram (cut to `size`), and who sent it if `from` is
+   not NULL. */
+int64_t socket_receive(struct socket *s, void *buffer, size_t size, struct net_addr *from,
+                       uint16_t *from_port, bool nonblock);
 
-/* How long socket_receive waits, in milliseconds; 0 means for ever. */
+/* How long accept and receive wait, in milliseconds; 0 means for ever. */
 void socket_set_timeout(struct socket *s, uint64_t ms);
+
+/* setsockopt and getsockopt (include/inos/abi.h has the options). */
+int64_t socket_set_option(struct socket *s, int level, int option, int value);
+int64_t socket_get_option(struct socket *s, int level, int option, int *value);
+
+/* TCP: we will write no more (SHUT_WR), so the other side sees the end. */
+int64_t socket_shutdown(struct socket *s, int how);
+
+/* Our end of the socket, or the other one. */
+int64_t socket_name(struct socket *s, bool other, struct net_addr *address, uint16_t *port);
 
 /* What poll would see now: POLLIN, POLLOUT, POLLHUP, POLLERR bits
    (include/inos/abi.h). Never waits. */

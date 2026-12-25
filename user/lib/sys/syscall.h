@@ -16,6 +16,7 @@
 long __syscall6(long n, long a1, long a2, long a3, long a4, long a5, long a6);
 long __syscall3(long n, long a1, long a2, long a3);
 long __syscall4(long n, long a1, long a2, long a3, long a4);
+long __syscall5(long n, long a1, long a2, long a3, long a4, long a5);
 #else
 static inline long __syscall6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
     long result;
@@ -48,6 +49,16 @@ static inline long __syscall4(long n, long a1, long a2, long a3, long a4) {
     return result;
 }
 
+static inline long __syscall5(long n, long a1, long a2, long a3, long a4, long a5) {
+    long result;
+    register long r10 __asm__("r10") = a4;
+    register long r8 __asm__("r8") = a5;
+    __asm__ volatile ("syscall"
+                      : "=a"(result)
+                      : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8)
+                      : "rcx", "r11", "memory");
+    return result;
+}
 #endif
 
 #define __syscall0(n)             __syscall3((n), 0, 0, 0)

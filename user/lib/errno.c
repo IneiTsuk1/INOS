@@ -42,6 +42,18 @@ static const struct { int number; const char *text; } messages[] = {
     { EOPNOTSUPP, "Operation not supported" }, { EADDRINUSE, "Address already in use" },
     { ENOTCONN, "Not connected" }, { ETIMEDOUT, "Connection timed out" },
     { ECONNREFUSED, "Connection refused" },
+    { EDESTADDRREQ, "Destination address required" },
+    { ENOPROTOOPT, "Protocol not available" },
+    { EAFNOSUPPORT, "Address family not supported" },
+    { ENETUNREACH, "Network is unreachable" },
+    { ECONNRESET, "Connection reset by peer" },
+    { EISCONN, "Already connected" },
+    { EHOSTUNREACH, "No route to host" },
+    { EALREADY, "Connection already in progress" },
+    { EINPROGRESS, "Connection in progress" },
+    { EOVERFLOW, "Value too large" },
+    { EPROTOTYPE, "Protocol wrong type for socket" },
+    { EPROTONOSUPPORT, "Protocol not supported" },
 };
 
 char *strerror(int error) {

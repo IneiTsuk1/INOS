@@ -118,6 +118,34 @@ int channel_peer(int channel, struct channel_peer *peer) {
     return (int)__syscall_ret(__syscall2(SYS_CHANNEL_PEER, channel, peer));
 }
 
+int eventfd(unsigned count, int flags) { return (int)__syscall_ret(__syscall2(SYS_EVENTFD, count, flags)); }
+int eventfd_read(int fd, eventfd_t *value) { return read(fd, value, sizeof(*value)) == sizeof(*value) ? 0 : -1; }
+int eventfd_write(int fd, eventfd_t value) { return write(fd, &value, sizeof(value)) == sizeof(value) ? 0 : -1; }
+
+int socketpair(int domain, int type, int protocol, int fds[2]) {
+    if (domain != AF_UNIX || protocol != 0) {
+        errno = domain != AF_UNIX ? EOPNOTSUPP : EPROTONOSUPPORT;
+        return -1;
+    }
+    return (int)__syscall_ret(__syscall2(SYS_SOCKETPAIR, type, fds));
+}
+
+int unix_socket(int type) { return (int)__syscall_ret(__syscall1(SYS_UNIX_SOCKET, type)); }
+int unix_bind(int s, const char *path) { return (int)__syscall_ret(__syscall2(SYS_UNIX_BIND, s, path)); }
+int unix_listen(int s, int backlog) { return (int)__syscall_ret(__syscall2(SYS_UNIX_LISTEN, s, backlog)); }
+int unix_accept(int s, int flags) { return (int)__syscall_ret(__syscall2(SYS_UNIX_ACCEPT, s, flags)); }
+int unix_connect(int s, const char *path) { return (int)__syscall_ret(__syscall2(SYS_UNIX_CONNECT, s, path)); }
+int unix_shutdown(int s, int how) { return (int)__syscall_ret(__syscall2(SYS_UNIX_SHUTDOWN, s, how)); }
+int unix_peer(int s, struct unix_peer *peer) { return (int)__syscall_ret(__syscall2(SYS_UNIX_PEER, s, peer)); }
+
+ssize_t unix_send(int s, const void *data, size_t length, int flags, int fd) {
+    return __syscall_ret(__syscall6(SYS_UNIX_SEND, s, (long)data, (long)length, flags, fd, 0));
+}
+
+ssize_t unix_receive(int s, void *buffer, size_t size, int flags, int *fd) {
+    return __syscall_ret(__syscall6(SYS_UNIX_RECEIVE, s, (long)buffer, (long)size, flags, (long)fd, 0));
+}
+
 int socket(int type) { return (int)__syscall_ret(__syscall1(SYS_SOCKET, type)); }
 int bind(int s, uint16_t port) { return (int)__syscall_ret(__syscall2(SYS_BIND, s, port)); }
 int listen(int s) { return (int)__syscall_ret(__syscall1(SYS_LISTEN, s)); }
@@ -132,6 +160,25 @@ ssize_t sendto(int s, const void *data, size_t length, const struct net_address 
 }
 ssize_t recvfrom(int s, void *buffer, size_t size, struct net_address *from) {
     return __syscall_ret(__syscall4(SYS_RECVFROM, s, (long)buffer, (long)size, (long)from));
+}
+int setsockopt(int s, int level, int option, const void *value, uint32_t size) {
+    return (int)__syscall_ret(__syscall5(SYS_SETSOCKOPT, s, level, option, (long)value, size));
+}
+int getsockopt(int s, int level, int option, void *value, uint32_t *size) {
+    return (int)__syscall_ret(__syscall5(SYS_GETSOCKOPT, s, level, option, (long)value, (long)size));
+}
+int shutdown(int s, int how) { return (int)__syscall_ret(__syscall2(SYS_SHUTDOWN, s, how)); }
+int getsockname(int s, struct net_address *ours) {
+    return (int)__syscall_ret(__syscall2(SYS_GETSOCKNAME, s, ours));
+}
+int getpeername(int s, struct net_address *theirs) {
+    return (int)__syscall_ret(__syscall2(SYS_GETPEERNAME, s, theirs));
+}
+int64_t ping_address(const struct net_address *to, uint64_t ms, uint32_t *ttl) {
+    return __syscall_ret(__syscall3(SYS_PING_ADDRESS, (long)to, (long)ms, (long)ttl));
+}
+int net_configure(const struct net_setup *setup) {
+    return (int)__syscall_ret(__syscall1(SYS_NET_CONFIGURE, setup));
 }
 int timeout(int s, uint64_t ms) { return (int)__syscall_ret(__syscall2(SYS_SOCKTIMEOUT, s, ms)); }
 

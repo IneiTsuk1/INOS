@@ -134,7 +134,8 @@ int64_t process_spawn(const char *path, const char *args, const int fds[3], int 
    where the parent was, with fork returning 0. */
 static void fork_child_entry(void *arg) {
     struct interrupt_frame frame = *(struct interrupt_frame *)arg;
-    thread_start_done();
+    thread_current()->start_frame = NULL;
+    kfree(arg);
     __asm__ volatile ("cli");
     enter_user_frame(&frame);
 }
@@ -171,7 +172,7 @@ int64_t process_fork(const struct interrupt_frame *frame) {
         kfree(st);
         return -ENOMEM;
     }
-    thread_own_start_data(child, start);
+    child->start_frame = start;
     /* The address space: every page shared, private ones copy-on-write.
        Our own writable pages just became read-only: drop them from the
        TLB. Our other threads must not change the map meanwhile. */
@@ -394,6 +395,7 @@ int64_t process_execve(const char *given, struct program_args *args) {
             thread_sleep(1);
             thread_reap();
         }
+        thread_reclaim_wait(me);                /* swap may have begun while there were several */
     }
     me->threads_ending = false;                 /* the new program may make threads */
     char folder[VFS_NAME_MAX] = { 0 };

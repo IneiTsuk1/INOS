@@ -460,19 +460,19 @@ void vfree(void *pointer) {
     if (pointer == NULL) return;
     uint64_t a = (uint64_t)pointer;
     uint64_t first = (a - VMALLOC_START) / PAGE_SIZE;
-    /* Is it the start of an allocation? With the lock: the one before it may
-       be half marked, by another CPU that is making or freeing it now. */
+    /* With the lock: the area before this one may be taken or given back right
+       now, and half of that would look like a pointer into its middle. */
     lock_acquire(&vmalloc_lock);
-    bool valid = is_vmalloc(pointer) && (a & (PAGE_SIZE - 1)) == 0 && bit_get(vm_used, first) &&
-                 (first == 0 || !bit_get(vm_used, first - 1) || bit_get(vm_last, first - 1));
-    /* The pages up to the guard (the end bit is on the guard page). */
-    uint64_t pages = 0;
-    while (valid && !bit_get(vm_last, first + pages)) pages++;
+    bool ok = is_vmalloc(pointer) && (a & (PAGE_SIZE - 1)) == 0 && bit_get(vm_used, first) &&
+              (first == 0 || !bit_get(vm_used, first - 1) || bit_get(vm_last, first - 1));
     lock_release(&vmalloc_lock);
-    if (!valid) {
+    if (!ok) {
         kprintf("vfree: %p is not from vmalloc\n", pointer);
         return;
     }
+    /* The pages up to the guard (the end bit is on the guard page). */
+    uint64_t pages = 0;
+    while (!bit_get(vm_last, first + pages)) pages++;
     uint64_t frames[64];
     for (uint64_t done = 0; done < pages;) {
         uint64_t n = pages - done < 64 ? pages - done : 64;

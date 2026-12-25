@@ -16,6 +16,10 @@
 int swap_enable(const char *path, uint64_t mib);
 bool swap_enabled(void);
 
+/* Is there a free slot (as far as one can tell without the lock)? Without one,
+   it is no use to look for pages to write. */
+bool swap_has_room(void);
+
 /* Write a page to a new slot: its entry (slot | PTE_SWAP), or 0 if the
    swap file is full or the write failed. May sleep. */
 uint64_t swap_write(const void *page);

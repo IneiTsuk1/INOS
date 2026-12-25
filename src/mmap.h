@@ -22,10 +22,14 @@ struct thread;
 bool vm_enter(struct thread *p);
 void vm_leave(struct thread *p, bool locked);
 
+/* Is `address` in memory mapped MAP_SHARED? With p's map held. */
+bool vm_address_shared(struct thread *p, uint64_t address);
+
 /* A page fault at `address` by the running program: map the page if a
    region promises it, or copy a copy-on-write page that was written.
+   `missing`: no page was there, as opposed to one that did not allow it.
    False if not (a real fault: SIGSEGV). */
-bool vm_fault(uint64_t address, bool write);
+bool vm_fault(uint64_t address, bool write, bool missing);
 
 /* Is `address` in the never-mapped gap just below t's stack? A fault
    there is a stack overflow. */

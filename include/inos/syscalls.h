@@ -134,6 +134,14 @@ enum syscall_number {
     SYS_PING        = 158,  /* one ICMP echo, and how long the answer took   */
     SYS_NET_RENEW   = 159,  /* ask DHCP for an address again (root only)     */
 
+    SYS_SETSOCKOPT  = 160,
+    SYS_GETSOCKOPT  = 161,
+    SYS_SHUTDOWN    = 162,
+    SYS_GETSOCKNAME = 163,
+    SYS_GETPEERNAME = 164,
+    SYS_PING_ADDRESS = 165, /* ping, for IPv6 too: takes a net_address       */
+    SYS_NET_CONFIGURE = 166,/* a fixed IPv4 address, or DHCP (root only)     */
+
     /* IPC (180-199) */
     SYS_SHM_OPEN    = 180,
     SYS_SHM_UNLINK  = 181,
@@ -144,6 +152,17 @@ enum syscall_number {
     SYS_CHANNEL_RECEIVE = 186,
     SYS_CHANNEL_PEER    = 187,
     SYS_OPENPTY         = 188,  /* a pseudo-terminal: its master and slave ends */
+    SYS_EVENTFD         = 189,  /* a counter that poll can wait for            */
+    SYS_SOCKETPAIR      = 190,  /* two Unix sockets, connected                 */
+    SYS_UNIX_SOCKET     = 191,  /* Unix sockets: a two-way channel between     */
+    SYS_UNIX_BIND       = 192,  /* programs on this machine                    */
+    SYS_UNIX_LISTEN     = 193,
+    SYS_UNIX_ACCEPT     = 194,
+    SYS_UNIX_CONNECT    = 195,
+    SYS_UNIX_SEND       = 196,  /* can pass an open file, as channel_send      */
+    SYS_UNIX_RECEIVE    = 197,
+    SYS_UNIX_SHUTDOWN   = 198,
+    SYS_UNIX_PEER       = 199,
 
     /* inos's own calls (200-249): no POSIX equivalent */
     SYS_SPAWN       = 200,  /* start a program as a child, with its standard files */

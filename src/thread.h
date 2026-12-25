@@ -86,8 +86,6 @@ struct thread {
     uint64_t fs_base, gs_base;  /* its program's FS and GS bases (step 45) */
     void (*entry)(void *);      /* the function the thread runs */
     void *arg;
-    void *start_data;           /* memory `entry` frees first; if it never runs, the
-                                   thread's end does (thread_own_start_data)      */
     void *stack;                /* its stack, from kmalloc */
     struct open_file *files[MAX_FILES];   /* a user program's open files */
     uint8_t fd_flags[MAX_FILES];          /* FD_CLOEXEC, per descriptor  */
@@ -96,6 +94,8 @@ struct thread {
     /* Standard input and output, for a program the shell runs (step 28). */
     struct thread *prints_for;  /* print as this thread (the shell); NULL: screen */
     char *input;                /* what came down a pipe, from kmalloc, or NULL */
+    void *start_frame;          /* fork, thread_spawn: its first registers, from kmalloc, until
+                                   it runs; one killed before that never frees them itself */
     uint64_t input_length, input_offset;
     bool keyboard_input;        /* no pipe: read standard input from the keyboard */
     bool reading_keyboard;      /* inside a keyboard read now: let it end itself */
@@ -220,9 +220,9 @@ void thread_sleep_ns(uint64_t ns);
 /* From a CPU's timer interrupt: wake its sleepers that are due. */
 void thread_wake_sleepers(uint64_t now);
 /* Swap: the next user program after thread `after` (round robin) whose
-   pages may be taken now, marked so that until thread_reclaim_end it
-   neither starts a system call or page fault (they wait) nor is freed.
-   Never the caller. NULL if there is none. */
+   pages may be taken now, marked so that until thread_reclaim_end nothing
+   else changes its page tables (they wait), and it is not freed.
+   Never the caller's own. NULL if there is none. */
 struct thread *thread_reclaim_next(int after);
 void thread_reclaim_end(struct thread *t);
 /* The owner's side: call after counting itself into in_syscall or
@@ -294,25 +294,21 @@ struct wait_queue {
 void wait_queue_add(struct wait_queue *q, struct thread *t);
 void wait_queue_remove(struct wait_queue *q, struct thread *t);
 void wait_queue_wake_all(struct wait_queue *q);
+/* Sleep on `q` until it is woken, letting go of `lock` (held now, and again on
+   return) meanwhile. False if a signal or a kill ended it. */
+bool wait_queue_sleep(struct wait_queue *q, struct lock *lock);
 
 /* Make a blocked thread ready to run again. Safe to call from interrupts. */
 void thread_unblock(struct thread *t);
-
-/* Start a new thread that runs entry(arg). Returns its id, or -1 if out of
-   memory. (Not a pointer: on another CPU it may finish, and be freed,
-   before we even look at it.) */
-/* For an entry function whose argument is from kmalloc: give it to a paused
-   thread with thread_own_start_data, so that it is freed even if the thread is
-   killed before it runs. The entry function calls thread_start_done when it has
-   what it needs. */
-void thread_own_start_data(struct thread *t, void *data);
-void thread_start_done(void);
 
 /* Free what is left of ended threads: their stacks, records and, for a
    program, its memory. The idle threads do this; anyone who waits for it must
    too, because a busy CPU has no idle time. Call it without locks. */
 void thread_reap(void);
 
+/* Start a new thread that runs entry(arg). Returns its id, or -1 if out of
+   memory. (Not a pointer: on another CPU it may finish, and be freed,
+   before we even look at it.) */
 int thread_create(const char *name, void (*entry)(void *), void *arg);
 
 /* The same, but the thread does not run until thread_resume: fill in its

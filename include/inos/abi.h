@@ -165,7 +165,7 @@ struct rlimit {
 
 #define SA_NOCLDSTOP 0x00000001 /* no SIGCHLD when a child stops            */
 #define SA_ONSTACK   0x08000000 /* run the handler on the sigaltstack       */
-#define SA_RESTART   0x10000000 /* accepted; calls are not restarted yet    */
+#define SA_RESTART   0x10000000 /* a call it interrupted starts again        */
 #define SA_NODEFER   0x40000000 /* don't block the signal in its handler    */
 #define SA_RESETHAND 0x80000000 /* back to SIG_DFL once it has run          */
 
@@ -334,11 +334,42 @@ struct inos_vdata {
     int64_t realtime_offset_ns; /* CLOCK_REALTIME - CLOCK_MONOTONIC               */
 };
 
-/* futex operations (Linux's numbers). Every futex is private to its
-   process; FUTEX_PRIVATE_FLAG is accepted and changes nothing. */
+/* futex operations (Linux's numbers). A word in memory mapped MAP_SHARED is one
+   futex for every program that maps it. With FUTEX_PRIVATE_FLAG only the
+   caller's own threads count, and the kernel need not look which it is. */
 #define FUTEX_WAIT          0
 #define FUTEX_WAKE          1
 #define FUTEX_PRIVATE_FLAG  128
+#define FUTEX_WAIT_PRIVATE  (FUTEX_WAIT | FUTEX_PRIVATE_FLAG)
+#define FUTEX_WAKE_PRIVATE  (FUTEX_WAKE | FUTEX_PRIVATE_FLAG)
+
+/* eventfd: a counter behind a descriptor. A write adds a uint64_t to it; a read
+   gives it and sets it to 0, or with EFD_SEMAPHORE gives 1 and takes 1 off. */
+#define EFD_SEMAPHORE 1
+#define EFD_NONBLOCK  O_NONBLOCK
+#define EFD_CLOEXEC   O_CLOEXEC
+
+/* Sockets between programs on this machine (AF_UNIX). */
+#define AF_UNIX        1
+#define SOCK_STREAM    1        /* bytes, as in a pipe but both ways         */
+#define SOCK_DGRAM     2        /* socketpair only: whole messages           */
+#define SOCK_SEQPACKET 5        /* whole messages, on a connection           */
+#define SOCK_NONBLOCK  O_NONBLOCK       /* or'd into the type                */
+#define SOCK_CLOEXEC   O_CLOEXEC
+#define SHUT_RD   0             /* shutdown: we read no more                 */
+#define SHUT_WR   1             /* we write no more: the other end reads 0   */
+#define SHUT_RDWR 2
+#define MSG_PEEK     0x02       /* receive: leave it there                   */
+#define MSG_DONTWAIT 0x40       /* as O_NONBLOCK, for this call              */
+#define MSG_NOSIGNAL 0x4000     /* send: only EPIPE, no SIGPIPE              */
+#define UNIX_MESSAGE_MAX 65536  /* bytes in one message                      */
+
+/* unix_peer: who made the other end. */
+struct unix_peer {
+    int32_t pid;
+    uint32_t uid, gid;
+    uint32_t denied;            /* DENY_ bits: what it had given up */
+};
 
 /* syscall_stats: one of these per call number, SYS_COUNT of them. */
 struct syscall_stat {
@@ -358,11 +389,33 @@ struct statvfs {
 };
 #define ST_RDONLY 1
 
-/* An IPv4 address and port, as the socket calls take them for now. */
+/* An address and port, as the socket calls take them. With family 0 it is
+   an IPv4 one, in `ip`; with NET_IPV6 it is in `ip6`, in network order. */
 struct net_address {
     uint32_t ip;                /* 10.0.2.15 is 0x0A00020F */
     uint16_t port;
-    uint16_t unused;
+    uint16_t family;            /* 0 or NET_IPV6 */
+    uint8_t ip6[16];
+};
+#define NET_IPV6 6
+
+/* setsockopt and getsockopt; every value is an int. */
+#define SOL_SOCKET   1
+#define SO_ERROR     4          /* get: how a connection failed (an errno), or 0 */
+#define SO_BROADCAST 6          /* UDP: may send to a broadcast address     */
+#define SO_TYPE      3          /* get: SOCKET_TCP or SOCKET_UDP            */
+#define IPPROTO_TCP  6
+#define TCP_NODELAY  1          /* send small writes at once                */
+
+#define SHUT_RD   0             /* shutdown: we read no more (not supported alone) */
+#define SHUT_WR   1             /* we write no more                         */
+#define SHUT_RDWR 2
+
+/* net_configure: how the machine gets its IPv4 address. */
+struct net_setup {
+    uint32_t use_dhcp;          /* 1: ask for one; the rest is not used     */
+    uint32_t address, netmask;
+    uint32_t gateway, dns;      /* 0: none                                  */
 };
 #define PING_MAX_MS 5000        /* the longest that ping waits */
 #define SOCKET_TCP 1

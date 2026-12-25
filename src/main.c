@@ -43,7 +43,6 @@
 #include "dhcp.h"
 #include "dns.h"
 #include "udp.h"
-#include "tcp.h"
 #include "balance.h"
 #include "lapic.h"
 #include "tlb.h"
@@ -243,14 +242,14 @@ __attribute__((no_stack_protector)) void kmain(void) {
     kprintf("PCI: found %d devices (type lspci to list them)\n", pci_scan());
     if (!edu_init()) kprintf("edu: no card (add -device edu to QEMU for the MSI demo)\n");
     if (!msix_init()) kprintf("e1000e: no card with MSI-X\n");
-    if (e1000e_init()) {                    /* send and receive frames (step 46) */
-        net_init();
+    bool have_card = e1000e_init();         /* send and receive frames (step 46) */
+    net_init();                             /* and to ourselves, without a card too */
+    udp_echo_init();                        /* answer on UDP port 7 */
+    if (have_card) {
         char m[18];
         kprintf("e1000e: MAC %s, link %s\n", mac_text(net.mac, m),
                 e1000e_link_up() ? "up" : "down");
         if (!dhcp_configure()) kprintf("dhcp: using the built-in address\n");   /* step 48 */
-        udp_echo_init();                    /* answer on UDP port 7 */
-        tcp_init();                         /* TCP's timers (step 50) */
     }
     if (hda_init()) sound_init();           /* Intel HD Audio, for /dev/audio (item 53) */
     balance_init();                         /* after every interrupt source (step 43) */
@@ -260,6 +259,9 @@ __attribute__((no_stack_protector)) void kmain(void) {
     usb_init();                             /* USB keyboards, mice and sticks (item 52) */
     bool have_files = storage_mount_boot();
     if (!power_init()) kprintf("ACPI: no power button events\n");   /* after storage: a press syncs */
+    /* A fixed address instead of DHCP's, if /etc/network says so (item 59). */
+    if (have_files) net_load_config();
+    if (have_card) dhcp_init();             /* renews the lease in time */
     /* Tell user programs where the DNS server is (step 51). */
     if (have_files && dns_save_config()) kprintf("dns: wrote /etc/resolv.conf\n");
 

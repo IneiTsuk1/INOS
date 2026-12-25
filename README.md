@@ -27,7 +27,7 @@ part of it is explained step by step there.
 | Sessions | `/bin/init` runs the background services and starts crashed ones again; a login screen, a desktop that runs as the user, startup programs, and programs that close before the machine goes off ([docs/session.md](docs/session.md)) |
 | Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
 | Devices | USB through xHCI (keyboards, mice, sticks as block devices), Intel HD Audio playing WAV files through `/dev/audio`, a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
-| Network | e1000e driver, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP with sliding window and congestion control, a web server, sockets for programs |
+| Network | e1000e driver with two receive queues and checksums done by the card, a loopback interface, ARP, IPv4, IPv6 (neighbour discovery, SLAAC), ICMP (ping), UDP, DHCP with renewal or a fixed address, DNS, TCP with window scaling, SACK, timestamps and congestion control, non-blocking sockets with `poll`, a web server for many clients at once with a load generator ([docs/network.md](docs/network.md)) |
 | Graphics | A write-combining framebuffer, back-buffered drawing, the Spleen 8x16 font, smooth text in DejaVu Sans at any size, UTF-8, light and dark themes, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a desktop that is a program itself: a display server in user space that redraws only what changed, windows that can be moved, resized by any edge, maximised, snapped to halves and quarters, spread over four workspaces and minimised to a dock, a launcher with search, whose pixels programs share with it, a terminal window on a pseudo-terminal, and a small toolkit (buttons, text, lists, menus, sliders, dialogs for files and questions) a clipboard, and drag and drop between programs ([docs/desktop.md](docs/desktop.md), [docs/gui.md](docs/gui.md)) |
 
 ## Build and run
@@ -91,7 +91,8 @@ that you started QEMU from. At its `root:/home>` prompt:
   need the whole screen, so end it first.
 - `view /pictures/sunset.bmp` shows a picture, `paint` lets you draw with the
   mouse, `gfx balls` measures the frame rate.
-- `ping 10.0.2.2`, `host` and `fetch` use the network, and so do the programs `run nslookup` and `run get`. The web
+- `ping 10.0.2.2`, `host` and `fetch` use the network, and so do the programs `run nslookup` and `run get`. `run netstat`, `run ifconfig` and `run arp` show how it is, and
+  `run netbench` how fast. After `service start httpd` the web
   server on port 80 is reachable from your PC at <http://localhost:8080>.
 - `ls`, `cat`, `edit`, `tar` and friends work on the ext2 disk at `/`, the
   FAT32 disk at `/fat` (long names too), the RAM disk at `/tmp`, and other
@@ -132,11 +133,12 @@ set.
 | `unistd.h`, `sys/wait.h`, `sys/resource.h` | `fork`, `execve` and the other `exec` functions, `wait`, `waitpid`, `getpid`, `getppid`, `setsid`, `setpgid`, ids, `getrlimit`, `setpriority` |
 | `sys/mman.h`, `unistd.h` | `mmap`, `munmap`, `mprotect`, `mlock`, `msync`, `madvise`, `brk`, `sbrk` |
 | `pthread.h` | `pthread_create`, `pthread_join`, `pthread_exit`, `pthread_self`, mutexes, condition variables, `gettid`, `futex` |
+| `semaphore.h`, `sys/eventfd.h`, `sys/un.h` | `sem_wait`, `sem_post`, `sem_open` and the other semaphores, `eventfd`, `socketpair`, Unix sockets (`unix_socket`, `unix_bind`, `unix_connect` ...) |
 | `signal.h` | `sigaction`, `signal`, `kill`, `raise`, `sigprocmask`, `sigpending`, `sigsuspend`, `sigaltstack`, `pause`, `alarm` |
 | `time.h`, `sys/time.h`, `sys/utsname.h`, `sys/sysinfo.h`, `sys/random.h` | `clock_gettime`, `nanosleep`, `gettimeofday`, `time`, `uname`, `sysinfo`, `getrandom` |
 | `stdio.h`, `stdlib.h`, `string.h`, `ctype.h` | buffered `FILE`s (`fopen`, `fgets`, `getline`, `fprintf`, `fseek`, `popen`, `tmpfile`), `printf` with `%f %e %g %a`, `scanf`, `strtod`, `qsort`, `bsearch`, `system`, `atexit`, `getenv`, strings |
 | `math.h`, `setjmp.h`, `time.h`, `locale.h`, `assert.h`, `fnmatch.h` | `sqrt`, `pow`, `exp`, `log`, trigonometry; `setjmp`/`longjmp`; `gmtime`, `mktime`, `strftime`, `clock`; the "C" locale; `getopt`; shell wildcards |
-| `inos.h` | inos's own: `spawn` (start a program with chosen standard files), windows, `vmstat`, `syscall_stats`, and the step-51 sockets |
+| `inos.h` | inos's own: `spawn` (start a program with chosen standard files), windows, `vmstat`, `syscall_stats`, and the sockets ([docs/network.md](docs/network.md)) |
 
 [docs/syscalls.md](docs/syscalls.md) describes the ABI: the registers, the
 numbers, the error convention, the start-up stack, and what each call does
@@ -146,7 +148,7 @@ made each call and what it cost.
 [docs/gui.md](docs/gui.md) is the plan for the desktop: a display server and
 a desktop environment that are programs, not part of the kernel.
 
-`posixtest`, `ipcstress`, `threadtest`, `proctest`, `sigtest`, `libctest`, `stdiotest`, `fputest`, `mmaptest` and `fattest` show them in use
+`posixtest`, `ipctest`, `ipcstress`, `threadtest`, `proctest`, `sigtest`, `libctest`, `stdiotest`, `fputest`, `mmaptest` and `fattest` show them in use
 (the self-test runs them all). [docs/userland.md](docs/userland.md) describes the C library's
 choices (stdout stays unbuffered unless a program asks), the shell and the tools.
 
@@ -299,7 +301,7 @@ its exit status is 0, so `COMMAND | grep TEXT` checks what it printed.
 | `tools/make_wallpaper.py`, `tools/make_icons.py` | Make the desktop's wallpaper and icons, when `root.img` is built |
 | `tools/make_wav.py` | Makes the test tones put in `/sounds` on the root disk |
 | `tools/bdf_to_c.py` | Turns the downloaded BDF font into `src/font8x16.h` and `src/font8x16_more.h` (run by `get-deps.sh`) |
-| `docs/` | The system call ABI, the storage stack, drivers and hardware, and the desktop |
+| `docs/` | The system call ABI, the storage stack, the network, drivers and hardware, and the desktop |
 | `tests/` | The self-test's boot menu and the script that runs it, the sound check and the host-driven hardware tests (`make test`) |
 | `limine.conf`, `linker.ld` | Boot menu and kernel link script |
 

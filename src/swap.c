@@ -69,6 +69,10 @@ bool swap_enabled(void) {
     return __atomic_load_n(&enabled, __ATOMIC_ACQUIRE);
 }
 
+bool swap_has_room(void) {
+    return swap_enabled() && __atomic_load_n(&used, __ATOMIC_RELAXED) < slots;
+}
+
 const char *swap_path(void) {
     return enabled ? path_name : NULL;
 }
@@ -77,7 +81,7 @@ uint64_t swap_write(const void *page) {
     if (!swap_enabled()) return 0;
     lock_acquire(&swap_lock);
     uint64_t slot = slots;
-    for (uint64_t i = 0; i < slots; i++) {
+    for (uint64_t i = 0; i < slots && used < slots; i++) {
         uint64_t s = (next_slot + i) % slots;
         if (refs[s] == 0) {
             slot = s;

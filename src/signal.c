@@ -155,14 +155,27 @@ static bool enter_handler(struct thread *t, struct interrupt_frame *frame, int s
     return true;
 }
 
+/* Go back to the instruction that made system call `number`, to make it
+   again: syscall and int 0x80 are both two bytes long, and the frame still
+   has every argument. */
+#define CALL_INSTRUCTION 2
+static void call_again(struct interrupt_frame *frame, uint64_t number) {
+    frame->rip -= CALL_INSTRUCTION;
+    frame->rax = number;
+}
+
 void signal_deliver(struct interrupt_frame *frame) {
+    signal_deliver_interrupted(frame, 0, RESTART_NEVER);
+}
+
+void signal_deliver_interrupted(struct interrupt_frame *frame, uint64_t number, enum call_restart restart) {
     struct thread *t = thread_current();
     if ((frame->cs & 3) != 3) return;
     for (;;) {
         /* Look once: another CPU's SIGCONT may take a stop signal back at any
            moment, and the first bit of nothing would be signal 1, SIGHUP. */
         uint32_t ready = t->signals_pending & ~(t->signal_mask & ~UNBLOCKABLE);
-        if (ready == 0) return;
+        if (ready == 0) break;
         int sig = __builtin_ctz(ready) + 1;
         uint64_t handler = thread_process(t)->signal_actions[sig].handler;
         if (default_stops(sig) && (handler == SIG_DFL || sig == SIGSTOP)) {
@@ -177,9 +190,14 @@ void signal_deliver(struct interrupt_frame *frame) {
             if (default_ignores(sig)) continue;
             exit_program_signal(sig);
         }
+        /* The handler's sigreturn goes to where the frame says now. */
+        if (restart == RESTART_CALL && (thread_process(t)->signal_actions[sig].flags & SA_RESTART)) {
+            call_again(frame, number);
+        }
         if (!enter_handler(t, frame, sig)) exit_program_signal(SIGSEGV);   /* no stack left */
         return;                                 /* one handler at a time */
     }
+    if (restart != RESTART_NEVER) call_again(frame, number);
 }
 
 void signal_return(struct interrupt_frame *frame) {

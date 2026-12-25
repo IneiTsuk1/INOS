@@ -20,6 +20,7 @@
 #define REG_IMC   0x00D8            /* write: mask these causes             */
 #define REG_IVAR  0x00E4            /* which MSI-X entry each cause uses    */
 #define REG_EITR  0x00E8            /* + 4n: entry n's throttle; 0 = none   */
+#define THROTTLE  78                /* in units of 256 ns                   */
 #define CTRL_RESET (1u << 26)
 
 /* The four queue causes, in ICR, ICS and IMS: RxQ0, RxQ1, TxQ0, TxQ1. */
@@ -47,7 +48,7 @@ static uint64_t counts[MSIX_QUEUES];
 static volatile int last_cpu[MSIX_QUEUES];
 static volatile bool handled[MSIX_QUEUES];
 static volatile bool raised[MSIX_QUEUES];   /* we asked for it and it has not come yet */
-static uint64_t extra;                      /* interrupts that came without being asked for */
+static uint64_t arrived[MSIX_QUEUES];       /* all of them, asked for or not */
 
 /* Map `size` bytes of device memory at physical `phys`, uncached. */
 static void *map_device(uint64_t phys, uint64_t size) {
@@ -100,9 +101,10 @@ bool msix_init(void) {
     uint64_t start = timer_ticks();
     while ((regs[REG_CTRL / 4] & CTRL_RESET) && timer_ticks() - start < 10) { }
     regs[REG_IMC / 4] = 0xFFFFFFFF;                         /* mask every cause */
-    /* No interrupt throttling: a throttled entry sends its interrupt
-       again when the throttle timer runs out. */
-    for (uint32_t i = 0; i < 5; i++) regs[REG_EITR / 4 + i] = 0;
+    /* At most one interrupt every 20 us from each queue: frames that come
+       closer together share one. (A throttled entry sends its interrupt
+       again when the time is up; e1000e.c then finds nothing new.) */
+    for (uint32_t i = 0; i < 5; i++) regs[REG_EITR / 4 + i] = THROTTLE;
 
     /* MSI-X on, but with the whole function masked until the table is filled. */
     pci_write32(card.bus, card.device, card.function, cap,
@@ -144,14 +146,11 @@ volatile uint32_t *msix_card_registers(void) {
 
 void msix_interrupt(int queue) {
     regs[REG_ICR / 4] = queue_cause[queue];                 /* handled: clear the cause */
-    if (queue == 0) e1000e_receive_interrupt();            /* frames have arrived (step 46) */
-    /* QEMU's e1000e sometimes sends a queue's message a second time. A
-       real driver would just look for more work and find none; we only
-       count the interrupts we asked for. */
-    if (!__atomic_exchange_n(&raised[queue], false, __ATOMIC_ACQ_REL)) {
-        extra++;
-        return;
-    }
+    arrived[queue]++;
+    if (queue < E1000E_RX_QUEUES) e1000e_receive_interrupt(queue);  /* frames have arrived (step 46) */
+    else if (queue == 2) e1000e_transmit_interrupt();       /* there is room to send again */
+    /* The rest is for msix_raise, which only counts what it asked for. */
+    if (!__atomic_exchange_n(&raised[queue], false, __ATOMIC_ACQ_REL)) return;
     counts[queue]++;
     last_cpu[queue] = cpu_current()->index;
     __atomic_store_n(&handled[queue], true, __ATOMIC_RELEASE);
@@ -161,6 +160,7 @@ int msix_raise(int queue) {
     if (table == NULL || queue < 0 || queue >= MSIX_QUEUES) return -1;
     handled[queue] = false;
     __atomic_store_n(&raised[queue], true, __ATOMIC_RELEASE);
+    regs[REG_IMS / 4] = queue_cause[queue];                 /* the driver may have masked it */
     regs[REG_ICS / 4] = queue_cause[queue];                 /* "this queue has work" */
     uint64_t start = timer_ticks();
     while (!__atomic_load_n(&handled[queue], __ATOMIC_ACQUIRE)) {
@@ -176,6 +176,10 @@ int msix_target(int queue) {
 
 uint64_t msix_count(int queue) {
     return counts[queue];
+}
+
+uint64_t msix_total(int queue) {
+    return arrived[queue];
 }
 
 const char *msix_queue_name(int queue) {
