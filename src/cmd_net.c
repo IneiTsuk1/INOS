@@ -145,10 +145,9 @@ static void cmd_ping(int argc, char **argv) {
     if (!find_address(argv[0], argv[1], &to)) return;
     char address[INET_TEXT];
     addr_text(to, address);
-    keyboard_interrupted();                      /* forget an old Ctrl+C */
     kprintf("PING %s (%s): %d bytes of data\n", argv[1], address, 32);
     uint32_t sent = 0, received = 0;
-    for (uint32_t i = 1; i <= count && !keyboard_interrupted(); i++) {
+    for (uint32_t i = 1; i <= count && !shell_stopped(); i++) {
         uint8_t ttl = 0;
         sent++;
         int64_t us = icmp_ping(to, 1000, &ttl);
@@ -272,9 +271,10 @@ static void cmd_fetch(int argc, char **argv) {
         return;
     }
     struct captured request = { 0 };
-    print_capture_start(&request, NULL);
+    struct print_capture capture = { .output = &request };
+    print_capture_start(&capture);
     kprintf("GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: myos\r\n\r\n", argv[3], argv[1]);
-    print_capture_stop();
+    print_capture_stop(&capture);
     bool sent = request.data != NULL && tcp_write(c, request.data, request.length, false, false) == (int64_t)request.length;
     kfree(request.data);
     /* Read until they close the connection (HTTP/1.0 marks the end that

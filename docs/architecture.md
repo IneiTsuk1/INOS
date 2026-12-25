@@ -155,7 +155,7 @@ the other, and the thread sleeps for ever. `thread_block_interruptible` and
 | To add | Do this |
 | --- | --- |
 | A system call | A number in `include/inos/syscalls.h`, `sys_x` and a `CALL` line in `src/`, a wrapper in `user/lib`, a line in [syscalls.md](syscalls.md), then `make syscall-docs`. Test it in `posixtest` or `ipctest`; the fuzzer calls it by itself |
-| A command of the kernel's shell | A function and a line in its table in a `cmd_*.c`; a page in `root/man/` if one line does not explain it |
+| A command of the kernel's shell | A function and a line in its table in a `cmd_*.c` (with `READS_INPUT` if it reads what is piped into it: see `shell.h`); a page in `root/man/` if one line does not explain it |
 | A program | `user/NAME.c`; it becomes `/bin/NAME` |
 | A disk driver | A file that fills in `struct blockdev` and calls `blockdev_add`, and its line in `storage.c` |
 | A file system | A file that fills in `struct vfs_ops` (`vfs.h`), and its line in `storage.c` |

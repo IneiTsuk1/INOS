@@ -103,7 +103,7 @@ static int extended_key(uint8_t key) {
 #define BUFFER_SIZE 128
 static uint8_t buffer[BUFFER_SIZE];
 static volatile uint32_t head, tail;
-static struct thread *waiting;     /* a thread blocked in keyboard_getchar */
+static struct wait_queue waiting;  /* threads blocked in keyboard_getchar */
 /* The interrupt runs on the BSP; keyboard_getchar may run on any CPU.
    Turning interrupts off only stops this CPU, so the buffer needs a lock. */
 static struct lock keyboard_lock;
@@ -121,10 +121,7 @@ static void key_typed(uint8_t c) {
     if (c == CTRL('c')) interrupted = true;     /* one store: no lock needed */
     lock_acquire(&keyboard_lock);
     buffer_put(c);
-    if (waiting) {
-        thread_unblock(waiting);
-        waiting = NULL;
-    }
+    wait_queue_wake_all(&waiting);     /* the first to run takes it, the others wait on */
     lock_release(&keyboard_lock);
 }
 
@@ -213,7 +210,7 @@ void keyboard_init(void) {
 int keyboard_getchar(void) {
     lock_acquire(&keyboard_lock);
     while (head == tail) {
-        waiting = thread_current();
+        wait_queue_add(&waiting, thread_current());
         /* We cannot block while holding the lock (the interrupt needs it to
            wake us). A key that arrives between this release and the block
            is not lost: thread_unblock leaves a note, and thread_block
@@ -221,6 +218,7 @@ int keyboard_getchar(void) {
         lock_release(&keyboard_lock);
         thread_block();             /* the keyboard interrupt will wake us */
         lock_acquire(&keyboard_lock);
+        wait_queue_remove(&waiting, thread_current());
     }
     int c = buffer[tail];
     tail = (tail + 1) % BUFFER_SIZE;
