@@ -18,6 +18,7 @@
 #include "kstack.h"
 #include "edu.h"
 #include "msix.h"
+#include "msi.h"
 
 /* One IDT entry: where a handler is and how to call it. 16 bytes. */
 struct __attribute__((packed)) idt_entry {
@@ -46,6 +47,7 @@ extern uint64_t interrupt_stubs[48];
 extern char stub_128[];          /* the system call entry */
 extern char stub_48[], stub_49[], stub_50[], stub_51[], stub_255[];   /* from the local APIC */
 extern char stub_52[], stub_53[], stub_54[], stub_55[];                 /* MSI-X (step 42) */
+extern uint64_t msi_stubs[MSI_POOL_SIZE];                                /* drivers' MSIs (msi.h) */
 extern char nmi_entry[];          /* NMIs, with a paranoid entry (step 45, nmi.asm) */
 extern char debug_entry[], machine_check_entry[];   /* the same for vectors 1 and 18 */
 
@@ -92,6 +94,7 @@ void idt_init(void) {
     for (int q = 0; q < MSIX_QUEUES; q++) {
         idt_set(MSIX_VECTOR_FIRST + q, (uint64_t)msix_stubs[q], 0, INTERRUPT_GATE);
     }
+    for (int i = 0; i < MSI_POOL_SIZE; i++) idt_set(MSI_POOL_FIRST + i, msi_stubs[i], 0, INTERRUPT_GATE);
     idt_set(SPURIOUS_VECTOR, (uint64_t)stub_255, 0, INTERRUPT_GATE);
     idt_set(0x80, (uint64_t)stub_128, 0, SYSCALL_GATE);   /* system calls */
     idt_load();
@@ -154,6 +157,12 @@ static void dispatch(struct interrupt_frame *frame) {
     }
     if (frame->vector >= MSIX_VECTOR_FIRST && frame->vector < MSIX_VECTOR_FIRST + MSIX_QUEUES) {
         msix_interrupt(frame->vector - MSIX_VECTOR_FIRST);  /* step 42 */
+        lapic_eoi();
+        thread_preempt();
+        return;
+    }
+    if (frame->vector >= MSI_POOL_FIRST && frame->vector < MSI_POOL_FIRST + MSI_POOL_SIZE) {
+        msi_dispatch((int)(frame->vector - MSI_POOL_FIRST));    /* a disk, or another driver */
         lapic_eoi();
         thread_preempt();
         return;

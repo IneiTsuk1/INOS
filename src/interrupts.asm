@@ -131,6 +131,13 @@ STUB_NO_ERROR i
 %assign i i+1
 %endrep
 
+; Vectors 56 to 87: MSI and MSI-X interrupts of any driver (msi.h).
+%assign i 56
+%rep 32
+STUB_NO_ERROR i
+%assign i i+1
+%endrep
+
 ; Vectors 48 to 55 and 255 come from the local APIC (lapic.h): its timer,
 ; IPIs from other CPUs (49 "wake up", 50 "run a function"), a device's MSI
 ; (51, step 42), the MSI-X queues (52-55, step 42), and spurious interrupts.
@@ -157,6 +164,15 @@ global interrupt_stubs
 interrupt_stubs:
 %assign i 0
 %rep 48
+    dq stub_%+i
+%assign i i+1
+%endrep
+
+; The 32 stubs for vectors 56 to 87, for idt_init.
+global msi_stubs
+msi_stubs:
+%assign i 56
+%rep 32
     dq stub_%+i
 %assign i i+1
 %endrep
