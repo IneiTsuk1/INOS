@@ -367,6 +367,8 @@ They give `ENOSYS`, and will not be used again.
 | 209 | `display_present` | Show part of the display's picture (x, y, width, height; cut to the screen) |
 | 210 | `display_cursor` | Move the pointer, or hide it |
 | 212 | `deny(what, flags)` | Give up rights for good (`DENY_` bits in `abi.h`): this program and all that it starts, or with `DENY_AT_EXEC` only from the next `execve` or `spawn` on. Returns all that is given up by now, so `deny(0, 0)` asks ([apps.md](apps.md#permissions)) |
+| 213 | `module_load(path)` | Add a signed module to the kernel ([modules.md](modules.md)). Root only. `EKEYREJECTED` without a good signature, `ENOEXEC` if it was built for another kernel, `EEXIST` if it is loaded |
+| 214 | `module_unload(name)` | Take it out. Root only. `ENOENT` if there is none, `EBUSY` if it has to stay |
 | 204 | `vmstat` | Paging counters |
 | 205 | `syscall_stats` | Calls, errors and TSC time for each call number |
 | 240, 241 | `buggy_peek`, `buggy_call` | Deliberately unsafe calls, for the `exploit` demo (step 39). Only in a kernel built with `make DEMO_BUGS=1`; otherwise `-ENOSYS` |

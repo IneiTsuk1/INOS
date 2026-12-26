@@ -1,5 +1,6 @@
 /* System calls that manage the machine's disks and network as a whole:
-   statvfs, mount, umount, ping, net_renew and net_configure. The kernel shell's mount,
+   statvfs, mount, umount, ping, net_renew and net_configure, and its kernel
+   modules: module_load and module_unload. The kernel shell's mount,
    umount, ping and dhcp commands do the same. */
 #include "syscall_internal.h"
 #include "dhcp.h"
@@ -7,6 +8,7 @@
 #include "e1000e.h"
 #include "ip.h"
 #include "ipv6.h"
+#include "module.h"
 #include "net.h"
 #include "path.h"
 #include "perm.h"
@@ -110,4 +112,19 @@ int64_t sys_net_configure(struct interrupt_frame *f) {
     dhcp_use_fixed(&next);
     dns_save_config();
     return 0;
+}
+
+/* module_load(path): the module's signature decides, not only who asks. */
+int64_t sys_module_load(struct interrupt_frame *f) {
+    char path[PATH_MAX];
+    if (!may_manage()) return -EPERM;
+    int64_t error = user_path(ARG1, path);
+    return error ? error : module_load(path);
+}
+
+int64_t sys_module_unload(struct interrupt_frame *f) {
+    char name[MODULE_NAME_MAX];
+    if (!may_manage()) return -EPERM;
+    int64_t error = copy_string_from_user(name, ARG1, sizeof(name));
+    return error ? error : module_unload(name);
 }

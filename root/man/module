@@ -1,0 +1,25 @@
+NAME
+    module - list the kernel's modules, or add and take out one
+
+USAGE
+    module                      list what is loaded
+    module load NAME|FILE
+    module unload NAME
+
+DESCRIPTION
+    A module is a piece of the kernel in a file of its own. NAME is a module in
+    /lib/modules, without .ko. With a / in it, it is the path of a file.
+
+    The kernel takes a module only if it is signed with the key that the kernel
+    was built with, and was built for this very kernel. There is no way around
+    that, also not for root. The kernel's messages say why one was refused.
+
+    The list shows each module's name, how many bytes it takes, and what it does.
+    The modules that /etc/modules names are loaded at boot, but not in recovery
+    mode. Only root may load and unload.
+
+EXAMPLES
+    module load uuid; cat /dev/uuid
+
+SEE ALSO
+    service

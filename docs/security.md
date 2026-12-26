@@ -201,6 +201,12 @@ What had to change:
 The boot log and `aslr` (the kernel shell is root's) say where the kernel
 is. Programs cannot learn it.
 
+## Signed modules and Secure Boot
+
+The kernel only takes modules that are signed with its own key
+([modules.md](modules.md)), and `make secure.iso` builds an image that a PC with
+UEFI Secure Boot checks from the first step on ([secure-boot.md](secure-boot.md)).
+
 ## Trying it in QEMU
 
 ```

@@ -174,6 +174,8 @@ enum syscall_number {
     SYS_DISPLAY_CURSOR = 210,  /* move or hide the pointer                     */
     SYS_DISPLAY_INFO = 211,    /* its size, for who got the descriptor from another program */
     SYS_DENY        = 212,  /* give up rights for good (docs/apps.md)          */
+    SYS_MODULE_LOAD = 213,  /* add a signed module to the kernel (docs/modules.md) */
+    SYS_MODULE_UNLOAD = 214,
     SYS_BUGGY_PEEK  = 240,  /* demo builds only (make DEMO_BUGS=1): reads a pointer (step 39) */
     SYS_BUGGY_CALL  = 241,  /* demo builds only (make DEMO_BUGS=1): calls a pointer (step 39) */
 

@@ -975,6 +975,11 @@ static void cmd_service(int argc, char **argv) {
     shell_run_same(argc, argv);
 }
 
+/* module ...: /bin/module, which asks the kernel. */
+static void cmd_module(int argc, char **argv) {
+    shell_run_same(argc, argv);
+}
+
 void shell_recovery_help(void) {
     kprintf("\nRecovery mode: root's shell, with no desktop.\n\n"
             "  desktop                    start the desktop (again)\n"
@@ -1055,6 +1060,7 @@ const struct command system_commands[] = {
     { "fsgsbase", "fsgsbase [on|off]", "show or switch the FSGSBASE instructions", NEEDS_NOTHING, cmd_fsgsbase },
     { "protect", "protect [on|off]", "show or switch SMEP and SMAP",             NEEDS_NOTHING, cmd_protect },
     { "service", "service [start NAME [ARGUMENT] | stop NAME | restart NAME]", "list the services init runs, or start and stop one", NEEDS_FILES | READS_INPUT, cmd_service },
+    { "module", "module [load NAME|FILE | unload NAME]", "list the kernel's modules, or add and take out one", NEEDS_FILES | READS_INPUT, cmd_module },
     { "recovery", "recovery",        "how to repair a machine whose desktop does not start", NEEDS_NOTHING, cmd_recovery },
     { "reboot", "reboot",            "restart the computer",                     NEEDS_NOTHING, cmd_reboot },
     { "shutdown", "shutdown",        "switch the computer off (ACPI)",           NEEDS_NOTHING, cmd_shutdown },
