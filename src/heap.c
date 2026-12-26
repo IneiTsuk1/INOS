@@ -429,7 +429,13 @@ static void *slab_alloc(int c, uint64_t caller) {
     void *object = m->count ? m->objects[--m->count] : NULL;
     if (object) {
         struct slab_page *p = page_of(object);
-        mark_taken(p, object_index(p, (uint64_t)object), true);
+        int index = p->magic == page_magic(p) ? object_index(p, (uint64_t)object) : -1;
+        if (index >= 0) {
+            mark_taken(p, index, true);
+        } else {                    /* the page's header was written over: do without it */
+            broken = object;
+            object = NULL;
+        }
     }
     interrupts_restore(flags);
     if (broken) bad_free(HEAP_CORRUPT, broken, caller);
