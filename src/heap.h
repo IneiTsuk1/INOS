@@ -25,6 +25,14 @@ void vmalloc_stats(uint64_t *areas, uint64_t *pages, uint64_t *whole_pages);
    given back to the PMM (step 38). */
 void heap_stats(uint64_t *mapped, uint64_t *returned);
 
+/* How often the first-fit heap was asked for memory. It is not on kmalloc's
+   way while the slab caches are on, so this stays 0. */
+uint64_t heap_alloc_count(void);
+
+/* Is every list of the allocators whole, and in debug mode (heapdebug.h) every
+   canary? Returns how many are not; each is reported. */
+uint64_t heap_check(void);
+
 /* The slab caches for small sizes: switch them (for comparing), and list them. */
 void slab_enable(bool on);
 bool slab_enabled(void);

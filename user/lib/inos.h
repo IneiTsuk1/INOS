@@ -69,6 +69,12 @@ int64_t args(char *buffer, uint64_t size);
    only asks. Returns what the program has given up by now. */
 int deny(int what, int flags);
 
+/* Add the signed kernel module in the file `path` to the kernel, or take the one
+   called `name` out (docs/modules.md). Root only. EKEYREJECTED: its signature
+   is missing or wrong; ENOEXEC: it was built for another kernel. */
+int module_load(const char *path);
+int module_unload(const char *name);
+
 /* Milliseconds since the machine started. */
 uint64_t uptime(void);
 

@@ -143,6 +143,27 @@ jobs:
           path: build/test.log
           if-no-files-found: ignore
 
+  # Every kernel allocation has canaries and a record, and freed memory is
+  # poisoned and kept back.
+  heapdebug:
+    name: selftest (heap debugging)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+
+      - name: Boot and run the self-test
+        run: make MKE2FS=$MKE2FS HEAPDEBUG=1 selftest
+
+      - name: Keep the serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-heapdebug-log
+          path: build/test.log
+          if-no-files-found: ignore
+
   # No QEMU: unit tests, clang's static analysis, and the docs.
   checks:
     runs-on: ubuntu-24.04
@@ -162,6 +183,28 @@ jobs:
 
       - name: Static analysis
         run: make analyze
+
+  # The real UEFI firmware, with our keys in it: the signed image boots, and
+  # changed ones do not.
+  secure-boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+
+      - name: Secure Boot
+        run: |
+          sudo apt-get install -y --no-install-recommends ovmf sbsigntool python3-virt-firmware
+          make MKE2FS=$MKE2FS secureboottest
+
+      - name: Keep the serial logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: secure-boot-logs
+          path: build/secureboot/*.log
+          if-no-files-found: ignore
 
   # A minute of everything at once, then disks under load, after crashes and
   # damaged.

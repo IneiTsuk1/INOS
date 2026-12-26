@@ -201,12 +201,12 @@ int64_t shm_open_object(const char *name, bool create, bool exclusive, bool trun
     return 0;
 }
 
-/* Who may take its name away: root and its owner. But a program that gave up
+/* Who may take its name away: its owner (or CAP_FILES). But a program that gave up
    its user's files (SYS_DENY) only what it made itself. */
 static bool may_unlink(const struct mem_object *obj) {
     const struct thread *p = process_current();
     if (p == NULL || p->id == obj->maker) return true;
-    return !perm_denied(DENY_WRITE) && (p->euid == 0 || p->euid == obj->uid);
+    return perm_owns_id(obj->uid);
 }
 
 int64_t shm_unlink_name(const char *name) {

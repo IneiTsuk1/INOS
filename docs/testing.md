@@ -14,8 +14,10 @@ request.
 | `make unit` | 10 s | Wrong results, bad memory accesses and undefined behaviour in pure code |
 | `make analyze` | 3 min | Paths that use NULL, uninitialised or freed memory |
 | `make UBSAN=1 selftest` | 4 min | Undefined behaviour while the kernel runs |
+| `make HEAPDEBUG=1 selftest` | 4 min | Misuse of kernel memory: overruns, use after free, double frees |
 | `make stress` | 1.5 min | Races, and memory that is not given back |
 | `make storagetest` | 1.5 min | Files that change under load, after a crash or on a damaged disk |
+| `make secureboottest` | 15 s | A link in the Secure Boot chain that lets something through ([secure-boot.md](secure-boot.md)) |
 | `make usbtest` | 2 min | What goes wrong when USB devices are plugged in and pulled out, and behind hubs |
 | `make faultytest` | 4 min | What a device can do to the kernel by saying what is not true |
 | `make crashtest` | 1 min | What the ext2 journal does not save when the power goes |
@@ -76,6 +78,41 @@ line there that says why.
 prints what the checks find: overflow, bad shifts, misaligned pointers, array
 bounds. Each place is reported once, on the serial port. The self-test fails if there
 was one. The next `make` without it builds the ordinary kernel again.
+
+## Misuse of the kernel heap
+
+`HEAPDEBUG=1` with `run`, `debug`, `selftest` or `stress` boots the same kernel
+with `heapdebug` on its command line. (Or add the word to `cmdline:` in
+`limine.conf`.) `src/heapdebug.c` then watches every `kmalloc`:
+
+| Mistake | How it is found |
+| --- | --- |
+| Overrun, underrun | Random canary bytes around each allocation, checked by `kfree` and `heap check`. Above 992 bytes the pages next to it are unmapped, so going further faults at once |
+| Use after free | Freed memory is filled with `0x6B` and kept back for the next 512 frees (256 KiB at most); a write to it is found when it leaves, or by `heap check`. Above 992 bytes it is unmapped, so any use faults |
+| Double free, free of something else | Each allocation has a record; the report says who allocated and who freed it |
+| Memory taken for zeros | New memory is filled with `0xA5` |
+| Leak | `heap mark`, do the work, `heap leaks`: what is still there, by the function that allocated it |
+
+A report looks like this, and any makes the self-test fail:
+
+```
+[HEAP] WARNING: Double free
+[HEAP] Address: 0xffff8b2c8e41be10
+[HEAP] Allocated: 48 bytes
+[HEAP] Allocated by: free_twice()+0x23
+[HEAP] Freed by: free_twice()+0x37
+[HEAP] Found by: free_twice()+0x3f
+[HEAP] Thread: 0 (main)
+```
+
+After a page fault in the kernel, `heapdebug_describe(address)` says whose memory
+that was. The mode makes `kmalloc` about 25 times slower, which most work
+hardly shows.
+
+Without it, `kfree` still refuses a double free and a pointer that is not from
+`kmalloc`, and damaged free lists are noticed (`heap.c`). It does not look at
+whole pages (1 KiB to 4 KiB): there only the page allocator's own check helps.
+`heap test` makes each mistake on purpose.
 
 ## Stress
 

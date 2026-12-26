@@ -34,9 +34,9 @@ ASFLAGS := -f elf64 -g -F dwarf
 
 # ---- Files ------------------------------------------------------------------
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
-OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES))
+OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES)) build/sha256.c.o
 
-.PHONY: run-hw all run debug test testdisks crashtest usbtest faultytest selftest hwtest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
+.PHONY: run-hw all run debug test testdisks crashtest usbtest faultytest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -88,6 +88,67 @@ build/ubsan.flag: FORCE
 .PHONY: FORCE
 FORCE:
 
+# The C library's SHA-256, for the kernel too (modsig.c).
+build/sha256.c.o: user/lib/sha256.c user/lib/sha256.h Makefile build/ubsan.flag
+	@mkdir -p build
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# ---- Keys and kernel modules (docs/modules.md, docs/secure-boot.md) ----------
+# Private keys, which are not in git: made here the first time.
+KEYS ?= keys
+$(KEYS)/module.key:
+	tools/make_keys.sh $(KEYS) module
+
+$(KEYS)/db.key:
+	tools/make_keys.sh $(KEYS) secureboot
+
+# The public key that modules are checked with. Only written when it is
+# another one (KEYS=DIR), as the flag files above.
+src/module_key.h: $(KEYS)/module.key FORCE
+	@mkdir -p build
+	@tools/sign_module.py header $< > build/module_key.h
+	@cmp -s build/module_key.h $@ || cp build/module_key.h $@
+
+# A module works with one kernel only: it knows the kernel's structs. So both
+# get a number made of the headers and the flags, and it has to be the same.
+MODULE_CFLAGS := $(filter-out -g -fsanitize=% -fno-sanitize=%,$(CFLAGS)) -Isrc \
+                 -fno-asynchronous-unwind-tables -include src/module_hidden.h
+MODULE_HEADERS := $(sort $(filter-out src/module_key.h src/module_abi.h src/font%.h src/limine.h,$(wildcard src/*.h)) \
+                  $(wildcard include/inos/*.h))
+src/module_abi.h: $(MODULE_HEADERS) Makefile FORCE
+	@mkdir -p build
+	@abi=$$( (echo "$(MODULE_CFLAGS)"; $(CC) --version | head -n 1; cat $(MODULE_HEADERS)) | sha256sum | cut -c1-16); \
+	printf '/* Made by the Makefile from the kernel headers and flags (module.h). */\n#pragma once\n#define MODULE_ABI "inos-%s"\n' $$abi > build/module_abi.h
+	@cmp -s build/module_abi.h $@ || cp build/module_abi.h $@
+
+build/module.c.o build/kexports.c.o build/procfs.c.o build/sys_admin.c.o build/main.c.o: src/module_abi.h
+build/modsig.c.o: src/module_key.h
+
+# modules/NAME.c becomes /lib/modules/NAME.ko, and tests/modules/ is for moduletest.
+MODULES := $(patsubst modules/%.c,build/modules/%.ko,$(wildcard modules/*.c))
+TEST_MODULES := $(patsubst tests/modules/%.c,build/modules/tests/%.ko,$(wildcard tests/modules/*.c)) \
+                build/modules/tests/otherkey.ko
+
+build/modules/%.o: modules/%.c $(MODULE_HEADERS) src/module_abi.h Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(MODULE_CFLAGS) -c $< -o $@
+
+build/modules/tests/%.o: tests/modules/%.c $(MODULE_HEADERS) src/module_abi.h Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(MODULE_CFLAGS) -c $< -o $@
+
+# (src/module_key.h changes when the key is another one.)
+build/modules/%.ko: build/modules/%.o src/module_key.h tools/sign_module.py
+	tools/sign_module.py sign $(KEYS)/module.key $< $@
+
+# The same module, signed by a stranger.
+build/modules/tests/otherkey.ko: build/modules/uuid.o tools/sign_module.py
+	@mkdir -p $(dir $@)
+	rm -rf build/other-keys && tools/make_keys.sh build/other-keys module
+	tools/sign_module.py sign build/other-keys/module.key $< $@
+
+.SECONDARY: $(MODULES:.ko=.o) $(TEST_MODULES:.ko=.o)
+
 build/%.asm.o: src/%.asm Makefile
 	@mkdir -p build
 	$(AS) $(ASFLAGS) $< -o $@
@@ -116,6 +177,12 @@ endef
 myos.iso: build/kernel limine.conf
 	$(call make_iso,limine.conf,$@)
 
+# For UEFI with Secure Boot on: every step checks the next one, from the
+# firmware to the kernel's modules (docs/secure-boot.md).
+secure.iso: build/kernel limine.conf tools/make_secure_iso.sh $(KEYS)/db.key
+	@if [ "$(DEMO_BUGS)" = 1 ]; then echo "secure.iso: not with DEMO_BUGS=1, which lets every program into the kernel"; exit 1; fi
+	tools/make_secure_iso.sh build/kernel limine.conf $(KEYS) $@
+
 # The same kernel, booted with "selftest" on its command line (make test).
 test.iso: build/kernel tests/limine.conf
 	$(call make_iso,tests/limine.conf,$@)
@@ -125,6 +192,27 @@ test.iso: build/kernel tests/limine.conf
 IOMMU ?=
 comma := ,
 IOMMUFLAGS := $(if $(IOMMU),-device intel-iommu$(if $(filter-out 1,$(IOMMU)),$(comma)$(IOMMU)))
+
+# HEAPDEBUG=1 with run, selftest or stress boots the same kernel with
+# "heapdebug" on its command line: every kernel allocation is watched
+# (src/heapdebug.h).
+HEAPDEBUG ?= 0
+ISO := $(if $(filter 1,$(HEAPDEBUG)),myos-heapdebug.iso,myos.iso)
+TESTISO := $(if $(filter 1,$(HEAPDEBUG)),test-heapdebug.iso,test.iso)
+
+build/limine-heapdebug.conf: limine.conf Makefile
+	@mkdir -p build
+	sed '0,/^    path:.*/s//&\n    cmdline: heapdebug/; s/cmdline: recovery/& heapdebug/' $< > $@
+
+build/test-heapdebug.conf: tests/limine.conf Makefile
+	@mkdir -p build
+	sed 's/cmdline: selftest/& heapdebug/' $< > $@
+
+myos-heapdebug.iso: build/kernel build/limine-heapdebug.conf
+	$(call make_iso,build/limine-heapdebug.conf,$@)
+
+test-heapdebug.iso: build/kernel build/test-heapdebug.conf
+	$(call make_iso,build/test-heapdebug.conf,$@)
 
 # Two disks on one IDE channel:
 #   disk 0 (master): root.img, a 64 MiB ext2 image of root/ plus the programs
@@ -144,7 +232,7 @@ NIC := -nic user,model=e1000e,hostfwd=udp::5555-:7,hostfwd=tcp::8080-:80
 # the instruction that sets CR4.OSXSAVE.
 AVX ?= 1
 QEMUCPU := qemu64,+smep,+smap,+rdrand,+fsgsbase$(if $(filter 1,$(AVX)),$(comma)+xsave$(comma)+xsaveopt$(comma)+avx$(comma)+avx2)
-QEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(QEMUCPU) -smp 4 -device edu $(NIC) -m 256M -cdrom myos.iso -serial stdio -no-reboot -boot d $(DISKFLAGS)
+QEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(QEMUCPU) -smp 4 -device edu $(NIC) -m 256M -cdrom $(ISO) -serial stdio -no-reboot -boot d $(DISKFLAGS)
 
 # ---- User programs ----------------------------------------------------------
 # Each user/NAME.c becomes a separate program, user/build/NAME.elf, linked
@@ -285,7 +373,7 @@ build/wallpapers/%.bmp: tools/make_wallpaper.py
 	@mkdir -p build/wallpapers
 	python3 tools/make_wallpaper.py $* $@
 
-root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) $(PACKAGE_FILES) $(wildcard user/apps/*/manifest) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf tools/make_icons.py $(WALLPAPERS)
+root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) $(PACKAGE_FILES) $(wildcard user/apps/*/manifest) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf tools/make_icons.py $(WALLPAPERS) $(MODULES) $(TEST_MODULES)
 	rm -rf build/root root.img
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
 	         build/root/root build/root/home/guest
@@ -297,6 +385,9 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) $(PACKAGE_FILES) $
 	    cp user/build/apps/$$a.elf build/root/apps/$$a/app.elf; cp build/icons/$$a.bmp build/root/apps/$$a/icon.bmp; done
 	mkdir -p build/root/packages
 	cp $(PACKAGE_FILES) build/root/packages/
+	mkdir -p build/root/lib/modules build/root/tests/modules
+	cp $(MODULES) build/root/lib/modules/
+	cp $(TEST_MODULES) build/root/tests/modules/
 	mkdir -p build/root/sounds build/root/fonts build/root/icons
 	mkdir -p build/root/pictures/wallpapers
 	cp $(WALLPAPERS) build/root/pictures/wallpapers/
@@ -309,13 +400,13 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) $(PACKAGE_FILES) $
 	$(DEBUGFS) -w -f build/owners.debugfs root.img > build/owners.log 2>&1
 	@if grep -q -i "error\|not found\|usage" build/owners.log; then cat build/owners.log; rm -f root.img; exit 1; fi
 
-run: myos.iso root.img disk.img
+run: $(ISO) root.img disk.img
 	qemu-system-x86_64 $(QEMUFLAGS)
 
 # The same, plus the hardware docs/hardware.md describes: a USB keyboard,
 # mouse and stick (build/usb.img, made once) on an xHCI controller, and an
 # Intel HD Audio card playing through QEMU's default audio output.
-run-hw: myos.iso root.img disk.img build/part.img
+run-hw: $(ISO) root.img disk.img build/part.img
 	test -f build/usb.img || python3 tools/make_disk.py build/usb.img 8 mbr build/part.img
 	qemu-system-x86_64 $(QEMUFLAGS) -device qemu-xhci,id=xhci \
 		-device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0 \
@@ -323,7 +414,7 @@ run-hw: myos.iso root.img disk.img build/part.img
 		-device usb-storage,bus=xhci.0,drive=usbstick \
 		-device ich9-intel-hda -device hda-duplex
 
-debug: myos.iso root.img disk.img
+debug: $(ISO) root.img disk.img
 	qemu-system-x86_64 $(QEMUFLAGS) -d int,cpu_reset -no-shutdown
 
 # ---- Self-test --------------------------------------------------------------
@@ -372,7 +463,7 @@ ifeq ($(KVM),1)
 TESTCPU := $(TESTCPU),+tsc-deadline -accel kvm
 endif
 TESTQEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -device edu \
-                 -nic user,model=e1000e -m 256M -cdrom $(BENCH_FROM)/test.iso -serial stdio \
+                 -nic user,model=e1000e -m 256M -cdrom $(BENCH_FROM)/$(TESTISO) -serial stdio \
                  -display none -no-reboot -boot d \
                  -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
                  -device piix3-ide,id=piix \
@@ -431,7 +522,7 @@ testdisks: root.img disk.img $(TESTDISKIMAGES)
 test: selftest hwtest
 
 # The tests inside the machine, with no help from outside.
-selftest: test.iso root.img disk.img $(TESTDISKIMAGES)
+selftest: $(TESTISO) root.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 	./tests/run-selftest.sh $(TESTDIR)/test.log $(TESTQEMUFLAGS)
 	@echo "Checking the FAT32 disk the test wrote to:"
@@ -448,10 +539,15 @@ hwtest: myos.iso root.img disk.img $(TESTDISKIMAGES) | selftest
 	cp root.img $(TESTDIR)/test-root.img
 	python3 tests/hwtest.py $(HWQEMUFLAGS)
 
+# Does secure.iso boot with Secure Boot on, and nothing else? Needs OVMF,
+# sbsigntool and virt-fw-vars (python3-virt-firmware).
+secureboottest: secure.iso myos.iso root.img
+	python3 tests/secureboottest.py $(TESTDIR)/secureboot $(KEYS)
+
 # Every kind of program at once for a minute, on every CPU, then no memory may
 # be missing (item 76).
 STRESS_SECONDS ?= 60
-stress: test.iso root.img disk.img $(TESTDISKIMAGES)
+stress: $(TESTISO) root.img disk.img $(TESTDISKIMAGES)
 	@mkdir -p $(TESTDIR)
 	echo "run stress $(STRESS_SECONDS)" > $(TESTDIR)/stress.sh
 	$(call test_disks,$(TESTDIR)/stress.sh)
@@ -503,12 +599,12 @@ check-docs:
 # computer with the address and undefined-behaviour sanitizers, and run. Two
 # programs, because the kernel and the C library both have a memcpy. Their
 # symbols get "inos_" in front, so they do not replace the host's own.
-UNIT_KERNEL := path match vars string print partition
+UNIT_KERNEL := rsa path match vars string print partition manifest caps perm
 UNIT_LIBC := printf strtod scanf malloc utf8 sha256 crypt string stdlib time inflate math getopt undo
 UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Iinclude \
                -ffunction-sections -fdata-sections -fno-omit-frame-pointer \
                -fsanitize=address,undefined -fno-sanitize-recover=undefined
-UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names)
+UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_rsa)
 UNIT_LIBC_OBJECTS := $(patsubst %,build/unit/libc/%.o,$(UNIT_LIBC) test_libc)
 UNIT_HEADERS := $(wildcard tests/unit/*.h src/*.h user/lib/*.h user/lib/sys/*.h include/inos/*.h) Makefile
 
@@ -554,7 +650,7 @@ unit: build/unit/test-kernel build/unit/test-libc
 	build/unit/test-libc
 
 # Static analysis (item 79): what is new in it is an error.
-analyze: src/font8x16.h src/font8x16_more.h
-	ANALYZE_CFLAGS="$(CFLAGS)" ANALYZE_USER_CFLAGS="$(USER_CFLAGS)" tests/analyze.sh $(ANALYZE_FILES)
+analyze: src/font8x16.h src/font8x16_more.h src/module_key.h src/module_abi.h
+	ANALYZE_CFLAGS="$(CFLAGS) -Isrc" ANALYZE_USER_CFLAGS="$(USER_CFLAGS)" tests/analyze.sh $(ANALYZE_FILES)
 clean:
-	rm -rf build myos.iso test.iso user/build
+	rm -rf build myos.iso test.iso secure.iso user/build src/module_key.h src/module_abi.h

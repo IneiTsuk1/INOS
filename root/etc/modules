@@ -1,0 +1,3 @@
+# Kernel modules to load at boot, one name a line: /lib/modules/NAME.ko
+# (docs/modules.md). One that is not signed with the kernel's key is refused.
+uuid
