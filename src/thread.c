@@ -1183,6 +1183,7 @@ static bool change_and_move(struct thread *t, uint64_t usable, void (*change)(st
     if (alive) change(t, arg);
     if (alive && allowed_on(t, from)) {
         rank_changed(t);
+        if (t->state == THREAD_READY) wake_a_thief(from, t);    /* one that may run it only now? */
     } else if (alive) {
         if (t->state == THREAD_READY && queue_remove(&cpus[from].queue, t)) {
             __atomic_store_n(&t->cpu, to, __ATOMIC_RELEASE);
