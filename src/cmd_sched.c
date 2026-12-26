@@ -1,19 +1,71 @@
 /* Shell commands for the scheduler. */
 #include "shell.h"
 #include "cpu.h"
+#include "inos/errno.h"
 #include "mutex.h"
 #include "print.h"
 #include "sched.h"
+#include "string.h"
 #include "thread.h"
 #include "tsc.h"
 
-/* sched: what each CPU's scheduler did (also /proc/sched). */
+static struct sched_attr wanted;            /* only the shell's own thread uses it */
+static int refused;                         /* why the last one was: -errno */
+
+static bool set_class(int id, int arg) {
+    (void)arg;
+    struct sched_attr now;
+    if (thread_get_sched(id, &now) != 0) return false;
+    wanted.nice = now.nice;                 /* that is for the nice command */
+    int result = thread_set_sched(id, &wanted);
+    if (result) refused = result;
+    return result == 0;
+}
+
+/* sched                               what each CPU's scheduler did (also /proc/sched)
+   sched normal|idle ID|NAME           a thread's class
+   sched reserve MS PERIOD ID|NAME     promise it MS ms of CPU time in every PERIOD ms */
 static void cmd_sched(int argc, char **argv) {
-    if (argc != 1) {
+    if (argc == 1) {
+        sched_show();
+        return;
+    }
+    int runtime = 0, period = 0;
+    bool reserve = argc == 5 && strcmp(argv[1], "reserve") == 0 && shell_parse_int(argv[2], &runtime) &&
+                   shell_parse_int(argv[3], &period) && runtime > 0 && period > 0;
+    bool idle = argc == 3 && strcmp(argv[1], "idle") == 0;
+    if (!reserve && !idle && !(argc == 3 && strcmp(argv[1], "normal") == 0)) {
         shell_usage(argv[0]);
         return;
     }
-    sched_show();
+    wanted = (struct sched_attr){ .size = sizeof(wanted),
+                                  .policy = reserve ? SCHED_DEADLINE : idle ? SCHED_IDLE : SCHED_NORMAL,
+                                  .runtime_ns = (uint64_t)runtime * 1000000, .period_ns = (uint64_t)period * 1000000 };
+    refused = 0;
+    int n = shell_for_threads(argv[argc - 1], set_class, 0);
+    if (refused == -EBUSY) shell_error("sched: no CPU has that much left to promise (at most %d%% of each)\n",
+                                       RESERVE_MOST / (RESERVE_WHOLE / 100));
+    else if (refused == -EINVAL) shell_error(idle ? "sched: the kernel's own threads cannot be idle ones\n"
+                                                  : "sched: MS is at most PERIOD, and that is 1 to 10000\n");
+    else if (n == 0) shell_error("sched: no thread %s\n", argv[argc - 1]);
+    if (n > 0) kprintf("%d thread%s changed\n", n, n == 1 ? "" : "s");
+}
+
+static bool set_limit(int id, int percent) {
+    return thread_cpu_limit(id, percent, true) >= 0;
+}
+
+/* cpulimit PERCENT|off ID|NAME: the most a program may use, 100 being one CPU. */
+static void cmd_cpulimit(int argc, char **argv) {
+    int percent = 0;
+    if (argc != 3 || (strcmp(argv[1], "off") != 0 &&
+                      (!shell_parse_int(argv[1], &percent) || percent < 1 || percent > 100 * MAX_CPUS))) {
+        shell_usage(argv[0]);
+        return;
+    }
+    if (shell_for_threads(argv[2], set_limit, percent) == 0) shell_error("cpulimit: no program %s\n", argv[2]);
+    else if (percent) kprintf("%s: at most %d%% of a CPU from now on\n", argv[2], percent);
+    else kprintf("%s: no limit\n", argv[2]);
 }
 
 /* ---- inversion ------------------------------------------------------------
@@ -146,7 +198,8 @@ static void cmd_inversion(int argc, char **argv) {
 }
 
 const struct command sched_commands[] = {
-    { "sched", "sched", "what each CPU does: use, threads, switches and waits", NEEDS_NOTHING, cmd_sched },
+    { "sched", "sched [normal|idle|reserve MS PERIOD ID|NAME]", "what each CPU does; or a thread's class, or CPU time promised to it", NEEDS_NOTHING, cmd_sched },
+    { "cpulimit", "cpulimit PERCENT|off ID|NAME", "the most CPU time a program may use (100: one CPU)", NEEDS_NOTHING, cmd_cpulimit },
     { "inversion", "inversion", "how long a high-priority thread waits for a mutex that a low one holds, without and with priority inheritance", NEEDS_NOTHING, cmd_inversion },
     { NULL, NULL, NULL, NEEDS_NOTHING, NULL },
 };

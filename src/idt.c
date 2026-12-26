@@ -119,7 +119,10 @@ static void dispatch(struct interrupt_frame *frame);
    (signal.c): Ctrl+C reaches a program that never makes a system call. */
 void interrupt_dispatch(struct interrupt_frame *frame) {
     dispatch(frame);
-    if ((frame->cs & 3) == 3 && frame->vector != 0x80) signal_deliver(frame);
+    if ((frame->cs & 3) == 3 && frame->vector != 0x80) {
+        thread_check_limits();
+        signal_deliver(frame);
+    }
 }
 
 static void dispatch(struct interrupt_frame *frame) {

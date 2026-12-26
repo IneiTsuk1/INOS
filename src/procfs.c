@@ -124,6 +124,17 @@ static bool info_of(int pid, struct thread_info *out) {
     return found;
 }
 
+static void show_class(const struct thread_info *t) {
+    if (t->policy == SCHED_DEADLINE) {
+        kprintf("Class:   reserved, %lu us in every %lu us on CPU %d (missed %lu times, wanted more %lu times)\n",
+                tsc_to_us(t->reserve.runtime), tsc_to_us(t->reserve.period), t->reserve.cpu, t->reserve.missed,
+                t->reserve.overran);
+    } else {
+        kprintf("Class:   %s\n", t->policy == SCHED_IDLE ? "idle" : "normal");
+    }
+    if (t->limit) kprintf("CpuLimit: %d%%%s\n", t->limit, t->throttled ? " (it waits for that now)" : "");
+}
+
 static void show_status(int pid) {
     struct thread_info t;
     if (!info_of(pid, &t)) return;
@@ -131,6 +142,7 @@ static void show_status(int pid) {
             "Kind:    %s\nCpu:     %d\nNice:    %d\nCpuTime: %lu us\n",
             t.name, state_name(t.state), t.id, t.parent, t.group,
             t.program ? "program" : "kernel thread", t.cpu, t.nice, tsc_to_us(t.run_tsc));
+    show_class(&t);
     kprintf("Switches: %lu\nPreempted: %lu\nLoans:   %lu\nWaited:  %lu us\nWorstWait: %lu us\n",
             t.switches, t.preempted, t.loans, tsc_to_us(t.wait_tsc), tsc_to_us(t.worst_wait_tsc));
 }

@@ -55,6 +55,10 @@ void shell_failed(void);
    `text` is not one. */
 bool shell_parse_int(const char *text, int *out);
 
+/* Run fn(id, arg) for every live thread whose id or name is `who`. Returns
+   for how many it was true. */
+int shell_for_threads(const char *who, bool (*fn)(int id, int arg), int arg);
+
 /* A program's exit code: 0 worked, anything else failed. $? shows it. */
 void shell_exit_status(int code);
 

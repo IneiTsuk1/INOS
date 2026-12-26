@@ -52,6 +52,11 @@ struct cpu {
     int64_t current_rank;       /* how urgent current is (sched_rank): a more urgent
                                    thread that becomes ready takes the CPU at once.
                                    Guarded by the queue's lock */
+    uint64_t charge_tsc;        /* until when current's CPU time was counted against
+                                   its reservation and its program's limits */
+    uint64_t sched_event_tsc;   /* when a reservation's budget ends or comes back, so
+                                   schedule() must look again (0: never) */
+    uint32_t reserved;          /* what reservations have of it (reserve.h): atomics */
     int slice_left;             /* ticks left in current's time slice          */
     volatile bool need_switch;  /* switch threads at the end of this interrupt */
     uint64_t idle_ticks;        /* ticks spent in the idle thread              */

@@ -28,6 +28,7 @@ void sched_show(void) {
                 percent(s->total_tsc - s->idle_tsc, s->total_tsc));
         kprintf("  Idle time:        %lu%% (%lu%% since the start)\n", 100 - recent.busy,
                 100 - percent(s->total_tsc - s->idle_tsc, s->total_tsc));
+        if (s->reserved) kprintf("  Reserved:         %u%%\n", s->reserved);
         kprintf("  Running:          %d\n", s->running);
         kprintf("  Ready:            %d\n", s->ready);
         kprintf("  Sleeping:         %d\n", s->sleeping);
@@ -49,6 +50,7 @@ void sched_show_stat(void) {
         kprintf("cpu%d idle %lu\n", i, tsc_to_us(s->idle_tsc));
         kprintf("cpu%d total %lu\n", i, tsc_to_us(s->total_tsc));
         kprintf("cpu%d busy_percent %lu\n", i, recent.busy);
+        kprintf("cpu%d reserved_percent %u\n", i, s->reserved);
         kprintf("cpu%d running %d\n", i, s->running);
         kprintf("cpu%d ready %d\n", i, s->ready);
         kprintf("cpu%d sleeping %d\n", i, s->sleeping);

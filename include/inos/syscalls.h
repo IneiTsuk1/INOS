@@ -82,6 +82,11 @@ enum syscall_number {
     SYS_SET_TLS     = 63,
     SYS_FUTEX       = 64,
 
+    /* How the CPUs are shared (src/sys_sched.c). */
+    SYS_SCHED_SETATTR = 65, /* a thread's class, nice value and reservation  */
+    SYS_SCHED_GETATTR = 66,
+    SYS_CPU_LIMIT   = 67,   /* a program's most, in percent of a CPU         */
+
     /* Memory (70-89) */
     SYS_MMAP        = 70,
     SYS_MUNMAP      = 71,
