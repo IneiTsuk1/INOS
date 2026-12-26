@@ -81,7 +81,7 @@ session manager does to the desktop, which is not root.
   the buttons and the wheel. If the server is slow, mouse movements in a row
   become one, but no wheel step, button or key is lost to that.
 - **Letting go:** closing it, ending or crashing brings the console back. A
-  kernel panic takes the screen from it (`console_take_over`).
+  kernel panic takes the screen from it ([panics.md](panics.md)).
 
 While a program has the display, every key goes to it, Ctrl+C too. The serial
 console still reaches the shell.

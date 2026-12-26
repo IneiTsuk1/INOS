@@ -3,6 +3,7 @@
 #include "bcache.h"
 #include "cmdline.h"
 #include "cpu.h"
+#include "cpu_features.h"
 #include "dhcp.h"
 #include "e1000e.h"
 #include "heap.h"
@@ -76,7 +77,7 @@ static void show_uptime(int pid) {
     kprintf("%lu.%02lu\n", t / 100, t % 100);
 }
 
-static void show_cpuinfo(int pid)    { (void)pid; cpu_list(); }
+static void show_cpuinfo(int pid)    { (void)pid; cpu_list(); cpu_features_list(); }
 static void show_mounts(int pid)     { (void)pid; vfs_list_mounts(); }
 static void show_disks(int pid)      { (void)pid; blockdev_list(); }
 static void show_interrupts(int pid) { (void)pid; irq_list(); }

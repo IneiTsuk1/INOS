@@ -10,6 +10,9 @@ struct interrupt_frame {
     uint64_t rip, cs, rflags, rsp, ss;    /* pushed by the CPU itself   */
 };
 
+/* "Page fault" and so on, for vectors 0 to 31. */
+const char *idt_exception_name(uint64_t vector);
+
 /* Fill in the IDT and load it on this CPU. */
 void idt_init(void);
 

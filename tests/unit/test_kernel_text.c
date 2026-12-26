@@ -3,6 +3,7 @@
 #include "kernel_stubs.h"
 #include "match.h"
 #include "path.h"
+#include "klog.h"
 #include "print.h"
 #include "string.h"
 #include "vars.h"
@@ -131,6 +132,35 @@ TEST(kprintf) {
     CHECK_TEXT(print("%p", (void *)0x1000), "0x0000000000001000");
     CHECK_TEXT(print("%"), "");
     CHECK_TEXT(print("%q"), "%q");
+}
+
+static char tail[4096];
+static size_t tail_length;
+
+static void put_tail(char c) {
+    if (tail_length + 1 < sizeof(tail)) tail[tail_length++] = c;
+    tail[tail_length] = '\0';
+}
+
+static const char *log_tail(int lines, size_t width) {
+    tail_length = 0;
+    tail[0] = '\0';
+    klog_tail(lines, width, put_tail);
+    return tail;
+}
+
+TEST(kernel_log) {
+    kprintf("one\ntwo\nthree\n\n");
+    CHECK_TEXT(log_tail(2, 80), "two\nthree\n");
+    CHECK_TEXT(log_tail(1, 3), "thr\n");
+    CHECK_TEXT(log_tail(0, 80), "");
+    kprintf("\x1b[K\rno end");
+    CHECK_TEXT(log_tail(1, 80), "[Kno end\n");
+    /* More than it holds: the oldest is gone, and the first line may be cut. */
+    for (int i = 0; i < KLOG_SIZE; i++) kprintf("%d\n", i % 10);
+    CHECK_TEXT(log_tail(3, 80), "1\n2\n3\n");
+    log_tail(1000000, 80);
+    CHECK_INT(tail_length, sizeof(tail) - 1);
 }
 
 TEST(captured_output) {

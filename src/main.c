@@ -34,6 +34,7 @@
 #include "vfs.h"
 #include "thread.h"
 #include "cpu.h"
+#include "cpu_features.h"
 #include "cmdline.h"
 #include "protect.h"
 #include "canary.h"
@@ -48,6 +49,7 @@
 #include "lapic.h"
 #include "tlb.h"
 #include "nmi.h"
+#include "panic.h"
 
 /* ---- Requests to the bootloader ---------------------------------------- */
 
@@ -149,6 +151,7 @@ __attribute__((no_stack_protector)) void kmain(void) {
         halt();
     }
 
+    cpu_features_init();                    /* what the CPU can do: cpu_has */
     const char *canary_source = canary_init();   /* a random stack canary (step 40) */
     serial_init();
     kprintf("Hello from my kernel!\n");
@@ -181,16 +184,15 @@ __attribute__((no_stack_protector)) void kmain(void) {
     kprintf("IDT loaded.\n");
 
     protect_init_cpu();                     /* SMEP and SMAP (step 39) */
-    kprintf("SMEP %s, SMAP %s.\n", smep_supported ? "on" : "not supported",
-            smap_supported ? "on" : "not supported");
+    kprintf("SMEP %s, SMAP %s.\n", cpu_on.smep ? "on" : "not supported",
+            cpu_on.smap ? "on" : "not supported");
     fsgsbase_init_cpu(true);                /* rdgsbase and friends, if the CPU has them (step 45) */
     syscall_init_cpu();                     /* the syscall instruction, beside int 0x80 */
     kprintf("FSGSBASE %s.\n", fsgsbase_on ? "on" : "not supported");
     mce_init_cpu();                         /* machine checks on (step 45) */
 
     if (memmap_request.response == NULL || hhdm_request.response == NULL) {
-        kprintf("Limine did not give us a memory map.\n");
-        halt();
+        panic("Limine did not give us a memory map");
     }
     show_memory_map(memmap_request.response);
     hhdm_offset = hhdm_request.response->offset;
@@ -199,8 +201,7 @@ __attribute__((no_stack_protector)) void kmain(void) {
     pmm_init(memmap_request.response);
 
     if (kernel_address_request.response == NULL) {
-        kprintf("Limine did not tell us where the kernel is.\n");
-        halt();
+        panic("Limine did not tell us where the kernel is");
     }
 
     uint64_t before = pmm_free_frames();

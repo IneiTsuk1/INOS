@@ -105,6 +105,10 @@ static inline struct cpu *cpu_current(void) {
     return cpu;
 }
 
+/* The ID of the local APIC of the CPU this code is running on, from CPUID:
+   it says which CPU this is without GS. */
+uint32_t cpu_apic_id(void);
+
 /* Start the other CPUs (the APs) with Limine's help. Needs the heap. */
 void smp_init(void);
 

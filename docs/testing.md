@@ -18,6 +18,7 @@ request.
 | `make storagetest` | 1.5 min | Files that change under load, after a crash or on a damaged disk |
 | `make secureboottest` | 15 s | A link in the Secure Boot chain that lets something through ([secure-boot.md](secure-boot.md)) |
 | `make usbtest` | 2 min | What goes wrong when USB devices are plugged in and pulled out, and behind hubs |
+| `make panictest` | 0.5 min | Whether the kernel's last report is right, for every way it can break ([panics.md](panics.md)) |
 | `make crashtest` | 1 min | What the ext2 journal does not save when the power goes |
 | `make bench BASE=DIR` | 3 min | What got slower |
 | `make check-docs` | 1 s | System calls that the docs do not have, or have wrong |

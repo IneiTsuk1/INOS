@@ -1,6 +1,7 @@
 #include "ksyms.h"
 #include "elf.h"
 #include "heap.h"
+#include "module.h"
 #include "string.h"
 
 /* A C function, or an assembly label in the code: nasm gives those no
@@ -19,6 +20,7 @@ struct ksym {
 
 static struct ksym *syms;
 static int count;
+static const char *names, *names_end;   /* the file's string table */
 
 /* The lowest address a loaded segment was linked at: the kernel's base
    before Limine moved it. 0 if the file has no loaded segment. */
@@ -59,6 +61,8 @@ int ksyms_init(const void *elf_file, uint64_t size, uint64_t virtual_base) {
         }
         syms = kmalloc((size_t)functions * sizeof(*syms));
         if (syms == NULL) return 0;
+        names = (const char *)(file + strings->offset);
+        names_end = names + strings->size;
         for (uint64_t j = 0; j < n; j++) {
             const struct elf_symbol *e = &table[j];
             if (!is_code(e, sections, h->shnum) || e->name >= strings->size) continue;
@@ -69,7 +73,7 @@ int ksyms_init(const void *elf_file, uint64_t size, uint64_t virtual_base) {
                 syms[k] = syms[k - 1];
                 k--;
             }
-            syms[k] = (struct ksym){ start, e->size, (const char *)(file + strings->offset + e->name) };
+            syms[k] = (struct ksym){ start, e->size, names + e->name };
         }
         return count;
     }
@@ -94,7 +98,55 @@ const char *ksyms_lookup(uint64_t address, uint64_t *start, uint64_t *offset) {
     uint64_t end = s->size ? s->start + s->size
                            : (found + 1 < count ? syms[found + 1].start : s->start + 4096);
     if (address >= end) return NULL;
+    /* Overwritten, by the bug a panic is about? Then it has no name. */
+    if (s->name < names || s->name >= names_end) return NULL;
     if (start) *start = s->start;
     if (offset) *offset = address - s->start;
     return s->name;
+}
+
+/* ---- Modules --------------------------------------------------------------- */
+
+extern char text_start[], text_end[];   /* linker.ld */
+
+#define MODULES_MAX 32
+
+static struct module_code {
+    uint64_t start, end;                /* start is 0: free; set last, and cleared first */
+    char name[MODULE_NAME_MAX];
+} modules[MODULES_MAX];
+
+/* module.c calls these two with its mutex held. */
+void ksyms_add_module(const char *name, uint64_t start, uint64_t size) {
+    for (int i = 0; i < MODULES_MAX; i++) {
+        struct module_code *m = &modules[i];
+        if (m->start) continue;
+        size_t length = strlen(name);
+        if (length >= sizeof(m->name)) length = sizeof(m->name) - 1;
+        memcpy(m->name, name, length);
+        m->name[length] = '\0';
+        m->end = start + size;
+        __atomic_store_n(&m->start, start, __ATOMIC_RELEASE);
+        return;
+    }
+}
+
+void ksyms_remove_module(uint64_t start) {
+    for (int i = 0; i < MODULES_MAX; i++) {
+        if (modules[i].start == start) __atomic_store_n(&modules[i].start, 0, __ATOMIC_RELEASE);
+    }
+}
+
+const char *ksyms_module(uint64_t address, uint64_t *offset) {
+    for (int i = 0; i < MODULES_MAX; i++) {
+        uint64_t start = __atomic_load_n(&modules[i].start, __ATOMIC_ACQUIRE);
+        if (start == 0 || address < start || address >= modules[i].end) continue;
+        if (offset) *offset = address - start;
+        return modules[i].name;
+    }
+    return NULL;
+}
+
+bool ksyms_is_code(uint64_t address) {
+    return (address >= (uint64_t)text_start && address < (uint64_t)text_end) || ksyms_module(address, NULL);
 }

@@ -17,6 +17,7 @@ Each part has a page of its own with the details:
 | [gui.md](gui.md), [desktop.md](desktop.md), [gui-api.md](gui-api.md) | The desktop, and programs with windows |
 | [apps.md](apps.md) | Application packages |
 | [userland.md](userland.md) | The C library, the shell, the tools |
+| [panics.md](panics.md) | What happens when the kernel breaks, and which call to use when |
 | [testing.md](testing.md) | How all of it is tested |
 
 ## The layers
@@ -153,6 +154,14 @@ the other, and the thread sleeps for ever. `thread_block_interruptible` and
    that arrived meanwhile, then a signal's handler, then `sysret`.
 6. The library turns `-errno` into -1 and `errno`.
 
+## What the CPU can do
+
+`cpu_features.h` has one list of CPU features. `cpu_has` says what the CPU offers
+(from CPUID, found first thing in `kmain`), `cpu_on` what inos has switched on or
+uses. Code that needs a feature asks `cpu_on`; only the code that switches it on
+looks at `cpu_has`. Another CPU that lacks something in `cpu_on` is left out at
+boot. `cpuid` and `/proc/cpuinfo` show the list.
+
 ## Adding things
 
 | To add | Do this |
@@ -163,4 +172,5 @@ the other, and the thread sleeps for ever. `thread_block_interruptible` and
 | A kernel module | `modules/NAME.c`; it becomes `/lib/modules/NAME.ko`, signed ([modules.md](modules.md)) |
 | A disk driver | A file that fills in `struct blockdev` and calls `blockdev_add`, and its line in `storage.c` |
 | A file system | A file that fills in `struct vfs_ops` (`vfs.h`), and its line in `storage.c` |
+| A CPU feature | A line in `cpu_features.h`, and `cpu_on.x = true` where it is switched on |
 | A test | A line in `root/tests/selftest.sh` ([testing.md](testing.md)) |

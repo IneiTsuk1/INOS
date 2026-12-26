@@ -36,6 +36,7 @@
 #include "print.h"
 #include "smpcall.h"
 #include "string.h"
+#include "panic.h"
 
 #define STATE_IN_USE  0x80          /* allocated, or reserved           */
 #define STATE_INSIDE  0x81          /* inside a free block, not its head */
@@ -199,8 +200,7 @@ void pmm_init(struct limine_memmap_response *memmap) {
         }
     }
     if (meta_phys == 0) {
-        kprintf("PMM: no room for the allocator's tables!\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+        panic("PMM: no room for the allocator's tables");
     }
     reserved = phys_to_virt(meta_phys);
     state = (uint8_t *)reserved + bitmap_bytes;

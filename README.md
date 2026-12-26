@@ -204,6 +204,7 @@ Actions runs too:
 | `make secureboottest` | With UEFI Secure Boot on, the signed image boots and changed ones do not |
 | `make usbtest` | USB devices that are plugged in and pulled out, and hubs |
 | `make storagetest` | Disks under load, crashes, and damaged disks |
+| `make panictest` | Every way the kernel can panic, and what it says then |
 | `make crashtest` | The ext2 journal after a power cut at many moments |
 | `make bench BASE=../other` | Benchmarks, next to another checkout |
 | `make check-docs` | Does the system call reference match the kernel? |
@@ -236,7 +237,8 @@ Actions runs too:
   `prof` lists the busiest kernel functions (named from the kernel's own
   symbol table, which Limine hands over), the busiest programs, and idle
   time. To profile one command: `prof start; bench disk; prof stop; prof`.
-  `addr ADDRESS` names the function at a kernel address, for crash reports.
+  `addr ADDRESS` names the function at a kernel address, for crash reports
+  that have no names ([docs/panics.md](docs/panics.md)).
 - `kmalloc` serves sizes up to 1 KiB from slab caches: one free list per
   power-of-two size, and in front of it a small stack of free objects on
   each CPU, used without a lock. Sizes up to 4 KiB get a whole page of

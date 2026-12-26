@@ -5,6 +5,8 @@
 #include "pmm.h"
 #include "string.h"
 #include "print.h"
+#include "panic.h"
+#include "cpu_features.h"
 
 /* Bits 12-51 of an entry hold the physical address of the next table or page. */
 #define PTE_ADDRESS_MASK 0x000FFFFFFFFFF000ull
@@ -16,10 +18,6 @@ extern char rodata_start[], rodata_end[], data_start[], kernel_end[];
 static uint64_t *pml4;          /* the top-level table, reached through the HHDM */
 static uint64_t pml4_phys;      /* its physical address, for CR3                 */
 static uint64_t nx_flag;        /* PTE_NO_EXECUTE if the CPU supports it, else 0 */
-
-static void halt_forever(void) {
-    for (;;) __asm__ volatile ("cli; hlt");
-}
 
 #define HUGE_SIZE (512ull * PAGE_SIZE)     /* 2 MiB: one page directory entry */
 
@@ -135,6 +133,18 @@ static uint64_t read_cr3(void) {
     return cr3 & PTE_ADDRESS_MASK;
 }
 
+bool vmm_readable(uint64_t virt) {
+    if ((virt & 7) || virt < 0xFFFF800000000000ull || hhdm_offset == 0) return false;
+    uint64_t table = read_cr3();
+    for (int shift = 39; shift >= 12; shift -= 9) {
+        uint64_t entry = ((uint64_t *)phys_to_virt(table))[(virt >> shift) & 511];
+        if (!(entry & PTE_PRESENT)) return false;
+        if ((shift == 30 || shift == 21) && (entry & PTE_HUGE)) return true;    /* 1 GiB, 2 MiB */
+        table = entry & PTE_ADDRESS_MASK;
+    }
+    return true;
+}
+
 /* ---- Caching (the PAT) ------------------------------------------------- */
 
 #define MSR_PAT    0x277
@@ -152,9 +162,7 @@ static void write_msr(uint32_t msr, uint64_t value) {
 }
 
 bool vmm_init_pat_cpu(void) {
-    uint32_t eax, ebx, ecx, edx;
-    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
-    if (!(edx & (1u << 16))) return false;       /* CPUID.1:EDX bit 16: PAT */
+    if (!cpu_has.pat) return false;
     /* Entries 0-3 are picked by PWT and PCD (PAT bit clear), 4-7 again with
        the PAT bit, which we never set. Only entry 1 changes from the
        power-on table (it was write-through). */
@@ -175,7 +183,7 @@ bool vmm_init_pat_cpu(void) {
         __asm__ volatile ("mov %0, %%cr4; mov %1, %%cr4" : : "r"(cr4 & ~(1ull << 7)), "r"(cr4) : "memory");
     }
     if (flags & (1u << 9)) __asm__ volatile ("sti");
-    have_pat = true;
+    have_pat = cpu_on.pat = true;
     return true;
 }
 
@@ -421,8 +429,7 @@ static void map_kernel_range(char *start, char *end, uint64_t flags,
     for (uint64_t virt = (uint64_t)start; virt < (uint64_t)end; virt += PAGE_SIZE) {
         uint64_t phys = virt - ka->virtual_base + ka->physical_base;
         if (!vmm_map(virt, phys, flags)) {
-            kprintf("VMM: out of memory for the kernel's page tables\n");
-            halt_forever();
+            panic("VMM: out of memory for the kernel's page tables");
         }
     }
 }
@@ -450,6 +457,7 @@ void vmm_init(struct limine_memmap_response *memmap,
     kernel_base = ka->virtual_base;
     /* Limine turns on the NX feature (bit 11 of the EFER register) if the CPU has it. */
     nx_flag = (read_msr(0xC0000080) & (1 << 11)) ? PTE_NO_EXECUTE : 0;
+    cpu_on.nx = nx_flag != 0;
 
     pml4_phys = pmm_alloc_page();
     pml4 = phys_to_virt(pml4_phys);
@@ -491,8 +499,7 @@ void vmm_init(struct limine_memmap_response *memmap,
             }
             ok = vmm_map(phys + hhdm_offset, phys, PTE_WRITABLE | PTE_NO_EXECUTE);
             if (!ok) {
-                kprintf("VMM: out of memory for the direct map\n");
-                halt_forever();
+                panic("VMM: out of memory for the direct map");
             }
             phys += PAGE_SIZE;
             small_mapped++;
@@ -503,7 +510,7 @@ void vmm_init(struct limine_memmap_response *memmap,
        entries, so a kernel mapping added later (heap growth, a device)
        lands in a table that every address space already shares. */
     for (int i = 256; i < 512; i++) {
-        if (next_table(pml4, i, true) == NULL) halt_forever();
+        if (next_table(pml4, i, true) == NULL) panic("VMM: out of memory for the upper half's page tables");
     }
 
     /* 4. Switch: from the next instruction on, the CPU uses our tables. */

@@ -19,6 +19,7 @@ CPU_IN_NMI  equ 24                 ; offsetof(struct cpu, in_nmi), checked in cp
 
 ; PARANOID name, handler, kind: kind 2 is the NMI, 1 the others.
 %macro PARANOID 3
+global %1.return                   ; the stack traces look for it (backtrace.c)
 %1:
     ; We are on this CPU's IST stack. The CPU pushed SS, RSP, RFLAGS, CS
     ; and RIP; gdt.c left a pointer to this CPU's struct cpu in the slot
@@ -83,6 +84,7 @@ CPU_IN_NMI  equ 24                 ; offsetof(struct cpu, in_nmi), checked in cp
     mov rsi, r13                   ; argument 2: the GS base that was loaded
     cld
     call %2                        ; r12, r13 and rbx survive: C saves them
+.return:
 
     cmp byte [rel fsgsbase_on], 0
     jne .restore_base

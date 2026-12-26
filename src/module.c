@@ -1,6 +1,7 @@
 #include "module.h"
 #include "elf.h"
 #include "heap.h"
+#include "ksyms.h"
 #include "memory.h"
 #include "modsig.h"
 #include "mutex.h"
@@ -351,10 +352,14 @@ static int64_t start_module(struct image *im, struct module *m, const char **pro
     }
     if (!error) {
         *problem = "it did not start";
+        ksyms_add_module(m->info->name, m->base, m->pages[TEXT] * PAGE_SIZE);    /* for stack traces */
         error = m->info->init();
         if (error > 0) error = -EIO;                /* not what module.h asks for */
     }
-    if (error) unmap_pages(m, total_pages(m));
+    if (error) {
+        ksyms_remove_module(m->base);
+        unmap_pages(m, total_pages(m));
+    }
     return error;
 }
 
@@ -405,6 +410,7 @@ int64_t module_unload(const char *name) {
         while (*link != m) link = &(*link)->next;
         *link = m->next;
         kprintf("module: %s unloaded\n", m->info->name);
+        ksyms_remove_module(m->base);
         unmap_pages(m, total_pages(m));
         kfree(m);
     }

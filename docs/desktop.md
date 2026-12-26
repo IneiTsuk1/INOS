@@ -53,8 +53,8 @@ The login screen is the first thing people see, and then their desktop
   desktop (recovery mode in the boot menu, or `service stop session` as root) and scroll back with Page Up.
 - **When there is no desktop:** without a root file system, or if the desktop
   cannot start, the console takes the screen and shows the messages.
-- **Kernel panics:** `console_take_over` stops all other drawing and puts the
-  text on the whole screen.
+- **Kernel panics:** the report takes the whole screen, whoever has it
+  ([panics.md](panics.md)).
 - **If the desktop crashes** or is killed, the session manager starts it again.
 
 `desktop` in the kernel's shell ends the session manager and the desktop, and

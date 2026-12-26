@@ -16,7 +16,12 @@ if [ "$code" -eq 1 ] && grep -q "selftest: PASS" "$log"; then
     exit 0
 fi
 case $code in
-    3)   echo "Self-test FAILED: these lines did not succeed:"
+    3)   if grep -q "INOS KERNEL PANIC" "$log"; then
+             echo "Self-test FAILED: the kernel panicked:"
+             sed -n '/INOS KERNEL PANIC/,$p' "$log"
+             exit 1
+         fi
+         echo "Self-test FAILED: these lines did not succeed:"
          grep "selftest: FAILED" "$log" ;;
     124) echo "Self-test FAILED: QEMU did not finish in ${SELFTEST_TIMEOUT:-300} s (hang?)" ;;
     *)   echo "Self-test FAILED: QEMU exited with code $code (crash or reboot?)" ;;

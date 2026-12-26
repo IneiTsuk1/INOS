@@ -9,6 +9,7 @@
 #include "gdt.h"
 #include "vmm.h"
 #include "cpu.h"
+#include "cpu_features.h"
 #include "lapic.h"
 #include "kstack.h"
 #include "canary.h"
@@ -1132,18 +1133,14 @@ static bool work_elsewhere(void) {
    CPU writes the watched line (idle_wake), which poke_cpu does before its
    IPI. The IPI stays: some CPUs (and QEMU) only wake mwait by interrupt. */
 static bool use_mwait;
-static bool have_mwait;
 
 void idle_init(void) {
-    uint32_t eax, ebx, ecx, edx;
-    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
-    have_mwait = (ecx & (1u << 3)) != 0;        /* CPUID.1:ECX.MONITOR */
-    use_mwait = have_mwait;
+    use_mwait = cpu_on.monitor = cpu_has.monitor;
 }
 
 bool idle_set_mwait(bool on) {
-    if (on && !have_mwait) return false;
-    use_mwait = on;
+    if (on && !cpu_has.monitor) return false;
+    use_mwait = cpu_on.monitor = on;
     return true;
 }
 
@@ -1152,7 +1149,7 @@ bool idle_mwait(void) {
 }
 
 bool idle_have_mwait(void) {
-    return have_mwait;
+    return cpu_has.monitor;
 }
 
 /* Halt until an interrupt (or a write to idle_wake), with interrupts off

@@ -10,6 +10,10 @@ void kprintf(const char *format, ...);
 /* The same, with the arguments already gathered by va_start. */
 void kvprintf(const char *format, va_list args);
 
+/* Only the formatting: every character goes to `put`. No locks and no memory,
+   so a panic can use it (panic.c). */
+void print_format(void (*put)(char c), const char *format, va_list args);
+
 /* Text caught by print_capture_start, in memory from kmalloc. */
 struct captured {
     char *data;                     /* '\0'-terminated; NULL if nothing yet */

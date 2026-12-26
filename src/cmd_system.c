@@ -38,6 +38,8 @@
 #include "rtc.h"
 #include "vars.h"
 #include "protect.h"
+#include "panic_test.h"
+#include "cpu_features.h"
 #include "edu.h"
 #include "msix.h"
 #include "balance.h"
@@ -884,6 +886,16 @@ static void cmd_nmi(int argc, char **argv) {
     nmi_report_all(hang);
 }
 
+/* panic KIND: a bug on purpose that the kernel cannot survive (panic_test.c). */
+static void cmd_panic(int argc, char **argv) {
+    if (argc != 2) {
+        shell_usage(argv[0]);
+        return;
+    }
+    if (!panic_test(argv[1])) shell_error("panic: KIND is %s\n", panic_test_kinds);
+    else shell_error("panic: still here\n");
+}
+
 /* traps [step]: count the NMIs, debug exceptions and machine checks each
    CPU has taken; with step, single-step one instruction first (step 45). */
 static void cmd_traps(int argc, char **argv) {
@@ -896,6 +908,12 @@ static void cmd_traps(int argc, char **argv) {
         return;
     }
     traps_report();
+}
+
+/* cpuid: what the CPU can do, and what of that inos uses (cpu_features.h). */
+static void cmd_cpuid(int argc, char **argv) {
+    if (argc != 1) shell_usage(argv[0]);
+    else cpu_features_list();
 }
 
 /* fsgsbase [on|off]: show or switch the FSGSBASE instructions (step 45). */
@@ -1058,7 +1076,9 @@ const struct command system_commands[] = {
     { "irqbalance", "irqbalance [on|off]", "spread interrupts over the CPUs",    NEEDS_NOTHING, cmd_irqbalance },
     { "tlb",    "tlb",               "show PCID and TLB flush counts",           NEEDS_NOTHING, cmd_tlb },
     { "nmi",    "nmi [hang | nested [unsafe]]", "ask every CPU what it is doing, by NMI", NEEDS_NOTHING, cmd_nmi },
+    { "panic",  "panic KIND",        "stop the whole machine with a bug on purpose (a test)", NEEDS_NOTHING, cmd_panic },
     { "traps",  "traps [step]",      "count NMIs, debug exceptions, machine checks", NEEDS_NOTHING, cmd_traps },
+    { "cpuid",  "cpuid",             "what the CPU can do, and what of it is on", NEEDS_NOTHING, cmd_cpuid },
     { "fsgsbase", "fsgsbase [on|off]", "show or switch the FSGSBASE instructions", NEEDS_NOTHING, cmd_fsgsbase },
     { "protect", "protect [on|off]", "show or switch SMEP and SMAP",             NEEDS_NOTHING, cmd_protect },
     { "service", "service [start NAME [ARGUMENT] | stop NAME | restart NAME]", "list the services init runs, or start and stop one", NEEDS_FILES | READS_INPUT, cmd_service },
