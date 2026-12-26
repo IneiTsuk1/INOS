@@ -34,7 +34,7 @@ __attribute__((noreturn)) void panic_exception(const struct interrupt_frame *fra
 bool panic_started(void);
 
 /* From the NMI handler, once one has: note what this CPU was doing, and stop
-   it for good. Returns only on the CPU that panicked. */
+   it for good. Returns only on a CPU that is panicking itself. */
 void panic_stop_cpu(const struct nmi_frame *frame);
 
 /* Does GS point at a CPU's struct cpu, as it must in the kernel? If not, even

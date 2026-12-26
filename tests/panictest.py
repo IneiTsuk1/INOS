@@ -27,7 +27,8 @@ KINDS = {
     "smash": [r"stack smashing detected", r"Thread: +\d+ \(smash\)", AT + r"smash\+"],
     "printing": [r"the kernel read 0xffffd80000000000", AT + r"print_format\+\w+\n  " + AT + r"kprintf\+"],
     "gs": [r"GS: +was broken \(0x0{12}1000\)", AT + r"panic_test\+"],
-    "all": [r"(?s)(CPU \d: stopped, thread idle, panicked too: CPU \d panics together.*){2}",
+    # Each other CPU panics too, or is stopped just before it does: both are right.
+    "all": [r"(?s)(CPU \d: stopped, thread [^\n]*\n(  0x[^\n]*\n)?  " + AT + r"panic_together\+.*){2}",
             AT + r"panic_together\+\w+\n  " + AT + r"smp_call_poll\+"],
     "stuck": [r"CPU \d: stopped, thread \d+ \(stuck\)\n  " + AT + r"spin_thread\+"],
     "module": [r"the kernel wrote to 0xffffd80000000000", AT + r"module faulty, 0x\w+ into its code\n  " + AT + "(start_module|module_load)"],
@@ -66,6 +67,8 @@ def one_panic(kind):
             wrong.append("there is not exactly one report")
         if m.screen_pixel(1270, 5) != PANIC_SCREEN:
             wrong.append("it is not on the screen")
+        if wrong:
+            wrong += ["the report was:"] + text.split("\n")
         return wrong
     finally:
         with open(os.path.join(FOLDER, "panic-%s.log" % kind), "wb") as f:

@@ -46,6 +46,7 @@ static uint64_t cr0, cr2, cr3, cr4;
 
 /* What every other CPU was doing when it was stopped. */
 static struct stopped_cpu {
+    volatile bool panicking;            /* it will fill this in itself */
     volatile bool done;
     bool exception;                     /* or it called panic(), or an NMI stopped it */
     struct interrupt_frame registers;
@@ -330,17 +331,18 @@ __attribute__((noreturn)) static void report_faulted(const char *what, uint64_t 
 static void begin(const struct interrupt_frame *frame, bool exception, const char *format, va_list *args) {
     __asm__ volatile ("cli");
     int me = this_cpu(), nobody = -1;
+    struct stopped_cpu *s = &stopped_cpus[me];
+    bool again = __atomic_exchange_n(&s->panicking, true, __ATOMIC_ACQ_REL);    /* first: see panic_stop_cpu */
     if (!__atomic_compare_exchange_n(&owner, &nobody, me, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         if (nobody == me) {
             report_faulted(exception ? idt_exception_name(frame->vector) : format, frame->rip);
         }
-        struct stopped_cpu *s = &stopped_cpus[me];
-        if (!s->done) {
+        if (!again) {                   /* else making its reason faulted: what there is must do */
             s->registers = *frame;
             s->exception = exception;
             if (format) make_text(s->reason, sizeof(s->reason), format, *args);
-            __atomic_store_n(&s->done, true, __ATOMIC_RELEASE);
         }
+        __atomic_store_n(&s->done, true, __ATOMIC_RELEASE);
         halt_forever();
     }
     gs_before = read_msr(MSR_GS_BASE);
@@ -414,6 +416,7 @@ void panic_stop_cpu(const struct nmi_frame *frame) {
     int me = this_cpu();
     if (me == owner) return;
     struct stopped_cpu *s = &stopped_cpus[me];
+    if (s->panicking) return;           /* it is writing down why, and stops by itself */
     if (!s->done) {
         nmi_frame_convert(frame, 2, &s->registers);
         __atomic_store_n(&s->done, true, __ATOMIC_RELEASE);

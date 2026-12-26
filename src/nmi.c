@@ -110,7 +110,7 @@ __attribute__((noreturn)) void nmi_nested_panic(const struct nmi_frame *frame) {
 /* Called by nmi_entry, with the kernel's GS loaded. Keep it short, and
    take no locks: the NMI may have interrupted their holder. */
 void nmi_handler(struct nmi_frame *frame, uint64_t gs_before) {
-    if (panic_started()) panic_stop_cpu(frame);     /* back only on the CPU that panicked */
+    if (panic_started()) panic_stop_cpu(frame);     /* back only on a CPU that is panicking */
     struct cpu *c = cpu_current();
     c->nmis++;
     if (nested_test.cpu == c->index && nested_test.stage != 0) {
