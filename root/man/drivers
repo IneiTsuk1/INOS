@@ -1,0 +1,14 @@
+NAME
+    drivers - the devices that drivers use, and what they did wrong
+
+USAGE
+    drivers
+
+DESCRIPTION
+    One line per PCI device that a driver uses: where it is, its vendor and
+    device ID, the driver, and its strikes. A strike is something that no
+    working device does, such as finishing a request that nobody made. The
+    driver refused it, and went on.
+
+SEE ALSO
+    disk

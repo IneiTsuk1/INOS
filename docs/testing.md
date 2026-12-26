@@ -16,6 +16,7 @@ request.
 | `make stress` | 1.5 min | Races, and memory that is not given back |
 | `make storagetest` | 1.5 min | Files that change under load, after a crash or on a damaged disk |
 | `make usbtest` | 2 min | What goes wrong when USB devices are plugged in and pulled out, and behind hubs |
+| `make faultytest` | 4 min | What a device can do to the kernel by saying what is not true |
 | `make crashtest` | 1 min | What the ext2 journal does not save when the power goes |
 | `make bench BASE=DIR` | 3 min | What got slower |
 | `make check-docs` | 1 s | System calls that the docs do not have, or have wrong |
@@ -91,6 +92,13 @@ work alone.
 (QMP's `device_add` and `device_del`): sticks that programs are writing to, keyboards
 with a key held, hubs with all that is behind them. `ONLY="stick hubs"` runs only
 those parts (stick, input, hubs, desktop).
+
+`tests/faultytest.py` plays devices that lie. For USB it answers QEMU's `usb-redir`
+itself: 20 devices made by hand (descriptors with no length, sectors of 3 bytes, a hub
+with 255 ports) and 25 random ones. For disks it is the other end of `vhost-user-blk`,
+and finishes requests that nobody made. After each lie inos must still work, and at the
+end no memory may be missing. `ONLY="usb disk names"` chooses parts, and `SEED=N`
+makes the same random devices again.
 
 ## Storage
 

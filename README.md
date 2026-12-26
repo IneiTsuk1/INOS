@@ -202,6 +202,7 @@ Actions runs too:
 | `make UBSAN=1 selftest` | The self-test on a kernel that reports undefined behaviour |
 | `make stress` | Everything at once for a minute, then a check that no memory is missing |
 | `make usbtest` | USB devices that are plugged in and pulled out, and hubs |
+| `make faultytest` | USB devices and disks that lie to the kernel |
 | `make storagetest` | Disks under load, crashes, and damaged disks |
 | `make crashtest` | The ext2 journal after a power cut at many moments |
 | `make bench BASE=../other` | Benchmarks, next to another checkout |

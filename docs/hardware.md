@@ -165,8 +165,37 @@ Try it: `make run-hw` (it adds `-device ich9-intel-hda -device
 hda-duplex`), then `run play /sounds/tone.wav`. `sound` shows the codec
 path and the counts.
 
+## Devices are not trusted
+
+A device can be broken, wrongly made, or built to attack the machine it is plugged
+into, and what it says is input like any other. No driver may use a number that
+comes from a device (a length, an index, an address, a count) before it is checked:
+
+- **Registers:** `pci_map_bar` maps part of a BAR, and only if the BAR has it. Where a
+  table of registers is, is often the device's own word. An address where memory is
+  gets refused.
+- **Finished requests:** an index or id is looked up among those there are, and the
+  request must be one that is under way. How many a queue says are finished is never
+  more than how many were sent.
+- **Lengths:** never more than the buffer that was given.
+- **Sizes and names of disks:** `blockdev_set_size` and `blockdev_set_model`.
+- **Waiting:** every wait for a device has an end.
+- **USB descriptors:** each length is checked against what was read; an endpoint
+  without a sensible packet size is not used.
+
+`devguard.c` keeps count: `guard_strike(guard, "what it did")` for what no working
+device does. The first four of a device are printed as `[device] 00:04.0 (virtio) ...`,
+and the `drivers` command lists every device in use, with its strikes. What a stranger
+can send *through* a device (a frame from the network, a stick's descriptors) is
+refused too, but is not a strike: the card or the controller did nothing wrong.
+
+`make faultytest` plays such devices. The NVMe, AHCI, IDE and sound drivers have
+the same checks, but QEMU has no way to make those devices lie, so nothing tests them.
+
 ## Tests
 
+- `make faultytest` (`tests/faultytest.py`): USB devices, virtio disks and disk names
+  that lie.
 - `make usbtest` (`tests/usbtest.py`): plugging in and pulling out sticks (unmounted,
   with a file open, and while programs write and map files), keyboards and mice,
   and hubs behind hubs, at boot and later.

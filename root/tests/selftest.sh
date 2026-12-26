@@ -325,6 +325,10 @@ clocks | grep "Measured against: HPET"
 clocks test
 serial test
 acpi | grep "power button"
+# What drivers count about their devices: these do nothing wrong
+drivers | grep "virtio-blk: 0 strikes"
+drivers | grep "xhci: 0 strikes"
+drivers | grep "e1000e: 0 strikes"
 usb | grep "keyboard on port"
 usb | grep "mouse on port"
 ls /dev | grep audio
