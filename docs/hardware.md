@@ -192,8 +192,59 @@ refused too, but is not a strike: the card or the controller did nothing wrong.
 `make faultytest` plays such devices. The NVMe, AHCI, IDE and sound drivers have
 the same checks, but QEMU has no way to make those devices lie, so nothing tests them.
 
+## Devices reach only their own memory (IOMMU)
+
+A device reads and writes memory by itself (DMA), past the CPU's page tables: one that
+is broken or hostile could change the kernel. An IOMMU is a page table for devices, and
+inos uses Intel's (VT-d) if the machine has one. `make IOMMU=1 run` gives QEMU's one.
+
+```
+ drivers          dma_alloc: queues, tables        blockdev.c: a request's pages,
+                  packet_let_reach: frames         from submit to complete
+                         \                           /
+ dma.h, iommu.c         dma_allow / dma_forbid / dma_flush        (generic)
+                                      |  struct iommu_ops
+ vtd.c                  root, context and page tables, invalidation, faults
+                        (for AMD's: another file with the same operations)
+```
+
+- **What is closed:** everything, from `iommu_init` on, which runs before any driver.
+  A device without a driver reaches nothing. `guard_add` makes the device's own page
+  tables, and if that fails the device is not used.
+- **What is open:** memory from `dma_alloc`, until `dma_free`. The pages of a disk request
+  only while it is under way: `blockdev.c` does that for each driver that sets
+  `blockdev.guard`. Network frames are open for good, as a pool of pages that hold nothing
+  else (which is why `struct packet` is not next to its buffer). Opening them one by one
+  would cost two trips through the IOMMU per frame.
+- **Addresses** stay the physical ones, so a driver works the same without an IOMMU.
+- **How often a page was allowed** is counted in its entry, in bits that the hardware
+  ignores: two requests can use the same page.
+- **Taking back** ends with `dma_flush`, which waits until the IOMMU has forgotten the
+  page. Only then does `blockdev_complete` tell anyone that the memory is free.
+- **Faults** come as an interrupt, and count as a strike against the device.
+- **No memory for a page table** would fail a disk write, so `vtd.c` keeps 32 pages back.
+- **Firmware:** memory that the DMAR table says it shares with a device stays open to that
+  device. A unit that only has the screen behind it stays off.
+- **Old PCI bridges** ask in their own name for all that is behind them. Those devices
+  share one set of tables.
+
+`iommu` lists what each device can reach, and `iommu test` has QEMU's `edu` card try to
+get at memory it was not given, may only read, or had to give back.
+
+What it does not do:
+
+- **Pages, not bytes:** what else is in a page of a request, the device can reach as well.
+- **Interrupts:** a device can still send any MSI; there is no interrupt remapping.
+- **From device to device:** PCI Express switches can pass that on without asking the IOMMU.
+- **Old virtio:** QEMU lets legacy virtio disks (the kind inos drives) past its IOMMU.
+  Their tables are kept all the same, but nobody looks at them.
+- **AMD's IOMMU**, and Intel units from before 2008 without queued invalidation.
+- **Never run on a real machine:** only QEMU's IOMMU was tried, with 3 and 4 levels of
+  tables and in caching mode. Memory shared with firmware was not: QEMU has none.
+
 ## Tests
 
+- `make IOMMU=1 selftest`: everything, with an IOMMU, and `iommu test`.
 - `make faultytest` (`tests/faultytest.py`): USB devices, virtio disks and disk names
   that lie.
 - `make usbtest` (`tests/usbtest.py`): plugging in and pulling out sticks (unmounted,

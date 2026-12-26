@@ -201,6 +201,12 @@ What had to change:
 The boot log and `aslr` (the kernel shell is root's) say where the kernel
 is. Programs cannot learn it.
 
+## Devices
+
+What a device says is checked like what a program says, and with an IOMMU a device reaches
+only the memory it was given: see [hardware.md](hardware.md), "Devices are not trusted" and
+what follows it.
+
 ## Trying it in QEMU
 
 ```

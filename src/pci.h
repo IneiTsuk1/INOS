@@ -19,6 +19,12 @@ int pci_scan(void);
 /* Print one line per function found by pci_scan. */
 void pci_list(void);
 
+/* The `index`-th function that pci_scan found. False after the last. */
+bool pci_nth(int index, struct pci_device *out);
+
+/* The bridge that has `bus` right behind it. False if it is behind none. */
+bool pci_bridge_to(uint8_t bus, struct pci_device *out);
+
 /* Find the first function with this class and subclass. Returns false if none. */
 bool pci_find(uint8_t class_code, uint8_t subclass, struct pci_device *out);
 

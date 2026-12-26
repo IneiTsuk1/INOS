@@ -1,12 +1,12 @@
 #include "ahci.h"
 #include "blockdev.h"
 #include "devguard.h"
+#include "dma.h"
 #include "lock.h"
 #include "memory.h"
 #include "msi.h"
 #include "mutex.h"
 #include "pci.h"
-#include "pmm.h"
 #include "print.h"
 #include "string.h"
 #include "thread.h"
@@ -337,20 +337,17 @@ static bool setup_port(struct ahci_disk *a, const struct controller *c, int numb
     a->port = port;
     a->port_number = number;
     if (!port_stop(port)) return false;
-    uint64_t lists = pmm_alloc_page();                  /* command list (1 KiB) + FIS area (256 B) */
+    uint64_t lists = 0, tables = 0, answer = 0;         /* lists: commands (1 KiB) + FIS area (256 B) */
     uint64_t table_pages = MAX_SLOTS * TABLE_BYTES / PAGE_SIZE;
-    uint64_t tables = pmm_alloc_contiguous(table_pages, PAGE_SIZE);
-    uint64_t answer = pmm_alloc_page();
-    if (!lists || !tables || !answer) {
-        if (lists) pmm_free_page(lists);
-        if (tables) pmm_free_contiguous(tables, table_pages);
-        if (answer) pmm_free_page(answer);
+    a->list = dma_alloc(c->guard, 1, PAGE_SIZE, &lists);
+    a->tables = dma_alloc(c->guard, table_pages, PAGE_SIZE, &tables);
+    const uint16_t *id = dma_alloc(c->guard, 1, PAGE_SIZE, &answer);
+    if (!a->list || !a->tables || !id) {
+        if (lists) dma_free(c->guard, lists, 1);
+        if (tables) dma_free(c->guard, tables, table_pages);
+        if (answer) dma_free(c->guard, answer, 1);
         return false;
     }
-    memset(phys_to_virt(lists), 0, PAGE_SIZE);
-    memset(phys_to_virt(tables), 0, table_pages * PAGE_SIZE);
-    a->list = phys_to_virt(lists);
-    a->tables = phys_to_virt(tables);
     a->tables_phys = tables;
     wr(port, PORT_IE, 0);
     wr(port, PORT_CLB, (uint32_t)lists);
@@ -362,12 +359,11 @@ static bool setup_port(struct ahci_disk *a, const struct controller *c, int numb
     port_start(port);
 
     /* IDENTIFY: the model, and the size (words 100-103, 48-bit LBA). */
-    const uint16_t *id = phys_to_virt(answer);
     if (!identify(a, answer)) {
         if (!port_stop(port)) return false;             /* it may still use its memory: that stays taken */
-        pmm_free_page(answer);
-        pmm_free_page(lists);
-        pmm_free_contiguous(tables, table_pages);
+        dma_free(c->guard, answer, 1);
+        dma_free(c->guard, lists, 1);
+        dma_free(c->guard, tables, table_pages);
         return false;
     }
     struct blockdev *d = &a->dev;
@@ -391,11 +387,11 @@ static bool setup_port(struct ahci_disk *a, const struct controller *c, int numb
     a->ncq = (cap & CAP_NCQ) && id[76] != 0xFFFF && (id[76] & (1u << 8));
     int depth = CAP_SLOTS(cap);
     if (a->ncq && (id[75] & 31) + 1 < depth) depth = (id[75] & 31) + 1;
-    pmm_free_page(answer);
+    dma_free(c->guard, answer, 1);
     if (!blockdev_set_size(d, sectors, size)) {
         if (port_stop(port)) {
-            pmm_free_page(lists);
-            pmm_free_contiguous(tables, table_pages);
+            dma_free(c->guard, lists, 1);
+            dma_free(c->guard, tables, table_pages);
         }
         return false;
     }
@@ -404,6 +400,7 @@ static bool setup_port(struct ahci_disk *a, const struct controller *c, int numb
     d->flush_alone = a->ncq;                            /* ATA: queued and other commands do not mix */
     d->no_interrupt = !c->interrupts;
     d->ops = &ahci_ops;
+    d->guard = c->guard;
     d->driver = a;
     wr(port, PORT_IS, 0xFFFFFFFF);
     if (c->interrupts) wr(port, PORT_IE, IE_WANTED);

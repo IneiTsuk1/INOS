@@ -114,6 +114,24 @@ void pci_list(void) {
     }
 }
 
+bool pci_nth(int index, struct pci_device *out) {
+    if (index < 0 || index >= device_count) return false;
+    *out = devices[index];
+    return true;
+}
+
+bool pci_bridge_to(uint8_t bus, struct pci_device *out) {
+    for (int i = 0; i < device_count; i++) {
+        const struct pci_device *d = &devices[i];
+        uint8_t header_type = (pci_read32(d->bus, d->device, d->function, 0x0C) >> 16) & 0x7F;
+        if (header_type != 1) continue;                 /* no PCI-to-PCI bridge */
+        if ((uint8_t)(pci_read32(d->bus, d->device, d->function, 0x18) >> 8) != bus) continue;
+        *out = *d;
+        return true;
+    }
+    return false;
+}
+
 bool pci_find(uint8_t class_code, uint8_t subclass, struct pci_device *out) {
     for (int i = 0; i < device_count; i++) {
         if (devices[i].class_code == class_code && devices[i].subclass == subclass) {

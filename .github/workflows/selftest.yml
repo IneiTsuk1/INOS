@@ -54,6 +54,37 @@ jobs:
           path: build/test.log
           if-no-files-found: ignore
 
+  # Devices reach only the memory that drivers give them.
+  iommu:
+    name: selftest (IOMMU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+
+      - name: Boot and run the self-test with an IOMMU
+        run: make MKE2FS=$MKE2FS IOMMU=1 selftest
+
+      - name: The same, with tables of 4 levels, in caching mode
+        run: make MKE2FS=$MKE2FS IOMMU=aw-bits=48,caching-mode=on TESTDIR=build/iommu selftest
+
+      - name: Was it on, and did only the test card do wrong?
+        if: ${{ !cancelled() }}
+        run: |
+          grep "IOMMU: Intel VT-d: devices reach only" build/test.log build/iommu/test.log
+          ! grep "^\[device\]" build/test.log build/iommu/test.log | grep -v "(edu)"
+
+      - name: Keep the serial logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-iommu-log
+          path: |
+            build/test.log
+            build/iommu/test.log
+          if-no-files-found: ignore
+
   # On the runner's own CPU, Intel or AMD, through KVM: where they differ from
   # QEMU's emulated CPU, and the local APIC timer's TSC-deadline mode, which it
   # does not have.

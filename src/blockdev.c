@@ -1,5 +1,6 @@
 #include "blockdev.h"
 #include "bcache.h"
+#include "dma.h"
 #include "heap.h"
 #include "memory.h"
 #include "print.h"
@@ -209,7 +210,7 @@ struct blk_request *blockdev_request_get(struct blockdev *disk, bool wait) {
     r->pieces = r->items = 0;
     r->finished = NULL;
     r->waiter = NULL;
-    r->ok = r->done = false;
+    r->ok = r->done = r->reachable = false;
     return r;
 }
 
@@ -288,6 +289,27 @@ static bool made_to_fail(struct blockdev *disk) {
     return false;
 }
 
+/* Let the disk's controller reach the request's memory. */
+static bool allow_pieces(struct blk_request *r) {
+    struct device_guard *g = r->disk->guard;
+    if (g == NULL || r->op == BLK_FLUSH) return true;
+    for (int i = 0; i < r->pieces; i++) {
+        if (dma_allow(g, r->piece[i].phys, r->piece[i].bytes, r->op == BLK_READ)) continue;
+        while (i-- > 0) dma_forbid(g, r->piece[i].phys, r->piece[i].bytes);
+        dma_flush(g);
+        return false;
+    }
+    r->reachable = true;
+    return true;
+}
+
+static void forbid_pieces(struct blk_request *r) {
+    struct device_guard *g = r->disk->guard;
+    for (int i = 0; i < r->pieces; i++) dma_forbid(g, r->piece[i].phys, r->piece[i].bytes);
+    dma_flush(g);
+    r->reachable = false;
+}
+
 void blockdev_submit(struct blk_request *r) {
     struct blockdev *disk = r->disk;
     struct thread *me = thread_current();
@@ -309,13 +331,14 @@ void blockdev_submit(struct blk_request *r) {
     if (disk->active > disk->most_active) disk->most_active = disk->active;
     lock_release(&disk->queue_lock);
 
-    if (disk->gone || made_to_fail(disk)) blockdev_complete(r, false);
+    if (disk->gone || made_to_fail(disk) || !allow_pieces(r)) blockdev_complete(r, false);
     else if (disk->ops->submit) disk->ops->submit(disk, r);
     else blockdev_complete(r, do_now(disk, r));
 }
 
 void blockdev_complete(struct blk_request *r, bool ok) {
     struct blockdev *disk = r->disk;
+    if (r->reachable) forbid_pieces(r);     /* before anyone uses the memory again */
     lock_acquire(&disk->queue_lock);
     disk->active--;
     disk->completed++;

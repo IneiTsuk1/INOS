@@ -95,6 +95,15 @@ static int enable_msi(const struct pci_device *d, uint8_t cap, msi_handler handl
     return 1;
 }
 
+bool msi_take(msi_handler handler, void *context, uint32_t *address, uint32_t *data) {
+    int count = 1;
+    int first = take_slots(&count, handler, &context);
+    if (count == 0) return false;
+    *address = message_address(0);
+    *data = message_data(first);
+    return true;
+}
+
 int msi_enable(const struct pci_device *d, int wanted, msi_handler handler, void *const *contexts) {
     int count = 0;
     uint8_t cap = pci_find_capability(d, PCI_CAP_MSIX);

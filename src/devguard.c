@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include "devguard.h"
+#include "iommu.h"
 #include "lock.h"
 #include "print.h"
 
@@ -9,6 +10,7 @@
 struct device_guard {
     struct pci_device pci;
     const char *driver;
+    struct dma_space *space;
     uint32_t strikes;
     const char *last;           /* the last one */
 };
@@ -23,6 +25,8 @@ static bool same_device(const struct pci_device *a, const struct pci_device *b) 
 
 struct device_guard *guard_add(const struct pci_device *pci, const char *driver) {
     struct device_guard *g = NULL;
+    struct dma_space *space;
+    if (!iommu_space(pci, &space)) return NULL;
     lock_acquire(&guards_lock);
     for (int i = 0; i < guard_count && g == NULL; i++) {
         if (same_device(&guards[i].pci, pci)) g = &guards[i];
@@ -31,6 +35,7 @@ struct device_guard *guard_add(const struct pci_device *pci, const char *driver)
         g = &guards[guard_count];
         g->pci = *pci;
         g->driver = driver;
+        g->space = space;
         __atomic_store_n(&guard_count, guard_count + 1, __ATOMIC_RELEASE);
     }
     lock_release(&guards_lock);
@@ -44,6 +49,25 @@ void guard_strike(struct device_guard *g, const char *what) {
     if (strikes > SAID) return;
     kprintf_error("[device] %02x:%02x.%u (%s) %s%s\n", g->pci.bus, g->pci.device, g->pci.function, g->driver,
                   what, strikes == SAID ? "; what else it does is only counted" : "");
+}
+
+uint32_t guard_strikes(const struct device_guard *g) {
+    return __atomic_load_n(&g->strikes, __ATOMIC_RELAXED);
+}
+
+const char *guard_driver(const struct device_guard *g) {
+    return g->driver;
+}
+
+struct dma_space *guard_space(const struct device_guard *g) {
+    return g->space;
+}
+
+struct device_guard *guard_of_space(const struct dma_space *s) {
+    for (int i = 0; i < __atomic_load_n(&guard_count, __ATOMIC_ACQUIRE); i++) {
+        if (guards[i].space == s) return &guards[i];
+    }
+    return NULL;
 }
 
 void guard_list(void) {

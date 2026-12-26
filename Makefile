@@ -120,6 +120,12 @@ myos.iso: build/kernel limine.conf
 test.iso: build/kernel tests/limine.conf
 	$(call make_iso,tests/limine.conf,$@)
 
+# IOMMU=1 gives the machine an IOMMU (src/vtd.c): devices then reach only the
+# memory that drivers give them. More of its options: IOMMU=aw-bits=48,caching-mode=on
+IOMMU ?=
+comma := ,
+IOMMUFLAGS := $(if $(IOMMU),-device intel-iommu$(if $(filter-out 1,$(IOMMU)),$(comma)$(IOMMU)))
+
 # Two disks on one IDE channel:
 #   disk 0 (master): root.img, a 64 MiB ext2 image of root/ plus the programs
 #   disk 1 (slave):  disk.img, the 64 MiB FAT32 image of disk/ from step 12
@@ -137,9 +143,8 @@ NIC := -nic user,model=e1000e,hostfwd=udp::5555-:7,hostfwd=tcp::8080-:80
 # xsaveopt is for QEMU 8.2: with xsave but not xsaveopt, its emulator hangs on
 # the instruction that sets CR4.OSXSAVE.
 AVX ?= 1
-comma := ,
 QEMUCPU := qemu64,+smep,+smap,+rdrand,+fsgsbase$(if $(filter 1,$(AVX)),$(comma)+xsave$(comma)+xsaveopt$(comma)+avx$(comma)+avx2)
-QEMUFLAGS := -M q35 -cpu $(QEMUCPU) -smp 4 -device edu $(NIC) -m 256M -cdrom myos.iso -serial stdio -no-reboot -boot d $(DISKFLAGS)
+QEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(QEMUCPU) -smp 4 -device edu $(NIC) -m 256M -cdrom myos.iso -serial stdio -no-reboot -boot d $(DISKFLAGS)
 
 # ---- User programs ----------------------------------------------------------
 # Each user/NAME.c becomes a separate program, user/build/NAME.elf, linked
@@ -366,7 +371,7 @@ TESTCPU := $(QEMUCPU)
 ifeq ($(KVM),1)
 TESTCPU := $(TESTCPU),+tsc-deadline -accel kvm
 endif
-TESTQEMUFLAGS := -M q35 -cpu $(TESTCPU) -smp $(TESTCPUS) -device edu \
+TESTQEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -device edu \
                  -nic user,model=e1000e -m 256M -cdrom $(BENCH_FROM)/test.iso -serial stdio \
                  -display none -no-reboot -boot d \
                  -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
@@ -378,7 +383,7 @@ TESTQEMUFLAGS := -M q35 -cpu $(TESTCPU) -smp $(TESTCPUS) -device edu \
                  $(TESTDISKFLAGS) $(TESTHWFLAGS) \
                  -audiodev wav,id=snd0,path=$(TESTDIR)/test-audio.wav
 # The hardware tests boot myos.iso (the normal shell) on the same disks.
-HWQEMUFLAGS := -M q35 -cpu $(TESTCPU) -smp $(TESTCPUS) -m 256M -cdrom myos.iso \
+HWQEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -m 256M -cdrom myos.iso \
                -no-reboot -boot d -device piix3-ide,id=piix \
                -drive id=root,file=$(TESTDIR)/test-root.img,format=raw,if=none \
                -device ide-hd,drive=root,bus=piix.0,unit=0 \

@@ -196,6 +196,7 @@ Actions runs too:
 | Command | What it does |
 | --- | --- |
 | `make TESTCPUS=1 selftest` | The self-test on one CPU, where other races show |
+| `make IOMMU=1 selftest` | The self-test with an IOMMU, where devices reach only what drivers give them |
 | `make KVM=1 test` | The tests on your computer's own CPU (Linux with `/dev/kvm`), with its TSC-deadline timer |
 | `make unit` | Unit tests of pure code on your computer, with sanitizers; a few seconds, no QEMU |
 | `make analyze` | `clang --analyze` on the kernel and the programs |

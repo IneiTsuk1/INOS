@@ -10,6 +10,8 @@
 #include "pmm.h"
 #include "io.h"
 #include "devguard.h"
+#include "dma.h"
+#include "iommu.h"
 #include "pci.h"
 #include "ata.h"
 #include "blockdev.h"
@@ -960,6 +962,66 @@ static void cmd_drivers(int argc, char **argv) {
     guard_list();
 }
 
+/* Does the edu card get through to `there`? It copies what it can reach of
+   `given` into itself, and from itself to `there`. */
+static bool card_writes(uint64_t given, uint64_t there, uint8_t value) {
+    memset(phys_to_virt(given), value, 64);
+    memset(phys_to_virt(there), 0, 64);
+    if (!edu_dma(given, 64, false) || !edu_dma(there, 64, true)) return false;
+    return memcmp(phys_to_virt(given), phys_to_virt(there), 64) == 0;
+}
+
+/* And can it read `there`? */
+static bool card_reads(uint64_t given, uint64_t there, uint8_t value) {
+    memset(phys_to_virt(there), value, 64);
+    memset(phys_to_virt(given), 0, 64);
+    if (!edu_dma(given, 64, false) || !edu_dma(there, 64, false) || !edu_dma(given, 64, true)) return false;
+    return memcmp(phys_to_virt(given), phys_to_virt(there), 64) == 0;
+}
+
+/* iommu test: have the edu card copy to and from memory that it was given, was
+   not given, was only given to read, and was given for a while. */
+static void test_iommu(void) {
+    struct device_guard *g = edu_guard();
+    if (g == NULL) {
+        kprintf("This needs the edu card (QEMU: -device edu).\n");
+        return;
+    }
+    uint64_t given, other = pmm_alloc_page();
+    if (other == 0 || dma_alloc(g, 1, PAGE_SIZE, &given) == NULL) {
+        if (other) pmm_free_page(other);
+        kprintf("Out of memory.\n");
+        return;
+    }
+    bool right = card_writes(given, given + 2048, 1) && card_reads(given, given + 2048, 2);
+    bool closed = !card_writes(given, other, 3) && !card_reads(given, other, 4);
+    bool opened = false, only_reads = false, closed_again = false;
+    if (dma_allow(g, other, PAGE_SIZE, false)) {
+        only_reads = card_reads(given, other, 5) && !card_writes(given, other, 6);
+        if (dma_allow(g, other, PAGE_SIZE, true)) {
+            opened = card_writes(given, other, 7);
+            dma_forbid(g, other, PAGE_SIZE);
+        }
+        dma_forbid(g, other, PAGE_SIZE);
+        dma_flush(g);
+        closed_again = !card_writes(given, other, 8) && !card_reads(given, other, 9);
+    }
+    dma_free(g, given, 1);
+    pmm_free_page(other);
+    kprintf("The edu card reaches what it was given: %s\n", right && opened ? "yes" : "NO");
+    kprintf("It is kept from other memory: %s; from writing what it may read: %s; from what was taken back: %s\n",
+            closed ? "yes" : "NO", only_reads ? "yes" : "NO", closed_again ? "yes" : "NO");
+    bool good = right && opened && ((closed && only_reads && closed_again) || !iommu_on());
+    kprintf("%s: %s.\n", iommu_on() ? "With an IOMMU" : "Without an IOMMU", good ? "as it should be" : "WRONG");
+}
+
+/* iommu: which memory each device can reach (iommu.h). */
+static void cmd_iommu(int argc, char **argv) {
+    if (argc == 1) iommu_list();
+    else if (argc == 2 && strcmp(argv[1], "test") == 0) test_iommu();
+    else shell_usage("iommu");
+}
+
 /* sound: the sound card, and what it has played (item 53). */
 static void cmd_sound(int argc, char **argv) {
     (void)argv;
@@ -1026,6 +1088,7 @@ const struct command system_commands[] = {
     { "mem",    "mem",               "how much RAM is free",                     NEEDS_NOTHING, cmd_mem },
     { "lspci",  "lspci",             "list the PCI devices",                     NEEDS_NOTHING, cmd_lspci },
     { "drivers", "drivers",          "the devices that drivers use, and what they did wrong", NEEDS_NOTHING, cmd_drivers },
+    { "iommu",  "iommu [test]",      "how much memory each device can reach, or try to break out", NEEDS_NOTHING, cmd_iommu },
     { "serial", "serial [test]",     "bytes typed on the serial port, or test its receive interrupt", NEEDS_NOTHING, cmd_serial },
     { "usb",    "usb",               "the USB controller, its devices, and their drivers", NEEDS_NOTHING, cmd_usb },
     { "sound",  "sound",             "the sound card, and what it has played (write a WAV file to /dev/audio)", NEEDS_NOTHING, cmd_sound },

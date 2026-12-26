@@ -9,6 +9,7 @@ request.
 | --- | --- | --- |
 | `make test` | 6 min | What does not work: the self-test, then the hardware tests |
 | `make TESTCPUS=1 AVX=0 selftest` | 3 min | Code that needs a second CPU to go on, or a CPU with AVX |
+| `make IOMMU=1 selftest` | 3 min | A driver whose device reaches for memory it was not given |
 | `make KVM=1 test` | 10 min | What only a real CPU does; needs Linux with `/dev/kvm` |
 | `make unit` | 10 s | Wrong results, bad memory accesses and undefined behaviour in pure code |
 | `make analyze` | 3 min | Paths that use NULL, uninitialised or freed memory |
@@ -23,7 +24,8 @@ request.
 
 Everything goes in `build/`, on copies of the disks. `TESTCPUS=N` sets the
 number of CPUs (4), `AVX=0` leaves AVX out of them, and `TESTDIR=DIR` another
-place than `build/`, so that two runs can go on at once.
+place than `build/`, so that two runs can go on at once. `IOMMU=1` adds an IOMMU, for any
+target that starts QEMU, and `IOMMU=aw-bits=48,caching-mode=on` one of another kind.
 
 `KVM=1` runs inos on the computer's own CPU instead of QEMU's emulated one.
 They differ: the emulated one has no TSC-deadline timer, and forgives mistakes

@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include "hda.h"
 #include "devguard.h"
+#include "dma.h"
 #include "sound.h"
 #include "memory.h"
 #include "pci.h"
@@ -99,6 +100,7 @@ static struct pci_device pci;
 static uint32_t *corb;              /* 256 commands      */
 static volatile uint64_t *rirb;     /* 256 responses: low 32 bits the answer */
 static uint16_t corb_wp, rirb_rp;
+static struct device_guard *guard;
 static uint64_t corb_phys;
 static volatile uint8_t *stream;    /* our output stream's descriptor */
 static uint8_t *ring;
@@ -349,11 +351,8 @@ static bool controller_init(void) {
     timer_sleep(2);                                         /* codecs announce themselves in 521 us */
     w32(INTCTL, 0);                                         /* we poll */
 
-    uint64_t page = pmm_alloc_page();
-    if (page == 0) return false;
-    corb_phys = page;
-    corb = phys_to_virt(page);
-    memset(corb, 0, PAGE_SIZE);
+    corb = dma_alloc(guard, 1, PAGE_SIZE, &corb_phys);
+    if (corb == NULL) return false;
     rirb = (volatile uint64_t *)((uint8_t *)corb + 1024);   /* 1 KiB of commands, then 2 KiB of answers */
 
     w8(CORBCTL, 0);
@@ -385,7 +384,7 @@ static bool controller_init(void) {
 bool hda_init(void) {
     if (!pci_find(0x04, 0x03, &pci)) return false;          /* multimedia: HD audio */
     regs = pci_map_bar(&pci, 0, 0, 0x80 + 0x20 * 30);       /* up to the last stream there can be */
-    if (regs == NULL || guard_add(&pci, "hda") == NULL) return false;
+    if (regs == NULL || (guard = guard_add(&pci, "hda")) == NULL) return false;
     pci_enable(&pci);
     if (!controller_init()) {
         kprintf("HDA: the controller did not come out of reset\n");
@@ -413,13 +412,9 @@ bool hda_init(void) {
     int inputs = (gcap >> 8) & 0xF, outputs = (gcap >> 12) & 0xF;
     if (outputs == 0) return false;
     stream = regs + 0x80 + 0x20 * inputs;                   /* the first output stream */
-    ring_phys = pmm_alloc_contiguous(RING_PAGES, PAGE_SIZE);
-    bdl_phys = pmm_alloc_page();
-    if (ring_phys == 0 || bdl_phys == 0) return false;
-    ring = phys_to_virt(ring_phys);
-    memset(ring, 0, RING_PAGES * PAGE_SIZE);
-    struct bdl_entry *bdl = phys_to_virt(bdl_phys);
-    memset(bdl, 0, PAGE_SIZE);
+    ring = dma_alloc(guard, RING_PAGES, PAGE_SIZE, &ring_phys);
+    struct bdl_entry *bdl = dma_alloc(guard, 1, PAGE_SIZE, &bdl_phys);
+    if (ring == NULL || bdl == NULL) return false;
     uint32_t piece = RING_PAGES * PAGE_SIZE / BDL_ENTRIES;
     for (int i = 0; i < BDL_ENTRIES; i++) {
         bdl[i].address = ring_phys + (uint64_t)i * piece;

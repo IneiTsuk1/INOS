@@ -12,7 +12,9 @@
    whether it works or not. */
 
 #define PACKET_HEADROOM 128         /* for headers: Ethernet 14, IPv6 40, TCP 60 */
-#define PACKET_BUFFER   (2048 - 64) /* two packets, each with its struct, in a page */
+#define PACKET_BUFFER   2048        /* two in a page */
+
+struct device_guard;
 
 struct packet {
     struct packet *next;            /* for whoever has it: a queue, or free ones */
@@ -24,9 +26,9 @@ struct packet {
     uint16_t checksum_offset;       /* ... so many bytes further. NULL: it is done */
     bool checksum_ok;               /* received: the card has checked it         */
     bool loopback;                  /* it never left this machine                */
-    uint32_t padding[5];
-    uint8_t buffer[PACKET_BUFFER];
-};
+    uint8_t *buffer;                /* PACKET_BUFFER bytes, not next to this struct but in
+                                       pages of their own: the card can write there */
+} __attribute__((aligned(64)));
 
 /* An empty packet: data points PACKET_HEADROOM into the buffer, length is
    0. NULL if there is no memory. Never waits. */
@@ -35,6 +37,12 @@ struct packet *packet_alloc(void);
 /* An empty packet, but with data at the buffer's start: to receive into. */
 struct packet *packet_alloc_receive(void);
 void packet_free(struct packet *p);
+
+/* Let a card reach the buffers of all packets, those to come too, and for good:
+   letting it reach each one only while it has it would cost two trips through
+   the IOMMU per frame. So it can read and change the frames of others, which
+   it sends and receives anyway, but nothing else. False if out of memory. */
+bool packet_let_reach(struct device_guard *card);
 
 /* Add `size` bytes in front (a header), or take them off again. */
 static inline void *packet_push(struct packet *p, size_t size) {

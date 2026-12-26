@@ -6,6 +6,8 @@
 #include "lapic.h"
 #include "lock.h"
 #include "memory.h"
+#include "mutex.h"
+#include "thread.h"
 #include "timer.h"
 #include "print.h"
 
@@ -17,6 +19,12 @@
 #define EDU_IRQ_STATUS     0x24     /* the values that raised the interrupt */
 #define EDU_IRQ_RAISE      0x60     /* write: raise an interrupt          */
 #define EDU_IRQ_ACK        0x64     /* write: those bits are handled      */
+#define EDU_DMA_FROM       0x80     /* 64 bits each */
+#define EDU_DMA_TO         0x88
+#define EDU_DMA_COUNT      0x90
+#define EDU_DMA_COMMAND    0x98     /* bit 0: go (until it is done), bit 1: to memory */
+#define EDU_DMA_BUFFER     0x40000  /* its own memory, 4 KiB, as the DMA engine sees it */
+#define EDU_DMA_END        (1ull << 28)     /* it knows addresses of 28 bits */
 
 /* The MSI capability (capability ID 5) in configuration space. */
 #define PCI_CAP_MSI        0x05
@@ -29,6 +37,7 @@
 #define PCI_COMMAND_NO_INTX    (1u << 10)   /* do not use the old interrupt pin */
 
 static struct pci_device card;
+static struct device_guard *guard;
 static volatile uint32_t *regs;
 static uint8_t msi;                 /* offset of the MSI capability */
 static bool is_64bit;
@@ -78,7 +87,11 @@ bool edu_init(void) {
     regs = pci_map_bar(&card, 0, 0, PAGE_SIZE);
     if (regs == NULL) return false;
 
-    if (guard_add(&card, "edu") == NULL) return false;
+    guard = guard_add(&card, "edu");
+    if (guard == NULL) {
+        regs = NULL;
+        return false;
+    }
     uint32_t command = config_read(0x04);
     config_write(0x04, command | PCI_COMMAND_MEMORY | PCI_COMMAND_BUS_MASTER |
                        PCI_COMMAND_NO_INTX);
@@ -122,6 +135,31 @@ int edu_raise(void) {
         __asm__ volatile ("pause");
     }
     return last_cpu;
+}
+
+static void write_wide(uint32_t reg, uint64_t value) {
+    *(volatile uint64_t *)((volatile uint8_t *)regs + reg) = value;
+}
+
+bool edu_dma(uint64_t phys, uint32_t bytes, bool to_memory) {
+    if (regs == NULL || bytes == 0 || bytes > PAGE_SIZE || phys + bytes > EDU_DMA_END) return false;
+    static struct mutex busy;
+    mutex_lock(&busy);
+    write_wide(EDU_DMA_FROM, to_memory ? EDU_DMA_BUFFER : phys);
+    write_wide(EDU_DMA_TO, to_memory ? phys : EDU_DMA_BUFFER);
+    write_wide(EDU_DMA_COUNT, bytes);
+    write_wide(EDU_DMA_COMMAND, 1 | (to_memory ? 2 : 0));
+    bool done = false;
+    for (int i = 0; i < 100 && !done; i++) {                /* it takes 100 ms */
+        thread_sleep(10);
+        done = !(regs[EDU_DMA_COMMAND / 4] & 1);
+    }
+    mutex_unlock(&busy);
+    return done;
+}
+
+struct device_guard *edu_guard(void) {
+    return guard;
 }
 
 int edu_target(void) {

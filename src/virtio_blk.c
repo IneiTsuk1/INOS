@@ -1,12 +1,12 @@
 #include "virtio_blk.h"
 #include "blockdev.h"
 #include "devguard.h"
+#include "dma.h"
 #include "io.h"
 #include "lock.h"
 #include "memory.h"
 #include "msi.h"
 #include "pci.h"
-#include "pmm.h"
 #include "print.h"
 #include "string.h"
 
@@ -264,23 +264,20 @@ static bool setup(struct virtio_disk *v, const struct pci_device *pci) {
     uint32_t used_offset;
     uint32_t bytes = queue_bytes(v->queue_size, &used_offset);
     uint64_t pages = bytes / PAGE_SIZE;
-    uint64_t queue = pmm_alloc_contiguous(pages, PAGE_SIZE);
     uint64_t slot_pages = align_up((uint64_t)depth * SLOT_BYTES) / PAGE_SIZE;
-    uint64_t slots = pmm_alloc_contiguous(slot_pages, PAGE_SIZE);
-    if (!queue || !slots || queue >> 44) {                  /* the address register holds a page number */
-        if (queue) pmm_free_contiguous(queue, pages);
-        if (slots) pmm_free_contiguous(slots, slot_pages);
+    uint64_t queue = 0, slots = 0;
+    uint8_t *q = dma_alloc(v->guard, pages, PAGE_SIZE, &queue);
+    v->slots = dma_alloc(v->guard, slot_pages, PAGE_SIZE, &slots);
+    if (!q || !v->slots || queue >> 44) {                   /* the address register holds a page number */
+        if (q) dma_free(v->guard, queue, pages);
+        if (v->slots) dma_free(v->guard, slots, slot_pages);
         outb(v->io + REG_STATUS, STATUS_FAILED);
         return false;
     }
-    uint8_t *q = phys_to_virt(queue);
-    memset(q, 0, bytes);
     v->desc = (struct vring_desc *)q;
     v->avail = (volatile uint16_t *)(q + 16u * v->queue_size);
     v->used = (volatile uint16_t *)(q + used_offset);
-    v->slots = phys_to_virt(slots);
     v->slots_phys = slots;
-    memset(v->slots, 0, slot_pages * PAGE_SIZE);
     outl(v->io + REG_QUEUE_ADDRESS, (uint32_t)(queue / PAGE_SIZE));
 
     struct blockdev *d = &v->dev;
@@ -305,8 +302,8 @@ static bool setup(struct virtio_disk *v, const struct pci_device *pci) {
     /* The capacity is in units of 512 bytes, whatever the sectors are. */
     if (!blockdev_set_size(d, sector >= SECTOR_SIZE ? capacity / (sector / SECTOR_SIZE) : 0, sector)) {
         outb(v->io + REG_STATUS, 0);                        /* it touches no memory any more */
-        pmm_free_contiguous(queue, pages);
-        pmm_free_contiguous(slots, slot_pages);
+        dma_free(v->guard, queue, pages);
+        dma_free(v->guard, slots, slot_pages);
         return false;
     }
     int index = (int)(v - disks);
@@ -316,6 +313,7 @@ static bool setup(struct virtio_disk *v, const struct pci_device *pci) {
     d->max_sectors = BLK_MAX_SECTORS;
     d->depth = depth;
     d->ops = &vblk_ops;
+    d->guard = v->guard;
     d->read_only = features & FEATURE_RO;
     kprintf("virtio-blk: %s, %lu MiB%s\n", d->name, d->sectors / 2048,
             d->read_only ? ", read-only" : "");

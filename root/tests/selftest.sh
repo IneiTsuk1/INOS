@@ -329,6 +329,9 @@ acpi | grep "power button"
 drivers | grep "virtio-blk: 0 strikes"
 drivers | grep "xhci: 0 strikes"
 drivers | grep "e1000e: 0 strikes"
+iommu
+# A card that tries to reach what is not for it (make IOMMU=1 selftest)
+iommu test | grep "as it should be"
 usb | grep "keyboard on port"
 usb | grep "mouse on port"
 ls /dev | grep audio

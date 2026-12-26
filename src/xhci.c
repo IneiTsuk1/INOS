@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include "usb.h"
 #include "devguard.h"
+#include "dma.h"
 #include "heap.h"
 #include "memory.h"
 #include "mutex.h"
@@ -231,11 +232,7 @@ static void *zalloc(size_t size) {
 
 /* A zeroed page for the controller; NULL if out of memory. */
 static void *dma_page(uint64_t *phys) {
-    uint64_t p = pmm_alloc_page();
-    if (p == 0) return NULL;
-    memset(phys_to_virt(p), 0, PAGE_SIZE);
-    *phys = p;
-    return phys_to_virt(p);
+    return dma_alloc(guard, 1, PAGE_SIZE, phys);
 }
 
 static bool ring_init(struct ring *r) {
@@ -534,9 +531,8 @@ void usb_poll(void) {
 }
 
 static void free_endpoint(struct usb_endpoint *ep) {
-    if (ep->ring.trbs) pmm_free_page(ep->ring.phys);
-    if (ep->buffer_phys && ep->buffer_size > PAGE_SIZE) pmm_free_contiguous(ep->buffer_phys, ep->buffer_size / PAGE_SIZE);
-    else if (ep->buffer_phys) pmm_free_page(ep->buffer_phys);
+    if (ep->ring.trbs) dma_free(guard, ep->ring.phys, 1);
+    if (ep->buffer) dma_free(guard, ep->buffer_phys, ep->buffer_size / PAGE_SIZE);
 }
 
 /* The input slot context: the slot as the controller has it, but with room
@@ -571,18 +567,17 @@ struct usb_endpoint *usb_open_endpoint(struct usb_device *d, const struct usb_en
         return NULL;
     }
     if (kind == USB_BULK) {
-        ep->buffer_phys = pmm_alloc_contiguous(BULK_BUFFER / PAGE_SIZE, BULK_BUFFER);  /* no 64 KiB crossing */
+        ep->buffer = dma_alloc(guard, BULK_BUFFER / PAGE_SIZE, BULK_BUFFER, &ep->buffer_phys);  /* no 64 KiB crossing */
         ep->buffer_size = BULK_BUFFER;
     } else {
-        ep->buffer_phys = pmm_alloc_page();
+        ep->buffer = dma_page(&ep->buffer_phys);
         ep->buffer_size = PAGE_SIZE;
     }
-    if (ep->buffer_phys == 0 || d->endpoints[ep->dci] || !ring_init(&ep->ring)) {
+    if (ep->buffer == NULL || d->endpoints[ep->dci] || !ring_init(&ep->ring)) {
         free_endpoint(ep);
         kfree(ep);
         return NULL;
     }
-    ep->buffer = phys_to_virt(ep->buffer_phys);
 
     mutex_lock(&usb_lock);
     clear_input(d);
@@ -715,8 +710,8 @@ static void release_device(struct usb_device *d) {
         kfree(d->endpoints[dci]);
     }
     free_endpoint(&d->ep0);
-    if (d->context) pmm_free_page(d->context_phys);
-    if (d->input) pmm_free_page(d->input_phys);
+    if (d->context) dma_free(guard, d->context_phys, 1);
+    if (d->input) dma_free(guard, d->input_phys, 1);
     kfree(d);
 }
 

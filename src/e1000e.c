@@ -1,9 +1,9 @@
 #include "e1000e.h"
 #include "devguard.h"
+#include "dma.h"
 #include "ip.h"
 #include "msix.h"
 #include "net.h"
-#include "pmm.h"
 #include "memory.h"
 #include "random.h"
 #include "string.h"
@@ -139,15 +139,6 @@ static uint64_t sent, checksums, waited;
 static uint32_t reg_read(uint32_t reg) { return regs[reg / 4]; }
 static void reg_write(uint32_t reg, uint32_t value) { regs[reg / 4] = value; }
 
-/* A page of memory for a ring: where the card and the kernel find it. */
-static uint64_t ring_page(void **virt) {
-    uint64_t phys = pmm_alloc_page();
-    if (phys == 0) return 0;
-    *virt = phys_to_virt(phys);
-    memset(*virt, 0, PAGE_SIZE);
-    return phys;
-}
-
 static void rx_give(struct rx_queue *q, uint32_t i, struct packet *p) {
     q->packets[i] = p;
     q->ring[i].ask.zero = 0;
@@ -168,14 +159,12 @@ bool e1000e_init(void) {
     if (regs == NULL) return false;
     guard = msix_card_guard();
 
-    void *ring;
-    uint64_t rx_phys[E1000E_RX_QUEUES], tx_phys = ring_page(&ring);
-    if (tx_phys == 0) return false;
-    tx_ring = ring;
+    uint64_t rx_phys[E1000E_RX_QUEUES], tx_phys;
+    tx_ring = dma_alloc(guard, 1, PAGE_SIZE, &tx_phys);
+    if (tx_ring == NULL || !packet_let_reach(guard)) return false;
     for (int n = 0; n < E1000E_RX_QUEUES; n++) {
-        rx_phys[n] = ring_page(&ring);
-        if (rx_phys[n] == 0) return false;
-        rx[n].ring = ring;
+        rx[n].ring = dma_alloc(guard, 1, PAGE_SIZE, &rx_phys[n]);
+        if (rx[n].ring == NULL) return false;
         for (uint32_t i = 0; i < RING_SIZE; i++) {
             struct packet *p = packet_alloc_receive();
             if (p == NULL) return false;

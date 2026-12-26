@@ -2,11 +2,11 @@
 #include "blockdev.h"
 #include "cpu.h"
 #include "devguard.h"
+#include "dma.h"
 #include "lock.h"
 #include "memory.h"
 #include "msi.h"
 #include "pci.h"
-#include "pmm.h"
 #include "print.h"
 #include "string.h"
 #include "thread.h"
@@ -265,13 +265,9 @@ static const struct blockdev_ops nvme_ops = {
 };
 
 static bool make_queue(struct nvme_disk *n, struct queue *q, int number, uint32_t stride) {
-    q->sq_phys = pmm_alloc_page();
-    q->cq_phys = pmm_alloc_page();
-    if (!q->sq_phys || !q->cq_phys) return false;
-    memset(phys_to_virt(q->sq_phys), 0, PAGE_SIZE);
-    memset(phys_to_virt(q->cq_phys), 0, PAGE_SIZE);
-    q->sq = phys_to_virt(q->sq_phys);
-    q->cq = phys_to_virt(q->cq_phys);
+    q->sq = dma_alloc(n->guard, 1, PAGE_SIZE, &q->sq_phys);
+    q->cq = dma_alloc(n->guard, 1, PAGE_SIZE, &q->cq_phys);
+    if (!q->sq || !q->cq) return false;
     q->tail = q->head = 0;
     q->phase = 1;                                   /* the first pass writes phase 1 */
     q->sq_doorbell = (volatile uint32_t *)(n->regs + DOORBELLS + (2 * number) * stride);
@@ -306,12 +302,10 @@ static bool setup(struct nvme_disk *n, const struct pci_device *pci) {
 
     wr32(n, REG_CC, 0);                                     /* reset */
     if (!wait_ready(n, false, timeout)) return false;
-    n->scratch_phys = pmm_alloc_page();
+    uint8_t *answer = dma_alloc(n->guard, 1, PAGE_SIZE, &n->scratch_phys);
     uint64_t list_pages = align_up(MAX_REQUESTS * PRP_BYTES) / PAGE_SIZE;
-    uint64_t lists = pmm_alloc_contiguous(list_pages, PAGE_SIZE);
-    if (!n->scratch_phys || !lists || !make_queue(n, &n->admin, 0, stride)) return false;
-    n->prp_lists = phys_to_virt(lists);
-    n->prp_lists_phys = lists;
+    n->prp_lists = dma_alloc(n->guard, list_pages, PAGE_SIZE, &n->prp_lists_phys);
+    if (!answer || !n->prp_lists || !make_queue(n, &n->admin, 0, stride)) return false;
     wr32(n, REG_AQA, (QUEUE_ENTRIES - 1) << 16 | (QUEUE_ENTRIES - 1));
     wr64(n, REG_ASQ, n->admin.sq_phys);
     wr64(n, REG_ACQ, n->admin.cq_phys);
@@ -320,7 +314,6 @@ static bool setup(struct nvme_disk *n, const struct pci_device *pci) {
 
     /* The controller: its model, bytes 24-63, and the most it moves at once
        (byte 77: a power of two of its smallest page, 4 KiB; 0: no limit). */
-    uint8_t *answer = phys_to_virt(n->scratch_phys);
     if (!identify(n, 1, 0)) return false;
     struct blockdev *d = &n->dev;
     blockdev_set_model(d, answer + 24, 40);
@@ -387,6 +380,7 @@ static bool setup(struct nvme_disk *n, const struct pci_device *pci) {
     d->name[5] = '\0';
     d->depth = MAX_REQUESTS;
     d->ops = &nvme_ops;
+    d->guard = n->guard;
     d->driver = n;
     kprintf("NVMe: %s: %s, %lu MiB, %u-byte sectors, %d queue%s\n", d->name, d->model, d->sectors / 2048,
             d->sector_size, n->queues, n->queues == 1 ? "" : "s");
