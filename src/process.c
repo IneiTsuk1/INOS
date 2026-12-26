@@ -1,9 +1,11 @@
 #include "process.h"
+#include "caps.h"
 #include "fpu.h"
 #include "cpu.h"
 #include "heap.h"
 #include "idt.h"
 #include "lock.h"
+#include "manifest.h"
 #include "mmap.h"
 #include "path.h"
 #include "perm.h"
@@ -28,7 +30,8 @@ static void status_put(struct child_status *st) {
     if (st && __atomic_sub_fetch(&st->refs, 1, __ATOMIC_ACQ_REL) == 0) kfree(st);
 }
 
-bool process_find_program(const char *cwd, const char *given, struct vfs_node *file) {
+/* The program `given` names, and what its app must do without. */
+static bool find_program(const char *cwd, const char *given, struct vfs_node *file, uint32_t *app_denied) {
     char path[PATH_MAX];
     bool found = false;
     bool bare = true;
@@ -36,9 +39,9 @@ bool process_find_program(const char *cwd, const char *given, struct vfs_node *f
     if (bare && strlen(given) + 6 < sizeof(path)) {
         memcpy(path, "/bin/", 5);                /* a bare name: a program in /bin */
         memcpy(path + 5, given, strlen(given) + 1);
-        found = vfs_find(path, file);
+        found = manifest_find_program(path, file, app_denied);
     }
-    if (!found) found = path_resolve(cwd, given, path) && vfs_find(path, file);
+    if (!found) found = path_resolve(cwd, given, path) && manifest_find_program(path, file, app_denied);
     return found && !file->is_directory;
 }
 
@@ -101,13 +104,8 @@ static void inherit_process(const struct thread *parent, struct thread *child,
     child->group = parent->group;               /* Ctrl+C reaches it too */
     child->sid = parent->sid;
     child->parent_id = parent->id;
-    child->uid = parent->uid;
-    child->euid = parent->euid;
-    child->gid = parent->gid;
-    child->egid = parent->egid;
+    caps_inherit(parent, child);
     child->umask = parent->umask;
-    child->denied = parent->denied;
-    child->denied_at_exec = parent->denied_at_exec;
     child->affinity = parent->affinity;         /* as Linux: fork and spawn keep it */
     child->times = parent->times;               /* a time command counts children too */
     cpu_times_get(child->times);
@@ -129,8 +127,6 @@ static bool setup_child(struct thread *child, void *arg) {
     if (!syscall_inherit_files(s->parent, child, s->fds)) return false;
     child->nice = s->nice;
     inherit_process(s->parent, child, s->status);
-    child->denied |= child->denied_at_exec;     /* a new program, as after execve */
-    child->denied_at_exec = 0;
     child->heap_limit = s->parent->heap_limit;
     name_child(s->status, child->id);
     return true;
@@ -139,7 +135,8 @@ static bool setup_child(struct thread *child, void *arg) {
 int64_t process_spawn(const char *path, const char *args, const int fds[3], int nice) {
     struct thread *me = process_current();
     struct vfs_node file;
-    if (!process_find_program(me->cwd, path, &file)) return -ENOENT;
+    uint32_t app_denied;
+    if (!find_program(me->cwd, path, &file, &app_denied)) return -ENOENT;
     if (!perm_may(&file, PERM_EXEC)) return -EACCES;
     struct child_status *st;
     int slot = new_child_record(me, &st);
@@ -148,7 +145,7 @@ int64_t process_spawn(const char *path, const char *args, const int fds[3], int 
     struct spawn_setup setup = { me, fds, nice, st };
     struct program_io io = { me->prints_for, NULL, 0, me->keyboard_input, me->env, NULL,
                              setup_child, &setup, NULL };
-    int id = user_run_program(file.name, &file, args, me->cwd, &io);
+    int id = user_run_program(file.name, &file, app_denied, args, me->cwd, &io);
     if (id < 0) {
         drop_child_record(me, slot, st);
         return -ENOMEM;
@@ -412,8 +409,9 @@ int64_t process_execve(const char *given, struct program_args *args) {
     if (me->owner) return -EBUSY;
     char path[PATH_MAX];
     struct vfs_node file;
+    uint32_t app_denied;
     if (!path_resolve(me->cwd, given, path)) return -ENAMETOOLONG;
-    if (!vfs_find(path, &file)) return path_error(path);
+    if (!manifest_find_program(path, &file, &app_denied)) return path_error(path);
     if (file.is_directory || !perm_may(&file, PERM_EXEC)) return -EACCES;
     /* POSIX: the other threads end first. Wait until they are freed:
        they use the address space that is about to go. */
@@ -428,5 +426,5 @@ int64_t process_execve(const char *given, struct program_args *args) {
     }
     me->threads_ending = false;                 /* the new program may make threads */
     char folder[VFS_NAME_MAX] = { 0 };
-    return user_exec(me, &file, args, program_name(path, folder, sizeof(folder)));  /* returns only on failure */
+    return user_exec(me, &file, app_denied, args, program_name(path, folder, sizeof(folder)));  /* returns only on failure */
 }

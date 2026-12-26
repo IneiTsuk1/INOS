@@ -17,13 +17,9 @@ static bool put(char *out, size_t size, const char *text) {
 /* ---- Manifests ----------------------------------------------------------------------- */
 
 static const struct permission { const char *name, *words; int allows; } permissions[] = {
-    { "files-read", "Read all your files",                        DENY_READ },
-    { "files",      "Read, change and delete all your files",     DENY_READ | DENY_WRITE },
-    { "network",    "Use the network",                            DENY_NETWORK },
-    { "sound",      "Play sound",                                 DENY_SOUND },
-    { "programs",   "Start other programs",                       DENY_PROGRAMS },
-    { "processes",  "End and slow down other programs",           DENY_PROCESSES },
-    { "all",        "Everything that you may do",                 DENY_ALL },
+#define PERMISSION(name, allows, words) { name, words, allows },
+    APP_PERMISSIONS(PERMISSION)
+#undef PERMISSION
 };
 #define PERMISSIONS ((int)(sizeof(permissions) / sizeof(permissions[0])))
 
@@ -77,9 +73,14 @@ const char *apps_read(const char *dir, struct app_info *out) {
     if (!only(name, "-_") || !put(out->name, sizeof(out->name), name)) return "the folder's name is not a short name";
     if (!put(out->dir, sizeof(out->dir), dir)) return "the folder's name is too long";
     out->own = strncmp(dir, APPS_DIR "/", strlen(APPS_DIR) + 1) != 0;
-    snprintf(path, sizeof(path), "%s/manifest", dir);
+    snprintf(path, sizeof(path), "%s/" MANIFEST_NAME, dir);
     FILE *f = fopen(path, "re");
     if (f == NULL) return "there is no manifest";
+    struct stat st;
+    if (fstat(fileno(f), &st) < 0 || st.st_size > MANIFEST_MAX) {     /* the kernel reads no more */
+        fclose(f);
+        return "the manifest is too long";
+    }
     const struct { const char *key; char *to; size_t size; } keys[] = {
         { "name", out->title, sizeof(out->title) }, { "id", out->id, sizeof(out->id) },
         { "version", out->version, sizeof(out->version) }, { "about", out->about, sizeof(out->about) },

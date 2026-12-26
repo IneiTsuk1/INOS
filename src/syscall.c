@@ -1,5 +1,6 @@
 #include <stdbool.h>
 #include "syscall.h"
+#include "caps.h"
 #include "syscall_internal.h"
 #include "cpu.h"
 #include "gdt.h"
@@ -1193,27 +1194,26 @@ static int64_t sys_ioctl(struct interrupt_frame *f) {
 
 /* ---- chmod, chown (item 71) ----------------------------------------------- */
 
-/* Only the owner (or root) may change a file's mode. A user who is not
-   root may not give a file a group they are not in with the set-group-id
+/* Only the owner (or CAP_FILES) may change a file's mode. A user without
+   that may not give a file a group they are not in with the set-group-id
    bit (POSIX: it is silently dropped). */
 static int64_t change_mode(struct vfs_node *n, uint64_t mode) {
     if (!perm_owns(n)) return -EPERM;
     struct thread *p = process_current();
-    if (p && p->euid != 0 && n->gid != p->egid) mode &= ~(uint64_t)PERM_SETGID;
+    if (p && !caps_have(CAP_FILES) && n->gid != p->egid) mode &= ~(uint64_t)PERM_SETGID;
     return vfs_setattr(n, (uint16_t)(mode & 07777), n->uid, n->gid) ? 0 :
            n->ops->setattr ? -EROFS : -EPERM;
 }
 
-/* Only root may give a file away; its owner may change its group to their
+/* Only CAP_FILES may give a file away; its owner may change its group to their
    own group. A change of owner or group drops set-user-id and set-group-id,
    so a file cannot become someone else's program that runs as them. */
 static int64_t change_owner(struct vfs_node *n, uint64_t uid_arg, uint64_t gid_arg) {
     struct thread *p = process_current();
     uint32_t uid = uid_arg == (uint64_t)-1 || (uint32_t)uid_arg == UINT32_MAX ? n->uid : (uint32_t)uid_arg;
     uint32_t gid = gid_arg == (uint64_t)-1 || (uint32_t)gid_arg == UINT32_MAX ? n->gid : (uint32_t)gid_arg;
-    bool root = p == NULL || p->euid == 0;
-    if (perm_denied(DENY_WRITE)) return -EPERM;
-    if (!root && (uid != n->uid || p->euid != n->uid || (gid != n->gid && gid != p->egid))) return -EPERM;
+    if (!perm_owns(n)) return -EPERM;
+    if (p && !caps_have(CAP_FILES) && (uid != n->uid || (gid != n->gid && gid != p->egid))) return -EPERM;
     uint16_t mode = n->mode & 07777;
     if (uid != n->uid || gid != n->gid) mode &= (uint16_t)~(PERM_SETUID | PERM_SETGID);
     return vfs_setattr(n, mode, uid, gid) ? 0 : n->ops->setattr ? -EROFS : -EPERM;
@@ -1574,12 +1574,12 @@ static int64_t sys_getpeername(struct interrupt_frame *f) { return name_of(ARG1,
 
 /* ---- The display ------------------------------------------------------------- */
 
-/* display_open(info): take the screen, keyboard and mouse. Only root may:
+/* display_open(info): take the screen, keyboard and mouse. Needs CAP_DISPLAY:
    whoever has them sees every key and covers the whole screen. mmap the
    descriptor (MAP_SHARED) to draw, read it for input, close it to give
    them back. */
 static int64_t sys_display_open(struct interrupt_frame *f) {
-    if (!perm_root() || perm_denied(DENY_ALL)) return -EPERM;
+    if (!caps_have(CAP_DISPLAY)) return -EPERM;
     struct display_info info;
     struct open_file *file = new_file(FILE_DISPLAY, O_RDWR);
     if (file == NULL) return -ENOMEM;
@@ -1641,7 +1641,9 @@ static int64_t read_input_events(struct open_file *file, uint64_t buffer, uint64
 
 static struct channel_peer caller(void) {
     struct thread *p = process_current();
-    return (struct channel_peer){ .pid = p->id, .uid = p->euid, .gid = p->egid, .denied = p->denied };
+    return (struct channel_peer){
+        .pid = p->id, .uid = p->euid, .gid = p->egid, .denied = p->denied, .caps = caps_of(p),
+    };
 }
 
 static int64_t channel_name(uint64_t address, char *name) {
@@ -1813,7 +1815,9 @@ static int64_t event_write(struct open_file *file, uint64_t data, uint64_t lengt
 
 static struct unix_peer unix_caller(void) {
     struct thread *p = process_current();
-    return (struct unix_peer){ .pid = p->id, .uid = p->euid, .gid = p->egid, .denied = p->denied };
+    return (struct unix_peer){
+        .pid = p->id, .uid = p->euid, .gid = p->egid, .denied = p->denied, .caps = caps_of(p),
+    };
 }
 
 static struct unix_socket *get_unix_socket(uint64_t fd, int64_t *error) {
@@ -2164,6 +2168,7 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_SETEUID, sys_seteuid, "seteuid"),
     CALL(SYS_SETGID, sys_setgid, "setgid"),
     CALL(SYS_SETEGID, sys_setegid, "setegid"),
+    CALL(SYS_CAPABILITIES, sys_capabilities, "capabilities"),
     /* Time and the system */
     CALL(SYS_UNAME, sys_uname, "uname"),
     CALL(SYS_GETTIMEOFDAY, sys_gettimeofday, "gettimeofday"),

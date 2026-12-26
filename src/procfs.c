@@ -158,6 +158,21 @@ static void show_tasks(int pid) {
     kfree(all);
 }
 
+/* What each program may do: id, user, the CAP_ bits it has and those it can
+   ever have, the DENY_ bits it gave up (all three in hex), and the name. */
+static void show_caps(int pid) {
+    (void)pid;
+    struct thread_info *all = kmalloc(SNAPSHOT_MAX * sizeof(*all));
+    if (all == NULL) return;
+    int n = thread_snapshot(all, SNAPSHOT_MAX);
+    for (int i = 0; i < n; i++) {
+        const struct thread_info *t = &all[i];
+        if (!t->program || t->id != t->process) continue;
+        kprintf("%d %u %x %x %x %s\n", t->id, t->uid, t->caps, t->caps_limit, t->denied, t->name);
+    }
+    kfree(all);
+}
+
 /* How this machine is set up on the network; nothing if it is not. */
 static void show_net(int pid) {
     (void)pid;
@@ -256,6 +271,7 @@ static const struct proc_file files[] = {
     { "volumes",    show_volumes },
     { "stat",       show_stat },
     { "tasks",      show_tasks },
+    { "caps",       show_caps },
     { "cmdline",    show_cmdline },
 };
 #define FILE_COUNT (sizeof(files) / sizeof(files[0]))

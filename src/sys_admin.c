@@ -2,6 +2,7 @@
    statvfs, mount, umount, ping, net_renew and net_configure. The kernel shell's mount,
    umount, ping and dhcp commands do the same. */
 #include "syscall_internal.h"
+#include "caps.h"
 #include "dhcp.h"
 #include "dns.h"
 #include "e1000e.h"
@@ -17,12 +18,6 @@
 #include "inos/errno.h"
 
 #define WORD_MAX 16                 /* the name of a disk or a file system type */
-
-/* Root, and with every right it began with: an app that root runs has only
-   those its manifest asks for. */
-static bool may_manage(void) {
-    return perm_root() && !perm_denied(DENY_ALL);
-}
 
 int64_t sys_statvfs(struct interrupt_frame *f) {
     char path[PATH_MAX];
@@ -44,7 +39,7 @@ int64_t sys_statvfs(struct interrupt_frame *f) {
    "fat32", or 0 for whatever is on it. */
 int64_t sys_mount(struct interrupt_frame *f) {
     char source[WORD_MAX], path[PATH_MAX], type[WORD_MAX] = "";
-    if (!may_manage()) return -EPERM;
+    if (!caps_have(CAP_MOUNT)) return -EPERM;
     int64_t error = copy_string_from_user(source, ARG1, sizeof(source));
     if (!error) error = user_path(ARG2, path);
     if (!error && ARG3) error = copy_string_from_user(type, ARG3, sizeof(type));
@@ -54,7 +49,7 @@ int64_t sys_mount(struct interrupt_frame *f) {
 
 int64_t sys_umount(struct interrupt_frame *f) {
     char path[PATH_MAX];
-    if (!may_manage()) return -EPERM;
+    if (!caps_have(CAP_MOUNT)) return -EPERM;
     int64_t error = user_path(ARG1, path);
     return error ? error : vfs_unmount(path);
 }
@@ -87,7 +82,7 @@ int64_t sys_ping_address(struct interrupt_frame *f) {
 /* Ask DHCP again. Without an answer, the address we had stays. */
 int64_t sys_net_renew(struct interrupt_frame *f) {
     (void)f;
-    if (!may_manage()) return -EPERM;
+    if (!caps_have(CAP_NETWORK)) return -EPERM;
     if (!e1000e_present()) return -ENODEV;
     if (!dhcp_configure()) return -ETIMEDOUT;
     ipv6_solicit();
@@ -98,7 +93,7 @@ int64_t sys_net_renew(struct interrupt_frame *f) {
 /* net_configure(setup): use this IPv4 address from now on, or DHCP. */
 int64_t sys_net_configure(struct interrupt_frame *f) {
     struct net_setup setup;
-    if (!may_manage()) return -EPERM;
+    if (!caps_have(CAP_NETWORK)) return -EPERM;
     if (!copy_from_user(&setup, ARG1, sizeof(setup))) return -EFAULT;
     if (!e1000e_present()) return -ENODEV;
     if (setup.use_dhcp) return sys_net_renew(f);

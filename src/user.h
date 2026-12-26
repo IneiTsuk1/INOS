@@ -58,11 +58,12 @@ bool program_args_from_text(struct program_args *pa, const char *name, const cha
 void program_args_free(struct program_args *pa);
 
 /* exec: replace the running program `t` with the program in `file`, in
-   a new address space, and jump to its start. Returns (-errno) only if
+   a new address space, and jump to its start. `app_denied` is what the
+   program's app must do without (manifest_find_program). Returns (-errno) only if
    it could not be loaded: then the old program goes on. */
 struct vfs_node;
-int64_t user_exec(struct thread *t, const struct vfs_node *file, struct program_args *pa,
-                  const char *name);
+int64_t user_exec(struct thread *t, const struct vfs_node *file, uint32_t app_denied,
+                  struct program_args *pa, const char *name);
 
 /* The POSIX facts a new program starts with: root, umask 022, its own
    session and group, the default limits. */
@@ -91,6 +92,7 @@ void user_set_memory_limit(uint64_t bytes);
 uint64_t user_memory_limit(void);
 bool user_aslr(void);
 
-/* Its pages are read from `file` as it runs (demand loading, mmap.c). */
-int user_run_program(const char *name, const struct vfs_node *file, const char *args,
-                     const char *cwd, const struct program_io *io);
+/* Its pages are read from `file` as it runs (demand loading, mmap.c).
+   `app_denied`: as for user_exec. */
+int user_run_program(const char *name, const struct vfs_node *file, uint32_t app_denied,
+                     const char *args, const char *cwd, const struct program_io *io);

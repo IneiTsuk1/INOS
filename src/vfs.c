@@ -376,21 +376,25 @@ restart:;
     return true;
 }
 
-static bool find(const char *path, struct vfs_node *out, bool follow_last) {
+static bool find(const char *path, struct vfs_node *out, bool follow_last, char *real) {
     rwmutex_read_lock(&table_lock);
     struct held h = { .mount = NULL };
-    bool found = walk(path, out, follow_last, &h, false, NULL);
+    bool found = walk(path, out, follow_last, &h, false, real);
     unlock_mount(&h);
     rwmutex_read_unlock(&table_lock);
     return found;
 }
 
 bool vfs_find(const char *path, struct vfs_node *out) {
-    return find(path, out, true);
+    return find(path, out, true, NULL);
+}
+
+bool vfs_find_real(const char *path, struct vfs_node *out, char *real) {
+    return find(path, out, true, real);
 }
 
 bool vfs_find_link(const char *path, struct vfs_node *out) {
-    return find(path, out, false);
+    return find(path, out, false, NULL);
 }
 
 bool vfs_usage(const char *path, struct vfs_usage *out) {

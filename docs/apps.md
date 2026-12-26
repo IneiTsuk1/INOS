@@ -57,12 +57,14 @@ An app may never do more than the user who starts it. It also has to ask for the
 | `sound` | No `/dev/audio`, and it cannot change `/dev/volume` |
 | `programs` | It cannot start other programs |
 | `processes` | No signals to, and no priorities for, programs other than itself and its children |
-| `all` | Everything the user may do; the desktop's windows too |
+| `all` | Everything the user may do; the desktop's windows too. For root also its [capabilities](security.md#capabilities) for the machine |
 
-**How it works.** The kernel enforces this, not the app or the library.
+**How it works.** The kernel enforces this, not the app, the library or the launcher.
+Whenever a program in an app's folder starts, the kernel reads the manifest there and takes the rest away
+(`src/manifest.c`). It makes no difference who starts it, or whether by its path, through a link, or with `app run`.
+If the manifest is missing or longer than 4096 bytes, the program has no permissions.
 `deny(what, flags)` (system call 212) gives rights up for good: for the program, and for all
-that it starts. `app run` calls it with `DENY_AT_EXEC`, so that the app itself begins with
-what its manifest asks for. Set-user-id programs give no new rights to a program that
+that it starts. `app run` calls it too, with `DENY_AT_EXEC`, for apps whose program is elsewhere. Set-user-id programs give no new rights to a program that
 gave some up. `init` and the desktop see on the channel (`channel_peer`) what a program gave up,
 and take no requests to manage windows or services from it: otherwise an app could have
 the desktop start a program for it. The checks are in `src/perm.c`.
@@ -76,7 +78,8 @@ the desktop start a program for it. The checks are in `src/perm.c`.
 - Without `files-read` an app cannot read your settings if your home is closed to others,
   as root's is (0700). It then has the colours in `/etc/theme`.
 - There is no question at the first use: the manifest is shown when you install the app.
-- A program in `/bin`, or one started by its path, has no limits. Only `app run` sets them.
+- A program outside an app's folder has no limits: neither one in `/bin`, nor a copy that you make of an app's
+  program. An app whose manifest names a program elsewhere has them only from `app run`.
 - An app sees the clipboard only while its window has the keys, as any program does.
 
 ## `app`
@@ -219,4 +222,5 @@ N starts again.
   game from the catalogue, playing it, and removing it. Disks and network: unmounting and mounting a USB stick with a
   wrong and the right password, the check, ping, and a new address. Browser: pages,
   pictures and links from a web server in the test itself.
+- `run captest` (self-test): that an app has its limits however it is started.
 - `run admintest` (self-test): the system calls behind Disks and Network, and who may use them.
