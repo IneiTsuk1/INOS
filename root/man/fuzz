@@ -6,8 +6,20 @@ USAGE
 
 DESCRIPTION
     Programs that run as nobody make system calls FIRST to LAST (all of them)
-    with random arguments. The kernel must refuse what makes no sense, and
-    stay up.
+    with random arguments. The kernel must refuse what makes no sense, stay
+    up, lose no memory, and show none of its own addresses.
+
+    The seed says what kind of program each one is. One in four makes calls of
+    any number with any arguments. The others make calls that are nearly right,
+    on open files of every kind; one in four does it with three threads at once.
+
+    When something is wrong, it shows the seed and the last calls of each thread.
+    If the machine stops, start again at the last "at seed" it printed.
+
+    Some calls never work here, and it says which: they are for root only.
+
+EXIT STATUS
+    0 if the kernel did all that.
 
 SEE ALSO
-    stress, syscalls
+    calltest, stress, syscalls

@@ -2300,6 +2300,11 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         if (__atomic_load_n(&me->reclaim_busy, __ATOMIC_SEQ_CST)) thread_reclaim_wait(me);   /* swap is taking pages */
         result = table[number].fn(frame);
         syscall_put_borrowed(me);   /* the files it used (get_file) */
+        if (me->mutexes_held != 0) {    /* others will wait for it for ever: say who did it */
+            kprintf_error("[kernel] system call %lu (%s) returned with a mutex held\n",
+                          number, table[number].name);
+            idt_count_kernel_fault();
+        }
         __asm__ volatile ("cli" ::: "memory");
         __atomic_sub_fetch(&me->in_syscall, 1, __ATOMIC_SEQ_CST);
         if (result == -EINTR) restart = table[number].restart;

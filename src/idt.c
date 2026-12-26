@@ -106,6 +106,16 @@ void idt_load(void) {
     __asm__ volatile ("lidt %0" : : "m"(pointer));
 }
 
+static uint64_t kernel_faults;
+
+void idt_count_kernel_fault(void) {
+    __atomic_add_fetch(&kernel_faults, 1, __ATOMIC_RELAXED);
+}
+
+uint64_t idt_kernel_faults(void) {
+    return __atomic_load_n(&kernel_faults, __ATOMIC_RELAXED);
+}
+
 static void halt_forever(void) {
     for (;;) {
         __asm__ volatile ("cli; hlt");
@@ -250,6 +260,7 @@ static void dispatch(struct interrupt_frame *frame) {
                                              "the kernel touched an unmapped user address";
             kprintf_error("\n[kernel] thread %d: %s at %p\n", t->id, what, (void *)cr2);
             kprintf_error("[kernel] the bug is at %p; ending the thread.\n", (void *)frame->rip);
+            idt_count_kernel_fault();
             thread_exit();
         }
     }
@@ -267,6 +278,7 @@ static void dispatch(struct interrupt_frame *frame) {
             kprintf_error("\n[kernel] thread %d (%s): kernel stack overflow, it touched the guard page at %p\n",
                           t->id, t->name, (void *)cr2);
             kprintf_error("[kernel] ending the thread.\n");
+            idt_count_kernel_fault();
             thread_exit();
         }
     }
