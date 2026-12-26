@@ -247,6 +247,12 @@ Actions runs too:
 - The scheduler has priorities: `nice VALUE ID|NAME` (-10 runs first, 10
   last; `spin 10` starts at 10, and programs can call `nice()`). A thread
   that is passed over ages one step each time, so even nice 10 gets a turn.
+  Mutexes have priority inheritance (`inversion` shows what that saves).
+- `sched` shows what each CPU does (also `/proc/sched`): how busy it is, its
+  threads by state, context switches, and how long threads waited for it.
+  `sched reserve MS PERIOD ID|NAME` promises a thread CPU time, `sched idle`
+  lets it run only when nobody else wants to, and `cpulimit PERCENT ID|NAME`
+  caps a program.
 - CPU time is measured exactly, with the TSC at every thread switch: `ps`
   shows it in ms, `top [SECONDS]` shows which threads used the CPUs, and
   `killall NAME` stops programs by name.

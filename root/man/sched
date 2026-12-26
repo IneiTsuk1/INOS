@@ -1,0 +1,24 @@
+NAME
+    sched - what each CPU does, and how urgent a thread is
+
+USAGE
+    sched                              show each CPU
+    sched normal ID|NAME               an ordinary thread, by its nice value
+    sched idle ID|NAME                 it runs only when no other wants the CPU
+    sched reserve MS PERIOD ID|NAME    promise it MS ms of CPU time in every PERIOD
+
+DESCRIPTION
+    sched alone shows how busy each CPU was in the last second, its threads by
+    state, how often it went from one to another, and how long threads that
+    were ready had to wait for it. /proc/sched says the same.
+
+    A reservation is for work that must be done in time, such as sound. One CPU
+    keeps it, and at most 80% of each CPU can be promised. A thread that wants
+    more than it was promised gets the rest like any other.
+
+EXAMPLES
+    sched reserve 5 20 play
+    sched idle spin
+
+SEE ALSO
+    cpulimit, cpus, inversion, nice, top

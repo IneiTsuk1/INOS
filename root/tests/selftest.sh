@@ -300,6 +300,20 @@ top 1 | grep spin
 killall spin
 sleep 1
 ps
+# What each CPU does, classes, reservations, limits, and priority inheritance
+sched | grep "Context switches"
+cat /proc/stat | grep "cpu0 switches"
+run schedtest
+inversion
+start spin
+sleep 1
+sched reserve 30 100 spin
+sched | grep "Reserved: "
+sched reserve 90 100 spin 2> /tmp/e.txt; grep "left to promise" /tmp/e.txt
+cpulimit 50 spin
+sched idle spin
+sched idle irqbalance 2> /tmp/e.txt; grep "cannot be idle" /tmp/e.txt
+killall spin
 
 # Tickless idle: with nothing to run, idle CPUs stop their timers (not the
 # one that runs this: with one CPU there is none to see)

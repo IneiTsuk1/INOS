@@ -13,4 +13,4 @@ EXAMPLES
     taskset 0-1 spin
 
 SEE ALSO
-    balance, cpus, nice
+    balance, cpus, nice, sched
