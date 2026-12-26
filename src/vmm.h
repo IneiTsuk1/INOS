@@ -53,6 +53,14 @@ void vmm_init(struct limine_memmap_response *memmap,
 uint64_t vmm_kernel_base(void);
 uint64_t vmm_kernel_slide(void);
 
+/* Every function that maps a page or changes its rights asks the policy in
+   mapping.h first, and refuses (returns false, and says so in the log) what it
+   does not allow. The ones for programs also refuse a frame that is not
+   meant for them: its owner (pmm.h) must be PAGE_USER or a later one. */
+
+/* How many mappings were refused. */
+uint64_t vmm_refused(void);
+
 /* Map one 4 KiB page: virtual address virt -> physical address phys.
    False if a page table could not be made (out of memory). A 2 MiB page
    of the direct map in the way is split into 4 KiB ones first. */
@@ -107,8 +115,19 @@ uint64_t vmm_unmap_user(uint64_t space, uint64_t virt);
 
 /* The page table entry for `virt` in a program's address space, if the
    page is mapped; NULL if not (or if a 2 MiB page there could not be
-   split for lack of memory). Change it, then flush the TLB yourself. */
+   split for lack of memory). To look at it, and to clear its accessed and
+   dirty bits; anything else goes through the two functions below. */
 uint64_t *vmm_user_pte(uint64_t space, uint64_t virt);
+
+/* Give the page mapped at `virt` new rights (PTE_ flags). It keeps its frame,
+   and a copy-on-write page stays read-only until it is copied. True if no page
+   is there. False if the policy refuses. Flush the TLB yourself. */
+bool vmm_protect_user(uint64_t space, uint64_t virt, uint64_t flags);
+
+/* End a copy-on-write: the page at `virt`, whose entry is *pte, becomes
+   writable, in frame `phys`. False if the policy refuses. Flush the TLB
+   yourself. */
+bool vmm_make_writable(uint64_t *pte, uint64_t virt, uint64_t phys);
 
 /* The 4 KiB entry for `virt`, present or not (a swapped-out page has
    one), without making tables or splitting a 2 MiB page: NULL if there
@@ -120,3 +139,21 @@ uint64_t *vmm_user_entry(uint64_t space, uint64_t virt);
    both (PTE_COW). The caller flushes `space`'s TLB entries, since its own
    pages just became read-only. 0 if out of memory. */
 uint64_t vmm_fork_address_space(uint64_t space);
+
+/* A frame of a module's code or constants: with `on`, it cannot be written
+   through the direct map any more, and its owner is PAGE_MODULE. Without, it
+   is an ordinary page of the kernel again, as it must be before it is freed.
+   Every CPU knows when this returns. One caller at a time (module.c's lock).
+   False if out of memory, which only `on` can be. */
+bool vmm_protect_module_page(uint64_t phys, bool on);
+
+/* Go through all of the kernel's page tables and check every page against
+   the policy. Also counts what is writable although it is the kernel's own
+   code or constants, seen at another address. */
+struct vmm_audit {
+    uint64_t pages;                 /* mapped pages, in 4 KiB */
+    uint64_t writable, executable;
+    uint64_t bad;                   /* pages that the policy does not allow */
+    uint64_t bad_address;           /* the first of them */
+};
+void vmm_audit(struct vmm_audit *out);

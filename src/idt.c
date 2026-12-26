@@ -263,7 +263,7 @@ static void dispatch(struct interrupt_frame *frame) {
        demo can carry on. */
     if (frame->vector == 8) {
         struct thread *t = thread_current();
-        if (kstack_is_guard(cr2) && t->stack != NULL && t->mutexes_held == 0) {
+        if (kstack_guards(t->stack, cr2) && t->mutexes_held == 0) {
             kprintf_error("\n[kernel] thread %d (%s): kernel stack overflow, it touched the guard page at %p\n",
                           t->id, t->name, (void *)cr2);
             kprintf_error("[kernel] ending the thread.\n");

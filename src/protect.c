@@ -2,6 +2,7 @@
 #include "smpcall.h"
 #include "print.h"
 
+#define CR0_WP   (1ull << 16)
 #define CR4_SMEP (1ull << 20)
 #define CR4_SMAP (1ull << 21)
 
@@ -44,6 +45,11 @@ void protect_init_cpu(void) {
         detect();
         detected = true;
     }
+    /* Without WP the kernel itself may write to read-only pages, and its code
+       and constants would only look protected. Limine sets it; make sure. */
+    uint64_t cr0;
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
+    if (!(cr0 & CR0_WP)) __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0 | CR0_WP) : "memory");
     user_access_end();                          /* start with AC clear */
     set_on_this_cpu((void *)1);
 }

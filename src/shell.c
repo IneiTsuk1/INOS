@@ -434,7 +434,7 @@ static const struct command shell_commands[] = {
 /* Every table of commands, searched in this order. */
 static const struct command *const tables[] = {
     shell_commands, system_commands, file_commands, text_commands, edit_commands,
-    tar_commands, net_commands, gfx_commands, perf_commands,
+    tar_commands, net_commands, gfx_commands, perf_commands, memory_commands,
 };
 #define TABLE_COUNT (sizeof(tables) / sizeof(tables[0]))
 

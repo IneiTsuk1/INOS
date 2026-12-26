@@ -1,6 +1,7 @@
 #include "module.h"
 #include "elf.h"
 #include "heap.h"
+#include "mapping.h"
 #include "memory.h"
 #include "modsig.h"
 #include "mutex.h"
@@ -167,12 +168,14 @@ static bool lay_out(struct image *im, struct module *m) {
 
 /* ---- Its memory --------------------------------------------------------- */
 
+/* 0 if the mapping policy has no place for it (docs/memory.md). */
 static uint64_t area_start(void) {
     static uint64_t start;
     if (start == 0) {
         uint64_t half = vmm_kernel_base() < KERNEL_LINK_BASE + HALF ? KERNEL_LINK_BASE + HALF : KERNEL_LINK_BASE;
         uint64_t choices = (HALF - 2 * AREA_MARGIN - AREA_SIZE) / PAGE_SIZE;
-        start = half + AREA_MARGIN + random_u64() % choices * PAGE_SIZE;
+        uint64_t area = half + AREA_MARGIN + random_u64() % choices * PAGE_SIZE;
+        if (mapping_allow_modules(area, area + AREA_SIZE)) start = area;
     }
     return start;
 }
@@ -180,6 +183,7 @@ static uint64_t area_start(void) {
 /* A free piece of the area, with an unmapped page after it. 0 if there is none. */
 static uint64_t find_room(uint64_t pages) {
     uint64_t at = area_start(), end = at + AREA_SIZE;
+    if (at == 0) return 0;
     for (const struct module *m = modules; m != NULL;) {
         uint64_t m_end = m->base + (total_pages(m) + 1) * PAGE_SIZE;
         if (at < m_end && m->base < at + (pages + 1) * PAGE_SIZE) {
@@ -197,6 +201,7 @@ static void unmap_pages(const struct module *m, uint64_t pages) {
     for (uint64_t i = 0; i < pages; i++) {
         uint64_t page = m->base + i * PAGE_SIZE, frame = vmm_unmap(page);
         tlb_shootdown(page, page + PAGE_SIZE);      /* before someone else gets the frame */
+        if (pmm_owner(frame) == PAGE_MODULE) vmm_protect_module_page(frame, false);
         pmm_free_page(frame);
     }
 }
@@ -215,13 +220,15 @@ static bool map_pages(const struct module *m) {
     return true;
 }
 
-/* Everything is written: each part gets its own rights. */
+/* Everything is written: each part gets its own rights. Code and constants
+   cannot be written through the direct map either. */
 static bool protect_pages(const struct module *m) {
     for (int p = 0; p < PARTS; p++) {
         uint64_t start = part_start(m, p);
         for (uint64_t i = 0; i < m->pages[p]; i++) {
-            uint64_t page = start + i * PAGE_SIZE;
-            if (!vmm_map(page, vmm_translate(page), part_flags[p])) return false;
+            uint64_t page = start + i * PAGE_SIZE, frame = vmm_translate(page);
+            if (!vmm_map(page, frame, part_flags[p])) return false;
+            if (p != DATA && !vmm_protect_module_page(frame, true)) return false;
         }
     }
     tlb_shootdown(m->base, m->base + total_pages(m) * PAGE_SIZE);

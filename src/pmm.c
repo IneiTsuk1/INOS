@@ -19,7 +19,9 @@
    Per page, besides the bitmap bit, one byte (`state`) says what the page
    is now: the head of a free block of some order, a page inside a free
    block, or in use. That is all a merge has to look at, and it catches a
-   double free. For 256 MiB of RAM it is 64 KiB of bytes and an 8 KiB bitmap.
+   double free. Another byte says what the page is used for (its owner, see
+   pmm.h), and four count who else has it. For 256 MiB of RAM that is 384 KiB,
+   and an 8 KiB bitmap.
 
    Single pages, by far the most common request, go through a small cache
    on each CPU first (like the slab magazines in heap.c): most pmm_alloc_page
@@ -63,6 +65,10 @@ struct zone {
 struct page_cache {
     int count;
     uint64_t frames[CACHE_SIZE];
+    /* Frames this CPU gave to each owner, less those it took back: another
+       CPU may free what this one allocated, so only the sum over all CPUs
+       means something. */
+    int64_t owned[PAGE_OWNERS];
 };
 
 static struct zone zone;
@@ -70,7 +76,8 @@ LOCK_STATS(pmm_zone, &zone.lock, "pmm zone");
 static struct page_cache caches[MAX_CPUS];
 static uint8_t *state;              /* one byte per frame (see above)       */
 static uint64_t *reserved;          /* one bit per frame: never ours to use */
-static uint16_t *sharers;           /* per frame: how many more page tables map it (fork) */
+static uint8_t *owners;             /* per frame: its enum page_owner           */
+static uint32_t *sharers;           /* per frame: how many more have it (fork, shared memory) */
 static uint64_t total_frames;
 static uint64_t free_frames;        /* free pages: in lists and in caches   */
 static uint64_t reserved_frames;
@@ -86,6 +93,23 @@ static void set_reserved(uint64_t frame) {
 
 static void clear_reserved(uint64_t frame) {
     reserved[frame / 64] &= ~(1ull << (frame % 64));
+}
+
+/* With interrupts off: note that `count` frames from `frame` on go from one
+   owner to another. */
+static void change_owner(uint64_t frame, uint64_t count, enum page_owner owner) {
+    int64_t *owned = caches[cpu_current()->index].owned;
+    for (uint64_t i = 0; i < count; i++) {
+        __atomic_store_n(&owned[owners[frame + i]], owned[owners[frame + i]] - 1, __ATOMIC_RELAXED);
+        owners[frame + i] = (uint8_t)owner;
+    }
+    __atomic_store_n(&owned[owner], owned[owner] + (int64_t)count, __ATOMIC_RELAXED);
+}
+
+static void change_owner_safely(uint64_t frame, uint64_t count, enum page_owner owner) {
+    uint64_t flags = interrupts_off();
+    change_owner(frame, count, owner);
+    interrupts_restore(flags);
 }
 
 static struct free_block *block_at(uint64_t frame) {
@@ -170,6 +194,7 @@ static void release_range(struct zone *z, uint64_t start, uint64_t end) {
 
 static void free_range(uint64_t start, uint64_t end) {
     for (uint64_t f = start; f < end; f++) state[f] = STATE_IN_USE;
+    change_owner_safely(start, end - start, PAGE_FREE);
     release_range(&zone, start, end);
     free_frames += end - start;
 }
@@ -185,9 +210,9 @@ void pmm_init(struct limine_memmap_response *memmap) {
     }
     total_frames = highest / PAGE_SIZE;
     uint64_t bitmap_bytes = (total_frames + 63) / 64 * 8;
-    /* The bitmap, a state byte per frame, and a 16-bit share count per
-       frame (copy-on-write after fork): 3 bytes and a bit for 4 KiB. */
-    metadata_bytes = bitmap_bytes + total_frames + 2 * total_frames;
+    /* The bitmap, a 32-bit share count, a state byte and an owner byte per
+       frame: 6 bytes and a bit for 4 KiB. */
+    metadata_bytes = bitmap_bytes + (sizeof(*sharers) + 2) * total_frames;
 
     /* 2. A usable region big enough for the bitmap and the state bytes. */
     uint64_t meta_phys = 0;
@@ -203,9 +228,12 @@ void pmm_init(struct limine_memmap_response *memmap) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
     reserved = phys_to_virt(meta_phys);
-    state = (uint8_t *)reserved + bitmap_bytes;
-    sharers = (uint16_t *)(state + total_frames);
-    memset(sharers, 0, 2 * total_frames);
+    sharers = (uint32_t *)((uint8_t *)reserved + bitmap_bytes);
+    state = (uint8_t *)(sharers + total_frames);
+    owners = state + total_frames;
+    memset(sharers, 0, sizeof(*sharers) * total_frames);
+    memset(owners, PAGE_RESERVED, total_frames);
+    caches[cpu_current()->index].owned[PAGE_RESERVED] = (int64_t)total_frames;
 
     /* 3. Everything starts reserved and in use; usable RAM is then let go,
        except for the tables themselves and frame 0 (so that 0 can mean
@@ -285,7 +313,7 @@ static void cache_drain(struct page_cache *c, int n) {
     lock_release(&zone.lock);
 }
 
-uint64_t pmm_alloc_page(void) {
+uint64_t pmm_alloc_page_for(enum page_owner owner) {
     uint64_t flags = interrupts_off();          /* stay on this CPU, alone */
     struct page_cache *c = &caches[cpu_current()->index];
     if (c->count == 0) cache_refill(c, CACHE_BATCH);
@@ -293,11 +321,19 @@ uint64_t pmm_alloc_page(void) {
     if (c->count > 0) {
         frame = c->frames[--c->count];
         state[frame] = STATE_IN_USE;
+        change_owner(frame, 1, owner);
         __atomic_sub_fetch(&free_frames, 1, __ATOMIC_RELAXED);
     }
     interrupts_restore(flags);
-    if (frame == 0) frame = pmm_alloc_pages(0) / PAGE_SIZE;   /* the other CPUs' caches */
+    if (frame == 0) {                           /* the other CPUs' caches */
+        frame = pmm_alloc_pages(0) / PAGE_SIZE;
+        if (frame) change_owner_safely(frame, 1, owner);
+    }
     return frame * PAGE_SIZE;
+}
+
+uint64_t pmm_alloc_page(void) {
+    return pmm_alloc_page_for(PAGE_KERNEL);
 }
 
 void pmm_free_page(uint64_t phys) {
@@ -306,7 +342,12 @@ void pmm_free_page(uint64_t phys) {
         kprintf("PMM: bad free of %p\n", (void *)phys);
         return;
     }
+    if (pmm_page_shared(phys)) {
+        kprintf("PMM: %p is freed, but others still have it: kept\n", (void *)phys);
+        return;
+    }
     uint64_t flags = interrupts_off();
+    change_owner(frame, 1, PAGE_FREE);
     struct page_cache *c = &caches[cpu_current()->index];
     if (c->count == CACHE_SIZE) cache_drain(c, CACHE_BATCH);
     state[frame] = STATE_CACHED;
@@ -315,10 +356,56 @@ void pmm_free_page(uint64_t phys) {
     interrupts_restore(flags);
 }
 
+/* ---- What a page is for ----------------------------------------------------- */
+
+const char *pmm_owner_name(enum page_owner owner) {
+    static const char *const names[PAGE_OWNERS] = {
+        [PAGE_FREE] = "free", [PAGE_RESERVED] = "reserved", [PAGE_KERNEL] = "kernel",
+        [PAGE_TABLE] = "tables", [PAGE_HEAP] = "heap", [PAGE_STACK] = "stacks",
+        [PAGE_DMA] = "devices", [PAGE_MODULE] = "modules", [PAGE_USER] = "programs", [PAGE_FILE] = "files",
+        [PAGE_SHARED] = "shared", [PAGE_GRAPHICS] = "graphics",
+    };
+    return (unsigned)owner < PAGE_OWNERS ? names[owner] : "?";
+}
+
+void pmm_set_owner(uint64_t phys, uint64_t count, enum page_owner owner) {
+    uint64_t frame = phys / PAGE_SIZE;
+    bool bad = !frame_ok(phys, 0) || count > total_frames - frame || owner <= PAGE_RESERVED || owner >= PAGE_OWNERS;
+    for (uint64_t i = 0; !bad && i < count; i++) {
+        if (is_reserved(frame + i) || state[frame + i] != STATE_IN_USE) bad = true;
+    }
+    if (bad) {
+        kprintf("PMM: bad owner %d for %p (%lu pages)\n", (int)owner, (void *)phys, count);
+        return;
+    }
+    change_owner_safely(frame, count, owner);
+}
+
+enum page_owner pmm_owner(uint64_t phys) {
+    uint64_t frame = phys / PAGE_SIZE;
+    return frame < total_frames ? (enum page_owner)__atomic_load_n(&owners[frame], __ATOMIC_RELAXED) : PAGE_RESERVED;
+}
+
+void pmm_count_owners(uint64_t owned[PAGE_OWNERS]) {
+    memset(owned, 0, PAGE_OWNERS * sizeof(owned[0]));
+    for (uint64_t f = 0; f < total_frames; f++) owned[pmm_owner(f * PAGE_SIZE)]++;
+}
+
 /* ---- Shared pages (copy-on-write) ----------------------------------------- */
 
+/* A count that gets this far stays there: the page is then never freed, which
+   is better than freed while someone has it. */
+#define SHARERS_STUCK 0x80000000u
+
 void pmm_page_share(uint64_t phys) {
-    __atomic_add_fetch(&sharers[phys / PAGE_SIZE], 1, __ATOMIC_ACQ_REL);
+    uint64_t frame = phys / PAGE_SIZE;
+    if (frame >= total_frames || is_reserved(frame) || state[frame] != STATE_IN_USE) {
+        kprintf("PMM: %p is shared, but nobody has it\n", (void *)phys);
+        return;
+    }
+    if (__atomic_add_fetch(&sharers[frame], 1, __ATOMIC_ACQ_REL) >= SHARERS_STUCK) {
+        __atomic_store_n(&sharers[frame], SHARERS_STUCK, __ATOMIC_RELEASE);
+    }
 }
 
 bool pmm_page_shared(uint64_t phys) {
@@ -326,8 +413,8 @@ bool pmm_page_shared(uint64_t phys) {
 }
 
 void pmm_page_put(uint64_t phys) {
-    uint16_t *count = &sharers[phys / PAGE_SIZE];
-    uint16_t old = __atomic_load_n(count, __ATOMIC_ACQUIRE);
+    uint32_t *count = &sharers[phys / PAGE_SIZE];
+    uint32_t old = __atomic_load_n(count, __ATOMIC_ACQUIRE);
     /* One fewer sharer, or, if it was the last, free it. A compare-and-swap:
        two address spaces letting go at once must not both see "1". */
     for (;;) {
@@ -335,6 +422,7 @@ void pmm_page_put(uint64_t phys) {
             pmm_free_page(phys);
             return;
         }
+        if (old >= SHARERS_STUCK) return;
         if (__atomic_compare_exchange_n(count, &old, old - 1, false, __ATOMIC_ACQ_REL,
                                         __ATOMIC_ACQUIRE)) {
             return;
@@ -365,6 +453,7 @@ uint64_t pmm_alloc_pages(int order) {
         bool ok = buddy_alloc(&zone, order, &frame);
         lock_release(&zone.lock);
         if (ok) {
+            change_owner_safely(frame, 1ull << order, PAGE_KERNEL);
             __atomic_sub_fetch(&free_frames, 1ull << order, __ATOMIC_RELAXED);
             return frame * PAGE_SIZE;
         }
@@ -381,12 +470,13 @@ void pmm_free_pages(uint64_t phys, int order) {
     uint64_t frame = phys / PAGE_SIZE;
     bool bad = order < 0 || order > MAX_ORDER || !frame_ok(phys, order);
     for (uint64_t i = 0; !bad && i < (1ull << order); i++) {
-        if (is_reserved(frame + i) || state[frame + i] != STATE_IN_USE) bad = true;
+        if (is_reserved(frame + i) || state[frame + i] != STATE_IN_USE || sharers[frame + i]) bad = true;
     }
     if (bad) {
         kprintf("PMM: bad free of %p (order %d)\n", (void *)phys, order);
         return;
     }
+    change_owner_safely(frame, 1ull << order, PAGE_FREE);
     lock_acquire(&zone.lock);
     buddy_free(&zone, frame, order);
     lock_release(&zone.lock);
@@ -466,6 +556,7 @@ uint64_t pmm_alloc_contiguous(uint64_t count, uint64_t alignment) {
         if (phys == 0) return 0;
         uint64_t frame = phys / PAGE_SIZE, size = 1ull << order;
         if (count < size) {
+            change_owner_safely(frame + count, size - count, PAGE_FREE);
             lock_acquire(&zone.lock);
             release_range(&zone, frame + count, frame + size);
             lock_release(&zone.lock);
@@ -480,6 +571,7 @@ uint64_t pmm_alloc_contiguous(uint64_t count, uint64_t alignment) {
         bool ok = carve_run(&zone, count, align, &frame);
         lock_release(&zone.lock);
         if (ok) {
+            change_owner_safely(frame, count, PAGE_KERNEL);
             __atomic_sub_fetch(&free_frames, count, __ATOMIC_RELAXED);
             return frame * PAGE_SIZE;
         }
@@ -492,12 +584,13 @@ void pmm_free_contiguous(uint64_t phys, uint64_t count) {
     uint64_t frame = phys / PAGE_SIZE;
     bool bad = count == 0 || !frame_ok(phys, 0) || count > total_frames - frame;
     for (uint64_t i = 0; !bad && i < count; i++) {
-        if (is_reserved(frame + i) || state[frame + i] != STATE_IN_USE) bad = true;
+        if (is_reserved(frame + i) || state[frame + i] != STATE_IN_USE || sharers[frame + i]) bad = true;
     }
     if (bad) {
         kprintf("PMM: bad free of %p (%lu pages)\n", (void *)phys, count);
         return;
     }
+    change_owner_safely(frame, count, PAGE_FREE);
     lock_acquire(&zone.lock);
     release_range(&zone, frame, frame + count);
     lock_release(&zone.lock);
@@ -513,7 +606,12 @@ void pmm_get_stats(struct pmm_stats *out) {
     lock_acquire(&zone.lock);
     for (int o = 0; o <= MAX_ORDER; o++) out->blocks[o] = zone.blocks[o];
     lock_release(&zone.lock);
-    for (int i = 0; i < MAX_CPUS; i++) out->cached += (uint64_t)caches[i].count;
+    for (int i = 0; i < MAX_CPUS; i++) {
+        out->cached += (uint64_t)caches[i].count;
+        for (int o = 0; o < PAGE_OWNERS; o++) {
+            out->owned[o] += (uint64_t)__atomic_load_n(&caches[i].owned[o], __ATOMIC_RELAXED);
+        }
+    }
     out->free_frames = free_frames;
     out->total_frames = total_frames;
     out->reserved_frames = reserved_frames;

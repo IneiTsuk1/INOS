@@ -31,7 +31,7 @@ void vdata_init(void) {
     }
     realtime_offset = (int64_t)rtc_now() * 1000000000ll - monotonic_now();
     offset_known = true;
-    frame = pmm_alloc_page();
+    frame = pmm_alloc_page_for(PAGE_SHARED);
     if (frame == 0) {
         kprintf("vdata: no memory: programs read the clocks by system call\n");
         return;
@@ -48,7 +48,7 @@ bool vdata_map(uint64_t space) {
     if (page == 0) {
         /* No time page: map a zeroed one, so the library finds no magic
            and makes the system call (rather than faulting). */
-        page = pmm_alloc_page();
+        page = pmm_alloc_page_for(PAGE_SHARED);
         if (page == 0) return false;
         memset(phys_to_virt(page), 0, PAGE_SIZE);
     } else {
