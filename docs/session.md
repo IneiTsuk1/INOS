@@ -68,8 +68,10 @@ NAME = WHEN PROGRAM ARGUMENTS
 | `desktop` | the same, but not in recovery mode |
 | `manual` | when `service start NAME` asks |
 
+To start one with less than root has, put `/bin/caps run` before it ([security.md](security.md#capabilities)).
+
 - `service` lists them, and `service start|stop|restart NAME` manages one. Only
-  root may do that. `service start httpd` starts the web server.
+  root (`CAP_SERVICES`) may do that. `service start httpd` starts the web server.
 - **One that fails or crashes** starts again after a moment. After five times
   within a minute of starting, init gives up on it. One that ends with exit code
   0 is done.

@@ -4,6 +4,7 @@
    poll, with every connection non-blocking. A connection stays open for more
    requests (HTTP/1.1 keep-alive), and small files stay in memory. */
 #include "libc.h"
+#include "caps.h"
 #include "net.h"
 
 #define MAX_CONNECTIONS 48              /* of the 64 files a program may have open */
@@ -412,10 +413,23 @@ static void take_connections(int server, uint64_t now) {
     } while (busy < MAX_CONNECTIONS);
 }
 
+/* With the port ours, we need nothing that root has: only to read what
+   everyone may read, and to talk to our clients. Whoever finds a mistake in
+   this program gets no more than that. */
+static bool give_up_root(void) {
+    const struct passwd *nobody = getpwnam("nobody");
+    if (geteuid() == 0 && (nobody == NULL || setgid(nobody->pw_gid) < 0 || setuid(nobody->pw_uid) < 0)) return false;
+    return caps_limit(0) == 0 && deny(DENY_ALL & ~DENY_NETWORK, 0) >= 0;
+}
+
 int main(void) {
     int server = socket(SOCKET_TCP);
     if (server < 0 || bind(server, 80) < 0 || listen(server) < 0 || fcntl(server, F_SETFL, O_NONBLOCK) < 0) {
         print_error("httpd: cannot listen on port 80 (is another httpd running?)\n");
+        return 1;
+    }
+    if (!give_up_root()) {
+        print_error("httpd: cannot become nobody\n");
         return 1;
     }
     print("httpd: serving /www on port 80\n");
