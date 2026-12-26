@@ -532,23 +532,6 @@ static void cmd_syscalls(int argc, char **argv) {
     kprintf("%lu calls in all; they run with interrupts %s\n", total, syscall_irqs() ? "on" : "off");
 }
 
-/* pmm: the page allocator's free blocks, by size. */
-static void cmd_pmm(int argc, char **argv) {
-    (void)argc; (void)argv;
-    struct pmm_stats st;
-    pmm_get_stats(&st);
-    kprintf("%lu of %lu frames free (%lu MiB); %lu reserved; tables %lu KiB\n",
-            st.free_frames, st.total_frames, st.free_frames / 256, st.reserved_frames,
-            (st.metadata_bytes + 1023) / 1024);
-    kprintf("order  block      free blocks\n");
-    for (int o = 0; o <= MAX_ORDER; o++) {
-        uint64_t kib = 4ull << o;
-        kprintf("%5d  %5lu %s  %lu\n", o, kib >= 1024 ? kib / 1024 : kib, kib >= 1024 ? "MiB" : "KiB",
-                st.blocks[o]);
-    }
-    kprintf("in the CPUs' page caches: %lu pages\n", st.cached);
-}
-
 static void bench_disk(void) {
     struct names *n = kmalloc(sizeof(*n));
     if (n == NULL) {
@@ -1075,7 +1058,6 @@ const struct command perf_commands[] = {
     { "shm",    "shm",               "list shared memory objects and shared file mappings", NEEDS_NOTHING, cmd_shm },
     { "hugepages", "hugepages [never|madvise|always]", "when programs get 2 MiB pages", NEEDS_NOTHING, cmd_hugepages },
     { "loader", "loader [lazy|eager]", "load programs page by page as they run, or all at once", NEEDS_NOTHING, cmd_loader },
-    { "pmm",   "pmm",                "the page allocator's free blocks by size", NEEDS_NOTHING, cmd_pmm },
     { "syscalls", "syscalls [reset|irqs on|irqs off]", "how often programs made each system call, and its cost", NEEDS_NOTHING, cmd_syscalls },
     { "cache", "cache [drop|on|off|writeback on|off]", "show, empty or switch the disk block cache", NEEDS_NOTHING, cmd_cache },
     { "top",   "top [SECONDS]",    "which threads used the CPUs, over 1 second or SECONDS", NEEDS_NOTHING, cmd_top },

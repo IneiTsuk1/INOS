@@ -26,7 +26,7 @@ __attribute__((noreturn)) void enter_user_mode(uint64_t rip, uint64_t rsp);
 /* Map `size` bytes of fresh, zeroed memory at `virt` for user mode. */
 static bool map_user_memory(uint64_t space, uint64_t virt, uint64_t size, uint64_t flags) {
     for (uint64_t offset = 0; offset < size; offset += PAGE_SIZE) {
-        uint64_t frame = pmm_alloc_page();
+        uint64_t frame = pmm_alloc_page_for(PAGE_USER);
         if (frame == 0) return false;
         memset(phys_to_virt(frame), 0, PAGE_SIZE);
         if (!vmm_map_user(space, virt + offset, frame, flags | PTE_USER)) {

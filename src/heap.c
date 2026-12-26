@@ -21,8 +21,8 @@ LOCK_STATS(heap, &heap_lock, "heap");
 
 /* The heap lives at its own virtual address, far from everything else,
    and grows upwards one page at a time. */
-#define HEAP_START 0xffffc00000000000ull
-#define HEAP_MAX   (64ull * 1024 * 1024)     /* stop at 64 MiB */
+#define HEAP_START KERNEL_HEAP_START
+#define HEAP_MAX   (KERNEL_HEAP_END - KERNEL_HEAP_START)     /* stop at 64 MiB */
 
 /* Every block, used or free, starts with this header. */
 struct block {
@@ -53,7 +53,7 @@ static uint64_t block_magic(const struct block *b) { return heap_secret ^ (uint6
 /* Map one more page at the end of the heap. Returns false if out of memory. */
 static bool grow_one_page(void) {
     if (heap_end + PAGE_SIZE > HEAP_START + HEAP_MAX) return false;
-    uint64_t frame = pmm_alloc_page();
+    uint64_t frame = pmm_alloc_page_for(PAGE_HEAP);
     if (frame == 0) return false;
     if (!vmm_map(heap_end, frame, PTE_WRITABLE | PTE_NO_EXECUTE)) {
         pmm_free_page(frame);
@@ -337,7 +337,7 @@ static void partial_remove(struct slab_class *k, struct slab_page *p) {
 /* A new page for class c, cut into objects, on the partial list. Holds
    the class lock. */
 static bool slab_grow(struct slab_class *k, int c) {
-    uint64_t frame = pmm_alloc_page();
+    uint64_t frame = pmm_alloc_page_for(PAGE_HEAP);
     if (frame == 0) return false;
     struct slab_page *p = phys_to_virt(frame);
     p->magic = page_magic(p);
@@ -546,8 +546,7 @@ uint64_t heap_check(void) {
    of corrupting the next one. Two bitmaps describe the region: which
    pages are taken (guards included), and which page ends an allocation. */
 
-#define VMALLOC_START 0xffffc80000000000ull
-#define VMALLOC_PAGES (256ull * 1024)               /* 1 GiB of addresses */
+#define VMALLOC_PAGES ((VMALLOC_END - VMALLOC_START) / PAGE_SIZE)    /* 1 GiB of addresses */
 
 static uint64_t vm_used[VMALLOC_PAGES / 64];
 static uint64_t vm_last[VMALLOC_PAGES / 64];
@@ -634,7 +633,7 @@ static void *pages_alloc(size_t size) {
     if (!ok) return NULL;
     uint64_t start = VMALLOC_START + first * PAGE_SIZE;
     for (uint64_t i = 0; i < pages; i++) {
-        uint64_t frame = pmm_alloc_page();
+        uint64_t frame = pmm_alloc_page_for(PAGE_HEAP);
         /* vmm_map may add a page table; the region's PDPT entries are
            shared by every CPU, so two adding at once would race: lock. */
         lock_acquire(&vmalloc_lock);
@@ -702,7 +701,7 @@ static void *plain_alloc(size_t size, uint64_t caller) {
     if (!slab_on) return heap_alloc(size);           /* the old way, to compare */
     if (size <= SLAB_MAX_SIZE) return slab_alloc(class_for(size), caller);
     if (size <= PAGE_SIZE) {
-        uint64_t frame = pmm_alloc_page();
+        uint64_t frame = pmm_alloc_page_for(PAGE_HEAP);
         if (frame == 0) return NULL;
         __atomic_add_fetch(&page_allocs, 1, __ATOMIC_RELAXED);
         return phys_to_virt(frame);

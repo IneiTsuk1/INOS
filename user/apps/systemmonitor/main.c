@@ -20,25 +20,29 @@
 #define SAMPLES  120
 #define CTRL(c)  ((c) & 0x1F)
 
-enum { PROGRAMS = 1, EVERYTHING, SERVICES, BY_BUSY, BY_MEMORY, BY_NAME, END, END_NOW, QUIT };
+enum { PROGRAMS = 1, EVERYTHING, SERVICES, MEMORY, BY_BUSY, BY_MEMORY, BY_NAME, END, END_NOW, QUIT };
 
 static struct ui ui;
 static struct ui_menu menus[] = {
-    { "Show", { "Programs", "Kernel threads too", "Services", "Quit" }, { PROGRAMS, EVERYTHING, SERVICES, QUIT }, 4 },
+    { "Show", { "Programs", "Kernel threads too", "Services", "Memory", "Quit" },
+      { PROGRAMS, EVERYTHING, SERVICES, MEMORY, QUIT }, 5 },
     { "Sort", { "By processor", "By memory", "By name" }, { BY_BUSY, BY_MEMORY, BY_NAME }, 3 },
 };
 static const struct ui_menu task_menu = { "", { "End", "End at once..." }, { END, END_NOW }, 2 };
 
 static void draw_busy(struct canvas *c, const struct ui_widget *w);
 static void draw_memory(struct canvas *c, const struct ui_widget *w);
+static void draw_use(struct canvas *c, const struct ui_widget *w);
 static struct ui_widget busy_graph = UI_DRAWING_INIT(draw_busy), memory_graph = UI_DRAWING_INIT(draw_memory);
+static struct ui_widget use = UI_DRAWING_INIT(draw_use);        /* the page about memory */
 static struct ui_widget list = UI_ICONS_INIT(UI_VIEW_ROWS), status = UI_LABEL_INIT(""), end = UI_BUTTON_INIT("End");
-static const char *const views[] = { "Programs", "Kernel threads too", "Services" };     /* PROGRAMS and on */
+static const char *const views[] = { "Programs", "Everything", "Services", "Memory" };     /* PROGRAMS and on */
 static const char *const orders[] = { "By processor", "By memory", "By name" };         /* BY_BUSY and on */
-static struct ui_widget tabs = UI_TABS_INIT(views, 3), sort = UI_CHOICE_INIT(orders, 3);
+static struct ui_widget tabs = UI_TABS_INIT(views, 4), sort = UI_CHOICE_INIT(orders, 3);
 static struct ui_widget heads[4] = { UI_LABEL_INIT("Program"), UI_LABEL_INIT(""), UI_LABEL_INIT(""), UI_LABEL_INIT("") };
 
 static struct machine machine;
+static struct memory uses;
 static struct service services[MOST_SERVICES];
 static int show = PROGRAMS, order = BY_BUSY;
 static float busy_past[SAMPLES], memory_past[SAMPLES];  /* 0 to 1, the newest last */
@@ -50,7 +54,7 @@ static char note_text[MOST_TASKS][48], said[200];
 
 /* ---- The graphs ---------------------------------------------------------------------------- */
 
-static void size_words(char *out, size_t size, unsigned long kb) {
+void size_words(char *out, size_t size, unsigned long kb) {
     if (kb < 1000) snprintf(out, size, "%lu KB", kb);
     else if (kb < 100000) snprintf(out, size, "%.1f MB", (double)kb / 1024);
     else snprintf(out, size, "%lu MB", kb / 1024);
@@ -95,6 +99,11 @@ static void draw_memory(struct canvas *c, const struct ui_widget *w) {
     draw_graph(c, "Memory", now, memory_past, RGB(136, 118, 217));
 }
 
+static void draw_use(struct canvas *c, const struct ui_widget *w) {
+    (void)w;
+    draw_memory_page(c, &uses);
+}
+
 static void remember(float *past, double value) {
     memmove(past, past + 1, (SAMPLES - 1) * sizeof(*past));
     past[SAMPLES - 1] = value < 0 ? 0 : value > 1 ? 1 : (float)value;
@@ -112,8 +121,12 @@ static int compare(const void *a, const void *b) {
     return names_differ ? names_differ : x->id - y->id;
 }
 
+static bool shows_tasks(void) {
+    return show == PROGRAMS || show == EVERYTHING;
+}
+
 static const struct task *chosen(void) {
-    return show != SERVICES && list.selected >= 0 && list.selected < list.count ? rows[list.selected] : NULL;
+    return shows_tasks() && list.selected >= 0 && list.selected < list.count ? rows[list.selected] : NULL;
 }
 
 static const char *user_name(unsigned uid) {
@@ -132,13 +145,16 @@ static void say(void) {
     const struct task *t = chosen();
     int minutes = (int)(machine.up_s / 60), programs = 0;
     for (int i = 0; i < machine.task_count; i++) programs += !machine.tasks[i].kernel;
-    if (t && t->kernel) snprintf(said, sizeof(said), "%s: a part of the kernel, %s", t->name, t->state);
+    if (show == MEMORY) snprintf(said, sizeof(said), "%d kernel stacks. The most that one ever used: %.1f of %lu KB", uses.stacks,
+                                 (double)uses.stack_deepest / 1024, uses.stack_size / 1024);
+    else if (t && t->kernel) snprintf(said, sizeof(said), "%s: a part of the kernel, %s", t->name, t->state);
     else if (t) snprintf(said, sizeof(said), "%s: %s's, %s, %d thread%s, %.1f s of work", t->name, user_name(t->uid), t->state,
                          t->threads, t->threads == 1 ? "" : "s", (double)t->cpu_us / 1e6);
     else if (minutes < 60) snprintf(said, sizeof(said), "%d programs. On for %d minute%s", programs, minutes, minutes == 1 ? "" : "s");
     else snprintf(said, sizeof(said), "%d programs. On for %d h %d min", programs, minutes / 60, minutes % 60);
     status.label = said;
     end.disabled = !may_end(t);
+    end.hidden = show == MEMORY;
 }
 
 static void fill_services(void) {
@@ -173,9 +189,10 @@ static void fill_tasks(void) {
 static void place_heads(void) {
     int columns = show == SERVICES ? 2 : 3, bar = list.count > (list.h - 8) / ROW_H ? 12 : 0;
     int x = ui.width - PAD - 4 - bar - NOTES_W, y = list.y - HEAD_H;
+    heads[0].hidden = show == MEMORY;
     ui_place(&heads[0], PAD + 12, y, 150, HEAD_H);
     for (int i = 1; i < 4; i++) {
-        heads[i].hidden = i > columns;
+        heads[i].hidden = i > columns || show == MEMORY;
         ui_place(&heads[i], x + (i - 1) * NOTES_W / columns, y, NOTES_W / columns, HEAD_H);
     }
 }
@@ -191,12 +208,16 @@ static void refresh(void) {
         remember(memory_past, machine.memory_kb ? 1 - (double)machine.free_kb / (double)machine.memory_kb : 0);
     }
     if (show == SERVICES) fill_services();
+    else if (show == MEMORY) look_at_memory(&uses);
     else fill_tasks();
+    if (show == MEMORY) list.count = 0;
+    list.hidden = show == MEMORY;
+    use.hidden = show != MEMORY;
     list.items = names;
     list.icons = icons;
     list.notes = notes;
-    if (show != SERVICES) line = -1;
-    for (int i = 0; show != SERVICES && i < list.count; i++) if (rows[i]->id == id) line = i;
+    if (shows_tasks()) line = -1;
+    for (int i = 0; shows_tasks() && i < list.count; i++) if (rows[i]->id == id) line = i;
     list.selected = line < list.count ? line : -1;
     if (list.top > list.count - shown) list.top = list.count > shown ? list.count - shown : 0;
     for (int i = 0; i < 4; i++) heads[i].label = words[show == SERVICES][i];
@@ -227,7 +248,8 @@ static void place(void) {
     ui_place(&tabs, PAD, tabs_y, ui.width - 3 * PAD - 130, TABS_H);
     ui_place(&sort, ui.width - PAD - 130, tabs_y, 130, TABS_H - 2);
     ui_place(&list, PAD, list_y, ui.width - 2 * PAD, ui.height - list_y - LOW_H);
-    ui_place(&status, PAD + 4, ui.height - LOW_H + 6, ui.width - 2 * PAD - 90, 28);
+    ui_place(&use, PAD, tabs_y + TABS_H + 8, ui.width - 2 * PAD, ui.height - tabs_y - TABS_H - 8 - LOW_H);
+    ui_place(&status, PAD + 4, ui.height - LOW_H + 6, ui.width - 2 * PAD - (show == MEMORY ? 0 : 90), 28);
     ui_place(&end, ui.width - PAD - 72, ui.height - LOW_H + 6, 72, 28);
 }
 
@@ -236,7 +258,7 @@ static bool do_it(int id) {
     if (id == QUIT) return false;
     if (id == END || id == END_NOW) end_chosen(id == END_NOW);
     if (id >= BY_BUSY && id <= BY_NAME) order = id;
-    if (id >= PROGRAMS && id <= SERVICES && id != show) {
+    if (id >= PROGRAMS && id <= MEMORY && id != show) {
         show = id;
         list.selected = -1;
         list.top = 0;
@@ -244,7 +266,7 @@ static bool do_it(int id) {
     }
     ui_choose(&tabs, show - PROGRAMS);
     ui_choose(&sort, order - BY_BUSY);
-    sort.disabled = show == SERVICES;           /* those stay in the order of their file */
+    sort.disabled = !shows_tasks();             /* the services stay in the order of their file */
     refresh();
     ui_draw(&ui);
     return true;
@@ -262,7 +284,7 @@ int main(void) {
         return 1;
     }
     ui_menus(&ui, menus, 2);
-    struct ui_widget *all[] = { &list, &busy_graph, &memory_graph, &tabs, &sort, &heads[0], &heads[1], &heads[2], &heads[3], &status, &end };
+    struct ui_widget *all[] = { &list, &use, &busy_graph, &memory_graph, &tabs, &sort, &heads[0], &heads[1], &heads[2], &heads[3], &status, &end };
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) ui_add(&ui, all[i]);
     place();
     refresh();

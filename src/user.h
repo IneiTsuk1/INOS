@@ -17,6 +17,11 @@ struct thread;
 /* The heap (SYS_MEMORY): up to 256 MiB, also mapped as it is touched. */
 #define USER_HEAP_START 0x10000000ull
 #define USER_HEAP_MAX   65536ull                 /* pages */
+/* Where it starts moves by up to 256 MiB too (vm_new_layout), so it ends by here. */
+#define USER_HEAP_LIMIT (USER_HEAP_START + 2 * USER_HEAP_MAX * 4096)
+/* mmap regions go here, upward, when the program names no address. */
+#define MMAP_BASE 0x0000100000000000ull          /* 16 TiB */
+#define MMAP_END  (USER_STACK_LOWEST - USER_STACK_GUARD)
 /* ASLR (step 41): each program's stack ends up to this far below
    USER_STACK_TOP, at a random page: 65536 places, 16 bits of chance. */
 #define USER_STACK_RANDOM (256ull * 1024 * 1024)

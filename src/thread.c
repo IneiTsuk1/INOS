@@ -294,7 +294,7 @@ static void thread_entry(void) {
 /* Make a thread record and stack. Not in the list yet, and no id. */
 static struct thread *new_thread(const char *name, void (*entry)(void *), void *arg) {
     struct thread *t = kmalloc(sizeof(struct thread));
-    void *stack = kstack_alloc();           /* not kmalloc: it has a guard page (step 40) */
+    void *stack = kstack_alloc(name);       /* not kmalloc: it has a guard page (step 40) */
     if (t == NULL || stack == NULL) {
         kfree(t);
         kstack_free(stack);
@@ -342,7 +342,7 @@ void threads_init(void) {
     t->next = t;                /* a list (ring) of one */
     first = last = t;
     id_insert(t);
-    /* No stack to set up: main already runs on the stack Limine gave us. */
+    /* No stack to set up: main already runs on one (kstack_main). */
 
     /* Each CPU has its own idle thread, in no queue: no other CPU may run it. */
     c->idle = new_thread("idle", idle_main, NULL);

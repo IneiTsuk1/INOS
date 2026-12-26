@@ -163,6 +163,47 @@ static int file_checks(const char *dir, bool one) {
     return failures;
 }
 
+/* The mapping policy (docs/memory.md): nothing is writable and executable, at
+   once or one after the other. */
+static void test_policy(void) {
+    const int rw = PROT_READ | PROT_WRITE, rx = PROT_READ | PROT_EXEC;
+    const int own = MAP_PRIVATE | MAP_ANONYMOUS;
+    errno = 0;
+    check(mmap(0, 4096, rw | PROT_EXEC, own, -1, 0) == MAP_FAILED && errno == EACCES, "no memory to write and to run");
+    check(mmap(0, 4096, rx, own, -1, 0) == MAP_FAILED && errno == EACCES, "no code that is not a file's");
+    char *data = mmap(0, 4096, rw, own, -1, 0);
+    data[0] = (char)0xC3;                       /* ret */
+    check(mprotect(data, 4096, rw | PROT_EXEC) == -1 && errno == EACCES, "data does not become code too");
+    check(mprotect(data, 4096, rx) == -1 && errno == EACCES, "nor code instead");
+    check(mprotect(data, 4096, PROT_NONE) == 0 && mprotect(data, 4096, rx) == -1, "nor by a detour");
+    check(mprotect(data, 4096, rw) == 0 && data[0] == (char)0xC3, "it is still there, as data");
+    munmap(data, 4096);
+    char *code = (char *)((uintptr_t)test_policy & ~4095ul);
+    check(mprotect(code, 4096, rw) == -1 && errno == EACCES, "a program cannot write to its own code");
+    check(mprotect(code, 4096, rx) == 0, "which stays as it is");
+    int f = open("/bin/mmaptest", O_RDONLY);
+    char *file = mmap(0, 4096, rx, MAP_PRIVATE, f, 0);
+    check(file != MAP_FAILED && memcmp(file, "\177ELF", 4) == 0, "a file may be mapped as code");
+    check(mprotect(file, 4096, rw) == -1 && errno == EACCES, "but not written to then");
+    if (file != MAP_FAILED) munmap(file, 4096);
+    check(mmap(0, 4096, rx, MAP_SHARED, f, 0) == MAP_FAILED && errno == EACCES, "nor shared");
+    close(f);
+}
+
+/* What a shared mapping wrote reaches the file, also if the mapping becomes
+   read-only before it goes. */
+static void test_protect_dirty(void) {
+    char text[6] = "";
+    int f = open("/tmp/protect.dat", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    check(f >= 0 && write(f, "before", 6) == 6, "make a file");
+    char *p = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+    memcpy(p, "after!", 6);
+    check(mprotect(p, 4096, PROT_READ) == 0 && munmap(p, 4096) == 0, "write to it through a mapping, then protect that");
+    check(lseek(f, 0, SEEK_SET) == 0 && read(f, text, 6) == 6 && memcmp(text, "after!", 6) == 0, "the file has it");
+    close(f);
+    unlink("/tmp/protect.dat");
+}
+
 int main(void) {
     char arguments[32];
     args(arguments, sizeof(arguments));
@@ -322,6 +363,10 @@ int main(void) {
     munmap(eager, PAGES * 4096ull);
     printf("  8 MiB touched: on demand %lu cycles a page, populated up front %lu\n",
            (t1 - t0) / PAGES, (t2 - t1) / PAGES);
+
+    printf("The mapping policy:\n");
+    test_policy();
+    test_protect_dirty();
 
     printf("mmaptest: %d failure%s\n", failures, failures == 1 ? "" : "s");
     return failures;
