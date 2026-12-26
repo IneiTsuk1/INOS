@@ -209,6 +209,21 @@ void print_hex(uint64_t value) {
     write(STDOUT_FILENO, digits, 18);
 }
 
+unsigned abi_version(void) {
+    const volatile struct inos_vdata *v = (const volatile struct inos_vdata *)INOS_VDATA_ADDRESS;
+    return v->magic == INOS_VDATA_MAGIC ? (unsigned)v->abi_version : 0;
+}
+
+/* A program for another major version of the ABI would misread what this
+   kernel tells it: better not to start. */
+static void check_abi(const char *name) {
+    unsigned kernel = abi_version();
+    if (kernel == 0 || kernel >> 16 == INOS_ABI_MAJOR) return;
+    dprintf(STDERR_FILENO, "%s: made for version %d of the system calls, and this kernel has %u\n",
+            name ? name : "?", INOS_ABI_MAJOR, kernel >> 16);
+    _exit(126);
+}
+
 /* Where _start (user/start.c) goes: keep argv and the environment, run
    main, and exit with what it returns. */
 int main(int argc, char **argv, char **envp);
@@ -218,6 +233,7 @@ __attribute__((noreturn)) void __libc_start(int argc, char **argv, char **envp) 
     __argc = argc;
     __argv = argv;
     environ = envp;
+    check_abi(argc > 0 ? argv[0] : NULL);
     heap_start = (uintptr_t)sbrk(0);
     exit(main(argc, argv, envp));
 }

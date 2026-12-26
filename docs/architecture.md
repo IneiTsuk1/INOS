@@ -8,6 +8,7 @@ Each part has a page of its own with the details:
 | Page | About |
 | --- | --- |
 | [syscalls.md](syscalls.md), [syscall-table.md](syscall-table.md) | What programs can ask of the kernel; the same by number |
+| [abi.md](abi.md), [syscall-audit.md](syscall-audit.md) | What of that may change, and how; what the kernel checks on the way in |
 | [storage.md](storage.md) | Disks, partitions, the block cache, file systems |
 | [network.md](network.md) | From the card to the sockets |
 | [hardware.md](hardware.md) | Timers, power, serial port, USB, sound |
@@ -154,7 +155,7 @@ the other, and the thread sleeps for ever. `thread_block_interruptible` and
 
 | To add | Do this |
 | --- | --- |
-| A system call | A number in `include/inos/syscalls.h`, `sys_x` and a `CALL` line in `src/`, a wrapper in `user/lib`, a line in [syscalls.md](syscalls.md), then `make syscall-docs`. Test it in `posixtest` or `ipctest`; the fuzzer calls it by itself |
+| A system call | A number in `include/inos/syscalls.h`, `sys_x` and a `CALL` line in `src/`, a wrapper in `user/lib`, a line in [syscalls.md](syscalls.md), then `make syscall-docs` and `make abi`. Reach the program's memory only through `usercopy.h`, and follow the rules in [abi.md](abi.md). Test it in `posixtest` or `ipctest`; give it a line in `user/fuzz.c` and, if it takes an address, in `user/calltest.c` |
 | A command of the kernel's shell | A function and a line in its table in a `cmd_*.c` (with `READS_INPUT` if it reads what is piped into it: see `shell.h`); a page in `root/man/` if one line does not explain it |
 | A program | `user/NAME.c`; it becomes `/bin/NAME` |
 | A disk driver | A file that fills in `struct blockdev` and calls `blockdev_add`, and its line in `storage.c` |

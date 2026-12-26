@@ -201,26 +201,33 @@ A service can start with less in `/etc/services`:
 
 ## A system call fuzzer (item 72)
 
-`fuzz [SECONDS [SEED [FIRST LAST]]]` calls random system calls with
-arguments chosen to hurt: 0, -1, huge numbers, single bits, page sizes,
-pointers into a real buffer and just past its end, kernel addresses,
-non-canonical ones, the time page, real and odd paths, small descriptors.
-It skips only `exit`, `fork` and `execve`, which would end, multiply or
-replace it.
+`fuzz [SECONDS [SEED [FIRST LAST]]]` makes random system calls. They come from children that drop
+to the user `nobody` first, in `/tmp/fuzz`, with their standard files on `/dev/null`, so they can harm
+neither the disk nor the console. Each makes up to 2000 calls. The seed says what kind of child it is:
 
-The calls come from children that drop to the user `nobody` first, in
-`/tmp/fuzz`, with their standard files on `/dev/null`, so they can harm
-neither the disk nor the console. Each makes up to 2000 calls. One that
-blocks for more than 0.3 s (in `pause`, a long sleep, a futex) is killed
-and the next starts. A child may crash itself (a random `munmap` or
-`sigreturn`); the kernel must not. At the end, `fuzz` compares the free
-memory with before, after deleting what the children left in `/tmp/fuzz`;
-more than 1 MiB gone is a failure. The seed is printed, so a run can be
-repeated; FIRST and LAST limit it to a range of call numbers, to find
-which call a problem comes from.
+| One in four | Makes |
+| --- | --- |
+| Random | Calls of any number with arguments chosen to hurt: 0, -1, huge numbers, single bits, page sizes, addresses in a buffer and just past its end, in the kernel, and nowhere |
+| Shaped (two in four) | Calls that are nearly right. A table says what each argument is, and one in sixteen is wrong. The child starts with an open file of every kind, so that the calls get past the first checks |
+| With threads | The same by three threads that share the files, the memory and the arguments, so that these change under a call. A signal also ends their waits |
 
-The self-test runs it for 10 seconds. While it was being written it found
-three kernel bugs, now fixed:
+What must hold:
+
+- The kernel stays up, and has as much memory at the end as before (1 MiB is allowed).
+- Each result is 0 or more, or an error that `errno.h` has.
+- No structure that the kernel fills in has one of its addresses in it.
+- The kernel made no mistake that only ended the program: it counts those in `kernel_faults` in `/proc/stat`.
+- A killed child is gone within ten seconds.
+
+If one does not, `fuzz` prints the child's seed and the last eight calls of each thread. A child that crashes itself (a
+random `munmap` will) is no failure; one that is stuck for half a second is killed. The seed repeats a run, though with threads
+not in the same order. FIRST and LAST limit it to a range of call numbers.
+
+`exit`, `fork` and `execve` are left out, because they would end, multiply or replace the child; each ends
+with an `execve`.
+
+[syscall-audit.md](syscall-audit.md) lists what it found when it learnt to do all this. When it was new it
+found three other kernel bugs, also repaired:
 
 - `pipe()` given a bad address freed the pipe but not its 64 KiB buffer:
   a fuzzing run used up all memory in seconds.
@@ -294,6 +301,7 @@ exit                            # back to the kernel shell
 run ls -l /bin/su /etc          # owners, and the s bit
 run ssptest
 run fuzz 30
+run calltest
 aslr                            # where the kernel is this time
 run exploit read                # no demo bugs; make DEMO_BUGS=1 run for them
 ```

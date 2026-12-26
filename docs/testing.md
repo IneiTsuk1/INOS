@@ -67,6 +67,12 @@ looked at and are false alarms are in `tests/analyze-known.txt`, each with the
 reason. A new warning fails: repair the code, or if it is wrong too, add a
 line there that says why.
 
+## Docs and the ABI
+
+`make check-docs` needs no machine. It compares the system calls with
+[syscalls.md](syscalls.md), looks for code that reaches a program's memory in its own way, and
+fails if a number or structure that programs know has changed ([abi.md](abi.md)).
+
 ## Undefined behaviour in the kernel
 
 `make UBSAN=1` builds the kernel with `-fsanitize=undefined`, and `src/ubsan.c`
@@ -84,6 +90,7 @@ work alone.
 
 `ipcstress` and `winstress` do the same for IPC and for windows, and
 `fuzz` makes random system calls. All are in the self-test, for a few seconds each.
+`calltest` passes hostile arguments, one kind at a time ([syscall-audit.md](syscall-audit.md)).
 
 ## USB
 

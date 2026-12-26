@@ -6,6 +6,14 @@
 #pragma once
 #include <stdint.h>
 
+/* The version of all this (docs/abi.md). MINOR goes up when something is
+   added, which old programs do not notice; make abi does it. MAJOR goes up
+   when something that programs use changes or goes: then those built for the
+   old one do not start. */
+#define INOS_ABI_MAJOR 1
+#define INOS_ABI_MINOR 0
+#define INOS_ABI_VERSION ((INOS_ABI_MAJOR << 16) | INOS_ABI_MINOR)
+
 /* ---- open, fcntl, access, lseek -------------------------------------------- */
 #define O_RDONLY     0
 #define O_WRONLY     1
@@ -325,13 +333,15 @@ typedef unsigned long nfds_t;
        ns = tsc / tsc_per_ms * 1000000 + tsc % tsc_per_ms * 1000000 / tsc_per_ms
    is CLOCK_MONOTONIC, and that plus realtime_offset_ns is CLOCK_REALTIME.
    tsc_per_ms 0 (or a wrong magic) means: use the system call. Each field
-   is one aligned 64-bit word, written whole by the kernel. */
+   is one aligned 64-bit word, written whole by the kernel. What follows the
+   last field that a kernel knows is 0. */
 #define INOS_VDATA_ADDRESS 0x00007FFFFFFFF000ull
 #define INOS_VDATA_MAGIC   0x41544144534f4e49ull       /* "INOSDATA" */
 struct inos_vdata {
     uint64_t magic;
     uint64_t tsc_per_ms;        /* TSC ticks per millisecond, the same on every CPU */
     int64_t realtime_offset_ns; /* CLOCK_REALTIME - CLOCK_MONOTONIC               */
+    uint64_t abi_version;       /* the kernel's INOS_ABI_VERSION; 0: it does not say */
 };
 
 /* futex operations (Linux's numbers). A word in memory mapped MAP_SHARED is one

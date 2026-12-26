@@ -1,6 +1,7 @@
 #include "usercopy.h"
 #include "heap.h"
 #include "inos/errno.h"
+#include "memory.h"
 #include "mmap.h"
 #include "protect.h"
 #include "string.h"
@@ -85,4 +86,37 @@ int64_t copy_in(uint64_t address, uint64_t length, void **out) {
     }
     *out = copy;
     return 0;
+}
+
+/* The size that a program says its structure has. */
+static int64_t struct_size(uint64_t address, uint32_t first, uint32_t *size) {
+    if (!copy_from_user(size, address, sizeof(*size))) return -EFAULT;
+    if (*size < first) return -EINVAL;
+    return *size > PAGE_SIZE ? -E2BIG : 0;      /* no structure is that big */
+}
+
+int64_t copy_struct_from_user(void *to, uint32_t known, uint32_t first, uint64_t from) {
+    uint32_t size;
+    int64_t error = struct_size(from, first, &size);
+    if (error) return error;
+    memset(to, 0, known);
+    if (!copy_from_user(to, from, size < known ? size : known)) return -EFAULT;
+    memcpy(to, &size, sizeof(size));            /* the one we looked at: it may have changed */
+    for (uint32_t at = known; at < size; ) {
+        uint8_t rest[64];
+        uint32_t n = size - at < sizeof(rest) ? size - at : (uint32_t)sizeof(rest);
+        if (!copy_from_user(rest, from + at, n)) return -EFAULT;
+        for (uint32_t i = 0; i < n; i++) if (rest[i] != 0) return -E2BIG;
+        at += n;
+    }
+    return 0;
+}
+
+int64_t copy_struct_to_user(uint64_t to, void *from, uint32_t known, uint32_t first) {
+    uint32_t size;
+    int64_t error = struct_size(to, first, &size);
+    if (error) return error;
+    if (size > known) size = known;
+    memcpy(from, &size, sizeof(size));
+    return copy_to_user(to, from, size) ? 0 : -EFAULT;
 }

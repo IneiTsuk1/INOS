@@ -28,3 +28,15 @@ MUST_CHECK int64_t copy_in(uint64_t address, uint64_t length, void **out);
    a call that takes something away before it can write it out. It may not
    work any more later: the copy's own answer still counts. */
 MUST_CHECK bool user_buffer_ok(uint64_t address, uint64_t length, bool writable);
+
+/* A structure that may grow (docs/abi.md): its first field is a uint32_t with the
+   size that the program was built with. `known` is its size here, and `first`
+   the size it had when it was new.
+
+   From the program: what a smaller one does not have is 0. -EINVAL if it is
+   smaller than `first`, -E2BIG if it is bigger than ours and what we do not
+   know in it is not 0: the program asks for something that we cannot do. */
+MUST_CHECK int64_t copy_struct_from_user(void *to, uint32_t known, uint32_t first, uint64_t from);
+/* To the program: as much as both know. Its size field then says how much that
+   was. Nothing after the size that it had is touched. */
+MUST_CHECK int64_t copy_struct_to_user(uint64_t to, void *from, uint32_t known, uint32_t first);

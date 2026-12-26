@@ -79,6 +79,11 @@ int nice(int value);
    (on brk). Returns the heap's start, or (void *)-1. */
 void *memory(uint64_t pages);
 
+/* The version of the system calls that this kernel has: major << 16 | minor, or
+   0 if it does not say. INOS_ABI_VERSION is the one we were built for
+   (docs/abi.md). */
+unsigned abi_version(void);
+
 /* This program's paging counters (struct vm_stats in inos/abi.h). */
 int vmstat(struct vm_stats *out);
 

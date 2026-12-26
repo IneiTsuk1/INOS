@@ -107,6 +107,7 @@ static const struct call calls[] = {
     { SYS_GETUID, "getuid", "" }, { SYS_GETEUID, "geteuid", "" }, { SYS_GETGID, "getgid", "" },
     { SYS_GETEGID, "getegid", "" }, { SYS_SETUID, "setuid", "u" }, { SYS_SETEUID, "seteuid", "u" },
     { SYS_SETGID, "setgid", "u" }, { SYS_SETEGID, "setegid", "u" },
+    { SYS_CAPABILITIES, "capabilities", "!nn" },
     { SYS_UNAME, "uname", "K" }, { SYS_GETTIMEOFDAY, "gettimeofday", "KK" },
     { SYS_CLOCK_GETTIME, "clock_gettime", "nK" }, { SYS_CLOCK_GETRES, "clock_getres", "nK" },
     { SYS_CLOCK_NANOSLEEP, "clock_nanosleep", "nnto" }, { SYS_SYSINFO, "sysinfo", "K" },

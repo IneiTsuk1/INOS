@@ -196,6 +196,7 @@ static long with_pointer(const struct pointer *p, uint64_t address) {
 }
 
 static void group_pointers(void) {
+    check(abi_version() == INOS_ABI_VERSION, "the kernel's ABI version is ours");
     open_stand_ins();
     uint8_t *page = lone_page(PROT_READ | PROT_WRITE), *constant = lone_page(PROT_READ), *hidden = lone_page(PROT_NONE);
     memset(page, 'x', PAGE);                    /* a string that never ends */
