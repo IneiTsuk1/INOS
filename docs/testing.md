@@ -9,6 +9,7 @@ request.
 | --- | --- | --- |
 | `make test` | 6 min | What does not work: the self-test, then the hardware tests |
 | `make TESTCPUS=1 AVX=0 selftest` | 3 min | Code that needs a second CPU to go on, or a CPU with AVX |
+| `make IOMMU=1 selftest` | 3 min | A driver whose device reaches for memory it was not given |
 | `make KVM=1 test` | 10 min | What only a real CPU does; needs Linux with `/dev/kvm` |
 | `make unit` | 10 s | Wrong results, bad memory accesses and undefined behaviour in pure code |
 | `make analyze` | 3 min | Paths that use NULL, uninitialised or freed memory |
@@ -18,13 +19,15 @@ request.
 | `make storagetest` | 1.5 min | Files that change under load, after a crash or on a damaged disk |
 | `make secureboottest` | 15 s | A link in the Secure Boot chain that lets something through ([secure-boot.md](secure-boot.md)) |
 | `make usbtest` | 2 min | What goes wrong when USB devices are plugged in and pulled out, and behind hubs |
+| `make faultytest` | 5 min | What a device can do to the kernel by saying what is not true |
 | `make crashtest` | 1 min | What the ext2 journal does not save when the power goes |
 | `make bench BASE=DIR` | 3 min | What got slower |
 | `make check-docs` | 1 s | System calls that the docs do not have, or have wrong |
 
 Everything goes in `build/`, on copies of the disks. `TESTCPUS=N` sets the
 number of CPUs (4), `AVX=0` leaves AVX out of them, and `TESTDIR=DIR` another
-place than `build/`, so that two runs can go on at once.
+place than `build/`, so that two runs can go on at once. `IOMMU=1` adds an IOMMU, for any
+target that starts QEMU, and `IOMMU=aw-bits=48,caching-mode=on` one of another kind.
 
 `KVM=1` runs inos on the computer's own CPU instead of QEMU's emulated one.
 They differ: the emulated one has no TSC-deadline timer, and forgives mistakes
@@ -128,6 +131,14 @@ work alone.
 (QMP's `device_add` and `device_del`): sticks that programs are writing to, keyboards
 with a key held, hubs with all that is behind them. `ONLY="stick hubs"` runs only
 those parts (stick, input, hubs, desktop).
+
+`tests/faultytest.py` plays devices that lie. For USB it answers QEMU's `usb-redir`
+itself: 20 devices made by hand (descriptors with no length, sectors of 3 bytes, a hub
+with 255 ports) and 25 random ones. For disks it is the other end of `vhost-user-blk`,
+and finishes requests that nobody made. After each lie inos must still work, and at the
+end no memory may be missing. Then it cuts devices off while programs use them.
+`ONLY="usb disk cut names"` chooses parts, and `SEED=N`
+makes the same random devices again.
 
 ## Storage
 

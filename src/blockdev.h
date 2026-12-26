@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "lock.h"
 #include "mutex.h"
@@ -22,6 +23,7 @@
 #define BLOCKDEV_MAX_ERRORS 8       /* failed transfers before read-only      */
 
 struct blockdev;
+struct device_guard;
 struct thread;
 
 /* One command to a disk (item 82). A disk has a fixed set of them, as many
@@ -55,6 +57,7 @@ struct blk_request {
     int items;
     bool ok;
     bool done;
+    bool reachable;                 /* the device may reach the pieces now */
     struct thread *waiter;
     int slot;                       /* its number: 0 to depth - 1 */
     struct blk_request *next;       /* free, or on a driver's list */
@@ -96,6 +99,9 @@ struct blockdev {
                                        writes: 512 (also if 0), or up to 4096 (item 88) */
     const struct blockdev_ops *ops; /* NULL for a partition */
     void *driver;                   /* the driver's own data */
+    struct device_guard *guard;     /* the device that reads and writes the pieces of requests
+                                       itself, which it may from submit to complete (dma.h).
+                                       NULL: the driver copies them, or sees to it */
     struct blockdev *parent;        /* a partition: sectors start.. of parent */
     uint64_t start;
     int index;                      /* set by blockdev_add; -1: removed */
@@ -121,6 +127,15 @@ struct blockdev {
     bool read_only;
     uint32_t fail_next;             /* test: make the next N driver calls fail */
 };
+
+/* What a disk says about itself, as it said it: for drivers, before
+   blockdev_add. blockdev_set_size: `count` sectors of `sector_size` bytes.
+   False (it says so) if no disk can be like that. blockdev_set_model: the
+   name, without the spaces at its end, and with a ? for what is not a plain
+   character: it is printed, and /proc/volumes has a line per disk. */
+#define BLOCKDEV_MAX_SECTORS (1ull << 48)       /* 128 PiB: what ATA can number */
+bool blockdev_set_size(struct blockdev *d, uint64_t count, uint32_t sector_size);
+void blockdev_set_model(struct blockdev *d, const void *text, size_t length);
 
 /* Register a device (its memory stays the driver's). False if the table
    is full. Disks are also scanned for partitions (partition.c). */

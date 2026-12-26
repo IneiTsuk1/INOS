@@ -1,0 +1,21 @@
+NAME
+    drivers - the devices that drivers use, and what they did wrong
+
+USAGE
+    drivers             list them
+    drivers cut DEV     cut one off, by its place (00:1f.2)
+
+DESCRIPTION
+    One line per PCI device that a driver uses: where it is, its vendor and
+    device ID, the driver, and its strikes. A strike is something that no
+    working device does, such as finishing a request that nobody made, or
+    reaching for memory it was not given (see iommu). The driver refused it,
+    and went on.
+
+    After 16 strikes in a minute a device is cut off, until the next boot: it
+    reaches no memory any more. A disk is then gone as if it had been pulled
+    out, and so is everything on USB. The IDE disks go on, but slower.
+    drivers cut tests that, and loses what was not written yet: sync first.
+
+SEE ALSO
+    disk, iommu

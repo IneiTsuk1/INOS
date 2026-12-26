@@ -1,5 +1,6 @@
 #include "blockdev.h"
 #include "bcache.h"
+#include "dma.h"
 #include "heap.h"
 #include "memory.h"
 #include "print.h"
@@ -34,6 +35,30 @@ static bool make_requests(struct blockdev *d) {
 static void drop_requests(struct blockdev *d) {
     kfree(d->requests);
     d->requests = d->free_requests = NULL;
+}
+
+bool blockdev_set_size(struct blockdev *d, uint64_t count, uint32_t sector_size) {
+    bool good = sector_size >= SECTOR_SIZE && sector_size <= PAGE_SIZE && (sector_size & (sector_size - 1)) == 0;
+    if (!good || count == 0 || count > BLOCKDEV_MAX_SECTORS / (sector_size / SECTOR_SIZE)) {
+        kprintf_error("blockdev: a disk of %lu sectors of %u bytes (%s): not used\n", count, sector_size,
+                      d->model[0] ? d->model : "no name");
+        return false;
+    }
+    d->sector_size = sector_size;
+    d->sectors = count * (sector_size / SECTOR_SIZE);
+    return true;
+}
+
+void blockdev_set_model(struct blockdev *d, const void *text, size_t length) {
+    const uint8_t *from = text;
+    if (length >= sizeof(d->model)) length = sizeof(d->model) - 1;
+    size_t n = 0;
+    while (n < length && from[n] != '\0') {
+        d->model[n] = from[n] >= ' ' && from[n] <= '~' ? (char)from[n] : '?';
+        n++;
+    }
+    while (n > 0 && d->model[n - 1] == ' ') n--;
+    d->model[n] = '\0';
 }
 
 bool blockdev_add(struct blockdev *d) {
@@ -185,7 +210,7 @@ struct blk_request *blockdev_request_get(struct blockdev *disk, bool wait) {
     r->pieces = r->items = 0;
     r->finished = NULL;
     r->waiter = NULL;
-    r->ok = r->done = false;
+    r->ok = r->done = r->reachable = false;
     return r;
 }
 
@@ -264,6 +289,27 @@ static bool made_to_fail(struct blockdev *disk) {
     return false;
 }
 
+/* Let the disk's controller reach the request's memory. */
+static bool allow_pieces(struct blk_request *r) {
+    struct device_guard *g = r->disk->guard;
+    if (g == NULL || r->op == BLK_FLUSH) return true;
+    for (int i = 0; i < r->pieces; i++) {
+        if (dma_allow(g, r->piece[i].phys, r->piece[i].bytes, r->op == BLK_READ)) continue;
+        while (i-- > 0) dma_forbid(g, r->piece[i].phys, r->piece[i].bytes);
+        dma_flush(g);
+        return false;
+    }
+    r->reachable = true;
+    return true;
+}
+
+static void forbid_pieces(struct blk_request *r) {
+    struct device_guard *g = r->disk->guard;
+    for (int i = 0; i < r->pieces; i++) dma_forbid(g, r->piece[i].phys, r->piece[i].bytes);
+    dma_flush(g);
+    r->reachable = false;
+}
+
 void blockdev_submit(struct blk_request *r) {
     struct blockdev *disk = r->disk;
     struct thread *me = thread_current();
@@ -285,13 +331,14 @@ void blockdev_submit(struct blk_request *r) {
     if (disk->active > disk->most_active) disk->most_active = disk->active;
     lock_release(&disk->queue_lock);
 
-    if (disk->gone || made_to_fail(disk)) blockdev_complete(r, false);
+    if (disk->gone || made_to_fail(disk) || !allow_pieces(r)) blockdev_complete(r, false);
     else if (disk->ops->submit) disk->ops->submit(disk, r);
     else blockdev_complete(r, do_now(disk, r));
 }
 
 void blockdev_complete(struct blk_request *r, bool ok) {
     struct blockdev *disk = r->disk;
+    if (r->reachable) forbid_pieces(r);     /* before anyone uses the memory again */
     lock_acquire(&disk->queue_lock);
     disk->active--;
     disk->completed++;

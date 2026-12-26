@@ -1,13 +1,14 @@
 #include "packet.h"
 #include "cpu.h"
+#include "dma.h"
 #include "ip.h"
 #include "lock.h"
 #include "memory.h"
 #include "pmm.h"
 #include "string.h"
 
-_Static_assert(sizeof(struct packet) == 2048, "two packets fill a page");
-_Static_assert(__builtin_offsetof(struct packet, buffer) == 64, "the buffer starts on a cache line");
+_Static_assert(sizeof(struct packet) == 64, "a packet's struct is a cache line");
+_Static_assert(2 * PACKET_BUFFER == PAGE_SIZE, "two buffers fill a page");
 
 /* Free packets are kept, never given back to the PMM: traffic comes in
    bursts, and they are wanted again soon. Each CPU keeps some of its own,
@@ -21,21 +22,46 @@ static struct {
     int count;
 } caches[MAX_CPUS];
 
-static struct lock pool_lock;       /* guards the four below */
+static struct lock pool_lock;       /* guards what is below */
 LOCK_STATS(packets, &pool_lock, "packets");
 static struct packet *pool;
 static uint64_t pool_count, total, failed;
+static struct packet *structs;      /* a page of them, */
+static size_t structs_left;         /*   and how many of those have no buffer yet */
+#define MAX_CARDS 2
+static struct device_guard *cards[MAX_CARDS];   /* who may reach the buffers */
+static int card_count;
+/* The buffers' pages, for cards that come later. */
+static uint64_t buffer_pages[MOST_PACKETS / 2];
 
 /* With pool_lock held: two more, from a new page. */
 static bool grow(void) {
     if (total >= MOST_PACKETS) return false;
+    if (structs_left < 2) {
+        uint64_t page = pmm_alloc_page();
+        if (page == 0) return false;
+        structs = phys_to_virt(page);
+        structs_left = PAGE_SIZE / sizeof(struct packet);
+    }
     uint64_t physical = pmm_alloc_page();
     if (physical == 0) return false;
-    struct packet *p = phys_to_virt(physical);
+    for (int i = 0; i < card_count; i++) {
+        if (dma_allow(cards[i], physical, PAGE_SIZE, true)) continue;
+        while (i-- > 0) {
+            dma_forbid(cards[i], physical, PAGE_SIZE);
+            dma_flush(cards[i]);
+        }
+        pmm_free_page(physical);
+        return false;
+    }
+    buffer_pages[total / 2] = physical;
     for (int i = 0; i < 2; i++) {
-        p[i].physical = physical + (uint64_t)i * sizeof(*p) + __builtin_offsetof(struct packet, buffer);
-        p[i].next = pool;
-        pool = &p[i];
+        struct packet *p = structs++;
+        structs_left--;
+        p->physical = physical + (uint64_t)i * PACKET_BUFFER;
+        p->buffer = phys_to_virt(p->physical);
+        p->next = pool;
+        pool = p;
     }
     pool_count += 2;
     total += 2;
@@ -105,6 +131,15 @@ void packet_free(struct packet *p) {
         lock_release(&pool_lock);
     }
     interrupts_restore(flags);
+}
+
+bool packet_let_reach(struct device_guard *card) {
+    lock_acquire(&pool_lock);
+    bool ok = card_count < MAX_CARDS;
+    for (uint64_t i = 0; ok && i < total / 2; i++) ok = dma_allow(card, buffer_pages[i], PAGE_SIZE, true);
+    if (ok) cards[card_count++] = card;
+    lock_release(&pool_lock);
+    return ok;
 }
 
 void packet_finish_checksum(struct packet *p) {

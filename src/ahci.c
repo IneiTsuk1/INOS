@@ -1,12 +1,14 @@
 #include "ahci.h"
 #include "blockdev.h"
+#include "devguard.h"
+#include "dma.h"
 #include "lock.h"
 #include "memory.h"
 #include "msi.h"
 #include "mutex.h"
 #include "pci.h"
-#include "pmm.h"
 #include "print.h"
+#include "storage.h"
 #include "string.h"
 #include "thread.h"
 #include "timer.h"
@@ -123,6 +125,7 @@ static int disk_count;
 
 struct controller {
     volatile uint8_t *hba;
+    struct device_guard *guard;
     bool interrupts;
 };
 static struct controller controllers[MAX_CONTROLLERS];
@@ -307,7 +310,7 @@ static void ahci_give_up(struct blockdev *d) {
     a->running = 0;
     lock_release(&a->lock);
     mutex_unlock(&a->reset_lock);
-    if (lost) kprintf_error("AHCI: %s does not answer: trying again\n", d->name);
+    if (lost && !d->gone) kprintf_error("AHCI: %s does not answer: trying again\n", d->name);
     complete_slots(a, sent, lost, false);
 }
 
@@ -335,20 +338,17 @@ static bool setup_port(struct ahci_disk *a, const struct controller *c, int numb
     a->port = port;
     a->port_number = number;
     if (!port_stop(port)) return false;
-    uint64_t lists = pmm_alloc_page();                  /* command list (1 KiB) + FIS area (256 B) */
+    uint64_t lists = 0, tables = 0, answer = 0;         /* lists: commands (1 KiB) + FIS area (256 B) */
     uint64_t table_pages = MAX_SLOTS * TABLE_BYTES / PAGE_SIZE;
-    uint64_t tables = pmm_alloc_contiguous(table_pages, PAGE_SIZE);
-    uint64_t answer = pmm_alloc_page();
-    if (!lists || !tables || !answer) {
-        if (lists) pmm_free_page(lists);
-        if (tables) pmm_free_contiguous(tables, table_pages);
-        if (answer) pmm_free_page(answer);
+    a->list = dma_alloc(c->guard, 1, PAGE_SIZE, &lists);
+    a->tables = dma_alloc(c->guard, table_pages, PAGE_SIZE, &tables);
+    const uint16_t *id = dma_alloc(c->guard, 1, PAGE_SIZE, &answer);
+    if (!a->list || !a->tables || !id) {
+        if (lists) dma_free(c->guard, lists, 1);
+        if (tables) dma_free(c->guard, tables, table_pages);
+        if (answer) dma_free(c->guard, answer, 1);
         return false;
     }
-    memset(phys_to_virt(lists), 0, PAGE_SIZE);
-    memset(phys_to_virt(tables), 0, table_pages * PAGE_SIZE);
-    a->list = phys_to_virt(lists);
-    a->tables = phys_to_virt(tables);
     a->tables_phys = tables;
     wr(port, PORT_IE, 0);
     wr(port, PORT_CLB, (uint32_t)lists);
@@ -360,21 +360,20 @@ static bool setup_port(struct ahci_disk *a, const struct controller *c, int numb
     port_start(port);
 
     /* IDENTIFY: the model, and the size (words 100-103, 48-bit LBA). */
-    const uint16_t *id = phys_to_virt(answer);
     if (!identify(a, answer)) {
-        port_stop(port);                                /* before its memory goes */
-        pmm_free_page(answer);
-        pmm_free_page(lists);
-        pmm_free_contiguous(tables, table_pages);
+        if (!port_stop(port)) return false;             /* it may still use its memory: that stays taken */
+        dma_free(c->guard, answer, 1);
+        dma_free(c->guard, lists, 1);
+        dma_free(c->guard, tables, table_pages);
         return false;
     }
     struct blockdev *d = &a->dev;
+    char model[40];
     for (int i = 0; i < 20; i++) {
-        d->model[i * 2] = (char)(id[27 + i] >> 8);
-        d->model[i * 2 + 1] = (char)(id[27 + i] & 0xFF);
+        model[i * 2] = (char)(id[27 + i] >> 8);
+        model[i * 2 + 1] = (char)(id[27 + i] & 0xFF);
     }
-    d->model[40] = '\0';
-    for (int i = 39; i >= 0 && d->model[i] == ' '; i--) d->model[i] = '\0';
+    blockdev_set_model(d, model, sizeof(model));
     uint64_t sectors = id[100] | (uint64_t)id[101] << 16 | (uint64_t)id[102] << 32 | (uint64_t)id[103] << 48;
     if (sectors == 0) sectors = id[60] | (uint32_t)id[61] << 16;
     int index = (int)(a - disks);
@@ -389,44 +388,50 @@ static bool setup_port(struct ahci_disk *a, const struct controller *c, int numb
     a->ncq = (cap & CAP_NCQ) && id[76] != 0xFFFF && (id[76] & (1u << 8));
     int depth = CAP_SLOTS(cap);
     if (a->ncq && (id[75] & 31) + 1 < depth) depth = (id[75] & 31) + 1;
-    pmm_free_page(answer);
-    if (size < SECTOR_SIZE || size > PAGE_SIZE || (size & (size - 1))) {
-        kprintf("AHCI: %s has %u-byte sectors: not used\n", d->name, size);
-        port_stop(port);
+    dma_free(c->guard, answer, 1);
+    if (!blockdev_set_size(d, sectors, size)) {
+        if (port_stop(port)) {
+            dma_free(c->guard, lists, 1);
+            dma_free(c->guard, tables, table_pages);
+        }
         return false;
     }
-    d->sector_size = size;
-    sectors *= size / SECTOR_SIZE;
-    d->sectors = sectors;
     d->max_sectors = BLK_MAX_SECTORS;
     d->depth = depth;
     d->flush_alone = a->ncq;                            /* ATA: queued and other commands do not mix */
     d->no_interrupt = !c->interrupts;
     d->ops = &ahci_ops;
+    d->guard = c->guard;
     d->driver = a;
     wr(port, PORT_IS, 0xFFFFFFFF);
     if (c->interrupts) wr(port, PORT_IE, IE_WANTED);
-    kprintf("AHCI: %s: %s, %lu MiB, %s\n", d->name, d->model, sectors / 2048,
+    kprintf("AHCI: %s: %s, %lu MiB, %s\n", d->name, d->model, d->sectors / 2048,
             a->ncq ? "with command queuing" : "no command queuing");
     return true;
+}
+
+static void ahci_lost(void *controller) {
+    const struct controller *c = controller;
+    for (int i = 0; i < disk_count; i++) if (disks[i].hba == c->hba) storage_disk_lost(&disks[i].dev);
 }
 
 int ahci_init(void) {
     struct pci_device pci;
     for (int n = 0; n < MAX_CONTROLLERS && pci_find_nth(0x01, 0x06, 0x01, n, &pci); n++) {
-        uint64_t abar = pci_bar_address(&pci, 5);
-        if (abar == 0) continue;
-        pci_enable(&pci);
-        volatile uint8_t *hba = pci_map_mmio(abar, 0x1100);
-        if (hba == NULL) continue;
         struct controller *c = &controllers[n];
+        volatile uint8_t *hba = pci_map_bar(&pci, 5, 0, 0x100);
+        if (hba == NULL || (c->guard = guard_add(&pci, "ahci")) == NULL) continue;
+        pci_enable(&pci);
+        /* The registers of the ports there are: the last one's decide how many. */
+        uint32_t implemented = rd(hba, HBA_PI);
+        int ports = implemented ? 32 - __builtin_clz(implemented) : 0;
+        if (ports == 0 || pci_map_bar(&pci, 5, 0, 0x100 + (uint64_t)ports * 0x80) == NULL) continue;
         void *context = c;
         c->hba = hba;
         wr(hba, HBA_GHC, rd(hba, HBA_GHC) | GHC_AE);
         c->interrupts = msi_enable(&pci, 1, ahci_interrupt, &context) == 1;
         if (c->interrupts) wr(hba, HBA_GHC, rd(hba, HBA_GHC) | GHC_IE);
-        uint32_t implemented = rd(hba, HBA_PI);
-        for (int p = 0; p < 32 && disk_count < MAX_DISKS; p++) {
+        for (int p = 0; p < ports && disk_count < MAX_DISKS; p++) {
             if (!(implemented & (1u << p))) continue;
             volatile uint8_t *port = hba + 0x100 + p * 0x80;
             /* DET = 3: a device is there and talking; SIG: it is a disk. */
@@ -441,6 +446,7 @@ int ahci_init(void) {
             __atomic_store_n(&disk_count, disk_count + 1, __ATOMIC_RELEASE);
             blockdev_add(&a->dev);
         }
+        guard_on_cut(c->guard, ahci_lost, c);
     }
     return disk_count;
 }

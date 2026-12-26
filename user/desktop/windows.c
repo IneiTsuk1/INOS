@@ -154,6 +154,7 @@ struct window *window_add(int channel, const struct display_message *open, uint3
     if (x > screen.width - f.w) x = screen.width - f.w;
     w->x = x < 0 ? 0 : x;
     w->y = y < TOP_BAR ? TOP_BAR : y;
+    w->placed = true;
     struct window *top = top_window();
     if (top && !(open->flags & WINDOW_BEHIND)) {
         top->next = w;                          /* a new window opens on top */
@@ -262,6 +263,7 @@ void move_window(struct window *w, int x, int y) {
     if (y < TOP_BAR) y = TOP_BAR;               /* keep the title bar reachable */
     if (y > screen.height - 8) y = screen.height - 8;
     if (x == w->x && y == w->y) return;
+    w->placed = false;
     if (!hidden(w)) damage_window(w);           /* where it was ... */
     w->goal.x += x - w->x;                      /* a new size that is on its way comes along */
     w->goal.y += y - w->y;
@@ -296,6 +298,7 @@ static int between(int value, int least, int most) {
 
 bool request_frame(struct window *w, struct rect frame, bool keep_right, bool keep_bottom) {
     if (!w->resizable) return false;
+    w->placed = false;
     int width = between(frame.w - 2 * BORDER, MIN_W, screen.width - 2 * BORDER);
     int height = between(frame.h - TITLE_H - BORDER, MIN_H, screen.height - TOP_BAR - TITLE_H - BORDER);
     int w_now = width + 2 * BORDER, h_now = height + TITLE_H + BORDER;
@@ -336,6 +339,16 @@ bool place_window(struct window *w, enum zone zone) {
 
 void work_area_changed(void) {
     for (struct window *w = bottom; w; w = w->next) {
-        if (w->zone != ZONE_FREE) request_frame(w, zone_rect(w->zone), zone_rect(w->zone).x > 0, false);
+        if (w->zone != ZONE_FREE) {
+            request_frame(w, zone_rect(w->zone), zone_rect(w->zone).x > 0, false);
+            continue;
+        }
+        /* One that opened before the dock was there comes out from under it.
+           Where the user put one, it stays. */
+        int over = w->y + frame_rect(w).h - work_bottom();
+        if (w->placed && over > 0) {
+            move_window(w, w->x, w->y - over);
+            w->placed = true;
+        }
     }
 }

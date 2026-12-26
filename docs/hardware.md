@@ -165,8 +165,114 @@ Try it: `make run-hw` (it adds `-device ich9-intel-hda -device
 hda-duplex`), then `run play /sounds/tone.wav`. `sound` shows the codec
 path and the counts.
 
+## Devices are not trusted
+
+A device can be broken, wrongly made, or built to attack the machine it is plugged
+into, and what it says is input like any other. No driver may use a number that
+comes from a device (a length, an index, an address, a count) before it is checked:
+
+- **Registers:** `pci_map_bar` maps part of a BAR, and only if the BAR has it. Where a
+  table of registers is, is often the device's own word. An address where memory is
+  gets refused.
+- **Finished requests:** an index or id is looked up among those there are, and the
+  request must be one that is under way. How many a queue says are finished is never
+  more than how many were sent.
+- **Lengths:** never more than the buffer that was given.
+- **Sizes and names of disks:** `blockdev_set_size` and `blockdev_set_model`.
+- **Waiting:** every wait for a device has an end.
+- **USB descriptors:** each length is checked against what was read; an endpoint
+  without a sensible packet size is not used.
+
+`devguard.c` keeps count: `guard_strike(guard, "what it did")` for what no working
+device does. The first four of a device are printed as `[device] 00:04.0 (virtio) ...`,
+and the `drivers` command lists every device in use, with its strikes. What a stranger
+can send *through* a device (a frame from the network, a stick's descriptors) is
+refused too, but is not a strike: the card or the controller did nothing wrong.
+
+`make faultytest` plays such devices. The NVMe, AHCI, IDE and sound drivers have
+the same checks, but QEMU has no way to make those devices lie, so nothing tests them.
+
+## Devices reach only their own memory (IOMMU)
+
+A device reads and writes memory by itself (DMA), past the CPU's page tables: one that
+is broken or hostile could change the kernel. An IOMMU is a page table for devices, and
+inos uses Intel's (VT-d) if the machine has one. `make IOMMU=1 run` gives QEMU's one.
+
+```
+ drivers          dma_alloc: queues, tables        blockdev.c: a request's pages,
+                  packet_let_reach: frames         from submit to complete
+                         \                           /
+ dma.h, iommu.c         dma_allow / dma_forbid / dma_flush        (generic)
+                                      |  struct iommu_ops
+ vtd.c                  root, context and page tables, invalidation, faults
+                        (for AMD's: another file with the same operations)
+```
+
+- **What is closed:** everything, from `iommu_init` on, which runs before any driver.
+  A device without a driver reaches nothing. `guard_add` makes the device's own page
+  tables, and if that fails the device is not used.
+- **What is open:** memory from `dma_alloc`, until `dma_free`. The pages of a disk request
+  only while it is under way: `blockdev.c` does that for each driver that sets
+  `blockdev.guard`. Network frames are open for good, as a pool of pages that hold nothing
+  else (which is why `struct packet` is not next to its buffer). Opening them one by one
+  would cost two trips through the IOMMU per frame.
+- **Addresses** stay the physical ones, so a driver works the same without an IOMMU.
+- **How often a page was allowed** is counted in its entry, in bits that the hardware
+  ignores: two requests can use the same page.
+- **Taking back** ends with `dma_flush`, which waits until the IOMMU has forgotten the
+  page. Only then does `blockdev_complete` tell anyone that the memory is free.
+- **Faults** come as an interrupt, and count as a strike against the device.
+- **No memory for a page table** would fail a disk write, so `vtd.c` keeps 32 pages back.
+- **Firmware:** memory that the DMAR table says it shares with a device stays open to that
+  device. A unit that only has the screen behind it stays off.
+- **Old PCI bridges** ask in their own name for all that is behind them. Those devices
+  share one set of tables.
+
+`iommu` lists what each device can reach, and `iommu test` has QEMU's `edu` card try to
+get at memory it was not given, may only read, or had to give back.
+
+What it does not do:
+
+- **Pages, not bytes:** what else is in a page of a request, the device can reach as well.
+- **Interrupts:** a device can still send any MSI; there is no interrupt remapping.
+- **From device to device:** PCI Express switches can pass that on without asking the IOMMU.
+- **Old virtio:** QEMU lets legacy virtio disks (the kind inos drives) past its IOMMU.
+  Their tables are kept all the same, but nobody looks at them.
+- **AMD's IOMMU**, and Intel units from before 2008 without queued invalidation.
+- **Never run on a real machine:** only QEMU's IOMMU was tried, with 3 and 4 levels of
+  tables and in caching mode. Memory shared with firmware was not: QEMU has none.
+
+## A device that misbehaves is cut off
+
+After 16 strikes in a minute (`devguard.c`) a device is cut off until the next boot:
+
+1. **At once**, from wherever the last strike was noticed, even an interrupt: bus mastering
+   goes off, and the IOMMU sends the device's accesses nowhere.
+2. **Then** the thread `devices` calls what the driver gave to `guard_on_cut`. That ends
+   the requests under way with an error, and has the rest of the kernel go on:
+
+| Device | What happens |
+| --- | --- |
+| virtio, AHCI and NVMe disks | the disk is gone, as if pulled out (`storage_disk_lost`): open files give errors |
+| IDE | goes on without DMA, a word at a time: nothing is lost |
+| USB controller | everything on it is gone, as if pulled out |
+| Network card, sound card | as if there were none |
+
+If the root file system is on a disk that is cut off, inos stays up but cannot read its
+files. `drivers cut 00:05.0` tries it, and `make faultytest` does so for every kind of
+device while programs use it.
+
+This is a first step towards isolated drivers, and it is about **devices**. The drivers
+themselves still run in the kernel, with all its rights: a mistake in a driver's own code
+can still bring down inos. Moving drivers into programs would need interrupts and device
+registers handed to user space. What is here is what that would build on: each device
+has its own memory, and the kernel can take the device away from its driver at any time.
+
 ## Tests
 
+- `make IOMMU=1 selftest`: everything, with an IOMMU, and `iommu test`.
+- `make faultytest` (`tests/faultytest.py`): USB devices, virtio disks and disk names
+  that lie.
 - `make usbtest` (`tests/usbtest.py`): plugging in and pulling out sticks (unmounted,
   with a file open, and while programs write and map files), keyboards and mice,
   and hubs behind hubs, at boot and later.

@@ -1,0 +1,18 @@
+NAME
+    iommu - which memory each device can reach
+
+USAGE
+    iommu               the IOMMU, and how much each device can reach
+    iommu test          have QEMU's edu card try to reach what is not for it
+
+DESCRIPTION
+    A device reads and writes memory by itself. With an IOMMU it reaches only
+    the pages that its driver gave it: its queues, and the pages of a request
+    while that is under way. What it wants besides is stopped, printed as
+    [iommu] and [device], and counted as a strike (see drivers).
+
+    Without one, a device can reach all memory. QEMU: make IOMMU=1 run.
+    iommu=off on the kernel's command line (limine.conf) leaves it off.
+
+SEE ALSO
+    drivers

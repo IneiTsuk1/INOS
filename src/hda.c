@@ -1,5 +1,7 @@
 #include <stddef.h>
 #include "hda.h"
+#include "devguard.h"
+#include "dma.h"
 #include "sound.h"
 #include "memory.h"
 #include "pci.h"
@@ -83,6 +85,9 @@
 #define RING_PAGES   16             /* 64 KiB: 0.37 s at 44.1 kHz stereo */
 #define BDL_ENTRIES  4              /* the ring in 4 pieces               */
 #define TIMEOUT_MS   200
+#define MOST_TIMEOUTS 4             /* in a row: then the codec is not asked again */
+#define SEARCH_COMMANDS 20000       /* the most questions about how a codec is wired */
+#define NODES        128            /* a node's number has 7 bits */
 
 struct __attribute__((packed)) bdl_entry {
     uint64_t address;
@@ -95,6 +100,7 @@ static struct pci_device pci;
 static uint32_t *corb;              /* 256 commands      */
 static volatile uint64_t *rirb;     /* 256 responses: low 32 bits the answer */
 static uint16_t corb_wp, rirb_rp;
+static struct device_guard *guard;
 static uint64_t corb_phys;
 static volatile uint8_t *stream;    /* our output stream's descriptor */
 static uint8_t *ring;
@@ -104,6 +110,8 @@ static uint32_t vendor;
 static int dac = -1, pin = -1, mixer = -1;   /* the path: dac -> (mixer) -> pin */
 static uint16_t format;
 static uint64_t commands, timeouts;
+static int timeouts_in_a_row;
+static uint64_t last_command = UINT64_MAX;  /* while searching: `commands` may not get past this */
 
 static uint8_t  r8(uint32_t o)  { return regs[o]; }
 static uint16_t r16(uint32_t o) { return *(volatile uint16_t *)(regs + o); }
@@ -127,6 +135,9 @@ static bool wait_bits(volatile uint8_t *base, uint32_t offset, int size, uint32_
 /* Send one verb through the CORB and wait for its answer in the RIRB.
    Only one thread at a time: hda_init, then the sound thread. */
 static bool command(int node, uint32_t verb, uint32_t *answer) {
+    /* A codec that never answers, or that describes itself without end, would
+       hold up the boot for hours. */
+    if (timeouts_in_a_row >= MOST_TIMEOUTS || commands >= last_command) return false;
     uint32_t word = (uint32_t)codec << 28 | (uint32_t)node << 20 | verb;
     corb_wp = (corb_wp + 1) % CORB_ENTRIES;
     corb[corb_wp] = word;
@@ -137,10 +148,12 @@ static bool command(int node, uint32_t verb, uint32_t *answer) {
     while ((r16(RIRBWP) & 0xFF) == rirb_rp) {
         if (tsc_now() > until) {
             timeouts++;
+            timeouts_in_a_row++;
             return false;
         }
         __asm__ volatile ("pause");
     }
+    timeouts_in_a_row = 0;
     rirb_rp = (rirb_rp + 1) % RIRB_ENTRIES;
     if (answer) *answer = (uint32_t)rirb[rirb_rp];
     /* Clear the "responses came" flag. A controller counts responses up
@@ -169,14 +182,16 @@ static int widget_type(int node) {
     return (int)((parameter(node, P_WIDGET_CAPS) >> 20) & 0xF);
 }
 
-/* Entry `index` of a node's connection list (the nodes feeding it). */
+/* Entry `index` of a node's connection list (the nodes feeding it). -1 if
+   that is no node: the number goes into commands, next to the codec's own. */
 static int connection(int node, int index) {
     uint32_t count = parameter(node, P_CONNECTION_COUNT);
     bool long_form = count & 0x80;
     int per_word = long_form ? 2 : 4;
     uint32_t word = verb12(node, GET_CONNECTIONS, (uint8_t)(index / per_word * per_word));
     int shift = (index % per_word) * (long_form ? 16 : 8);
-    return (int)((word >> shift) & (long_form ? 0x7FFF : 0x7F));
+    uint32_t other = (word >> shift) & (long_form ? 0x7FFF : 0x7F);
+    return other < NODES ? (int)other : -1;
 }
 
 static int connection_count(int node) {
@@ -198,6 +213,7 @@ static bool find_dac_from(int from) {
     int n = connection_count(from);
     for (int i = 0; i < n; i++) {
         int c = connection(from, i);
+        if (c < 0) continue;
         int type = widget_type(c);
         if (type == TYPE_OUTPUT) {
             verb12(from, SET_CONNECTION, (uint8_t)i);
@@ -208,7 +224,7 @@ static bool find_dac_from(int from) {
             int m = connection_count(c);
             for (int j = 0; j < m; j++) {
                 int d = connection(c, j);
-                if (widget_type(d) != TYPE_OUTPUT) continue;
+                if (d < 0 || widget_type(d) != TYPE_OUTPUT) continue;
                 verb12(from, SET_CONNECTION, (uint8_t)i);
                 if (type == TYPE_SELECTOR) verb12(c, SET_CONNECTION, (uint8_t)j);
                 else verb4(c, SET_AMP, (uint16_t)(AMP_INPUT | AMP_LEFT | AMP_RIGHT | (uint16_t)j << 8));
@@ -226,12 +242,12 @@ static bool find_dac_from(int from) {
 static bool find_path(void) {
     uint32_t top = parameter(0, P_NODE_COUNT);
     int first_group = (int)((top >> 16) & 0xFF), groups = (int)(top & 0xFF);
-    for (int g = first_group; g < first_group + groups; g++) {
+    for (int g = first_group; g < first_group + groups && g < NODES; g++) {
         if ((parameter(g, P_GROUP_TYPE) & 0xFF) != 1) continue;     /* not audio */
         verb12(g, SET_POWER, 0);                                     /* D0: on */
         uint32_t nodes = parameter(g, P_NODE_COUNT);
         int first = (int)((nodes >> 16) & 0xFF), count = (int)(nodes & 0xFF);
-        for (int n = first; n < first + count; n++) {
+        for (int n = first; n < first + count && n < NODES; n++) {
             if (widget_type(n) != TYPE_PIN) continue;
             if (!(parameter(n, P_PIN_CAPS) & (1u << 4))) continue;  /* cannot output */
             uint32_t config = verb12(n, GET_CONFIG_DEFAULT, 0);
@@ -335,11 +351,8 @@ static bool controller_init(void) {
     timer_sleep(2);                                         /* codecs announce themselves in 521 us */
     w32(INTCTL, 0);                                         /* we poll */
 
-    uint64_t page = pmm_alloc_page();
-    if (page == 0) return false;
-    corb_phys = page;
-    corb = phys_to_virt(page);
-    memset(corb, 0, PAGE_SIZE);
+    corb = dma_alloc(guard, 1, PAGE_SIZE, &corb_phys);
+    if (corb == NULL) return false;
     rirb = (volatile uint64_t *)((uint8_t *)corb + 1024);   /* 1 KiB of commands, then 2 KiB of answers */
 
     w8(CORBCTL, 0);
@@ -370,11 +383,9 @@ static bool controller_init(void) {
 
 bool hda_init(void) {
     if (!pci_find(0x04, 0x03, &pci)) return false;          /* multimedia: HD audio */
-    uint64_t bar = pci_bar_address(&pci, 0);
-    if (bar == 0) return false;
+    regs = pci_map_bar(&pci, 0, 0, 0x80 + 0x20 * 30);       /* up to the last stream there can be */
+    if (regs == NULL || (guard = guard_add(&pci, "hda")) == NULL) return false;
     pci_enable(&pci);
-    regs = pci_map_mmio(bar, 0x4000);
-    if (regs == NULL) return false;
     if (!controller_init()) {
         kprintf("HDA: the controller did not come out of reset\n");
         return false;
@@ -383,10 +394,13 @@ bool hda_init(void) {
     for (int c = 0; c < 15; c++) {
         if (!(codecs & (1u << c))) continue;
         codec = c;
+        timeouts_in_a_row = 0;
+        last_command = commands + SEARCH_COMMANDS;
         vendor = parameter(0, P_VENDOR);
         if (find_path()) break;
         codec = -1;
     }
+    last_command = UINT64_MAX;
     if (codec < 0) {
         kprintf("HDA: no codec with an output\n");
         return false;
@@ -398,13 +412,9 @@ bool hda_init(void) {
     int inputs = (gcap >> 8) & 0xF, outputs = (gcap >> 12) & 0xF;
     if (outputs == 0) return false;
     stream = regs + 0x80 + 0x20 * inputs;                   /* the first output stream */
-    ring_phys = pmm_alloc_contiguous(RING_PAGES, PAGE_SIZE);
-    bdl_phys = pmm_alloc_page();
-    if (ring_phys == 0 || bdl_phys == 0) return false;
-    ring = phys_to_virt(ring_phys);
-    memset(ring, 0, RING_PAGES * PAGE_SIZE);
-    struct bdl_entry *bdl = phys_to_virt(bdl_phys);
-    memset(bdl, 0, PAGE_SIZE);
+    ring = dma_alloc(guard, RING_PAGES, PAGE_SIZE, &ring_phys);
+    struct bdl_entry *bdl = dma_alloc(guard, 1, PAGE_SIZE, &bdl_phys);
+    if (ring == NULL || bdl == NULL) return false;
     uint32_t piece = RING_PAGES * PAGE_SIZE / BDL_ENTRIES;
     for (int i = 0; i < BDL_ENTRIES; i++) {
         bdl[i].address = ring_phys + (uint64_t)i * piece;
@@ -413,6 +423,7 @@ bool hda_init(void) {
     driver.ring = ring;
     driver.ring_size = RING_PAGES * PAGE_SIZE;
     sound_register(&driver);
+    guard_on_cut(guard, sound_lost, NULL);
     kprintf("HDA: codec %d, DAC %d to pin %d\n", codec, dac, pin);
     return true;
 }

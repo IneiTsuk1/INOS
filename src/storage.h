@@ -28,5 +28,9 @@ void storage_disk_added(struct blockdev *disk);
    cannot go, because INOS runs from it: then its struct stays in use. */
 bool storage_disk_removed(struct blockdev *disk);
 
+/* The same for a disk whose device was cut off (guard_on_cut), with requests
+   that will never be answered. */
+void storage_disk_lost(struct blockdev *disk);
+
 /* Put every change on the disks (shutdown, reboot, the end of a test). */
 void storage_sync(void);

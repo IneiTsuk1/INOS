@@ -60,10 +60,8 @@ static int enable_msix(const struct pci_device *d, uint8_t cap, int wanted, msi_
     uint32_t control = pci_read32(d->bus, d->device, d->function, cap);
     uint32_t where = pci_read32(d->bus, d->device, d->function, cap + 4);
     int entries = (int)((control >> 16) & 0x7FF) + 1;
-    uint64_t bar = pci_bar_address(d, (int)(where & 7));
-    if (bar == 0) return 0;
     volatile struct msix_entry *table =
-        pci_map_mmio(bar + (where & ~7u), (uint64_t)entries * sizeof(struct msix_entry));
+        pci_map_bar(d, (int)(where & 7), where & ~7u, (uint64_t)entries * sizeof(struct msix_entry));
     if (table == NULL) return 0;
     int count = wanted < entries ? wanted : entries;
     int first = take_slots(&count, handler, contexts);
@@ -95,6 +93,15 @@ static int enable_msi(const struct pci_device *d, uint8_t cap, msi_handler handl
     pci_write32(d->bus, d->device, d->function, data_at, message_data(first));
     pci_write32(d->bus, d->device, d->function, cap, (control & ~MSI_COUNT_MASK) | MSI_ENABLE);
     return 1;
+}
+
+bool msi_take(msi_handler handler, void *context, uint32_t *address, uint32_t *data) {
+    int count = 1;
+    int first = take_slots(&count, handler, &context);
+    if (count == 0) return false;
+    *address = message_address(0);
+    *data = message_data(first);
+    return true;
 }
 
 int msi_enable(const struct pci_device *d, int wanted, msi_handler handler, void *const *contexts) {

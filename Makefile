@@ -36,7 +36,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES)) build/sha256.c.o
 
-.PHONY: run-hw all run debug test testdisks crashtest usbtest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
+.PHONY: run-hw all run debug test testdisks crashtest usbtest faultytest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -187,6 +187,12 @@ secure.iso: build/kernel limine.conf tools/make_secure_iso.sh $(KEYS)/db.key
 test.iso: build/kernel tests/limine.conf
 	$(call make_iso,tests/limine.conf,$@)
 
+# IOMMU=1 gives the machine an IOMMU (src/vtd.c): devices then reach only the
+# memory that drivers give them. More of its options: IOMMU=aw-bits=48,caching-mode=on
+IOMMU ?=
+comma := ,
+IOMMUFLAGS := $(if $(IOMMU),-device intel-iommu$(if $(filter-out 1,$(IOMMU)),$(comma)$(IOMMU)))
+
 # HEAPDEBUG=1 with run, selftest or stress boots the same kernel with
 # "heapdebug" on its command line: every kernel allocation is watched
 # (src/heapdebug.h).
@@ -225,9 +231,8 @@ NIC := -nic user,model=e1000e,hostfwd=udp::5555-:7,hostfwd=tcp::8080-:80
 # xsaveopt is for QEMU 8.2: with xsave but not xsaveopt, its emulator hangs on
 # the instruction that sets CR4.OSXSAVE.
 AVX ?= 1
-comma := ,
 QEMUCPU := qemu64,+smep,+smap,+rdrand,+fsgsbase$(if $(filter 1,$(AVX)),$(comma)+xsave$(comma)+xsaveopt$(comma)+avx$(comma)+avx2)
-QEMUFLAGS := -M q35 -cpu $(QEMUCPU) -smp 4 -device edu $(NIC) -m 256M -cdrom $(ISO) -serial stdio -no-reboot -boot d $(DISKFLAGS)
+QEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(QEMUCPU) -smp 4 -device edu $(NIC) -m 256M -cdrom $(ISO) -serial stdio -no-reboot -boot d $(DISKFLAGS)
 
 # ---- User programs ----------------------------------------------------------
 # Each user/NAME.c becomes a separate program, user/build/NAME.elf, linked
@@ -457,7 +462,7 @@ TESTCPU := $(QEMUCPU)
 ifeq ($(KVM),1)
 TESTCPU := $(TESTCPU),+tsc-deadline -accel kvm
 endif
-TESTQEMUFLAGS := -M q35 -cpu $(TESTCPU) -smp $(TESTCPUS) -device edu \
+TESTQEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -device edu \
                  -nic user,model=e1000e -m 256M -cdrom $(BENCH_FROM)/$(TESTISO) -serial stdio \
                  -display none -no-reboot -boot d \
                  -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
@@ -469,7 +474,7 @@ TESTQEMUFLAGS := -M q35 -cpu $(TESTCPU) -smp $(TESTCPUS) -device edu \
                  $(TESTDISKFLAGS) $(TESTHWFLAGS) \
                  -audiodev wav,id=snd0,path=$(TESTDIR)/test-audio.wav
 # The hardware tests boot myos.iso (the normal shell) on the same disks.
-HWQEMUFLAGS := -M q35 -cpu $(TESTCPU) -smp $(TESTCPUS) -m 256M -cdrom myos.iso \
+HWQEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -m 256M -cdrom myos.iso \
                -no-reboot -boot d -device piix3-ide,id=piix \
                -drive id=root,file=$(TESTDIR)/test-root.img,format=raw,if=none \
                -device ide-hd,drive=root,bus=piix.0,unit=0 \
@@ -570,6 +575,12 @@ usbtest: myos.iso root.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 	for i in 1 2; do python3 tools/make_disk.py $(TESTDIR)/test-stick$$i.img 8 mbr build/part.img; done
 	python3 tests/usbtest.py $(TESTDIR) $(HWQEMUFLAGS)
+
+# Devices that lie: USB devices and disks played by a script (tests/faultytest.py).
+faultytest: myos.iso root.img disk.img $(TESTDISKIMAGES)
+	$(call test_disks)
+	for i in 1 2; do python3 tools/make_disk.py $(TESTDIR)/test-stick$$i.img 8 mbr build/part.img; done
+	python3 tests/faultytest.py $(TESTDIR) $(HWQEMUFLAGS)
 
 # Cuts the power at many moments and checks what is left (tests/crash.py).
 crashtest: test.iso root.img

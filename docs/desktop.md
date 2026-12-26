@@ -76,7 +76,8 @@ windows and shortcuts work without it.
   of this workspace. A mark shows what is open, a longer blue one what has the
   keys. A click starts the program, brings its window to the front, or minimises it;
   with several windows, each click shows the next. Windows that fill the screen or a
-  part of it end above the dock; others can go under it.
+  part of it end above the dock, and so do new ones, also if they opened before the
+  dock was there; others can go under it.
 - **The launcher** (`user/launcher.c`): the INOS button, the first button in the
   dock or the Windows key (PS/2 or USB) opens it. Type to search, choose with the
   arrows or the mouse, Enter starts, Esc clears the search and then closes. At the
