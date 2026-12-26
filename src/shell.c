@@ -12,6 +12,7 @@
 #include "match.h"
 #include "vars.h"
 #include "ubsan.h"
+#include "heapdebug.h"
 #include "io.h"
 #include "keyboard.h"
 #include "pipe.h"
@@ -1260,6 +1261,13 @@ void shell_selftest(bool have_disk, bool have_files) {
     if (failed < 0) kprintf("selftest: cannot read %s\n", SELFTEST_SCRIPT);
     else kprintf("selftest: %d passed, %d failed\n", passed, failed);
     if (ubsan_list() > 0 && failed == 0) failed = 1;     /* a UBSan kernel (ubsan.h) */
+    /* The heap must be whole after all that, and nothing may have misused it. */
+    heap_check();
+    heap_report_pending();
+    if (heap_error_count() > 0) {
+        kprintf("selftest: FAILED: %lu heap errors ([HEAP] above)\n", heap_error_count());
+        if (failed == 0) failed = 1;
+    }
     storage_sync();                         /* fsck.fat checks the disk afterwards */
     kprintf(failed == 0 ? "selftest: PASS\n" : "selftest: FAIL\n");
     /* QEMU's isa-debug-exit ends QEMU with exit code (value << 1) | 1:

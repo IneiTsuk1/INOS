@@ -12,6 +12,7 @@ ps
 
 # Manual pages: the text files in /man, and the short ones made from the table
 man slabs | grep "slabs flush"
+man heap | grep "heap leaks"
 man uptime | grep "how long since"
 run man shutdown | grep "shutdown -r"
 run man no-such-command 2> /tmp/e.txt; grep "no manual page" /tmp/e.txt
@@ -286,6 +287,12 @@ run spawnbench
 # The profiler: sample while a program and the disk are busy
 prof start; run sysbench; bench disk; prof stop
 prof | grep "samples at"
+
+# The kernel heap: misuse made on purpose is found, and there was no other
+heap
+heap test
+heap check
+heap | grep "Heap errors found: 0"
 
 # kmalloc's slab caches: churn, then check memory still copies right
 bench alloc | grep "all memory back"

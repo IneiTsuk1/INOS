@@ -83,7 +83,9 @@ instead, and ends QEMU with the verdict.
 - **Pages** come from `pmm.c`: a buddy allocator with a small cache on each CPU.
   Code that needs one page calls `pmm_alloc_page`; only DMA needs more in a row.
 - **Kernel memory** comes from `kmalloc`: slab caches up to 1 KiB, a page up to
-  4 KiB, `vmalloc` above.
+  4 KiB, `vmalloc` above. `heapdebug` on the kernel's command line watches
+  every allocation ([testing.md](testing.md)). The first-fit heap is only used with
+  `slabs off`.
 - **Programs' memory** is a list of areas (`vm_area`, `mmap.c`). Nothing is
   mapped until it is touched: the page fault handler finds the area and fills
   the page with zeros, from a file, from swap, or with a copy of a page that
