@@ -1,4 +1,5 @@
 #include "lapic.h"
+#include "cpu_features.h"
 #include "profile.h"
 #include "memory.h"
 #include "vmm.h"
@@ -10,6 +11,7 @@
 #include "lock.h"
 #include "nmi.h"
 #include "refclock.h"
+#include "panic.h"
 
 /* Local APIC registers: offsets from its base address. Each is 32 bits,
    on a 16-byte boundary. Every CPU sees ITS OWN local APIC at the same address. */
@@ -36,7 +38,7 @@
 static volatile uint32_t *lapic;
 uint64_t tsc_per_ms;                    /* tsc.h */
 static uint32_t counts_per_tick;     /* timer counts in 10 ms (one 100 Hz tick) */
-static bool tsc_deadline;            /* CPUID.1:ECX bit 24: the TSC-deadline mode */
+static bool tsc_deadline;            /* in the TSC-deadline mode */
 
 static uint32_t lapic_read(uint32_t reg) {
     return lapic[reg / 4];
@@ -60,8 +62,7 @@ void lapic_init_bsp(void) {
     uint64_t lapic_phys = read_msr(0x1B) & 0xFFFFF000;   /* IA32_APIC_BASE */
     uint64_t lapic_virt = lapic_phys + hhdm_offset;
     if (!vmm_map(lapic_virt, lapic_phys, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE)) {
-        kprintf("LAPIC: out of memory for page tables\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+        panic("LAPIC: out of memory for page tables");
     }
     lapic = (volatile uint32_t *)lapic_virt;
 
@@ -146,13 +147,13 @@ void lapic_timer_init(void) {
     if (!measure_with_refclock(&counts_per_tick)) measure_with_pit(&counts_per_tick);
     lapic_write(LAPIC_TIMER_INITIAL, 0);                 /* stop it */
 
-    uint32_t eax, ebx, ecx, edx;
-    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
-    tsc_deadline = (ecx >> 24) & 1;
+    tsc_deadline = cpu_has.tsc_deadline;
     if (tsc_deadline && !tsc_deadline_works()) {
         kprintf("Local APIC timer: the CPU's TSC-deadline mode does not work\n");
         tsc_deadline = false;
     }
+    cpu_on.tsc_deadline = tsc_deadline;
+    cpu_on.invariant_tsc = cpu_has.invariant_tsc;       /* the clocks count on it */
     kprintf("Local APIC timer: %u counts per 10 ms; TSC: %lu MHz; %s; measured against %s\n",
             counts_per_tick, tsc_per_ms / 1000, tsc_deadline ? "TSC-deadline mode" : "one-shot mode",
             refclock_name() ? refclock_name() : "the PIT");
@@ -287,6 +288,13 @@ void lapic_send_nmi(uint32_t lapic_id) {
        the CPU runs IDT entry 2 even with interrupts off. */
     lapic_write(LAPIC_ICR_LOW, (4u << 8) | ICR_ASSERT);
     interrupts_restore(flags);
+}
+
+void lapic_send_nmi_now(uint32_t lapic_id) {
+    if (lapic == NULL) return;
+    for (int i = 0; i < 1000000 && (lapic_read(LAPIC_ICR_LOW) & ICR_PENDING); i++) __asm__ volatile ("pause");
+    lapic_write(LAPIC_ICR_HIGH, lapic_id << 24);
+    lapic_write(LAPIC_ICR_LOW, (4u << 8) | ICR_ASSERT);
 }
 
 void ipi_received(void) {

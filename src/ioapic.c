@@ -5,6 +5,7 @@
 #include "vmm.h"
 #include "print.h"
 #include "lock.h"
+#include "panic.h"
 
 /* MADT entries we use. Each starts with a type byte and a length byte. */
 #define MADT_IO_APIC  1
@@ -89,8 +90,7 @@ bool ioapic_init(void) {
 
     uint64_t virt = io_apic_phys + hhdm_offset;
     if (!vmm_map(virt, io_apic_phys, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE)) {
-        kprintf("IOAPIC: out of memory for page tables\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+        panic("IOAPIC: out of memory for page tables");
     }
     ioapic = (volatile uint32_t *)virt;
     inputs = ((ioapic_read(IOAPIC_VERSION) >> 16) & 0xFF) + 1;

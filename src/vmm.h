@@ -61,6 +61,11 @@ bool vmm_map(uint64_t virt, uint64_t phys, uint64_t flags);
 /* The physical address that `virt` is mapped to, or 0 if it is not mapped. */
 uint64_t vmm_translate(uint64_t virt);
 
+/* Can the 8 bytes at this kernel address be read without a fault? It looks in
+   the page tables the CPU uses now, takes no lock, and says no to addresses
+   of programs: for code that follows pointers which may be broken. */
+bool vmm_readable(uint64_t virt);
+
 /* Is `virt` on a page that user mode may access? With `writable`, the
    page must also be one that user mode may write to. */
 bool vmm_is_user_page(uint64_t virt, bool writable);

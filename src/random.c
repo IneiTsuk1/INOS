@@ -1,15 +1,9 @@
 #include <stdbool.h>
 #include "random.h"
-
-/* CPUID leaf 1, ECX bit 30: does the CPU have RDRAND? */
-static bool have_rdrand(void) {
-    uint32_t eax, ebx, ecx, edx;
-    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
-    return ecx & (1u << 30);
-}
+#include "cpu_features.h"
 
 uint64_t random_u64(void) {
-    if (have_rdrand()) {
+    if (cpu_on.rdrand) {
         for (int i = 0; i < 10; i++) {          /* it can fail for a moment */
             uint64_t value;
             bool ok;

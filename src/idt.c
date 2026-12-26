@@ -6,7 +6,8 @@
 #include "profile.h"
 #include "gdt.h"
 #include "print.h"
-#include "console.h"
+#include "panic.h"
+#include "backtrace.h"
 #include "irq.h"
 #include "thread.h"
 #include "syscall.h"
@@ -106,20 +107,38 @@ void idt_load(void) {
     __asm__ volatile ("lidt %0" : : "m"(pointer));
 }
 
-static void halt_forever(void) {
-    for (;;) {
-        __asm__ volatile ("cli; hlt");
-    }
+const char *idt_exception_name(uint64_t vector) {
+    return vector < 32 ? exception_names[vector] : "an interrupt";
+}
+
+/* The address a page fault was about. (A double fault, 8, comes from one on
+   a stack's guard page.) */
+static inline uint64_t read_cr2(void) {
+    uint64_t cr2;
+    __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+    return cr2;
 }
 
 static void dispatch(struct interrupt_frame *frame);
 
 /* Called by common_stub in interrupts.asm for every interrupt. On the way
    back to a user program, run its signal handler first if a signal waits
-   (signal.c): Ctrl+C reaches a program that never makes a system call. */
-void interrupt_dispatch(struct interrupt_frame *frame) {
+   (signal.c): Ctrl+C reaches a program that never makes a system call.
+   (No canary: it is read through GS, which is checked here first.) */
+__attribute__((no_stack_protector)) void interrupt_dispatch(struct interrupt_frame *frame) {
+    if (frame->vector < 32 && (frame->cs & 3) == 0 && (panic_started() || !panic_gs_valid())) {
+        panic_exception(frame, read_cr2());
+    }
     dispatch(frame);
     if ((frame->cs & 3) == 3 && frame->vector != 0x80) signal_deliver(frame);
+}
+
+/* Where the kernel was, for a bug that ends only its thread. */
+static void print_trace(const struct interrupt_frame *frame) {
+    struct backtrace trace;
+    backtrace_from(&trace, frame->rip, frame->rsp, frame->rbp);
+    kprintf_error("[kernel] the bug is here:\n");
+    backtrace_print(&trace, kprintf_error);
 }
 
 static void dispatch(struct interrupt_frame *frame) {
@@ -180,11 +199,9 @@ static void dispatch(struct interrupt_frame *frame) {
         return;
     }
 
-    /* The address a page fault was about. Read once, before anything can
-       sleep: another thread's fault on this CPU changes it. (A double fault, 8,
-       comes from one on a stack's guard page.) */
-    uint64_t cr2 = 0;
-    if (frame->vector == 14 || frame->vector == 8) __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+    /* Read once, before anything can sleep: another thread's fault on this
+       CPU changes it. */
+    uint64_t cr2 = frame->vector == 14 || frame->vector == 8 ? read_cr2() : 0;
 
     /* A page fault on a page that is promised but not there yet (demand
        paging), or a write to a copy-on-write page after fork (mmap.c):
@@ -249,7 +266,8 @@ static void dispatch(struct interrupt_frame *frame) {
                 (frame->error_code & 0x01) ? "SMAP stopped the kernel touching user memory" :
                                              "the kernel touched an unmapped user address";
             kprintf_error("\n[kernel] thread %d: %s at %p\n", t->id, what, (void *)cr2);
-            kprintf_error("[kernel] the bug is at %p; ending the thread.\n", (void *)frame->rip);
+            print_trace(frame);
+            kprintf_error("[kernel] ending the thread.\n");
             thread_exit();
         }
     }
@@ -266,6 +284,7 @@ static void dispatch(struct interrupt_frame *frame) {
         if (kstack_is_guard(cr2) && t->stack != NULL && t->mutexes_held == 0) {
             kprintf_error("\n[kernel] thread %d (%s): kernel stack overflow, it touched the guard page at %p\n",
                           t->id, t->name, (void *)cr2);
+            print_trace(frame);
             kprintf_error("[kernel] ending the thread.\n");
             thread_exit();
         }
@@ -280,14 +299,5 @@ static void dispatch(struct interrupt_frame *frame) {
         return;
     }
 
-    kprintf("\n*** KERNEL PANIC: %s (vector %lu) ***\n",
-            exception_names[frame->vector], frame->vector);
-    kprintf("Error code: 0x%lx\n", frame->error_code);
-    if (frame->vector == 14) kprintf("Bad address (CR2): %p\n", (void *)cr2);
-    kprintf("RIP=%p  RSP=%p  RFLAGS=0x%lx\n", (void *)frame->rip, (void *)frame->rsp, frame->rflags);
-    kprintf("RAX=%016lx RBX=%016lx RCX=%016lx RDX=%016lx\n", frame->rax, frame->rbx, frame->rcx, frame->rdx);
-    kprintf("RSI=%016lx RDI=%016lx RBP=%016lx\n", frame->rsi, frame->rdi, frame->rbp);
-    kprintf("System halted.\n");
-    console_take_over();            /* the desktop may have the screen */
-    halt_forever();
+    panic_exception(frame, cr2);
 }

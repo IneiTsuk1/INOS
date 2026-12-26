@@ -153,6 +153,10 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: make MKE2FS=$MKE2FS usbtest
 
+      - name: Kernel panics
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: make MKE2FS=$MKE2FS panictest
+
       - name: A power cut at many moments
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: make MKE2FS=$MKE2FS crashtest

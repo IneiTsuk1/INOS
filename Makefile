@@ -10,6 +10,7 @@ CFLAGS := --target=x86_64-unknown-linux-gnu -std=gnu11 -O2 -g -Iinclude \
           -mstack-protector-guard=tls -mstack-protector-guard-reg=gs \
           -mstack-protector-guard-offset=16 \
           -fno-stack-check \
+          -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer \
           -fPIE -fvisibility=hidden -mno-red-zone \
           -mno-80387 -mno-mmx -mno-sse -mno-sse2
 # The two deliberately buggy system calls of the exploit demo (step 39) are
@@ -36,7 +37,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES))
 
-.PHONY: run-hw all run debug test testdisks crashtest usbtest selftest hwtest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
+.PHONY: run-hw all run debug test testdisks crashtest usbtest panictest selftest hwtest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -475,6 +476,10 @@ usbtest: myos.iso root.img disk.img $(TESTDISKIMAGES)
 	for i in 1 2; do python3 tools/make_disk.py $(TESTDIR)/test-stick$$i.img 8 mbr build/part.img; done
 	python3 tests/usbtest.py $(TESTDIR) $(HWQEMUFLAGS)
 
+# Every way the kernel can panic, and whether its last report is right.
+panictest: myos.iso test.iso root.img
+	python3 tests/panictest.py $(TESTDIR) $(MKE2FS) "$(TESTCPU)"
+
 # Cuts the power at many moments and checks what is left (tests/crash.py).
 crashtest: test.iso root.img
 	MKE2FS=$(MKE2FS) python3 tests/crash.py build/crash $(CRASHES)
@@ -492,7 +497,7 @@ check-docs:
 # computer with the address and undefined-behaviour sanitizers, and run. Two
 # programs, because the kernel and the C library both have a memcpy. Their
 # symbols get "inos_" in front, so they do not replace the host's own.
-UNIT_KERNEL := path match vars string print partition
+UNIT_KERNEL := path match vars string print klog partition
 UNIT_LIBC := printf strtod scanf malloc utf8 sha256 crypt string stdlib time inflate math getopt undo
 UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Iinclude \
                -ffunction-sections -fdata-sections -fno-omit-frame-pointer \

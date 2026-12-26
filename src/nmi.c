@@ -1,9 +1,12 @@
+#include <stddef.h>
 #include "nmi.h"
 #include "cpu.h"
+#include "cpu_features.h"
 #include "lapic.h"
 #include "thread.h"
 #include "print.h"
-#include "console.h"
+#include "panic.h"
+#include "backtrace.h"
 #include "string.h"
 #include "lock.h"
 #include "shell.h"
@@ -17,14 +20,6 @@ bool fsgsbase_on;
 /* Return from exceptions inside an NMI handler without iretq (nmi.asm).
    The nmi nested unsafe command switches it off, to show why. */
 bool nmi_safe_return = true;
-
-/* What nmi_entry (nmi.asm) saved: the 15 registers it pushed, then the
-   frame the CPU pushed. */
-struct nmi_frame {
-    uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
-    uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
-    uint64_t rip, cs, rflags, rsp, ss;
-};
 
 /* What each CPU found when its NMI arrived. The NMI handler only fills
    this in: printing could deadlock, if the NMI interrupted code that
@@ -52,18 +47,17 @@ struct lockup {
     bool user_mode;
     int thread_id;
     char thread_name[16];
+    struct backtrace trace;     /* how it got there, if not in user mode  */
 };
 static struct lockup lockups[MAX_CPUS];
 
 void fsgsbase_init_cpu(bool use) {
-    uint32_t eax, ebx, ecx, edx;
-    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7), "c"(0));
     uint64_t cr4;
     __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
-    if (use && (ebx & 1)) cr4 |= CR4_FSGSBASE;
+    if (use && cpu_has.fsgsbase) cr4 |= CR4_FSGSBASE;
     else cr4 &= ~CR4_FSGSBASE;
     __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4));
-    fsgsbase_on = (cr4 & CR4_FSGSBASE) != 0;
+    fsgsbase_on = cpu_on.fsgsbase = (cr4 & CR4_FSGSBASE) != 0;
 }
 
 /* nmi nested: one CPU's NMI handler hits a breakpoint (int3), and while
@@ -93,20 +87,30 @@ static void nested_test_step(struct cpu *c) {
     }
 }
 
+void nmi_frame_convert(const struct nmi_frame *from, int vector, struct interrupt_frame *to) {
+    memcpy(to, from, offsetof(struct nmi_frame, rip));      /* the 15 registers */
+    to->vector = (uint64_t)vector;
+    to->error_code = 0;
+    to->rip = from->rip;
+    to->cs = from->cs;
+    to->rflags = from->rflags;
+    to->rsp = from->rsp;
+    to->ss = from->ss;
+}
+
 /* Called by nmi_entry when an NMI arrives while this CPU is still in its
    NMI handler: the first NMI's frame is gone, so there is no going back. */
-__attribute__((noreturn)) void nmi_nested_panic(void) {
-    kprintf_error("\n*** KERNEL PANIC on CPU %d: an NMI arrived inside an NMI handler ***\n"
-                  "The breakpoint's iretq let it in early, and its frame went over\n"
-                  "the first NMI's frame on the same IST stack.\nCPU %d halted.\n",
-                  cpu_current()->index, cpu_current()->index);
-    console_take_over();
-    for (;;) __asm__ volatile ("cli; hlt");
+__attribute__((noreturn)) void nmi_nested_panic(const struct nmi_frame *frame) {
+    struct interrupt_frame registers;
+    nmi_frame_convert(frame, 2, &registers);
+    panic_with(&registers, "an NMI arrived inside an NMI handler: a breakpoint's iretq let it in early, "
+               "and its frame went over the first one's");
 }
 
 /* Called by nmi_entry, with the kernel's GS loaded. Keep it short, and
    take no locks: the NMI may have interrupted their holder. */
 void nmi_handler(struct nmi_frame *frame, uint64_t gs_before) {
+    if (panic_started()) panic_stop_cpu(frame);     /* back only on the CPU that panicked */
     struct cpu *c = cpu_current();
     c->nmis++;
     if (nested_test.cpu == c->index && nested_test.stage != 0) {
@@ -117,6 +121,7 @@ void nmi_handler(struct nmi_frame *frame, uint64_t gs_before) {
     if (l->wanted) {
         l->rip = frame->rip;
         l->user_mode = (frame->cs & 3) == 3;
+        if (!l->user_mode) backtrace_from(&l->trace, frame->rip, frame->rsp, frame->rbp);
         struct thread *t = c->current;
         l->thread_id = t ? t->id : -1;
         memcpy(l->thread_name, t ? t->name : "?", sizeof(l->thread_name));
@@ -212,7 +217,11 @@ void nmi_report_all(bool hang) {
             kprintf("  CPU %d: did not answer\n", i);
             continue;
         }
-        kprintf("  CPU %d: %s at %p, ", i, r->user_mode ? "user mode" : "kernel", (void *)r->rip);
+        kprintf("  CPU %d: %s at %p", i, r->user_mode ? "user mode" : "kernel", (void *)r->rip);
+        uint64_t offset;
+        const char *name = r->user_mode ? NULL : ksyms_lookup(r->rip, NULL, &offset);
+        if (name) kprintf(" (%s+0x%lx)", name, offset);
+        kprintf(", ");
         if (r->thread_id < 0) kprintf("idle");          /* idle threads have no id */
         else kprintf("thread %d (%s)", r->thread_id, r->thread_name);
         kprintf(", interrupts %s\n", r->interrupts_on ? "on" : "OFF");
@@ -297,9 +306,7 @@ struct trap_record {
 static struct trap_record traps[MAX_CPUS];
 
 void mce_init_cpu(void) {
-    uint32_t eax, ebx, ecx, edx;
-    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
-    if (!(edx & (1u << 7)) || !(edx & (1u << 14))) return;     /* no MCE or MCA */
+    if (!cpu_has.mce || !cpu_has.mca) return;
     uint64_t cap = rdmsr64(MSR_MCG_CAP);
     if (cap & (1u << 8)) wrmsr64(MSR_MCG_CTL, ~0ull);           /* MCG_CTL is there */
     for (uint32_t bank = 0; bank < (cap & 0xFF); bank++) {
@@ -309,6 +316,7 @@ void mce_init_cpu(void) {
     uint64_t cr4;
     __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
     __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4 | CR4_MCE));
+    cpu_on.mce = cpu_on.mca = true;
 }
 
 void debug_handler(struct nmi_frame *frame, uint64_t gs_before) {
@@ -321,7 +329,6 @@ void debug_handler(struct nmi_frame *frame, uint64_t gs_before) {
 }
 
 void machine_check_handler(struct nmi_frame *frame, uint64_t gs_before) {
-    (void)frame;
     (void)gs_before;
     struct trap_record *t = &traps[cpu_current()->index];
     t->mce_count++;
@@ -337,10 +344,9 @@ void machine_check_handler(struct nmi_frame *frame, uint64_t gs_before) {
     }
     if (!(t->mcg_status & MCG_STATUS_RIPV)) {
         /* The CPU cannot say where to carry on: nothing to go back to. */
-        kprintf_error("\n*** KERNEL PANIC: machine check, bank %lu status 0x%016lx ***\nSystem halted.\n",
-                      t->mce_bank, t->mce_status);
-        console_take_over();
-        for (;;) __asm__ volatile ("cli; hlt");
+        struct interrupt_frame registers;
+        nmi_frame_convert(frame, 18, &registers);
+        panic_with(&registers, "machine check, bank %lu status 0x%016lx", t->mce_bank, t->mce_status);
     }
     /* Clear MCIP ("machine check in progress"): a second machine check
        while it is set shuts the CPU down. */
@@ -416,15 +422,13 @@ void watchdog_poll(void) {
             l->done = false;
             l->reported = true;
             c->lockups++;
-            uint64_t offset = 0;
-            const char *name = l->user_mode ? NULL : ksyms_lookup(l->rip, NULL, &offset);
             kprintf_error("\nwatchdog: CPU %d has had interrupts off for %lu ms: ", i,
                           tsc_to_us(now - l->since) / 1000);
             if (l->user_mode) kprintf_error("in user mode at %p", (void *)l->rip);
-            else if (name) kprintf_error("at %s+0x%lx", name, offset);
-            else kprintf_error("at %p", (void *)l->rip);
+            else kprintf_error("in the kernel");
             if (l->thread_id < 0) kprintf_error(" (idle)\n");
             else kprintf_error(" (thread %d, %s)\n", l->thread_id, l->thread_name);
+            if (!l->user_mode) backtrace_print(&l->trace, kprintf_error);
         }
     }
 }

@@ -36,6 +36,12 @@ bool power_init(void) {
     return acpi_power_button_init(pressed);
 }
 
+#define DEBUG_EXIT_PORT 0xF4            /* it exits with (value << 1) | 1 */
+
+void power_end_test(bool passed) {
+    outb(DEBUG_EXIT_PORT, passed ? 0 : 1);
+}
+
 void power_off(void) {
     storage_sync();                             /* the write-back cache, and clean marks */
     kprintf("Switching off.\n");

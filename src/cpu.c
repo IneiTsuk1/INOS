@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include "cpu.h"
+#include "cpu_features.h"
 #include "fpu.h"
 #include "limine.h"
 #include "print.h"
@@ -47,17 +48,15 @@ void ap_entry(struct limine_mp_info *info);
 
 /* The local APIC ID of the CPU running this, from the CPUID instruction
    (leaf 1, bits 24-31 of EBX). */
-static uint32_t lapic_id_now(void) {
-    uint32_t eax, ebx, ecx, edx;
-    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
-    return ebx >> 24;
+uint32_t cpu_apic_id(void) {
+    return cpuid(1, 0).ebx >> 24;
 }
 
 void cpu_init_bsp(void) {
     struct cpu *c = &cpus[0];
     c->self = c;
     c->index = 0;
-    c->lapic_id = lapic_id_now();
+    c->lapic_id = cpu_apic_id();
     c->online = true;
     cpu_count = 1;
     cpu_set_gs(c);
@@ -87,6 +86,13 @@ __attribute__((no_stack_protector)) void ap_main(struct cpu *c) {
     gdt_load(c);
     cpu_set_gs(c);              /* after gdt_load, which loads a 0 selector into GS */
     idt_load();
+    /* We switch the same things on here as on the first CPU, and threads
+       move between them: one that lacks something stays out. */
+    const char *missing;
+    if (!cpu_features_match(&missing)) {
+        kprintf("CPU %d: not used, it has no %s\n", c->index, missing);
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     protect_init_cpu();         /* SMEP and SMAP on this CPU too (step 39) */
     tlb_init_cpu();             /* global pages and PCIDs too (step 44) */
     vmm_init_pat_cpu();         /* the same PAT as the BSP: write-combining is entry 1 */

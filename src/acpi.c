@@ -6,6 +6,7 @@
 #include "vmm.h"
 #include "print.h"
 #include "string.h"
+#include "panic.h"
 
 /* Ask Limine where the RSDP is: the "root system description pointer"
    that the firmware left in memory, which leads to all the other tables. */
@@ -32,8 +33,7 @@ static void *map_physical(uint64_t phys, uint64_t length) {
     for (uint64_t page = first; page < phys + length; page += PAGE_SIZE) {
         if (vmm_translate(page + hhdm_offset)) continue;     /* already in the direct map */
         if (!vmm_map(page + hhdm_offset, page, PTE_WRITABLE | PTE_NO_EXECUTE)) {
-            kprintf("ACPI: out of memory for page tables\n");
-            for (;;) __asm__ volatile ("cli; hlt");
+            panic("ACPI: out of memory for page tables");
         }
     }
     return phys_to_virt(phys);

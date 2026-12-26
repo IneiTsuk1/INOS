@@ -56,6 +56,8 @@ syscall_entry:
 
     mov rdi, rsp                   ; struct interrupt_frame *
     call syscall_dispatch          ; interrupts stay off, as with int 0x80's gate
+global syscall_entry.return        ; the stack traces look for it (backtrace.c)
+.return:
 
     pop r15
     pop r14

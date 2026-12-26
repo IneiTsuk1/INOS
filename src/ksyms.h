@@ -16,6 +16,7 @@
    (0 if none). */
 int ksyms_init(const void *elf_file, uint64_t size, uint64_t virtual_base);
 
-/* The function that contains `address`, or NULL. *offset is how far into
+/* The function that contains `address`, or NULL. Takes no lock and uses no
+   memory, so a panic can call it. *offset is how far into
    it the address is, and *start where it starts (either may be NULL). */
 const char *ksyms_lookup(uint64_t address, uint64_t *start, uint64_t *offset);

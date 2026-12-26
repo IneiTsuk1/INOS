@@ -48,5 +48,9 @@ void lapic_send_ipi(uint32_t lapic_id, uint8_t vector);
 /* Send a non-maskable interrupt to one CPU (step 45). */
 void lapic_send_nmi(uint32_t lapic_id);
 
+/* The same for a panic, with interrupts off: it does not wait forever for a
+   local APIC that is busy, or not there. */
+void lapic_send_nmi_now(uint32_t lapic_id);
+
 /* Called for IPI_VECTOR. */
 void ipi_received(void);

@@ -8,6 +8,12 @@ echo The self-test is running
 uptime
 mem
 cpus
+cpuid | grep "NX: on"
+cat /proc/cpuinfo | grep "SMAP: on"
+protect off
+cpuid | grep "SMAP: not used"
+protect on
+cpuid | grep "SMAP: on"
 ps
 
 # Manual pages: the text files in /man, and the short ones made from the table

@@ -46,6 +46,20 @@ void serial_putc(char c) {
     outb(DATA, (uint8_t)c);
 }
 
+void serial_panic_putc(char c) {
+    static bool dead;                   /* it did not answer: lose no more time */
+    if (dead) return;
+    if (c == '\n') serial_panic_putc('\r');
+    int tries = 1000000;                /* a second or so: a byte takes 0.3 ms */
+    while ((inb(LINE_STATUS) & LSR_EMPTY) == 0) {
+        if (--tries == 0) {
+            dead = true;
+            return;
+        }
+    }
+    outb(DATA, (uint8_t)c);
+}
+
 /* ---- Input (item 51) ------------------------------------------------------ */
 
 static bool seen;

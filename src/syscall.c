@@ -15,6 +15,7 @@
 #include "path.h"
 #include "line.h"
 #include "protect.h"
+#include "cpu_features.h"
 #include "pmm.h"
 #include "memory.h"
 #include "tlb.h"
@@ -2411,4 +2412,5 @@ void syscall_init_cpu(void) {
        SMAP is on from the first instruction. */
     msr_write(MSR_SFMASK, RFLAGS_IF | RFLAGS_TF | RFLAGS_DF | RFLAGS_NT | RFLAGS_AC);
     msr_write(MSR_EFER, msr_read(MSR_EFER) | EFER_SCE);
+    cpu_on.syscall = true;                  /* every x86-64 CPU has it */
 }
