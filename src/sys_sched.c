@@ -1,5 +1,6 @@
 /* System calls that say how the CPUs are shared: scheduling classes and
    reservations (sched_setattr, sched_getattr), and a limit for a program. */
+#include "caps.h"
 #include "cpu.h"
 #include "syscall_internal.h"
 #include "syscall.h"
@@ -44,8 +45,8 @@ int64_t sys_sched_setattr(struct interrupt_frame *f) {
     if (error) return error;
     if (a.reserved != 0) return -EINVAL;
     if (!thread_may_act_on(id)) return -EPERM;
-    /* What takes the CPU from others is root's to give. */
-    if ((a.policy == SCHED_DEADLINE || a.nice < 0) && process_current()->euid != 0) return -EPERM;
+    /* What takes the CPU from others is not everyone's to give. */
+    if ((a.policy == SCHED_DEADLINE || a.nice < 0) && !caps_have(CAP_RESOURCES)) return -EPERM;
     return thread_set_sched(id, &a);
 }
 
@@ -70,5 +71,5 @@ int64_t sys_cpu_limit(struct interrupt_frame *f) {
     int64_t percent = (int64_t)ARG2;
     if (percent < -1 || percent > 100 * MAX_CPUS) return -EINVAL;
     if (!thread_may_act_on(id)) return -EPERM;
-    return thread_cpu_limit(id, (int)percent, process_current()->euid == 0);
+    return thread_cpu_limit(id, (int)percent, caps_have(CAP_RESOURCES));
 }

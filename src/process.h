@@ -58,7 +58,3 @@ void process_continued(struct child_status *status);
 
 /* A parent has ended: let go of its children's records (the reaper). */
 void process_forget_children(struct thread *t);
-
-/* Find a program file, looking for a bare name in /bin first. */
-struct vfs_node;
-bool process_find_program(const char *cwd, const char *path, struct vfs_node *file);

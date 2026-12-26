@@ -24,7 +24,7 @@ part of it is explained step by step there.
 | Programs | User mode, ELF programs loaded from disk, each with its own address space; a table-driven system call layer with POSIX-style calls and error numbers ([docs/syscalls.md](docs/syscalls.md)): `fork` with copy-on-write, `execve` with `argv` and `envp`, `waitpid`, `mmap`/`mprotect`/`brk`, pipes, `poll`, `sigaction` with masks, stop and continue, threads with futexes, floating point (each thread's x87, SSE and AVX state is saved); a C library with the standard and POSIX headers, buffered `FILE`s, exact floating-point `printf`, `strtod`, `scanf` and maths; a POSIX-style `/bin/sh` whose pipelines really run at once; the usual tools (`ls`, `grep`, `sort`, `cp` ...) as programs; and Lua 5.4 ([docs/userland.md](docs/userland.md)) |
 | Storage | Block devices for IDE (DMA), virtio-blk, AHCI (NCQ) and NVMe (a queue per CPU) disks with queued requests and MSI-X, sectors of 512 bytes to 4 KiB, MBR and GPT partitions, retries and read-only after disk errors; a block cache with read-ahead and write-back, whose pages mapped files share; read/write ext2 (with ext3's journal) and FAT32 (long names), tmpfs at `/tmp`, `/proc`; a virtual file system with a lock per mount and per file, `mount`/`umount`, clean/dirty marks checked at boot ([docs/storage.md](docs/storage.md)); file descriptors, tar |
 | Shell | Line editing and history, pipes whose commands run at once, redirection, variables, `man`, a full-screen text editor |
-| Security | Users and groups with ext2 permissions checked on every path, `login`, `su` and `passwd` with SHA-256-crypt hashes in `/etc/shadow`, set-user-id programs, a system call fuzzer in the self-test, stack canaries in the kernel and in programs, SMEP/SMAP, ASLR for programs and for the kernel itself (KASLR) ([docs/security.md](docs/security.md)) |
+| Security | Users and groups with ext2 permissions checked on every path, `login`, `su` and `passwd` with SHA-256-crypt hashes in `/etc/shadow`, set-user-id programs, capabilities that split root's power into parts, a system call fuzzer in the self-test, stack canaries in the kernel and in programs, SMEP/SMAP, ASLR for programs and for the kernel itself (KASLR) ([docs/security.md](docs/security.md)); kernel modules that load only if they are signed ([docs/modules.md](docs/modules.md)), and an image for UEFI Secure Boot ([docs/secure-boot.md](docs/secure-boot.md)) |
 | Apps | A file manager, a text editor, an image viewer, a calculator, a system monitor, a web browser (`http` only) and an application manager; apps are packages with a manifest, icon and permissions that the kernel enforces, installed with `app` or by a double click ([docs/apps.md](docs/apps.md)) |
 | Sessions | `/bin/init` runs the background services and starts crashed ones again; a login screen, a desktop that runs as the user, startup programs, and programs that close before the machine goes off ([docs/session.md](docs/session.md)) |
 | Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
@@ -37,7 +37,7 @@ part of it is explained step by step there.
 You need Linux (WSL on Windows works) with these tools:
 
 ```bash
-sudo apt install build-essential clang lld nasm xorriso qemu-system-x86 git curl dosfstools mtools e2fsprogs
+sudo apt install build-essential clang lld nasm xorriso qemu-system-x86 git curl dosfstools mtools e2fsprogs openssl
 ```
 
 (and `libclang-rt-18-dev`, or the one of your clang's version, for `make unit`).
@@ -201,6 +201,7 @@ Actions runs too:
 | `make analyze` | `clang --analyze` on the kernel and the programs |
 | `make UBSAN=1 selftest` | The self-test on a kernel that reports undefined behaviour |
 | `make stress` | Everything at once for a minute, then a check that no memory is missing |
+| `make secureboottest` | With UEFI Secure Boot on, the signed image boots and changed ones do not |
 | `make usbtest` | USB devices that are plugged in and pulled out, and hubs |
 | `make storagetest` | Disks under load, crashes, and damaged disks |
 | `make crashtest` | The ext2 journal after a power cut at many moments |
@@ -244,6 +245,10 @@ Actions runs too:
   them). `slabs` lists the caches; `bench alloc` times both ways. A slab page whose
   objects are all free goes back to the page allocator (one empty page per
   size is kept); `slabs flush` empties the per-CPU stacks first.
+- `heap` finds misuse of that memory. Double and invalid frees and damaged
+  free lists are always caught; `make run HEAPDEBUG=1` adds canaries, poisoned
+  freed memory, `heap top` (who holds memory) and `heap leaks`
+  ([docs/testing.md](docs/testing.md)).
 - The scheduler has priorities: `nice VALUE ID|NAME` (-10 runs first, 10
   last; `spin 10` starts at 10, and programs can call `nice()`). A thread
   that is passed over ages one step each time, so even nice 10 gets a turn.
@@ -319,11 +324,14 @@ Actions runs too:
 | Path | What |
 | --- | --- |
 | `src/` | The kernel |
+| `modules/` | Kernel modules; each `modules/NAME.c` becomes `/lib/modules/NAME.ko`, signed ([docs/modules.md](docs/modules.md)) |
+| `keys/` | Your private keys, made by `make` the first time. Not in git |
 | `user/` | User programs; each `user/NAME.c` becomes `/bin/NAME` |
 | `user/apps/` | Apps; each `user/apps/NAME/` becomes `/apps/NAME` ([docs/apps.md](docs/apps.md)) |
 | `user/packages/` | Apps that come as packages to install, in `/packages` |
 | `root/` | Files copied onto the ext2 disk (`root.img`, disk 0) |
 | `disk/` | Files copied onto the FAT32 disk (`disk.img`, disk 1) |
+| `tools/make_keys.sh`, `tools/sign_module.py`, `tools/make_secure_iso.sh` | Make the keys, sign the modules, and build `secure.iso` |
 | `tools/make_pictures.py` | Makes the BMP pictures in `root/pictures` |
 | `tools/make_disk.py` | Makes the partitioned test disks for `make test` |
 | `tools/make_wallpaper.py`, `tools/make_icons.py` | Make the desktop's wallpaper and icons, when `root.img` is built |

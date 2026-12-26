@@ -95,6 +95,7 @@ GitHub Actions, fails when it is out of date.
 | 115 | `SYS_SETEUID` | `seteuid` | 1 | `sys_seteuid` | [src/sys_proc.c](../src/sys_proc.c) | yes |
 | 116 | `SYS_SETGID` | `setgid` | 1 | `sys_setgid` | [src/sys_proc.c](../src/sys_proc.c) | yes |
 | 117 | `SYS_SETEGID` | `setegid` | 1 | `sys_setegid` | [src/sys_proc.c](../src/sys_proc.c) | yes |
+| 118 | `SYS_CAPABILITIES` | `capabilities` | 2 | `sys_capabilities` | [src/sys_proc.c](../src/sys_proc.c) | inos's own |
 | 130 | `SYS_UNAME` | `uname` | 1 | `sys_uname` | [src/sys_time.c](../src/sys_time.c) | yes |
 | 131 | `SYS_GETTIMEOFDAY` | `gettimeofday` | 2 | `sys_gettimeofday` | [src/sys_time.c](../src/sys_time.c) | yes |
 | 132 | `SYS_CLOCK_GETTIME` | `clock_gettime` | 2 | `sys_clock_gettime` | [src/sys_time.c](../src/sys_time.c) | yes |
@@ -148,5 +149,7 @@ GitHub Actions, fails when it is out of date.
 | 210 | `SYS_DISPLAY_CURSOR` | `display_cursor` | 4 | `sys_display_cursor` | [src/syscall.c](../src/syscall.c) | inos's own |
 | 211 | `SYS_DISPLAY_INFO` | `display_info` | 2 | `sys_display_info` | [src/syscall.c](../src/syscall.c) | inos's own |
 | 212 | `SYS_DENY` | `deny` | 2 | `sys_deny` | [src/sys_proc.c](../src/sys_proc.c) | inos's own |
+| 213 | `SYS_MODULE_LOAD` | `module_load` | 1 | `sys_module_load` | [src/sys_admin.c](../src/sys_admin.c) | inos's own |
+| 214 | `SYS_MODULE_UNLOAD` | `module_unload` | 1 | `sys_module_unload` | [src/sys_admin.c](../src/sys_admin.c) | inos's own |
 | 240 | `SYS_BUGGY_PEEK` | `buggy_peek` | 1 | `sys_buggy_peek` | [src/syscall.c](../src/syscall.c) | inos's own |
 | 241 | `SYS_BUGGY_CALL` | `buggy_call` | 1 | `sys_buggy_call` | [src/syscall.c](../src/syscall.c) | inos's own |

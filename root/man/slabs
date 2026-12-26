@@ -21,4 +21,4 @@ EXAMPLES
     slabs flush; mem; run stress 10; slabs flush; mem
 
 SEE ALSO
-    mem, pmm, bench
+    heap, mem, pmm, bench

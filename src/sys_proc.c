@@ -1,6 +1,7 @@
 /* System calls for processes, memory, signals and users. The table that
    points here is in syscall.c; docs/syscalls.md describes each call. */
 #include "syscall_internal.h"
+#include "caps.h"
 #include "heap.h"
 #include "mmap.h"
 #include "process.h"
@@ -148,7 +149,7 @@ int64_t sys_setpriority(struct interrupt_frame *f) {
     if (nice < -10) nice = -10;     /* inos has -10 to 10: anything else is clamped */
     if (nice > 10) nice = 10;
     if (!thread_may_act_on((int)id)) return -EPERM;     /* another user's program (item 71) */
-    if (nice < 0 && process_current()->euid != 0) return -EPERM;   /* only root raises priority */
+    if (nice < 0 && !caps_have(CAP_RESOURCES)) return -EPERM;
     return thread_set_nice((int)id, nice) ? 0 : -ESRCH;
 }
 
@@ -164,7 +165,7 @@ int64_t sys_setrlimit(struct interrupt_frame *f) {
     if (ARG1 >= RLIMIT_NLIMITS) return -EINVAL;
     if (!copy_from_user(&r, ARG2, sizeof(r))) return -EFAULT;
     if (r.rlim_cur > r.rlim_max) return -EINVAL;
-    if (r.rlim_max > t->limits[ARG1].rlim_max && t->euid != 0) return -EPERM;
+    if (r.rlim_max > t->limits[ARG1].rlim_max && !caps_have(CAP_RESOURCES)) return -EPERM;
     if (ARG1 == RLIMIT_NOFILE && r.rlim_max > MAX_FILES) return -EPERM;   /* the table's size */
     if (ARG1 == RLIMIT_DATA) {
         uint64_t most = USER_HEAP_MAX * 4096;
@@ -218,6 +219,8 @@ int64_t sys_spawn(struct interrupt_frame *f) {
     if (r.args == 0) args[0] = '\0';
     else if ((error = copy_string_from_user(args, r.args, sizeof(args)))) return error == -ENAMETOOLONG ? -E2BIG : error;
     if (r.nice < -10 || r.nice > 10) return -EINVAL;
+    /* As setpriority; but a child may have the priority we have ourselves. */
+    if (r.nice < 0 && r.nice < thread_current()->nice && !caps_have(CAP_RESOURCES)) return -EPERM;
     for (int i = 0; i < 3; i++) {
         if (r.fds[i] >= MAX_FILES || (r.fds[i] >= 0 && process_current()->files[r.fds[i]] == NULL)) {
             return -EBADF;
@@ -232,7 +235,8 @@ int64_t sys_spawn(struct interrupt_frame *f) {
 int64_t sys_deny(struct interrupt_frame *f) {
     struct thread *t = process_current();
     if ((ARG1 & ~(uint64_t)DENY_ALL) || (ARG2 & ~(uint64_t)DENY_AT_EXEC)) return -EINVAL;
-    __atomic_fetch_or(ARG2 & DENY_AT_EXEC ? &t->denied_at_exec : &t->denied, (uint32_t)ARG1, __ATOMIC_SEQ_CST);
+    if (ARG2 & DENY_AT_EXEC) __atomic_fetch_or(&t->denied_at_exec, (uint32_t)ARG1, __ATOMIC_SEQ_CST);
+    else caps_deny(t, (uint32_t)ARG1);
     return t->denied;
 }
 
@@ -356,11 +360,11 @@ int64_t sys_geteuid(struct interrupt_frame *f) { (void)f; return process_current
 int64_t sys_getgid(struct interrupt_frame *f) { (void)f; return process_current()->gid; }
 int64_t sys_getegid(struct interrupt_frame *f) { (void)f; return process_current()->egid; }
 
-/* POSIX: root may set any id; anyone else only back to its real id. */
+/* With CAP_USERS (root), any id; anyone else only back to its real id. */
 int64_t sys_setuid(struct interrupt_frame *f) {
     struct thread *t = process_current();
     uint32_t id = (uint32_t)ARG1;
-    if (t->euid == 0) t->uid = t->euid = id;
+    if (caps_have(CAP_USERS)) t->uid = t->euid = id;
     else if (id == t->uid) t->euid = id;
     else return -EPERM;
     return 0;
@@ -369,7 +373,7 @@ int64_t sys_setuid(struct interrupt_frame *f) {
 int64_t sys_seteuid(struct interrupt_frame *f) {
     struct thread *t = process_current();
     uint32_t id = (uint32_t)ARG1;
-    if (t->euid != 0 && id != t->uid) return -EPERM;
+    if (id != t->uid && !caps_have(CAP_USERS)) return -EPERM;
     t->euid = id;
     return 0;
 }
@@ -377,7 +381,7 @@ int64_t sys_seteuid(struct interrupt_frame *f) {
 int64_t sys_setgid(struct interrupt_frame *f) {
     struct thread *t = process_current();
     uint32_t id = (uint32_t)ARG1;
-    if (t->euid == 0) t->gid = t->egid = id;
+    if (caps_have(CAP_USERS)) t->gid = t->egid = id;
     else if (id == t->gid) t->egid = id;
     else return -EPERM;
     return 0;
@@ -386,7 +390,26 @@ int64_t sys_setgid(struct interrupt_frame *f) {
 int64_t sys_setegid(struct interrupt_frame *f) {
     struct thread *t = process_current();
     uint32_t id = (uint32_t)ARG1;
-    if (t->euid != 0 && id != t->gid) return -EPERM;
+    if (id != t->gid && !caps_have(CAP_USERS)) return -EPERM;
     t->egid = id;
     return 0;
+}
+
+/* capabilities(what, caps): see CAPS_ in inos/abi.h. Gives a set of CAP_ bits. */
+int64_t sys_capabilities(struct interrupt_frame *f) {
+    struct thread *t = process_current();
+    uint32_t caps = (uint32_t)ARG2;
+    if (ARG2 & ~(uint64_t)CAP_ALL) return -EINVAL;
+    switch (ARG1) {
+    case CAPS_NOW:
+        return caps ? -EINVAL : (int64_t)caps_of(t);
+    case CAPS_LIMIT:
+        __atomic_fetch_or(&t->caps_dropped, CAP_ALL & ~caps, __ATOMIC_SEQ_CST);
+        return caps_limit_of(t);
+    case CAPS_KEEP:
+        if (!caps_have(caps)) return -EPERM;
+        t->caps_kept = caps;
+        return caps;
+    }
+    return -EINVAL;
 }

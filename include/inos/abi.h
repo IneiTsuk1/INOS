@@ -384,6 +384,7 @@ struct unix_peer {
     int32_t pid;
     uint32_t uid, gid;
     uint32_t denied;            /* DENY_ bits: what it had given up */
+    uint32_t caps;              /* CAP_ bits: what it had           */
 };
 
 /* syscall_stats: one of these per call number, SYS_COUNT of them. */
@@ -477,6 +478,7 @@ struct channel_peer {
     int32_t pid;
     uint32_t uid, gid;
     uint32_t denied;            /* DENY_ bits: what it had given up */
+    uint32_t caps;              /* CAP_ bits: what it had           */
 };
 
 /* deny: what a program gives up, for itself and for all that it starts, and
@@ -492,3 +494,31 @@ struct channel_peer {
 #define DENY_ALL       63
 #define DENY_AT_EXEC    1       /* deny's second argument: not now, but for the program
                                    that execve or spawn starts next                  */
+
+/* Capabilities: what root may do and others may not, one by one
+   (docs/security.md). Root has all of them, unless it limits itself. */
+#define CAP_FILES        1      /* read and change every file and shared memory,
+                                   whoever owns it, and give files away              */
+#define CAP_READ_FILES   2      /* only read them, and search every directory        */
+#define CAP_USERS        4      /* become any user or group                          */
+#define CAP_PROCESSES    8      /* signals to, and priorities of, anyone's programs  */
+#define CAP_RESOURCES   16      /* a priority above normal, CPU reservations, and
+                                   higher hard and CPU limits                        */
+#define CAP_MOUNT       32      /* mount and umount                                  */
+#define CAP_NETWORK     64      /* the network card's address                        */
+#define CAP_POWER      128      /* restart the machine and switch it off             */
+#define CAP_DISPLAY    256      /* take the screen, keyboard and mouse; and manage the
+                                   windows of another user's desktop                 */
+#define CAP_SERVICES   512      /* what init does for others: services, restarting   */
+#define CAP_MODULES   1024      /* put a (signed) module in the kernel, and take it out */
+#define CAP_ALL       2047
+/* Those that are about the machine as a whole: a program that gave up any
+   right with deny has none of these. */
+#define CAP_MANAGE (CAP_MOUNT | CAP_NETWORK | CAP_POWER | CAP_DISPLAY | CAP_SERVICES | CAP_MODULES)
+
+/* capabilities(what, caps) */
+#define CAPS_NOW         0      /* which do I have? `caps` is 0                      */
+#define CAPS_LIMIT       1      /* never again have any but `caps`, nor may what I
+                                   start; gives what is left                         */
+#define CAPS_KEEP        2      /* still have `caps` when I am no longer root; I must
+                                   have them now                                     */

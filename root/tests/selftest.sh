@@ -12,6 +12,7 @@ ps
 
 # Manual pages: the text files in /man, and the short ones made from the table
 man slabs | grep "slabs flush"
+man heap | grep "heap leaks"
 man uptime | grep "how long since"
 run man shutdown | grep "shutdown -r"
 run man no-such-command 2> /tmp/e.txt; grep "no manual page" /tmp/e.txt
@@ -252,6 +253,10 @@ run lua /tests/luatest.lua
 # Security (items 71 to 75). Users and permissions: what the guest user may
 # not do, and login, su and passwd
 run permtest
+# Capabilities: root's power in parts, and an app's limits, whoever starts it
+run captest
+run caps list | grep "init"
+run caps run -l none cat /etc/shadow 2> /tmp/e.txt; grep "denied" /tmp/e.txt
 # Apps: what a program gives up with deny, manifests and packages (docs/apps.md)
 run apptest
 run app list | grep "Text Editor"
@@ -282,6 +287,12 @@ run spawnbench
 # The profiler: sample while a program and the disk are busy
 prof start; run sysbench; bench disk; prof stop
 prof | grep "samples at"
+
+# The kernel heap: misuse made on purpose is found, and there was no other
+heap
+heap test
+heap check
+heap | grep "Heap errors found: 0"
 
 # kmalloc's slab caches: churn, then check memory still copies right
 bench alloc | grep "all memory back"
@@ -374,6 +385,8 @@ service start nosuch 2> /tmp/e.txt; grep "no service nosuch" /tmp/e.txt
 service start httpd
 service start httpd 2> /tmp/e.txt; grep "runs already" /tmp/e.txt
 service | grep "httpd      manual   running, process"
+# It gave up root: user nobody, no capability, never any, and all rights but the network
+cat /proc/caps | grep "65534 0 0 3b httpd"
 service stop httpd
 service | grep "httpd      manual   stopped"
 run init 2> /tmp/e.txt; grep "it runs already" /tmp/e.txt
@@ -463,6 +476,13 @@ run mount > /tmp/p.txt; grep "/tmp  (tmpfs on tmpfs)" /tmp/p.txt
 cat /proc/cmdline | grep selftest
 run umount /nosuch 2> /tmp/e.txt; grep "nothing is mounted there" /tmp/e.txt
 run admintest
+# Kernel modules: /etc/modules loaded one, and only signed ones load
+cat /proc/modules | grep "uuid "
+module | grep "Random UUIDs"
+cat /dev/uuid
+module unload uuid
+module load /tests/modules/otherkey.ko 2> /tmp/e.txt; grep "no good signature" /tmp/e.txt
+run moduletest
 
 # Speed: memory copies and disk reads, cold and warm cache
 bench

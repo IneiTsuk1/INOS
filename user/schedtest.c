@@ -2,6 +2,7 @@
    reservations of sched_setattr, cpu_limit and RLIMIT_CPU. Needs root. Its
    programs compete on CPU 0. Prints what it checks; exits with the number of
    failures. */
+#include "caps.h"
 #include "libc.h"
 #include "sched.h"
 #include "sys/resource.h"
@@ -103,6 +104,16 @@ static void test_rights(void) {
     waitpid(pid, &status, 0);
     if (status) printf("  (step %d)\n", WEXITSTATUS(status));
     check(status == 0, "a user may give up CPU time, but not take or reserve it");
+    pid = fork();
+    if (pid == 0) {                     /* root, but without CAP_RESOURCES */
+        if (caps_limit(CAP_ALL & ~CAP_RESOURCES) != (CAP_ALL & ~CAP_RESOURCES)) _exit(1);
+        if (!fails_with(set(0, SCHED_DEADLINE, 1, 100), EPERM)) _exit(2);
+        if (cpu_limit(0, 50) != 0 || !fails_with(cpu_limit(0, 0), EPERM)) _exit(3);
+        _exit(0);
+    }
+    waitpid(pid, &status, 0);
+    if (status) printf("  (step %d)\n", WEXITSTATUS(status));
+    check(status == 0, "nor may root without CAP_RESOURCES");
 }
 
 /* ---- Who gets the CPU ---- */
