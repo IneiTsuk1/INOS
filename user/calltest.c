@@ -400,8 +400,7 @@ static void group_processes(void) {
     usleep(20000);
     pid = fork();
     if (pid == 0) {
-        setgid(NOBODY);
-        setuid(NOBODY);
+        if (setgid(NOBODY) != 0 || setuid(NOBODY) != 0) _exit(5);
         if (setpgid(0, victim) == 0 || errno != EPERM) _exit(1);
         if (setpgid(0, 0) != 0 || getpgid(0) != getpid()) _exit(2);
         pid_t child = fork();

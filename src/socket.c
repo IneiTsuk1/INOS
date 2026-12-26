@@ -299,8 +299,8 @@ int64_t socket_connect(struct socket *s, struct net_addr to, uint16_t port, bool
     if (error && !nonblock) {
         lock_acquire(&s->lock);
         s->link = NULL;                         /* connect may be tried again */
+        l->refs--;                              /* the socket's; ours is left */
         lock_release(&s->lock);
-        link_put(s, l);
     }
     link_put(s, l);
     return error;
