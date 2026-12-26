@@ -20,6 +20,8 @@ ABI = "include/inos/abi.h"
 RECORD = "src/abi_check.c"
 # Calls that went away. Their numbers are never used again.
 RETIRED = [201, 202, 203, 206, 207]
+# All flags of a kind, together: they may gain bits, and lose none.
+SETS = {"DENY_ALL", "CAP_ALL", "CAP_MANAGE"}
 # The versions themselves, and how many calls there may be.
 NOT_RECORDED = {"INOS_ABI_MAJOR", "INOS_ABI_MINOR", "INOS_ABI_VERSION", "SYS_COUNT"}
 SIZES = {"char": 1, "int8_t": 1, "uint8_t": 1, "short": 2, "int16_t": 2, "uint16_t": 2,
@@ -129,9 +131,9 @@ def write_record(found, structures, version):
              "#include <inos/syscalls.h>", "",
              "/* Version %d.%d */" % version]
     for what, value in found.items():
-        # A structure that starts with its size may grow (docs/abi.md).
+        # A structure that starts with its size may grow, and a set too (docs/abi.md).
         struct = re.fullmatch(r"sizeof\(struct (\w+)\)", what)
-        grows = struct and struct[1] in structures and structures[struct[1]][2]
+        grows = what in SETS or (struct and struct[1] in structures and structures[struct[1]][2])
         lines.append('_Static_assert(%s %s %d%s, "the ABI changed (docs/abi.md)");' % (
             what, ">=" if grows else "==", value, "ull" if value > 0x7FFFFFFFFFFFFFFF else ""))
     with open(RECORD, "w") as f:
@@ -155,6 +157,8 @@ def main():
         for what, value in old.items():
             if what not in now:
                 wrong.append("%s is gone" % what)
+            elif what in SETS and now[what] & value == value:
+                continue
             elif now[what] != value:
                 struct = re.fullmatch(r"sizeof\(struct (\w+)\)", what)
                 if struct and structures[struct[1]][2] and now[what] > value:

@@ -72,6 +72,14 @@ int deny(int what, int flags) {
     return (int)__syscall_ret(__syscall2(SYS_DENY, what, flags));
 }
 
+int module_load(const char *path) {
+    return (int)__syscall_ret(__syscall1(SYS_MODULE_LOAD, path));
+}
+
+int module_unload(const char *name) {
+    return (int)__syscall_ret(__syscall1(SYS_MODULE_UNLOAD, name));
+}
+
 int display_open(struct display_info *info) {
     return (int)__syscall_ret(__syscall1(SYS_DISPLAY_OPEN, info));
 }

@@ -504,10 +504,11 @@ struct channel_peer {
 #define CAP_DISPLAY    256      /* take the screen, keyboard and mouse; and manage the
                                    windows of another user's desktop                 */
 #define CAP_SERVICES   512      /* what init does for others: services, restarting   */
-#define CAP_ALL       1023
+#define CAP_MODULES   1024      /* put a (signed) module in the kernel, and take it out */
+#define CAP_ALL       2047
 /* Those that are about the machine as a whole: a program that gave up any
    right with deny has none of these. */
-#define CAP_MANAGE (CAP_MOUNT | CAP_NETWORK | CAP_POWER | CAP_DISPLAY | CAP_SERVICES)
+#define CAP_MANAGE (CAP_MOUNT | CAP_NETWORK | CAP_POWER | CAP_DISPLAY | CAP_SERVICES | CAP_MODULES)
 
 /* capabilities(what, caps) */
 #define CAPS_NOW         0      /* which do I have? `caps` is 0                      */

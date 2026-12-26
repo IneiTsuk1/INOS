@@ -27,6 +27,7 @@
 #include "shell.h"
 #include "init.h"
 #include "ksyms.h"
+#include "module.h"
 #include "syscall.h"
 #include "pci.h"
 #include "storage.h"
@@ -265,6 +266,8 @@ __attribute__((no_stack_protector)) void kmain(void) {
     if (have_card) dhcp_init();             /* renews the lease in time */
     /* Tell user programs where the DNS server is (step 51). */
     if (have_files && dns_save_config()) kprintf("dns: wrote /etc/resolv.conf\n");
+
+    if (have_files && !recovery) module_load_boot();    /* what /etc/modules names, if it is signed */
 
     /* From here on programs run the machine, starting with init. This
        shell stays on the serial port, and on the screen in recovery mode. */

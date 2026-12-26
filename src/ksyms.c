@@ -3,27 +3,6 @@
 #include "heap.h"
 #include "string.h"
 
-/* Section headers and symbols, as the ELF-64 format lays them out. */
-struct elf_section_header {
-    uint32_t name, type;
-    uint64_t flags, addr, offset, size;
-    uint32_t link, info;
-    uint64_t addralign, entsize;
-};
-
-struct elf_symbol {
-    uint32_t name;              /* offset in the string table */
-    uint8_t info;               /* type in the low 4 bits      */
-    uint8_t other;
-    uint16_t shndx;
-    uint64_t value, size;
-};
-
-#define SHT_SYMTAB     2
-#define STT_NOTYPE     0
-#define STT_FUNC       2
-#define SHF_EXECINSTR  4
-
 /* A C function, or an assembly label in the code: nasm gives those no
    type ("global name:function" would). */
 static bool is_code(const struct elf_symbol *e, const struct elf_section_header *sections, int shnum) {

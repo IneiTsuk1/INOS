@@ -89,6 +89,8 @@ program sets to `sizeof` it. Then:
   used again: a program that still makes the old call must not get something else. 201, 202, 203,
   206 and 207 are such numbers.
 - The same goes for errors, signals, flags and `ioctl` requests.
+- `DENY_ALL`, `CAP_ALL` and `CAP_MANAGE` stand for "all of these flags", so they gain a bit with each new
+  flag, and never lose one.
 - 240 and 241 are for deliberately broken calls in a demo build (`make DEMO_BUGS=1`). They are no part of the
   contract.
 
@@ -112,4 +114,4 @@ build, on the compiler's own word.
 
 | Version | |
 | --- | --- |
-| 1.0 | All that there was when the record began: 141 calls |
+| 1.0 | All that there was when the record began: 143 calls |

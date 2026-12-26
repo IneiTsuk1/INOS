@@ -13,6 +13,7 @@ Each part has a page of its own with the details:
 | [network.md](network.md) | From the card to the sockets |
 | [hardware.md](hardware.md) | Timers, power, serial port, USB, sound |
 | [security.md](security.md) | Users, permissions, capabilities, address randomisation, canaries |
+| [modules.md](modules.md), [secure-boot.md](secure-boot.md) | Signed kernel modules; a boot where each step checks the next |
 | [session.md](session.md) | init, services, logging in, shutting down |
 | [gui.md](gui.md), [desktop.md](desktop.md), [gui-api.md](gui-api.md) | The desktop, and programs with windows |
 | [apps.md](apps.md) | Application packages |
@@ -83,7 +84,9 @@ instead, and ends QEMU with the verdict.
 - **Pages** come from `pmm.c`: a buddy allocator with a small cache on each CPU.
   Code that needs one page calls `pmm_alloc_page`; only DMA needs more in a row.
 - **Kernel memory** comes from `kmalloc`: slab caches up to 1 KiB, a page up to
-  4 KiB, `vmalloc` above.
+  4 KiB, `vmalloc` above. `heapdebug` on the kernel's command line watches
+  every allocation ([testing.md](testing.md)). The first-fit heap is only used with
+  `slabs off`.
 - **Programs' memory** is a list of areas (`vm_area`, `mmap.c`). Nothing is
   mapped until it is touched: the page fault handler finds the area and fills
   the page with zeros, from a file, from swap, or with a copy of a page that
@@ -158,6 +161,7 @@ the other, and the thread sleeps for ever. `thread_block_interruptible` and
 | A system call | A number in `include/inos/syscalls.h`, `sys_x` and a `CALL` line in `src/`, a wrapper in `user/lib`, a line in [syscalls.md](syscalls.md), then `make syscall-docs` and `make abi`. Reach the program's memory only through `usercopy.h`, and follow the rules in [abi.md](abi.md). Test it in `posixtest` or `ipctest`; give it a line in `user/fuzz.c` and, if it takes an address, in `user/calltest.c` |
 | A command of the kernel's shell | A function and a line in its table in a `cmd_*.c` (with `READS_INPUT` if it reads what is piped into it: see `shell.h`); a page in `root/man/` if one line does not explain it |
 | A program | `user/NAME.c`; it becomes `/bin/NAME` |
+| A kernel module | `modules/NAME.c`; it becomes `/lib/modules/NAME.ko`, signed ([modules.md](modules.md)) |
 | A disk driver | A file that fills in `struct blockdev` and calls `blockdev_add`, and its line in `storage.c` |
 | A file system | A file that fills in `struct vfs_ops` (`vfs.h`), and its line in `storage.c` |
 | A test | A line in `root/tests/selftest.sh` ([testing.md](testing.md)) |

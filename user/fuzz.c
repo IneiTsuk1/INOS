@@ -134,6 +134,7 @@ static const struct call calls[] = {
     { SYS_SYSCALL_STATS, "syscall_stats", "Kn" }, { SYS_DISPLAY_OPEN, "display_open", "K" },
     { SYS_DISPLAY_PRESENT, "display_present", "fnnss" }, { SYS_DISPLAY_CURSOR, "display_cursor", "fnnn" },
     { SYS_DISPLAY_INFO, "display_info", "fK" }, { SYS_DENY, "deny", "!nn" },
+    { SYS_MODULE_LOAD, "module_load", "p" }, { SYS_MODULE_UNLOAD, "module_unload", "z" },
 };
 #define CALL_COUNT ((int)(sizeof(calls) / sizeof(calls[0])))
 

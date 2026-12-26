@@ -99,6 +99,8 @@ static const struct pointer {
     { SYS_STATVFS, "statvfs", 1, OUT, 56, { A_PATH, 0 } },
     { SYS_MOUNT, "mount's source", 0, IN, 0, { 0, A_PATH, 0 } },
     { SYS_UMOUNT, "umount", 0, IN, 0, { 0 } },
+    { SYS_MODULE_LOAD, "module_load", 0, IN, 0, { 0 } },
+    { SYS_MODULE_UNLOAD, "module_unload", 0, IN, 0, { 0 } },
     { SYS_EXECVE, "execve", 0, IN, 0, { 0, 0, 0 } },
     { SYS_EXECVE, "execve's argv", 1, IN, 8, { A_PATH, 0, 0 } },
     { SYS_EXECVE, "execve's envp", 2, IN, 8, { A_PATH, 0, 0 } },

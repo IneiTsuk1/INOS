@@ -52,6 +52,7 @@ static const struct { int number; const char *text; } messages[] = {
     { EALREADY, "Connection already in progress" },
     { EINPROGRESS, "Connection in progress" },
     { EOVERFLOW, "Value too large" },
+    { EKEYREJECTED, "Key was rejected by service" },
     { EPROTOTYPE, "Protocol wrong type for socket" },
     { EPROTONOSUPPORT, "Protocol not supported" },
 };

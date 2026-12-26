@@ -27,8 +27,9 @@ again, or it does not count. A program can always skip the library and make the
 | `futex` | The address | The word is read through `copy_from_user`; the queue is found by address space or physical page, so no program can wake another that it shares no memory with |
 | The network card, USB, disks | What the other side sends | Not from programs: [network.md](network.md), [hardware.md](hardware.md), [storage.md](storage.md) |
 
-There is no other: no shared page that the kernel reads from, no debugger interface, no
-modules loaded by programs.
+| A kernel module (`module_load`) | The file, and when | `CAP_MODULES`; then the signature over the whole file, checked on the kernel's own copy, before a byte of it is believed ([modules.md](modules.md)). It becomes part of the kernel, so whoever has the key is trusted with everything |
+
+There is no other: no shared page that the kernel reads from, and no debugger interface.
 
 ## What every call checks
 
@@ -58,7 +59,7 @@ counts in `kernel_faults` in `/proc/stat`.
 | `kill`, `setpriority`, `sched_setaffinity` | The same user, or `CAP_PROCESSES` |
 | `setpgid` | Oneself or a child, in the same session, into a group of that session |
 | `setuid` and its kind | Back to one's real id, or `CAP_USERS` |
-| `mount`, `umount`, `net_configure`, `net_renew`, `reboot`, `display_open` | One capability each |
+| `mount`, `umount`, `net_configure`, `net_renew`, `reboot`, `display_open`, `module_load`, `module_unload` | One capability each |
 | Memory calls | Only one's own memory; no call takes another process's |
 | Shared memory, channels and Unix sockets by name | The object's mode; for a channel anyone, and the server asks `channel_peer` who it is |
 | `deny`, `capabilities` | Anyone, but only downwards |

@@ -12,6 +12,7 @@ ps
 
 # Manual pages: the text files in /man, and the short ones made from the table
 man slabs | grep "slabs flush"
+man heap | grep "heap leaks"
 man uptime | grep "how long since"
 run man shutdown | grep "shutdown -r"
 run man no-such-command 2> /tmp/e.txt; grep "no manual page" /tmp/e.txt
@@ -293,6 +294,12 @@ run spawnbench
 prof start; run sysbench; bench disk; prof stop
 prof | grep "samples at"
 
+# The kernel heap: misuse made on purpose is found, and there was no other
+heap
+heap test
+heap check
+heap | grep "Heap errors found: 0"
+
 # kmalloc's slab caches: churn, then check memory still copies right
 bench alloc | grep "all memory back"
 bench pages | grep "exact size"
@@ -461,6 +468,13 @@ run mount > /tmp/p.txt; grep "/tmp  (tmpfs on tmpfs)" /tmp/p.txt
 cat /proc/cmdline | grep selftest
 run umount /nosuch 2> /tmp/e.txt; grep "nothing is mounted there" /tmp/e.txt
 run admintest
+# Kernel modules: /etc/modules loaded one, and only signed ones load
+cat /proc/modules | grep "uuid "
+module | grep "Random UUIDs"
+cat /dev/uuid
+module unload uuid
+module load /tests/modules/otherkey.ko 2> /tmp/e.txt; grep "no good signature" /tmp/e.txt
+run moduletest
 
 # Speed: memory copies and disk reads, cold and warm cache
 bench
