@@ -290,10 +290,12 @@ void lapic_send_nmi(uint32_t lapic_id) {
 }
 
 void ipi_received(void) {
-    /* Another CPU made a thread ready while we were idle (wake_a_cpu in
-       thread.c): look for it at the end of this interrupt. */
+    /* A thread became ready while we were idle, or one more urgent than the
+       one that runs (poke_cpu in thread.c): look for it at the end of this
+       interrupt. For the second kind need_switch is set already, or was, if
+       we switched since: then nothing is left to do. */
     struct cpu *c = cpu_current();
     c->ipis++;
-    c->need_switch = true;
+    if (c->current == c->idle) c->need_switch = true;
     lapic_eoi();
 }

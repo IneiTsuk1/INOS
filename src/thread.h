@@ -59,6 +59,11 @@ struct thread {
     uint64_t sys_tsc;           /* of that, time in system calls and page faults */
     struct cpu_times *times;    /* where its times go when it ends (time), or NULL */
     int nice;                   /* priority: -10 (first) to 10 (last); 0 normally */
+    int64_t lent_rank;          /* the rank of the most urgent thread that waits for a
+                                   mutex it holds, or RANK_NONE (mutex.c) */
+    struct mutex *waits_for;    /* the mutex, */
+    struct rwmutex *waits_for_rw;   /* or rwmutex, it waits for: guarded by mutex.c's lending lock */
+    uint64_t loans;             /* times it was lent a rank */
     int passed_over;            /* times it was ready but another was picked (aging) */
     uint64_t ready_tsc;         /* since when it waits for the CPU, while it is ready */
     uint64_t switches;          /* times it got a CPU */
@@ -306,6 +311,17 @@ void wait_queue_wake_all(struct wait_queue *q);
    return) meanwhile. False if a signal or a kill ended it. */
 bool wait_queue_sleep(struct wait_queue *q, struct lock *lock);
 
+/* How urgent a thread is, as one number: the lowest goes first. It is its
+   nice value, or what a waiter lent it (priority inheritance, mutex.c). */
+#define RANK_NONE INT64_MAX
+int64_t thread_rank(const struct thread *t);
+
+/* Lend t the rank `rank`, until thread_return_rank: if that is more urgent
+   than it is now, it runs as such at once. False if it was not. */
+bool thread_lend_rank(struct thread *t, int64_t rank);
+/* The running thread holds no mutex any more: give the loan back. */
+void thread_return_rank(void);
+
 /* Make a blocked thread ready to run again. Safe to call from interrupts. */
 void thread_unblock(struct thread *t);
 
@@ -384,7 +400,7 @@ struct thread_info {
     int process;                /* the id of the program's first thread; its own id for those */
     uint32_t uid;               /* who it runs as */
     uint64_t pages;             /* 4 KiB pages in its address space now */
-    uint64_t switches, preempted, wait_tsc, worst_wait_tsc;     /* as in struct thread */
+    uint64_t switches, preempted, loans, wait_tsc, worst_wait_tsc;     /* as in struct thread */
 };
 
 /* Fill `out` with up to `max` live threads (idle threads not included).

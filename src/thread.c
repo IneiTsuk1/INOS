@@ -127,6 +127,20 @@ static void queue_add(struct run_queue *q, struct thread *t) {
     q->length++;
 }
 
+/* What t is worth to the scheduler, without aging: a loan counts if it is
+   the more urgent one. */
+int64_t thread_rank(const struct thread *t) {
+    int64_t lent = __atomic_load_n(&t->lent_rank, __ATOMIC_RELAXED);
+    return lent < t->nice ? lent : t->nice;
+}
+
+/* The same with aging: what decides between ready threads. */
+static int64_t aged_rank(const struct thread *t) {
+    int64_t lent = __atomic_load_n(&t->lent_rank, __ATOMIC_RELAXED);
+    int64_t own = t->nice - (int64_t)t->passed_over;
+    return lent < own ? lent : own;
+}
+
 /* Priorities: take the ready thread with the lowest nice value, but age
    the others. Each time a thread is passed over, it counts as one point
    nicer, so a thread at nice 10 behind one at nice 0 still gets a turn
@@ -135,23 +149,24 @@ static void queue_add(struct run_queue *q, struct thread *t) {
    so threads of one priority still take turns as before. */
 static bool queue_remove(struct run_queue *q, struct thread *t);
 
-static struct thread *queue_take_best(struct run_queue *q, int cpu) {
+static struct thread *queue_take_best(struct run_queue *q, int cpu, int64_t *rank) {
     struct thread *best = NULL;
-    int best_score = 0;
+    int64_t best_rank = RANK_NONE;
     for (struct thread *t = q->head; t; t = t->queue_next) {
         /* One that may not run here waits for a CPU it may use to take
            it (steal_a_thread, thread_balance). */
         if (!allowed_on(t, cpu)) continue;
-        int score = t->nice - t->passed_over;
-        if (best == NULL || score < best_score) {
+        int64_t its_rank = aged_rank(t);
+        if (best == NULL || its_rank < best_rank) {
             best = t;
-            best_score = score;
+            best_rank = its_rank;
         }
     }
     if (best == NULL) return NULL;
     queue_remove(q, best);
     for (struct thread *t = q->head; t; t = t->queue_next) t->passed_over++;
     best->passed_over = 0;
+    *rank = best_rank;
     return best;
 }
 
@@ -196,11 +211,21 @@ static void unlock_pair(int a, int b) {
     lock_release(&cpus[a].queue.lock);
 }
 
-/* A thread was just added to CPU n's queue. If n is idle, make it look:
-   ourselves at the end of this interrupt, another CPU with an IPI. */
-static void poke_cpu(int n) {
+/* Thread t was just added to CPU n's queue, whose lock is held. If n is idle,
+   or runs something less urgent, make it look: ourselves at the end of this
+   interrupt, another CPU with an IPI.
+   "Less urgent" compares with the rank current was picked for, aging
+   included: one that had waited long enough for its turn keeps it. */
+static void poke_cpu(int n, const struct thread *t) {
     struct cpu *c = &cpus[n];
-    if (c->current != c->idle) return;          /* busy: its timer will come */
+    if (c->current != c->idle) {
+        if (!allowed_on(t, n) || thread_rank(t) >= c->current_rank) return;     /* its timer will come */
+        c->need_switch = true;
+        /* To ourselves too: we may be in a system call, where no end of an
+           interrupt is near. This one comes once interrupts are on again. */
+        lapic_send_ipi(c->lapic_id, IPI_VECTOR);
+        return;
+    }
     if (c == cpu_current()) {
         c->need_switch = true;
     } else {
@@ -255,12 +280,12 @@ static void make_ready(struct thread *t) {
             queue_add(&cpus[other].queue, t);
             cpus[other].moved_in++;
             spin_unlock(&cpus[other].queue.lock);
-            poke_cpu(other);
+            poke_cpu(other, t);
             return;
         }
     }
     queue_add(&cpus[to].queue, t);
-    poke_cpu(to);
+    poke_cpu(to, t);
     wake_a_thief(to);
 }
 
@@ -309,6 +334,7 @@ static struct thread *new_thread(const char *name, void (*entry)(void *), void *
     t->stack = stack;
     t->cpu = cpu_current()->index;
     t->affinity = ALL_CPUS;
+    t->lent_rank = RANK_NONE;
     t->stack_canary = canary_new();       /* its own secret (step 40) */
 
     /* Build the stack so that switch_context's pops and ret "return" into
@@ -331,6 +357,7 @@ static struct thread *thread_for_running_code(const char *name, int id) {
     t->state = THREAD_RUNNING;
     t->cpu = cpu_current()->index;
     t->affinity = ALL_CPUS;
+    t->lent_rank = RANK_NONE;
     /* Its functions already put the CPU's canary on the stack: keep it. */
     t->stack_canary = cpu_current()->stack_canary;
     return t;
@@ -508,8 +535,10 @@ static void schedule(void) {
             c->moving = old;
         }
     }
-    struct thread *next = queue_take_best(&c->queue, c->index);
+    int64_t rank = RANK_NONE;                   /* the idle thread's: anything is more urgent */
+    struct thread *next = queue_take_best(&c->queue, c->index, &rank);
     if (next == NULL) next = (old->state == THREAD_RUNNING) ? old : c->idle;
+    c->current_rank = rank;
     if (next == old) {
         old->state = THREAD_RUNNING;
         return;
@@ -809,6 +838,40 @@ void wait_queue_wake_all(struct wait_queue *q) {
     for (struct thread *t = q->first; t; t = t->wait_queue_next) thread_unblock(t);
 }
 
+/* With t's queue locked: its rank changed. If it runs, that is what it runs
+   as from now on; if it waits for its turn, that may have come. */
+static void rank_changed(struct thread *t) {
+    struct cpu *c = &cpus[t->cpu];
+    if (t->state == THREAD_RUNNING && c->current == t) c->current_rank = thread_rank(t);
+    else if (t->state == THREAD_READY) poke_cpu(t->cpu, t);
+}
+
+bool thread_lend_rank(struct thread *t, int64_t rank) {
+    if (rank >= thread_rank(t)) return false;
+    struct run_queue *q = lock_home(t);
+    __atomic_store_n(&t->lent_rank, rank, __ATOMIC_RELAXED);
+    t->loans++;
+    rank_changed(t);
+    lock_release(&q->lock);
+    return true;
+}
+
+void thread_return_rank(void) {
+    uint64_t flags;
+    lock_my_queue(&flags);
+    struct cpu *c = cpu_current();
+    __atomic_store_n(&c->current->lent_rank, RANK_NONE, __ATOMIC_RELAXED);
+    rank_changed(c->current);
+    /* Somebody in the queue may be more urgent now. */
+    for (struct thread *t = c->queue.head; t; t = t->queue_next) {
+        if (allowed_on(t, c->index) && thread_rank(t) < c->current_rank) {
+            poke_cpu(c->index, t);
+            break;
+        }
+    }
+    unlock_my_queue(flags);
+}
+
 void thread_unblock(struct thread *t) {
     struct run_queue *q = lock_home(t);
     if (t->state == THREAD_BLOCKED) {
@@ -919,7 +982,7 @@ void thread_balance(void) {
                 if (t == stuck && !allowed_on(t, from) && allowed_on(t, to)) {
                     move_queued(t, from, to);
                     cpus[to].moved_in++;
-                    poke_cpu(to);
+                    poke_cpu(to, t);
                     break;
                 }
             }
@@ -945,7 +1008,7 @@ void thread_balance(void) {
     if (t) {
         move_queued(t, busiest, idlest);
         cpus[idlest].moved_in++;
-        poke_cpu(idlest);
+        poke_cpu(idlest, t);
     }
     unlock_pair(busiest, idlest);
 }
@@ -1006,7 +1069,7 @@ struct thread *thread_reclaim_next(int after) {
 }
 
 void thread_reclaim_end(struct thread *t) {
-    thread_current()->mutexes_held--;
+    mutex_count_down(thread_current());
     if (__atomic_load_n(&t->vm_mutex.owner, __ATOMIC_ACQUIRE) == thread_current()) mutex_unlock(&t->vm_mutex);
     __atomic_store_n(&t->reclaim_busy, 0, __ATOMIC_SEQ_CST);
 }
@@ -1052,7 +1115,7 @@ int thread_set_affinity(int id, uint64_t mask) {
                 __atomic_store_n(&t->cpu, to, __ATOMIC_RELEASE);
                 queue_add(&cpus[to].queue, t);
                 cpus[to].moved_in++;
-                poke_cpu(to);
+                poke_cpu(to, t);
             } else if (t->state == THREAD_RUNNING) {
                 /* Running on a CPU it may not use: switch it out, and
                    schedule() sends it on (finish_move). */
@@ -1680,6 +1743,7 @@ int thread_snapshot(struct thread_info *out, int max) {
             i->pages = t->address_space ? p->resident_pages : 0;
             i->switches = t->switches;
             i->preempted = t->preempted;
+            i->loans = t->loans;
             i->wait_tsc = t->wait_tsc;
             i->worst_wait_tsc = t->worst_wait_tsc;
         }
@@ -1776,7 +1840,10 @@ bool thread_set_nice(int id, int nice) {
     lock_acquire(&threads_lock);
     struct thread *t = find_locked(id);
     if (t && t->state != THREAD_DEAD) {
-        t->nice = nice;         /* the scheduler reads it at its next pick */
+        struct run_queue *q = lock_home(t);
+        t->nice = nice;
+        rank_changed(t);
+        lock_release(&q->lock);
         found = true;
     }
     lock_release(&threads_lock);

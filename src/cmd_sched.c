@@ -22,7 +22,8 @@ static void cmd_sched(int argc, char **argv) {
    threads on one CPU: LOW (nice 10) holds the mutex and needs WORK_MS of
    CPU time before it lets go; HIGH (nice -10) then wants it; and MIDDLE
    ones (nice 0) want nothing but the CPU. HIGH must wait for what LOW still
-   has to do, but every ms more is MIDDLE's: priority inversion. LOW's work is
+   has to do, but every ms more is MIDDLE's: priority
+   inversion, which priority inheritance (mutex.c) is for. LOW's work is
    longer than a time slice (50 ms), so it cannot do it all in one go. */
 
 #define WORK_MS 100
@@ -109,31 +110,43 @@ static bool inversion_round(int cpu) {
     return ok;
 }
 
+/* Measure, and print a line. False: no memory. *lost: how much longer than it
+   had to HIGH waited, in us, on average. */
+static bool measure_inversion(const char *how, uint64_t *lost) {
+    int cpu = cpu_count - 1;                    /* the shell's own is another, if there are two */
+    uint64_t sum = 0, had_to = 0;
+    for (int i = 0; i < ROUNDS; i++) {
+        if (!inversion_round(cpu)) return false;
+        sum += high_waited;
+        had_to += high_had_to;
+    }
+    sum = tsc_to_us(sum) / ROUNDS;
+    had_to = tsc_to_us(had_to) / ROUNDS;
+    *lost = sum > had_to ? sum - had_to : 0;    /* no wait, if LOW was done before HIGH asked */
+    kprintf("  %s: %4lu ms, of which %3lu ms for its holder's work and %4lu ms lost\n", how,
+            sum / 1000, had_to / 1000, *lost / 1000);
+    return true;
+}
+
 static void cmd_inversion(int argc, char **argv) {
     if (argc != 1) {
         shell_usage(argv[0]);
         return;
     }
-    int cpu = cpu_count - 1;                    /* the shell's own is another, if there are two */
-    uint64_t sum = 0, had_to = 0, worst = 0;
-    for (int i = 0; i < ROUNDS; i++) {
-        if (!inversion_round(cpu)) {
-            shell_error("inversion: out of memory\n");
-            return;
-        }
-        /* A round where LOW was done before HIGH asked has no wait at all. */
-        uint64_t lost = high_waited > high_had_to ? high_waited - high_had_to : 0;
-        sum += high_waited;
-        had_to += high_had_to;
-        if (lost > worst) worst = lost;
-    }
-    kprintf("The high-priority thread waited %lu ms for the mutex, on average: %lu ms for its holder's work,\n"
-            "and the rest for threads that did not have it (%lu ms in the worst of %d rounds)\n",
-            tsc_to_us(sum) / ROUNDS / 1000, tsc_to_us(had_to) / ROUNDS / 1000, tsc_to_us(worst) / 1000, ROUNDS);
+    bool before = mutex_inheritance();
+    uint64_t without, with;
+    kprintf("A high-priority thread waits for a mutex, on average of %d rounds:\n", ROUNDS);
+    mutex_inheritance_set(false);
+    bool ok = measure_inversion("without priority inheritance", &without);
+    mutex_inheritance_set(true);
+    ok = ok && measure_inversion("with priority inheritance   ", &with);
+    mutex_inheritance_set(before);
+    if (!ok) shell_error("inversion: out of memory\n");
+    else if (with >= without / 2) shell_error("inversion: priority inheritance does not help\n");
 }
 
 const struct command sched_commands[] = {
     { "sched", "sched", "what each CPU does: use, threads, switches and waits", NEEDS_NOTHING, cmd_sched },
-    { "inversion", "inversion", "measure how long a high-priority thread waits for a mutex that a low one holds", NEEDS_NOTHING, cmd_inversion },
+    { "inversion", "inversion", "how long a high-priority thread waits for a mutex that a low one holds, without and with priority inheritance", NEEDS_NOTHING, cmd_inversion },
     { NULL, NULL, NULL, NEEDS_NOTHING, NULL },
 };

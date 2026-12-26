@@ -131,8 +131,8 @@ static void show_status(int pid) {
             "Kind:    %s\nCpu:     %d\nNice:    %d\nCpuTime: %lu us\n",
             t.name, state_name(t.state), t.id, t.parent, t.group,
             t.program ? "program" : "kernel thread", t.cpu, t.nice, tsc_to_us(t.run_tsc));
-    kprintf("Switches: %lu\nPreempted: %lu\nWaited:  %lu us\nWorstWait: %lu us\n",
-            t.switches, t.preempted, tsc_to_us(t.wait_tsc), tsc_to_us(t.worst_wait_tsc));
+    kprintf("Switches: %lu\nPreempted: %lu\nLoans:   %lu\nWaited:  %lu us\nWorstWait: %lu us\n",
+            t.switches, t.preempted, t.loans, tsc_to_us(t.wait_tsc), tsc_to_us(t.worst_wait_tsc));
 }
 
 /* For programs that draw how busy the machine is: the time now in

@@ -49,6 +49,9 @@ struct cpu {
        current changes in schedule(), under this CPU's queue lock (step 35). */
     struct thread *current;     /* the thread running on this CPU              */
     struct thread *idle;        /* runs when there is nothing else to run      */
+    int64_t current_rank;       /* how urgent current is (sched_rank): a more urgent
+                                   thread that becomes ready takes the CPU at once.
+                                   Guarded by the queue's lock */
     int slice_left;             /* ticks left in current's time slice          */
     volatile bool need_switch;  /* switch threads at the end of this interrupt */
     uint64_t idle_ticks;        /* ticks spent in the idle thread              */
