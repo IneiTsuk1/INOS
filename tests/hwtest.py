@@ -223,7 +223,12 @@ class Machine:
     def dock_cell(self, i):
         """Where to click for it: 0 is the launcher, then come the 6 programs in
         /etc/dock, a line, and the other windows."""
-        x, y, w, h = self.panel("dock")
+        for _ in range(20):                          # after a login it comes a little later than the windows
+            dock = self.panel("dock")
+            if dock:
+                break
+            time.sleep(0.3)
+        x, y, w, h = dock
         return x + 6 + 46 * i + (11 if i > 6 else 0) + 23, y + h // 2
 
     def process(self, name):
