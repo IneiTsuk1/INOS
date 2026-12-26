@@ -423,6 +423,7 @@ bool hda_init(void) {
     driver.ring = ring;
     driver.ring_size = RING_PAGES * PAGE_SIZE;
     sound_register(&driver);
+    guard_on_cut(guard, sound_lost, NULL);
     kprintf("HDA: codec %d, DAC %d to pin %d\n", codec, dac, pin);
     return true;
 }

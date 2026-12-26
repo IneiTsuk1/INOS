@@ -178,6 +178,7 @@ struct usb_device {
 static volatile uint8_t *cap, *op, *runtime;
 static uint64_t registers;                   /* how many bytes of them are mapped, from cap */
 static struct device_guard *guard;
+static volatile bool lost;                   /* the controller was cut off */
 static volatile uint32_t *doorbells;
 static struct pci_device pci;
 static uint32_t ctx_size;                    /* 32 or 64 bytes */
@@ -347,7 +348,7 @@ static bool wait_event(volatile bool *flag, struct usb_device *d) {
     for (uint32_t spins = 0; ; spins++) {
         process_events();
         if (*flag) return true;
-        if ((d && d->gone) || tsc_now() > until) return false;
+        if (lost || (d && d->gone) || tsc_now() > until) return false;
         if (spins < 2000) {
             __asm__ volatile ("pause");
         } else {
@@ -375,6 +376,7 @@ static void claim(bool *busy) {
 
 /* Send a command and wait for its completion code (0: none came). */
 static uint8_t command(uint64_t parameter, uint32_t control, int *slot_out) {
+    if (lost) return 0;
     claim(&command_busy);
     command_done = false;
     command_at = ring_put(&commands, parameter, 0, control);
@@ -662,6 +664,10 @@ static uint32_t port_keep(int port) {
 }
 
 void usb_root_port_look(int port, struct usb_port_state *out) {
+    if (lost) {                                 /* nothing is plugged in */
+        *out = (struct usb_port_state){ 0 };
+        return;
+    }
     uint32_t v = op32(PORTSC(port));
     /* First clear, then read: what changes in between is said again. */
     if (v & PORT_CHANGES) op_write32(PORTSC(port), port_keep(port) | (v & PORT_CHANGES));
@@ -696,7 +702,7 @@ static void release_device(struct usb_device *d) {
             if (d->endpoints[dci]) slot_command(TRB_STOP_EP, 0, d->slot, dci);
         }
     }
-    ours = slot_command(TRB_DISABLE_SLOT, 0, d->slot, 0) != 0;
+    ours = slot_command(TRB_DISABLE_SLOT, 0, d->slot, 0) != 0 || lost;
     if (ours) dcbaa[d->slot] = 0;
     devices[d->slot] = NULL;
     mutex_unlock(&usb_lock);
@@ -976,6 +982,19 @@ static bool find_registers(void) {
     return true;
 }
 
+/* The controller was cut off: as if everything had been pulled out. The hub
+   thread takes it from there. */
+static void controller_lost(void *arg) {
+    (void)arg;
+    mutex_lock(&usb_lock);
+    lost = true;
+    op_write32(USBCMD, op32(USBCMD) & ~CMD_RUN);
+    for (int s = 1; s <= MAX_SLOTS; s++) if (devices[s]) devices[s]->gone = true;
+    ports_changed = true;
+    mutex_unlock(&usb_lock);
+    kprintf_error("xHCI: going on without USB\n");
+}
+
 int usb_init(void) {
     if (!pci_find_nth(0x0C, 0x03, 0x30, 0, &pci)) return 0;     /* serial bus, USB, xHCI */
     guard = guard_add(&pci, "xhci");
@@ -987,6 +1006,7 @@ int usb_init(void) {
         return 0;
     }
     kprintf("xHCI: %d ports, %d slots, %u-byte contexts\n", max_ports, max_slots, ctx_size);
+    guard_on_cut(guard, controller_lost, NULL);
     for (int port = 1; port <= max_ports; port++) {
         if (!(op32(PORTSC(port)) & PORT_POWER)) op_write32(PORTSC(port), PORT_POWER);
     }
@@ -1006,8 +1026,9 @@ void usb_list(void) {
         kprintf("No xHCI controller.\n");
         return;
     }
-    kprintf("xHCI %x:%x at %x:%x.%x: %d ports, %lu events, %lu errors\n", pci.vendor_id, pci.device_id,
-            pci.bus, pci.device, pci.function, max_ports, event_count, error_count);
+    kprintf("xHCI %x:%x at %x:%x.%x: %d ports, %lu events, %lu errors%s\n", pci.vendor_id, pci.device_id,
+            pci.bus, pci.device, pci.function, max_ports, event_count, error_count,
+            lost ? ", cut off" : "");
     mutex_lock(&usb_lock);                      /* none goes away meanwhile */
     for (int s = 1; s <= MAX_SLOTS; s++) {
         struct usb_device *d = devices[s];

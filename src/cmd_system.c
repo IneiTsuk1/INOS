@@ -952,14 +952,35 @@ static void cmd_usb(int argc, char **argv) {
     usb_list();
 }
 
+/* "00:1f.2", as lspci and drivers print it. */
+static struct device_guard *parse_device(const char *s) {
+    uint32_t part[3] = { 0 };
+    static const char after[3] = { ':', '.', '\0' };
+    for (int i = 0; i < 3; i++) {
+        int digits = 0;
+        for (; digits < 2; s++, digits++) {
+            char c = *s;
+            if (c >= '0' && c <= '9') part[i] = part[i] * 16 + (uint32_t)(c - '0');
+            else if (c >= 'a' && c <= 'f') part[i] = part[i] * 16 + (uint32_t)(c - 'a' + 10);
+            else break;
+        }
+        if (digits == 0 || *s != after[i]) return NULL;
+        if (i < 2) s++;
+    }
+    return guard_at((uint8_t)part[0], (uint8_t)part[1], (uint8_t)part[2]);
+}
+
 /* drivers: the devices that drivers use, and what they did wrong (devguard.h). */
 static void cmd_drivers(int argc, char **argv) {
-    (void)argv;
-    if (argc != 1) {
+    if (argc == 1) {
+        guard_list();
+    } else if (argc == 3 && strcmp(argv[1], "cut") == 0) {
+        struct device_guard *g = parse_device(argv[2]);
+        if (g) guard_cut(g, "somebody asked for it");
+        else shell_error("drivers: no driver uses %s\n", argv[2]);
+    } else {
         shell_usage("drivers");
-        return;
     }
-    guard_list();
 }
 
 /* Does the edu card get through to `there`? It copies what it can reach of
@@ -985,6 +1006,10 @@ static void test_iommu(void) {
     struct device_guard *g = edu_guard();
     if (g == NULL) {
         kprintf("This needs the edu card (QEMU: -device edu).\n");
+        return;
+    }
+    if (guard_is_cut(g)) {
+        kprintf("The edu card is cut off (see drivers).\n");
         return;
     }
     uint64_t given, other = pmm_alloc_page();
@@ -1087,7 +1112,7 @@ const struct command system_commands[] = {
     { "uptime", "uptime",            "how long since the kernel started",        NEEDS_NOTHING, cmd_uptime },
     { "mem",    "mem",               "how much RAM is free",                     NEEDS_NOTHING, cmd_mem },
     { "lspci",  "lspci",             "list the PCI devices",                     NEEDS_NOTHING, cmd_lspci },
-    { "drivers", "drivers",          "the devices that drivers use, and what they did wrong", NEEDS_NOTHING, cmd_drivers },
+    { "drivers", "drivers [cut BB:DD.F]", "the devices that drivers use, and what they did wrong", NEEDS_NOTHING, cmd_drivers },
     { "iommu",  "iommu [test]",      "how much memory each device can reach, or try to break out", NEEDS_NOTHING, cmd_iommu },
     { "serial", "serial [test]",     "bytes typed on the serial port, or test its receive interrupt", NEEDS_NOTHING, cmd_serial },
     { "usb",    "usb",               "the USB controller, its devices, and their drivers", NEEDS_NOTHING, cmd_usb },

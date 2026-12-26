@@ -31,6 +31,10 @@ struct sound_driver {
 /* A driver found its hardware (only the first one is used). */
 void sound_register(const struct sound_driver *driver);
 
+/* The card was cut off (guard_on_cut): what is playing ends, and nothing plays
+   from now on. */
+void sound_lost(void *unused);
+
 /* Is there a sound card? */
 bool sound_present(void);
 

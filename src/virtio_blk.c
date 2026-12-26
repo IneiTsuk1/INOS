@@ -8,6 +8,7 @@
 #include "msi.h"
 #include "pci.h"
 #include "print.h"
+#include "storage.h"
 #include "string.h"
 
 /* A virtio device talks to the driver through "virtqueues" in memory:
@@ -239,6 +240,10 @@ static const struct blockdev_ops vblk_ops = {
     .give_up = vblk_give_up,        /* no reset: a timeout marks the disk dead instead */
 };
 
+static void vblk_lost(void *disk) {
+    storage_disk_lost(&((struct virtio_disk *)disk)->dev);
+}
+
 static bool setup(struct virtio_disk *v, const struct pci_device *pci) {
     v->io = pci_bar_port(pci, 0);
     if (v->io == 0) return false;
@@ -334,6 +339,7 @@ int virtio_blk_init(void) {
         }
         disk_count++;
         blockdev_add(&v->dev);
+        guard_on_cut(v->guard, vblk_lost, v);
     }
     return disk_count;
 }

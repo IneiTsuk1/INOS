@@ -8,6 +8,7 @@
 #include "mutex.h"
 #include "pci.h"
 #include "print.h"
+#include "storage.h"
 #include "string.h"
 #include "thread.h"
 #include "timer.h"
@@ -309,7 +310,7 @@ static void ahci_give_up(struct blockdev *d) {
     a->running = 0;
     lock_release(&a->lock);
     mutex_unlock(&a->reset_lock);
-    if (lost) kprintf_error("AHCI: %s does not answer: trying again\n", d->name);
+    if (lost && !d->gone) kprintf_error("AHCI: %s does not answer: trying again\n", d->name);
     complete_slots(a, sent, lost, false);
 }
 
@@ -409,6 +410,11 @@ static bool setup_port(struct ahci_disk *a, const struct controller *c, int numb
     return true;
 }
 
+static void ahci_lost(void *controller) {
+    const struct controller *c = controller;
+    for (int i = 0; i < disk_count; i++) if (disks[i].hba == c->hba) storage_disk_lost(&disks[i].dev);
+}
+
 int ahci_init(void) {
     struct pci_device pci;
     for (int n = 0; n < MAX_CONTROLLERS && pci_find_nth(0x01, 0x06, 0x01, n, &pci); n++) {
@@ -440,6 +446,7 @@ int ahci_init(void) {
             __atomic_store_n(&disk_count, disk_count + 1, __ATOMIC_RELEASE);
             blockdev_add(&a->dev);
         }
+        guard_on_cut(c->guard, ahci_lost, c);
     }
     return disk_count;
 }

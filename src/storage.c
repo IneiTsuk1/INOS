@@ -209,10 +209,17 @@ bool storage_disk_removed(struct blockdev *disk) {
         if (d == NULL || (d != disk && d->parent != disk)) continue;
         if (vfs_unmount_lost(d->name) == -EBUSY) is_root = true;
     }
-    if (is_root) kprintf_error("storage: %s was pulled out, and INOS runs from it\n", disk->name);
+    if (is_root) kprintf_error("storage: %s is gone, and INOS runs from it\n", disk->name);
     else blockdev_remove(disk);
     mutex_unlock(&mounting);
     return !is_root;
+}
+
+void storage_disk_lost(struct blockdev *disk) {
+    if (disk->requests == NULL) return;                     /* it never was one of our disks */
+    __atomic_store_n(&disk->gone, true, __ATOMIC_SEQ_CST);  /* no new requests, and nobody tries again */
+    if (disk->ops->give_up) disk->ops->give_up(disk);
+    if (storage_disk_removed(disk)) kprintf_error("storage: going on without %s\n", disk->name);
 }
 
 void storage_sync(void) {

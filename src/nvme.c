@@ -8,6 +8,7 @@
 #include "msi.h"
 #include "pci.h"
 #include "print.h"
+#include "storage.h"
 #include "string.h"
 #include "thread.h"
 #include "timer.h"
@@ -387,6 +388,10 @@ static bool setup(struct nvme_disk *n, const struct pci_device *pci) {
     return true;
 }
 
+static void nvme_lost(void *disk) {
+    storage_disk_lost(&((struct nvme_disk *)disk)->dev);
+}
+
 int nvme_init(void) {
     struct pci_device pci;
     for (int c = 0; disk_count < MAX_DISKS && pci_find_nth(0x01, 0x08, 0x02, c, &pci); c++) {
@@ -400,6 +405,7 @@ int nvme_init(void) {
         }
         disk_count++;
         blockdev_add(&n->dev);
+        guard_on_cut(n->guard, nvme_lost, n);
     }
     return disk_count;
 }

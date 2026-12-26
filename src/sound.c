@@ -23,6 +23,7 @@
 static const struct sound_driver *driver;
 static struct mutex lock;       /* everything below */
 
+static volatile bool lost;      /* the card was cut off */
 static bool running;
 static uint32_t last_position;
 static uint64_t played, written;
@@ -47,7 +48,7 @@ void sound_register(const struct sound_driver *d) {
 }
 
 bool sound_present(void) {
-    return driver != NULL;
+    return driver != NULL && !lost;
 }
 
 /* Clear ring bytes [from, from + length), wrapping round. */
@@ -83,13 +84,22 @@ static void stop(void) {
 
 static void start(void) {
     if (running || written == 0) return;
-    if (!driver->start(rate)) {
+    if (lost || !driver->start(rate)) {
         state = BAD;
         return;
     }
     running = true;
     last_position = 0;
     idle_since = 0;
+}
+
+void sound_lost(void *unused) {
+    (void)unused;
+    mutex_lock(&lock);
+    lost = true;
+    stop();
+    mutex_unlock(&lock);
+    kprintf_error("Sound: going on without a sound card\n");
 }
 
 /* Wait (with the lock dropped) until what is in the ring has played, so
@@ -222,7 +232,7 @@ static void play(const uint8_t *data, uint64_t length) {
 }
 
 int64_t sound_write(uint64_t offset, const void *buffer, uint64_t length) {
-    if (driver == NULL) return -1;
+    if (!sound_present()) return -1;
     const uint8_t *data = buffer;
     mutex_lock(&lock);
     if (offset == 0) {                                /* a new file: after the old one */
@@ -298,7 +308,7 @@ void sound_list(void) {
     driver->list();
     mutex_lock(&lock);
     kprintf("Sound: %s; ring %u KiB; %lu WAV files, %lu bytes written, %lu underruns; volume %u\n",
-            running ? "playing" : "idle", driver->ring_size / 1024, files, total_bytes, underruns, volume);
+            lost ? "cut off" : running ? "playing" : "idle", driver->ring_size / 1024, files, total_bytes, underruns, volume);
     if (files) kprintf("Last file: %u Hz, %u channel%s, 16 bits\n", last_rate, last_channels,
                        last_channels == 1 ? "" : "s");
     mutex_unlock(&lock);

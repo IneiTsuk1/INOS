@@ -332,7 +332,7 @@ static bool run_dma(int drive, uint32_t lba, uint8_t count, bool write, bool pol
         uint64_t start = tsc_now();
         while (!dma_done && ok) {
             thread_block_timeout(100 * 1000000ull);
-            ok = tsc_to_us(tsc_now() - start) < BLOCKDEV_TIMEOUT_MS * 1000ull;
+            ok = tsc_to_us(tsc_now() - start) < BLOCKDEV_TIMEOUT_MS * 1000ull && !guard_is_cut(guard);
         }
         ok = dma_done;
     }
@@ -356,6 +356,14 @@ static bool dma_transfer(int drive, uint32_t lba, uint8_t count, void *buffer, b
     bool ok = run_dma(drive, lba, count, write, poll);
     forbid_prdt(pieces);
     return ok;
+}
+
+/* The controller was cut off: it reaches no memory, but we can still fetch every
+   word from its ports. */
+static void ata_lost(void *arg) {
+    (void)arg;
+    dma_ready = false;
+    kprintf_error("ATA: going on without DMA\n");
 }
 
 /* At boot: set up the PRDT and IRQ 14, then read the first sectors of
@@ -386,6 +394,7 @@ static void dma_init(void) {
     pmm_free_page(a);
     pmm_free_page(b);
     dma_ready = ok;
+    guard_on_cut(guard, ata_lost, NULL);
     kprintf("ATA: bus master DMA at port 0x%x: %s\n", busmaster_base,
             ok ? "works, using it" : "test read failed, using PIO");
 }

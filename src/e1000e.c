@@ -5,6 +5,7 @@
 #include "msix.h"
 #include "net.h"
 #include "memory.h"
+#include "print.h"
 #include "random.h"
 #include "string.h"
 #include "lock.h"
@@ -123,6 +124,7 @@ struct rx_queue {
 
 static volatile uint32_t *regs;
 static struct device_guard *guard;
+static volatile bool lost;          /* it was cut off */
 static struct rx_queue rx[E1000E_RX_QUEUES];
 static uint64_t dropped, received_bad;
 
@@ -152,6 +154,27 @@ static void init_scaling(void) {
     for (uint32_t i = 0; i < 32; i++) reg_write(REG_RETA + 4 * i, 0x80008000);      /* bit 7: the queue */
     reg_write(REG_RXCSUM, RXCSUM_IP | RXCSUM_TCP | RXCSUM_PCSD);
     reg_write(REG_MRQC, MRQC_ENABLE | MRQC_HASHES);
+}
+
+/* The card was cut off. From here on it is as if there were none; what it had
+   still to send nobody will. */
+static void card_lost(void *arg) {
+    (void)arg;
+    lock_acquire(&tx_lock);
+    lost = true;
+    for (uint32_t i = 0; i < RING_SIZE; i++) {
+        packet_free(tx_packets[i]);
+        tx_packets[i] = NULL;
+    }
+    tx_clean = tx_next;
+    while (tx_first != NULL) {
+        struct packet *p = tx_first;
+        tx_first = p->next;
+        packet_free(p);
+    }
+    tx_waiting = 0;
+    lock_release(&tx_lock);
+    kprintf_error("e1000e: going on without a network card\n");
 }
 
 bool e1000e_init(void) {
@@ -206,15 +229,16 @@ bool e1000e_init(void) {
     reg_write(REG_TCTL, TCTL_EN | TCTL_PSP | (15u << 4) | (63u << 12));
     /* Gaps between frames: Linux's e1000e uses 8, 8 and 6 on copper. */
     reg_write(REG_TIPG, 8 | (8u << 10) | (6u << 20));
+    guard_on_cut(guard, card_lost, NULL);
     return true;
 }
 
 bool e1000e_present(void) {
-    return regs != NULL && rx[E1000E_RX_QUEUES - 1].returned != 0;
+    return regs != NULL && !lost && rx[E1000E_RX_QUEUES - 1].returned != 0;
 }
 
 bool e1000e_link_up(void) {
-    return (reg_read(REG_STATUS) & 2) != 0;
+    return !lost && (reg_read(REG_STATUS) & 2) != 0;
 }
 
 void e1000e_mac(uint8_t mac[6]) {
@@ -299,6 +323,11 @@ bool e1000e_send(struct packet *p) {
         return false;
     }
     lock_acquire(&tx_lock);
+    if (lost) {
+        lock_release(&tx_lock);
+        packet_free(p);
+        return false;
+    }
     if (tx_room() < RING_SIZE / 2) tx_reclaim();
     if (tx_first == NULL && tx_room() >= 2) {
         tx_add(p);

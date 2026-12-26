@@ -71,6 +71,7 @@ void dma_free(struct device_guard *g, uint64_t phys, uint64_t pages) {
 }
 
 bool dma_allow(struct device_guard *g, uint64_t phys, uint64_t bytes, bool device_writes) {
+    if (guard_is_cut(g)) return false;
     struct dma_space *s = guard_space(g);
     return s == NULL || ops->allow(s, align_down(phys), pages_of(phys, bytes), device_writes);
 }

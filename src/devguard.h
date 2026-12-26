@@ -25,8 +25,24 @@ struct dma_space;
 struct device_guard *guard_add(const struct pci_device *pci, const char *driver);
 
 /* The device did what no working one does. `what` goes after its name:
-   "finished a request that nobody made". From anywhere, interrupts too. */
+   "finished a request that nobody made". From anywhere, interrupts too. Too
+   many in a minute, and the device is cut off. */
 void guard_strike(struct device_guard *g, const char *what);
+
+/* Cut the device off, for good: at once it reaches no memory and sends no
+   interrupts any more (guard_cut may be called from anywhere). Then a thread
+   calls the driver's `lost`, if it gave one, which ends what the driver was
+   waiting for, and has the rest of the kernel go on without the device. That
+   may sleep. Until then the driver only sees a device that does not answer. */
+void guard_cut(struct device_guard *g, const char *why);
+void guard_on_cut(struct device_guard *g, void (*lost)(void *context), void *context);
+bool guard_is_cut(const struct device_guard *g);
+
+/* The guard of the device there, NULL if no driver uses it. */
+struct device_guard *guard_at(uint8_t bus, uint8_t device, uint8_t function);
+
+/* Start that thread. */
+void guard_init(void);
 
 uint32_t guard_strikes(const struct device_guard *g);
 const char *guard_driver(const struct device_guard *g);
