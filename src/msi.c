@@ -60,10 +60,8 @@ static int enable_msix(const struct pci_device *d, uint8_t cap, int wanted, msi_
     uint32_t control = pci_read32(d->bus, d->device, d->function, cap);
     uint32_t where = pci_read32(d->bus, d->device, d->function, cap + 4);
     int entries = (int)((control >> 16) & 0x7FF) + 1;
-    uint64_t bar = pci_bar_address(d, (int)(where & 7));
-    if (bar == 0) return 0;
     volatile struct msix_entry *table =
-        pci_map_mmio(bar + (where & ~7u), (uint64_t)entries * sizeof(struct msix_entry));
+        pci_map_bar(d, (int)(where & 7), where & ~7u, (uint64_t)entries * sizeof(struct msix_entry));
     if (table == NULL) return 0;
     int count = wanted < entries ? wanted : entries;
     int first = take_slots(&count, handler, contexts);

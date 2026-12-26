@@ -36,6 +36,30 @@ static void drop_requests(struct blockdev *d) {
     d->requests = d->free_requests = NULL;
 }
 
+bool blockdev_set_size(struct blockdev *d, uint64_t count, uint32_t sector_size) {
+    bool good = sector_size >= SECTOR_SIZE && sector_size <= PAGE_SIZE && (sector_size & (sector_size - 1)) == 0;
+    if (!good || count == 0 || count > BLOCKDEV_MAX_SECTORS / (sector_size / SECTOR_SIZE)) {
+        kprintf_error("blockdev: a disk of %lu sectors of %u bytes (%s): not used\n", count, sector_size,
+                      d->model[0] ? d->model : "no name");
+        return false;
+    }
+    d->sector_size = sector_size;
+    d->sectors = count * (sector_size / SECTOR_SIZE);
+    return true;
+}
+
+void blockdev_set_model(struct blockdev *d, const void *text, size_t length) {
+    const uint8_t *from = text;
+    if (length >= sizeof(d->model)) length = sizeof(d->model) - 1;
+    size_t n = 0;
+    while (n < length && from[n] != '\0') {
+        d->model[n] = from[n] >= ' ' && from[n] <= '~' ? (char)from[n] : '?';
+        n++;
+    }
+    while (n > 0 && d->model[n - 1] == ' ') n--;
+    d->model[n] = '\0';
+}
+
 bool blockdev_add(struct blockdev *d) {
     if (d->parent == NULL && !make_requests(d)) {
         kprintf_error("blockdev: no memory for %s\n", d->name);

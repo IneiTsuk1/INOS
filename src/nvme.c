@@ -1,6 +1,7 @@
 #include "nvme.h"
 #include "blockdev.h"
 #include "cpu.h"
+#include "devguard.h"
 #include "lock.h"
 #include "memory.h"
 #include "msi.h"
@@ -33,6 +34,7 @@
 #define REG_AQA   0x24                  /* admin queue sizes */
 #define REG_ASQ   0x28                  /* admin submission queue, 64-bit */
 #define REG_ACQ   0x30                  /* admin completion queue, 64-bit */
+#define DOORBELLS 0x1000                /* two per queue: submission, completion */
 
 #define CC_EN      1u
 #define CC_IOSQES  (6u << 16)           /* 64-byte submission entries */
@@ -91,6 +93,7 @@ _Static_assert((BLK_MAX_PIECES - 1) * sizeof(uint64_t) <= PRP_BYTES, "a PRP list
 struct nvme_disk {
     struct blockdev dev;
     volatile uint8_t *regs;
+    struct device_guard *guard;
     struct queue admin, io[MAX_QUEUES];
     int queues;                         /* I/O queues in use */
     uint8_t *prp_lists;                 /* PRP_BYTES per request */
@@ -143,11 +146,13 @@ static bool submit(struct nvme_disk *n, struct queue *q, struct command *c, uint
     }
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     uint16_t status = done->status >> 1;
+    bool ours = done->id == c->id;
     if (result) *result = done->result;
     q->head = (uint16_t)((q->head + 1) % QUEUE_ENTRIES);
     if (q->head == 0) q->phase ^= 1;
     *q->cq_doorbell = q->head;
-    return status == 0;
+    if (!ours) guard_strike(n->guard, "answered a command that nobody gave");
+    return ours && status == 0;
 }
 
 /* Describe a request's pieces with PRPs. */
@@ -199,14 +204,18 @@ static void reap(struct queue *q) {
     struct blk_request *done = NULL;
     lock_acquire(&q->lock);
     bool any = false;
-    while ((q->cq[q->head].status & 1) == q->phase) {
+    /* Once round at most: a controller that goes on writing would keep us here. */
+    for (int seen = 0; seen < QUEUE_ENTRIES && (q->cq[q->head].status & 1) == q->phase; seen++) {
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
         uint16_t id = q->cq[q->head].id, status = q->cq[q->head].status >> 1;
         q->head = (uint16_t)((q->head + 1) % QUEUE_ENTRIES);
         if (q->head == 0) q->phase ^= 1;
         any = true;
         struct blk_request *r = id < MAX_REQUESTS ? __atomic_exchange_n(&n->sent[id], NULL, __ATOMIC_ACQ_REL) : NULL;
-        if (r == NULL) continue;
+        if (r == NULL) {
+            guard_strike(n->guard, "finished a request that nobody made");
+            continue;
+        }
         r->ok = status == 0;
         r->next = done;
         done = r;
@@ -265,8 +274,8 @@ static bool make_queue(struct nvme_disk *n, struct queue *q, int number, uint32_
     q->cq = phys_to_virt(q->cq_phys);
     q->tail = q->head = 0;
     q->phase = 1;                                   /* the first pass writes phase 1 */
-    q->sq_doorbell = (volatile uint32_t *)(n->regs + 0x1000 + (2 * number) * stride);
-    q->cq_doorbell = (volatile uint32_t *)(n->regs + 0x1000 + (2 * number + 1) * stride);
+    q->sq_doorbell = (volatile uint32_t *)(n->regs + DOORBELLS + (2 * number) * stride);
+    q->cq_doorbell = (volatile uint32_t *)(n->regs + DOORBELLS + (2 * number + 1) * stride);
     return true;
 }
 
@@ -281,13 +290,17 @@ static bool identify(struct nvme_disk *n, uint32_t cns, uint32_t nsid) {
 }
 
 static bool setup(struct nvme_disk *n, const struct pci_device *pci) {
-    uint64_t bar = pci_bar_address(pci, 0);
-    if (bar == 0) return false;
-    pci_enable(pci);
-    n->regs = pci_map_mmio(bar, 0x2000);
+    n->guard = guard_add(pci, "nvme");
+    if (n->guard == NULL) return false;
+    n->regs = pci_map_bar(pci, 0, 0, DOORBELLS);
     if (n->regs == NULL) return false;
+    pci_enable(pci);
     uint64_t cap = rd64(n, REG_CAP);
     uint32_t stride = 4u << ((cap >> 32) & 0xF);
+    int wanted = cpu_count < MAX_QUEUES ? cpu_count : MAX_QUEUES;
+    /* The controller says how far apart the doorbells are: up to 128 KiB. */
+    if (pci_map_bar(pci, 0, DOORBELLS, (uint64_t)(2 * wanted + 2) * stride) == NULL) return false;
+    if ((cap & 0xFFFF) + 1 < QUEUE_ENTRIES) return false;   /* its queues are smaller than ours */
     uint64_t timeout = ((cap >> 24) & 0xFF) * 50 + 100;     /* CAP.TO is in 500 ms units; ticks are 10 ms */
     if (((cap >> 48) & 0xF) != 0) return false;            /* the smallest page it takes is not 4 KiB */
 
@@ -310,11 +323,9 @@ static bool setup(struct nvme_disk *n, const struct pci_device *pci) {
     uint8_t *answer = phys_to_virt(n->scratch_phys);
     if (!identify(n, 1, 0)) return false;
     struct blockdev *d = &n->dev;
-    memcpy(d->model, answer + 24, 40);
-    d->model[40] = '\0';
+    blockdev_set_model(d, answer + 24, 40);
     d->max_sectors = BLK_MAX_SECTORS;
     if (answer[77] > 0 && answer[77] < 5) d->max_sectors = 8u << answer[77];
-    for (int i = 39; i >= 0 && d->model[i] == ' '; i--) d->model[i] = '\0';
 
     /* Namespace 1: its size, and its sector size (512 to 4096: item 88). */
     if (!identify(n, 0, 1)) return false;
@@ -329,14 +340,12 @@ static bool setup(struct nvme_disk *n, const struct pci_device *pci) {
         return false;
     }
     n->sector_shift = size_bits - 9;
-    d->sector_size = 1u << size_bits;
-    sectors <<= n->sector_shift;
+    if (!blockdev_set_size(d, sectors, 1u << size_bits)) return false;
 
     /* The I/O queues, one per CPU: ask how many we may have (the answer
        counts from 0, submission queues low, completion queues high). */
     struct command c;
     uint32_t granted = 0;
-    int wanted = cpu_count < MAX_QUEUES ? cpu_count : MAX_QUEUES;
     memset(&c, 0, sizeof(c));
     c.opcode = ADMIN_SET_FEATURES;
     c.cdw10 = FEATURE_QUEUES;
@@ -376,11 +385,10 @@ static bool setup(struct nvme_disk *n, const struct pci_device *pci) {
     memcpy(d->name, "nvme", 4);
     d->name[4] = (char)('0' + index);
     d->name[5] = '\0';
-    d->sectors = sectors;
     d->depth = MAX_REQUESTS;
     d->ops = &nvme_ops;
     d->driver = n;
-    kprintf("NVMe: %s: %s, %lu MiB, %u-byte sectors, %d queue%s\n", d->name, d->model, sectors / 2048,
+    kprintf("NVMe: %s: %s, %lu MiB, %u-byte sectors, %d queue%s\n", d->name, d->model, d->sectors / 2048,
             d->sector_size, n->queues, n->queues == 1 ? "" : "s");
     return true;
 }
@@ -393,6 +401,7 @@ int nvme_init(void) {
         if (!setup(n, &pci)) {
             kprintf("NVMe: the controller at %u:%u.%u could not be set up\n",
                     pci.bus, pci.device, pci.function);
+            pci_disable(&pci);              /* it may still know our memory, which stays taken */
             continue;
         }
         disk_count++;

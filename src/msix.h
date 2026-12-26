@@ -36,5 +36,8 @@ const char *msix_queue_name(int queue);
    (step 46), or NULL if there is no card. */
 volatile uint32_t *msix_card_registers(void);
 
+/* The card's guard (devguard.h). */
+struct device_guard *msix_card_guard(void);
+
 /* Called by interrupt_dispatch for MSIX_VECTOR_FIRST + queue. */
 void msix_interrupt(int queue);

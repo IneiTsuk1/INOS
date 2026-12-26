@@ -9,6 +9,7 @@
 #include "timer.h"
 #include "pmm.h"
 #include "io.h"
+#include "devguard.h"
 #include "pci.h"
 #include "ata.h"
 #include "blockdev.h"
@@ -949,6 +950,16 @@ static void cmd_usb(int argc, char **argv) {
     usb_list();
 }
 
+/* drivers: the devices that drivers use, and what they did wrong (devguard.h). */
+static void cmd_drivers(int argc, char **argv) {
+    (void)argv;
+    if (argc != 1) {
+        shell_usage("drivers");
+        return;
+    }
+    guard_list();
+}
+
 /* sound: the sound card, and what it has played (item 53). */
 static void cmd_sound(int argc, char **argv) {
     (void)argv;
@@ -1014,6 +1025,7 @@ const struct command system_commands[] = {
     { "uptime", "uptime",            "how long since the kernel started",        NEEDS_NOTHING, cmd_uptime },
     { "mem",    "mem",               "how much RAM is free",                     NEEDS_NOTHING, cmd_mem },
     { "lspci",  "lspci",             "list the PCI devices",                     NEEDS_NOTHING, cmd_lspci },
+    { "drivers", "drivers",          "the devices that drivers use, and what they did wrong", NEEDS_NOTHING, cmd_drivers },
     { "serial", "serial [test]",     "bytes typed on the serial port, or test its receive interrupt", NEEDS_NOTHING, cmd_serial },
     { "usb",    "usb",               "the USB controller, its devices, and their drivers", NEEDS_NOTHING, cmd_usb },
     { "sound",  "sound",             "the sound card, and what it has played (write a WAV file to /dev/audio)", NEEDS_NOTHING, cmd_sound },

@@ -1,11 +1,11 @@
 #include <stddef.h>
 #include "edu.h"
+#include "devguard.h"
 #include "pci.h"
 #include "cpu.h"
 #include "lapic.h"
 #include "lock.h"
 #include "memory.h"
-#include "vmm.h"
 #include "timer.h"
 #include "print.h"
 
@@ -75,9 +75,10 @@ bool edu_init(void) {
     if (bar == 0 || msi == 0) return false;
 
     /* Map the first page of its registers, uncached: they are a device. */
-    if (!vmm_map(bar + hhdm_offset, bar, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE)) return false;
-    regs = (volatile uint32_t *)(bar + hhdm_offset);
+    regs = pci_map_bar(&card, 0, 0, PAGE_SIZE);
+    if (regs == NULL) return false;
 
+    if (guard_add(&card, "edu") == NULL) return false;
     uint32_t command = config_read(0x04);
     config_write(0x04, command | PCI_COMMAND_MEMORY | PCI_COMMAND_BUS_MASTER |
                        PCI_COMMAND_NO_INTX);

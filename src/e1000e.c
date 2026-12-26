@@ -1,4 +1,5 @@
 #include "e1000e.h"
+#include "devguard.h"
 #include "ip.h"
 #include "msix.h"
 #include "net.h"
@@ -107,6 +108,7 @@ _Static_assert(sizeof(union tx_desc) == 16, "a transmit descriptor is 16 bytes")
 #define TX_SUM     (2u << 8)
 
 #define RING_SIZE    256            /* descriptors in each ring: a page */
+#define RX_BUFFER    2048           /* what the card may write to each (RCTL)  */
 #define RETURN_AFTER 32             /* tell the card about empty buffers in batches: each
                                        write to it is slow, most of all in QEMU */
 #define MOST_WAITING 1024           /* frames kept while the transmit ring is full */
@@ -120,6 +122,7 @@ struct rx_queue {
 };
 
 static volatile uint32_t *regs;
+static struct device_guard *guard;
 static struct rx_queue rx[E1000E_RX_QUEUES];
 static uint64_t dropped, received_bad;
 
@@ -163,6 +166,7 @@ static void init_scaling(void) {
 bool e1000e_init(void) {
     regs = msix_card_registers();
     if (regs == NULL) return false;
+    guard = msix_card_guard();
 
     void *ring;
     uint64_t rx_phys[E1000E_RX_QUEUES], tx_phys = ring_page(&ring);
@@ -360,7 +364,9 @@ int e1000e_receive(int queue, void (*deliver)(struct packet *p)) {
         __atomic_thread_fence(__ATOMIC_ACQUIRE);    /* read the length after "done" */
         uint32_t length = q->ring[i].done.length;
         struct packet *p = q->packets[i];
-        bool good = (status & RX_LAST) && !(status & RX_BAD) && length <= FRAME_MAX;
+        bool good = (status & RX_LAST) && !(status & RX_BAD) && length >= ETHERNET_HEADER && length <= FRAME_MAX;
+        /* Too long can be the sender's fault, but more than the buffer holds is the card's. */
+        if (length > RX_BUFFER) guard_strike(guard, "received more than fits in a buffer");
         /* A new packet takes its place; without one this frame is dropped,
            and its packet used again. */
         struct packet *fresh = good ? packet_alloc_receive() : NULL;

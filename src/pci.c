@@ -1,5 +1,6 @@
 #include "pci.h"
 #include "io.h"
+#include "lock.h"
 #include "print.h"
 #include "memory.h"
 #include "vmm.h"
@@ -12,6 +13,7 @@
 #define MAX_DEVICES 64
 static struct pci_device devices[MAX_DEVICES];
 static int device_count;
+static struct lock config_lock;         /* an address, then its data: nobody may come in between */
 
 static uint32_t config_address(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset) {
     return (1u << 31)                   /* enable bit: "this is a config access" */
@@ -22,13 +24,18 @@ static uint32_t config_address(uint8_t bus, uint8_t device, uint8_t function, ui
 }
 
 uint32_t pci_read32(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset) {
+    lock_acquire(&config_lock);
     outl(PCI_CONFIG_ADDRESS, config_address(bus, device, function, offset));
-    return inl(PCI_CONFIG_DATA);
+    uint32_t value = inl(PCI_CONFIG_DATA);
+    lock_release(&config_lock);
+    return value;
 }
 
 void pci_write32(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset, uint32_t value) {
+    lock_acquire(&config_lock);
     outl(PCI_CONFIG_ADDRESS, config_address(bus, device, function, offset));
     outl(PCI_CONFIG_DATA, value);
+    lock_release(&config_lock);
 }
 
 /* Read the identity of one function and add it to the list. */
@@ -137,7 +144,7 @@ uint8_t pci_find_capability(const struct pci_device *d, uint8_t id) {
     /* A linked list in configuration space: each capability starts with
        its ID byte and the offset of the next one (0 ends the list). */
     uint8_t at = pci_read32(d->bus, d->device, d->function, PCI_CAPABILITIES_POINTER) & 0xFC;
-    for (int guard = 0; at != 0 && guard < 48; guard++) {
+    for (int guard = 0; at >= 0x40 && guard < 48; guard++) {     /* before 0x40 is the header */
         uint32_t header = pci_read32(d->bus, d->device, d->function, at);
         if ((header & 0xFF) == id) return at;
         at = (header >> 8) & 0xFC;
@@ -145,15 +152,44 @@ uint8_t pci_find_capability(const struct pci_device *d, uint8_t id) {
     return 0;
 }
 
+#define BARS 6
+
+static bool bar_is_64bit(uint32_t bar) { return ((bar >> 1) & 3) == 2; }
+
 uint64_t pci_bar_address(const struct pci_device *d, int n) {
+    if (n < 0 || n >= BARS) return 0;               /* an MSI-X table can say 6 or 7 */
     uint8_t offset = 0x10 + 4 * n;
     uint32_t bar = pci_read32(d->bus, d->device, d->function, offset);
     if (bar & 1) return 0;                          /* an I/O port BAR */
     uint64_t address = bar & ~0xFull;
-    if (((bar >> 1) & 3) == 2) {                    /* 64-bit: the next BAR is the top half */
+    if (bar_is_64bit(bar)) {                        /* the next BAR is the top half */
+        if (n == BARS - 1) return 0;
         address |= (uint64_t)pci_read32(d->bus, d->device, d->function, offset + 4) << 32;
     }
     return address;
+}
+
+/* Write ones to a BAR, and only the bits that the size leaves free stay. The
+   device must not answer to that address meanwhile. */
+uint64_t pci_bar_size(const struct pci_device *d, int n) {
+    if (pci_bar_address(d, n) == 0) return 0;
+    uint8_t offset = 0x10 + 4 * n;
+    uint32_t command = pci_read32(d->bus, d->device, d->function, 0x04) & 0xFFFF;
+    uint32_t low = pci_read32(d->bus, d->device, d->function, offset), high = 0;
+    pci_write32(d->bus, d->device, d->function, 0x04, command & ~3u);
+    pci_write32(d->bus, d->device, d->function, offset, 0xFFFFFFFF);
+    uint64_t mask = pci_read32(d->bus, d->device, d->function, offset) & ~0xFull;
+    if (bar_is_64bit(low)) {
+        high = pci_read32(d->bus, d->device, d->function, offset + 4);
+        pci_write32(d->bus, d->device, d->function, offset + 4, 0xFFFFFFFF);
+        mask |= (uint64_t)pci_read32(d->bus, d->device, d->function, offset + 4) << 32;
+        pci_write32(d->bus, d->device, d->function, offset + 4, high);
+    } else {
+        mask |= 0xFFFFFFFFull << 32;
+    }
+    pci_write32(d->bus, d->device, d->function, offset, low);
+    pci_write32(d->bus, d->device, d->function, 0x04, command);
+    return ~mask + 1;                               /* 0 if the device kept no bit at all */
 }
 
 void pci_enable(const struct pci_device *d) {
@@ -162,14 +198,39 @@ void pci_enable(const struct pci_device *d) {
     pci_write32(d->bus, d->device, d->function, 0x04, (command & 0xFFFF) | 0x7);
 }
 
+void pci_disable(const struct pci_device *d) {
+    uint32_t command = pci_read32(d->bus, d->device, d->function, 0x04);
+    pci_write32(d->bus, d->device, d->function, 0x04, command & 0xFFFF & ~4u);
+}
+
+/* No PC has anything past 2^46 (64 TiB), and up to there the direct map runs into
+   nothing else of the kernel's. */
+#define PHYSICAL_END (1ull << 46)
+
 void *pci_map_mmio(uint64_t phys, uint64_t size) {
-    if (phys == 0 || size == 0) return NULL;
-    for (uint64_t page = phys & ~0xFFFull; page < phys + size; page += PAGE_SIZE) {
+    if (phys == 0 || size == 0 || phys >= PHYSICAL_END || size > PHYSICAL_END - phys) return NULL;
+    for (uint64_t page = align_down(phys); page < phys + size; page += PAGE_SIZE) {
         uint64_t virt = page + hhdm_offset;
-        if (vmm_translate(virt) == page) continue;          /* mapped already */
+        if (vmm_translate(virt) == page) {
+            if (vmm_caching(virt) == PTE_NO_CACHE) continue;    /* mapped already */
+            /* Otherwise it is the boot loader's memory map that has it: RAM. */
+            kprintf_error("PCI: no registers at %p: memory is there\n", (void *)page);
+            return NULL;
+        }
         if (!vmm_map(virt, page, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE)) return NULL;
     }
-    return (void *)(phys + hhdm_offset);
+    return phys_to_virt(phys);
+}
+
+void *pci_map_bar(const struct pci_device *d, int n, uint64_t offset, uint64_t size) {
+    uint64_t bar = pci_bar_address(d, n), whole = pci_bar_size(d, n);
+    if (bar == 0) return NULL;
+    if (offset > whole || size > whole - offset) {
+        kprintf_error("PCI: %02x:%02x.%u: BAR %d has %lu bytes, not %lu at %lu: not used\n",
+                      d->bus, d->device, d->function, n, whole, size, offset);
+        return NULL;
+    }
+    return pci_map_mmio(bar + offset, size);
 }
 
 uint16_t pci_bar_port(const struct pci_device *d, int n) {

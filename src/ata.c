@@ -4,12 +4,14 @@
 #include "print.h"
 #include "mutex.h"
 #include "blockdev.h"
+#include "devguard.h"
 #include "irq.h"
 #include "memory.h"
 #include "pmm.h"
 #include "thread.h"
 #include "vmm.h"
 #include "string.h"
+#include "tsc.h"
 
 /* Registers of an ATA channel, as offsets from its I/O base. */
 #define REG_DATA        0   /* 16-bit: sector data goes through here   */
@@ -84,6 +86,7 @@ static bool find_controller(void) {
         kprintf("ATA: no IDE controller found\n");
         return false;
     }
+    if (guard_add(&ide, "ata") == NULL) return false;
     /* Bit 0 of the command register switches on I/O port access, and
        bit 2 lets the controller move data to and from memory itself
        ("bus mastering"), for DMA. */
@@ -104,7 +107,7 @@ static bool find_controller(void) {
         io_base      = 0x1F0;
         control_base = 0x3F6;
     }
-    return true;
+    return io_base != 0;
 }
 
 /* Ask one drive to describe itself. Fills in drives[drive]. */
@@ -136,10 +139,11 @@ static bool identify(int drive) {
         d->model[i * 2]     = id[27 + i] >> 8;
         d->model[i * 2 + 1] = id[27 + i] & 0xFF;
     }
-    for (int i = 39; i >= 0 && d->model[i] == ' '; i--) d->model[i] = '\0';   /* trim spaces */
 
-    /* Words 60-61: how many sectors can be reached with 28-bit addresses. */
+    /* Words 60-61: how many sectors can be reached with 28-bit addresses. Past
+       that many, a command would go to another sector. */
     d->sectors = id[60] | ((uint32_t)id[61] << 16);
+    if (d->sectors > 1u << 28) d->sectors = 1u << 28;
     d->present = true;
     return true;
 }
@@ -306,7 +310,12 @@ static bool dma_transfer(int drive, uint32_t lba, uint8_t count, void *buffer, b
     } else {
         /* thread_block returns early if the interrupt already came (it
            leaves a note), and may return for another wake-up: so loop. */
-        while (!dma_done) thread_block();
+        uint64_t start = tsc_now();
+        while (!dma_done && ok) {
+            thread_block_timeout(100 * 1000000ull);
+            ok = tsc_to_us(tsc_now() - start) < BLOCKDEV_TIMEOUT_MS * 1000ull;
+        }
+        ok = dma_done;
     }
     outb(busmaster_base + BM_COMMAND, 0);           /* stop the engine */
     dma_waiter = NULL;
@@ -446,8 +455,11 @@ void ata_register(void) {
         struct blockdev *d = &ata_devices[drive];
         d->name[0] = 'a'; d->name[1] = 't'; d->name[2] = 'a';
         d->name[3] = (char)('0' + drive); d->name[4] = '\0';
-        memcpy(d->model, drives[drive].model, sizeof(d->model));
-        d->sectors = drives[drive].sectors;
+        blockdev_set_model(d, drives[drive].model, 40);
+        if (!blockdev_set_size(d, drives[drive].sectors, SECTOR_SIZE)) {
+            drives[drive].present = false;
+            continue;
+        }
         d->max_sectors = 255;               /* the sector count register is 8 bits */
         d->ops = &ata_ops;
         d->driver = (void *)(uintptr_t)drive;

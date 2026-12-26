@@ -1,10 +1,9 @@
 #include <stddef.h>
 #include "msix.h"
+#include "devguard.h"
 #include "pci.h"
 #include "cpu.h"
 #include "lapic.h"
-#include "memory.h"
-#include "vmm.h"
 #include "timer.h"
 #include "print.h"
 #include "e1000e.h"
@@ -41,6 +40,7 @@ struct msix_entry {
 };
 
 static struct pci_device card;
+static struct device_guard *guard;
 static volatile uint32_t *regs;
 static volatile struct msix_entry *table;
 static int target[MSIX_QUEUES];
@@ -49,16 +49,6 @@ static volatile int last_cpu[MSIX_QUEUES];
 static volatile bool handled[MSIX_QUEUES];
 static volatile bool raised[MSIX_QUEUES];   /* we asked for it and it has not come yet */
 static uint64_t arrived[MSIX_QUEUES];       /* all of them, asked for or not */
-
-/* Map `size` bytes of device memory at physical `phys`, uncached. */
-static void *map_device(uint64_t phys, uint64_t size) {
-    for (uint64_t page = phys & ~0xFFFull; page < phys + size; page += PAGE_SIZE) {
-        if (!vmm_map(page + hhdm_offset, page, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE)) {
-            return NULL;
-        }
-    }
-    return (void *)(phys + hhdm_offset);
-}
 
 /* Each entry of the table is a whole MSI: an address that picks the CPU
    and data that picks the vector, so every interrupt can go to its own
@@ -76,25 +66,26 @@ static void program_entry(int queue, int cpu) {
 bool msix_init(void) {
     if (!pci_find_id(E1000E_VENDOR, E1000E_DEVICE, &card)) return false;
     uint8_t cap = pci_find_capability(&card, PCI_CAP_MSIX);
-    uint64_t bar0 = pci_bar_address(&card, 0);
-    if (cap == 0 || bar0 == 0) return false;
+    if (cap == 0) return false;
 
     /* Where the table is: a BAR number (BIR, bits 0-2) and an offset. */
     uint32_t control = pci_read32(card.bus, card.device, card.function, cap);
     uint32_t table_info = pci_read32(card.bus, card.device, card.function, cap + 4);
-    uint64_t table_bar = pci_bar_address(&card, table_info & 7);
     uint32_t entries = ((control >> 16) & 0x7FF) + 1;       /* table size - 1, in bits 0-10 */
-    if (table_bar == 0 || entries < MSIX_QUEUES) return false;
+    if (entries < MSIX_QUEUES) return false;
 
+    guard = guard_add(&card, "e1000e");
+    if (guard == NULL) return false;
     uint32_t command = pci_read32(card.bus, card.device, card.function, 0x04);
     pci_write32(card.bus, card.device, card.function, 0x04,
                 command | (1u << 1) | (1u << 2) | (1u << 10));  /* memory, bus master, no INTx */
 
     /* All 128 KiB of registers: the packet rings and the MAC address are
        far past the first page (step 46). */
-    regs = map_device(bar0, 0x20000);
-    table = map_device(table_bar + (table_info & ~7u), entries * sizeof(struct msix_entry));
-    if (regs == NULL || table == NULL) return false;
+    regs = pci_map_bar(&card, 0, 0, 0x20000);
+    if (regs == NULL) return false;
+    table = pci_map_bar(&card, (int)(table_info & 7), table_info & ~7u, entries * sizeof(struct msix_entry));
+    if (table == NULL) return false;
 
     /* Reset the card: the firmware may have used it. */
     regs[REG_CTRL / 4] |= CTRL_RESET;
@@ -142,6 +133,10 @@ bool msix_route(int queue, int cpu) {
 
 volatile uint32_t *msix_card_registers(void) {
     return table != NULL ? regs : NULL;
+}
+
+struct device_guard *msix_card_guard(void) {
+    return guard;
 }
 
 void msix_interrupt(int queue) {
