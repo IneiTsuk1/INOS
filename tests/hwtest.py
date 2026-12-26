@@ -223,7 +223,12 @@ class Machine:
     def dock_cell(self, i):
         """Where to click for it: 0 is the launcher, then come the 6 programs in
         /etc/dock, a line, and the other windows."""
-        x, y, w, h = self.panel("dock")
+        for _ in range(20):                          # after a login it comes a little later than the windows
+            dock = self.panel("dock")
+            if dock:
+                break
+            time.sleep(0.3)
+        x, y, w, h = dock
         return x + 6 + 46 * i + (11 if i > 6 else 0) + 23, y + h // 2
 
     def process(self, name):
@@ -1217,6 +1222,13 @@ def test_small_apps(args):
         m.key("ret")
         time.sleep(1)
         check("and then ends the chosen one", m.process("picture") is None and m.process("clock") is not None, m)
+        for _ in range(3):
+            m.combo("ctrl", "tab")
+            time.sleep(0.3)
+        time.sleep(1.5)
+        cpus = int(args[args.index("-smp") + 1])
+        row = lambda i: text_at(x + 40, y + 28 + 116 + 8 + 28 + 6 + 22 + 4 + 26 * i + 4, 500, 18)
+        check("its last tab has a line for each processor", row(cpus - 1) and not row(cpus), m)
     finally:
         m.stop()
 

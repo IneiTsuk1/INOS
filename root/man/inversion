@@ -1,0 +1,14 @@
+NAME
+    inversion - measure priority inversion
+
+USAGE
+    inversion
+
+DESCRIPTION
+    A thread with a low priority holds a lock, and one with a high priority
+    waits for it, while others keep the CPU busy. Without priority inheritance
+    these others hold up both. inversion measures how long the high one waits
+    without it and with it. Takes about ten seconds.
+
+SEE ALSO
+    locks, nice, sched

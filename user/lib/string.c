@@ -229,7 +229,7 @@ char *strsignal(int sig) {
         [SIGUSR1] = "User signal 1", [SIGSEGV] = "Segmentation fault", [SIGUSR2] = "User signal 2",
         [SIGPIPE] = "Broken pipe", [SIGALRM] = "Alarm clock", [SIGTERM] = "Terminated",
         [SIGCHLD] = "Child exited", [SIGCONT] = "Continued", [SIGSTOP] = "Stopped (signal)",
-        [SIGTSTP] = "Stopped",
+        [SIGTSTP] = "Stopped", [SIGXCPU] = "CPU time limit exceeded",
     };
     if (sig > 0 && sig < (int)(sizeof(names) / sizeof(names[0])) && names[sig]) return (char *)names[sig];
     return (char *)"Unknown signal";

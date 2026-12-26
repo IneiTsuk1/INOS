@@ -19,9 +19,20 @@ struct task {
 
 struct service { char name[32], when[16], state[40]; };
 
+#define MOST_PROCESSORS 16
+
+struct processor {
+    double busy;                        /* percent, since the last time */
+    int waiting;                        /* programs and threads that want it now */
+    unsigned long switches;             /* from one thread to another: in all, */
+    double switches_s;                  /*   and a second, since the last time */
+    uint64_t idle_us;                   /* since the start */
+};
+
 struct machine {
     int cpus;
-    double busy;                        /* percent, since the last time */
+    struct processor processors[MOST_PROCESSORS];
+    double busy;                        /* percent of all, since the last time */
     unsigned long memory_kb, free_kb;
     double up_s;
     struct task tasks[MOST_TASKS];

@@ -60,6 +60,9 @@ int64_t sys_setpgid(struct interrupt_frame *f);
 int64_t sys_getpgid(struct interrupt_frame *f);
 int64_t sys_sched_setaffinity(struct interrupt_frame *f);
 int64_t sys_sched_getaffinity(struct interrupt_frame *f);
+int64_t sys_sched_setattr(struct interrupt_frame *f);
+int64_t sys_sched_getattr(struct interrupt_frame *f);
+int64_t sys_cpu_limit(struct interrupt_frame *f);
 int64_t sys_getcpu(struct interrupt_frame *f);
 int64_t sys_spawn(struct interrupt_frame *f);
 

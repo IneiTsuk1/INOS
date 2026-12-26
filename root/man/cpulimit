@@ -1,0 +1,18 @@
+NAME
+    cpulimit - the most CPU time a program may use
+
+USAGE
+    cpulimit PERCENT ID|NAME
+    cpulimit off ID|NAME
+
+DESCRIPTION
+    100 is one CPU, so 200 is two, for a program with several threads. A program
+    over its limit waits until it has paid the time back. What it starts later
+    gets the same limit, each for itself. Programs can limit themselves with
+    cpu_limit.
+
+EXAMPLES
+    cpulimit 25 spin
+
+SEE ALSO
+    nice, sched, top, ulimit

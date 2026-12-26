@@ -892,8 +892,7 @@ static void cmd_top(int argc, char **argv) {
     }
 }
 
-/* Run fn(id) for every live thread whose id or name is `who`. */
-static int for_threads(const char *who, bool (*fn)(int id, int arg), int arg) {
+int shell_for_threads(const char *who, bool (*fn)(int id, int arg), int arg) {
     static struct thread_info list[TOP_MAX];
     int number;
     bool by_id = shell_parse_int(who, &number);
@@ -913,7 +912,7 @@ static void cmd_nice(int argc, char **argv) {
         shell_usage(argv[0]);
         return;
     }
-    int n = for_threads(argv[2], thread_set_nice, value);
+    int n = shell_for_threads(argv[2], thread_set_nice, value);
     if (n == 0) shell_error("nice: no thread %s\n", argv[2]);
     else kprintf("%d thread%s now at nice %d\n", n, n == 1 ? "" : "s", value);
 }
@@ -972,7 +971,7 @@ static bool set_affinity(int id, int arg) {
    taskset CPUS ID|NAME: pin it to CPUS ("1", "0,2", "0-1"). */
 static void cmd_taskset(int argc, char **argv) {
     if (argc == 2) {
-        if (for_threads(argv[1], show_affinity, 0) == 0) shell_error("taskset: no thread %s\n", argv[1]);
+        if (shell_for_threads(argv[1], show_affinity, 0) == 0) shell_error("taskset: no thread %s\n", argv[1]);
         return;
     }
     uint64_t mask;
@@ -984,9 +983,9 @@ static void cmd_taskset(int argc, char **argv) {
         shell_error("taskset: none of CPUs %s is running\n", argv[1]);
         return;
     }
-    int n = for_threads(argv[2], set_affinity, (int)(uint32_t)mask);
+    int n = shell_for_threads(argv[2], set_affinity, (int)(uint32_t)mask);
     if (n == 0) shell_error("taskset: no thread %s\n", argv[2]);
-    else for_threads(argv[2], show_affinity, 0);
+    else shell_for_threads(argv[2], show_affinity, 0);
 }
 
 /* balance [on|off]: the thread balancer, which evens out busy CPUs. */
@@ -1063,7 +1062,7 @@ static void cmd_killall(int argc, char **argv) {
         shell_usage(argv[0]);
         return;
     }
-    int n = for_threads(argv[1], kill_one, 0);
+    int n = shell_for_threads(argv[1], kill_one, 0);
     if (n == 0) shell_error("killall: no program called %s\n", argv[1]);
     else kprintf("Stopped %d thread%s\n", n, n == 1 ? "" : "s");
 }

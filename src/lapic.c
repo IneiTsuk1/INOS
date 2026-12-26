@@ -166,8 +166,8 @@ void lapic_timer_list(void) {
 }
 
 /* The timer fires once per arming, at the next thing this CPU must do:
-   its next time-slice tick (while it runs threads), or the moment its
-   first sleeping thread is due. With neither, it is off. In TSC-deadline
+   its next time-slice tick (while it runs threads), the moment its
+   first sleeping thread is due, or a change in a reservation's budget. With neither, it is off. In TSC-deadline
    mode we give it that TSC value itself; otherwise we convert the time
    left into timer counts (at most a second's worth: it fires, finds
    nothing due, and arms again). Interrupts are off: only this CPU
@@ -181,6 +181,8 @@ void lapic_timer_arm(void) {
     uint64_t when = c->timer_stopped ? 0 : c->next_tick_tsc;
     uint64_t wake = c->queue.next_wake_tsc;
     if (wake && (when == 0 || wake < when)) when = wake;
+    uint64_t event = c->sched_event_tsc;
+    if (event && (when == 0 || event < when)) when = event;
     if (tsc_deadline) {
         write_msr(MSR_TSC_DEADLINE, when);      /* 0 disarms it; a past time fires at once */
         return;
@@ -263,6 +265,10 @@ void lapic_timer_tick(void) {
     }
     uint64_t wake = c->queue.next_wake_tsc;
     if (wake && now >= wake) thread_wake_sleepers(now);
+    if (c->sched_event_tsc && now >= c->sched_event_tsc) {
+        c->sched_event_tsc = 0;                 /* schedule() finds the next one */
+        c->need_switch = true;
+    }
     lapic_timer_arm();
     lapic_eoi();
 }
@@ -290,10 +296,12 @@ void lapic_send_nmi(uint32_t lapic_id) {
 }
 
 void ipi_received(void) {
-    /* Another CPU made a thread ready while we were idle (wake_a_cpu in
-       thread.c): look for it at the end of this interrupt. */
+    /* A thread became ready while we were idle, or one more urgent than the
+       one that runs (poke_cpu in thread.c): look for it at the end of this
+       interrupt. For the second kind need_switch is set already, or was, if
+       we switched since: then nothing is left to do. */
     struct cpu *c = cpu_current();
     c->ipis++;
-    c->need_switch = true;
+    if (c->current == c->idle) c->need_switch = true;
     lapic_eoi();
 }

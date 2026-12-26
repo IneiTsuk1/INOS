@@ -1,19 +1,25 @@
 #include "monitor.h"
 #include "service.h"
 
-struct counters { uint64_t now, idle; int cpus; };
+struct counters { uint64_t now, idle; int cpus; struct processor each[MOST_PROCESSORS]; };
 
 static bool read_counters(struct counters *c) {
-    char line[80];
+    char line[80], name[24];
     unsigned long value;
+    int cpu;
     FILE *f = fopen("/proc/stat", "re");
     if (f == NULL) return false;
     *c = (struct counters){ 0 };
     while (fgets(line, sizeof(line), f)) {
         if (sscanf(line, "now %lu", &value) == 1) c->now = value;
-        else if (sscanf(line, "cpu%*d idle %lu", &value) == 1) {
-            c->idle += value;
-            c->cpus++;
+        else if (sscanf(line, "cpu%d %23s %lu", &cpu, name, &value) == 3) {
+            struct processor *p = cpu >= 0 && cpu < MOST_PROCESSORS ? &c->each[cpu] : NULL;
+            if (strcmp(name, "idle") == 0) {
+                c->idle += value;
+                c->cpus++;
+                if (p) p->idle_us = value;
+            } else if (p && strcmp(name, "ready") == 0) p->waiting = (int)value;
+            else if (p && strcmp(name, "switches") == 0) p->switches = value;
         }
     }
     fclose(f);
@@ -77,6 +83,15 @@ bool look(struct machine *m) {
     m->up_s = (double)now.now / 1e6;
     double all = (double)(now.now - before.now) * now.cpus, idle = (double)(now.idle - before.idle);
     m->busy = before.now == 0 || all <= 0 || idle > all ? 0 : 100 * (all - idle) / all;
+    double passed = (double)(now.now - before.now);
+    for (int i = 0; i < now.cpus && i < MOST_PROCESSORS; i++) {
+        struct processor *p = &m->processors[i];
+        *p = now.each[i];
+        double idled = (double)(p->idle_us - before.each[i].idle_us);
+        if (before.now == 0 || passed <= 0) continue;
+        p->busy = idled > passed ? 0 : 100 * (passed - idled) / passed;
+        p->switches_s = (double)(p->switches - before.each[i].switches) * 1e6 / passed;
+    }
     for (int i = 0; i < m->task_count; i++) {
         struct task *t = &m->tasks[i];
         const struct task *was = task_with(old, old_count, t->id);

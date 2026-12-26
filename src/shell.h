@@ -29,6 +29,7 @@ extern const struct command tar_commands[];      /* tar.c        */
 extern const struct command net_commands[];      /* cmd_net.c (step 46) */
 extern const struct command gfx_commands[];      /* cmd_gfx.c (step 52) */
 extern const struct command perf_commands[];     /* cmd_perf.c */
+extern const struct command sched_commands[];    /* cmd_sched.c */
 
 #define MAX_ARGS 256                /* words after * and {1..9} are expanded */
 
@@ -53,6 +54,10 @@ void shell_failed(void);
 /* Parse a whole number, maybe negative (up to about 100000). False if
    `text` is not one. */
 bool shell_parse_int(const char *text, int *out);
+
+/* Run fn(id, arg) for every live thread whose id or name is `who`. Returns
+   for how many it was true. */
+int shell_for_threads(const char *who, bool (*fn)(int id, int arg), int arg);
 
 /* A program's exit code: 0 worked, anything else failed. $? shows it. */
 void shell_exit_status(int code);

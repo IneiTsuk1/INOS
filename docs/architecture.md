@@ -101,9 +101,9 @@ instead, and ends QEMU with the verdict.
 - `struct thread` is both a kernel thread and a program's thread. A program's
   first thread holds what belongs to the process (memory, files, signals);
   its other threads point to it with `owner`. `thread_process(t)` gives it.
-- Each CPU has its own run queue and timer. The highest priority runs first,
-  and a thread that is passed over moves up. Idle CPUs take threads from
-  others, and a balancer evens out the rest.
+- Each CPU has its own run queue and timer. The most urgent thread runs first
+  (below). Idle CPUs take threads from others, and a balancer evens out the
+  rest.
 - An interrupt can end a time slice anywhere in the kernel, except with
   interrupts off, so also inside a system call.
 - A thread cannot free its own stack. It becomes `THREAD_DEAD`, and
@@ -113,6 +113,47 @@ instead, and ends QEMU with the verdict.
   (`kill_pending`), sleepers in an interruptible wait are woken, and the
   thread ends itself on its way out, holding nothing. Only one that is in user
   mode and waits for its turn, or that just sleeps, ends on the spot.
+
+### Who runs first
+
+`thread_rank` gives each thread one number, and the lowest runs:
+
+| Class | Its rank | Set with |
+| --- | --- | --- |
+| Reserved (`SCHED_DEADLINE`) | Far below 0, by deadline: the earliest first | `sched reserve MS PERIOD ID`, `sched_setattr` |
+| Normal | The nice value, less one each time it was passed over (aging) | `nice` |
+| Idle (`SCHED_IDLE`) | Above all others: only when nobody else wants the CPU | `sched idle ID` |
+
+- A thread that becomes ready takes the CPU at once if its rank is lower than
+  the one the running thread was picked with (`poke_cpu`). Among equals the
+  time slice is 50 ms.
+- **A reservation** promises `runtime` in every `period` (`reserve.c`). One CPU
+  keeps it, and the thread stays on that CPU. No CPU promises more than 80%,
+  so the others always get the rest. When the budget is used up, the
+  thread is a normal one until the period is over. This is not hard
+  real-time: interrupts, and kernel code that holds a spinlock, still come first.
+- **An idle thread inside a system call** counts as nice 10, because it may
+  hold what others wait for.
+- **Priority inheritance** (`mutex.c`): who waits for a mutex lends its rank to
+  the holder, and along the chain if that one waits too. The loan ends when the
+  holder has no mutex left. An rwmutex remembers four of its readers for this.
+  `inversion` measures what it does: without it a thread at nice -10 loses
+  about a second to threads that do not even have the mutex. Mutexes inside
+  programs (`pthread_mutex_t`) do not have it yet.
+- **CPU limits** (`cpu_limit`, `cpulimit`): a program over its limit sleeps on
+  its way back to user mode, where it holds nothing (`thread_check_limits`).
+  Debts are paid back at the limit's rate, so the average is right although
+  time is counted at ticks.
+
+### Seeing what the scheduler does
+
+`sched` or `/proc/sched` shows for each CPU how busy it is, its threads by
+state, its context switches, and how long ready threads waited for it.
+`/proc/stat` has the same for programs, a `cpuN NAME VALUE` line for each
+fact; times are in microseconds since the start, but `busy_percent` and
+`recent_worst_wait_us` are about the last second. `/proc/PID/status` has a
+thread's class, limit, switches, loans and waits. A CPU runs one thread at a
+time, so `running` is 1 or 0.
 
 ## Which lock, and when
 
@@ -127,6 +168,7 @@ The order, where two are held:
 - a mutex before a spinlock, never the other way round (its holder may not sleep);
 - `process_lock` before `threads_lock`;
 - the VFS's mount table before one mount;
+- a mutex's `guard`, then `lending_lock`, then a run queue's lock (`mutex.c`);
 - two run queues: `lock_pair` takes the lower CPU's first.
 
 **Going to sleep without missing the wake-up.** A thread first says that it

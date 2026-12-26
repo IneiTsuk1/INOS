@@ -15,6 +15,7 @@
 #include "net.h"
 #include "pmm.h"
 #include "print.h"
+#include "sched.h"
 #include "string.h"
 #include "swap.h"
 #include "thread.h"
@@ -82,6 +83,7 @@ static void show_disks(int pid)      { (void)pid; blockdev_list(); }
 static void show_interrupts(int pid) { (void)pid; irq_list(); }
 static void show_locks(int pid)      { (void)pid; locks_list(); }
 static void show_threads(int pid)    { (void)pid; thread_list(); }
+static void show_sched(int pid)      { (void)pid; sched_show(); }
 
 static void show_cache(int pid) {
     (void)pid;
@@ -123,6 +125,17 @@ static bool info_of(int pid, struct thread_info *out) {
     return found;
 }
 
+static void show_class(const struct thread_info *t) {
+    if (t->policy == SCHED_DEADLINE) {
+        kprintf("Class:   reserved, %lu us in every %lu us on CPU %d (missed %lu times, wanted more %lu times)\n",
+                tsc_to_us(t->reserve.runtime), tsc_to_us(t->reserve.period), t->reserve.cpu, t->reserve.missed,
+                t->reserve.overran);
+    } else {
+        kprintf("Class:   %s\n", t->policy == SCHED_IDLE ? "idle" : "normal");
+    }
+    if (t->limit) kprintf("CpuLimit: %d%%%s\n", t->limit, t->throttled ? " (it waits for that now)" : "");
+}
+
 static void show_status(int pid) {
     struct thread_info t;
     if (!info_of(pid, &t)) return;
@@ -130,14 +143,18 @@ static void show_status(int pid) {
             "Kind:    %s\nCpu:     %d\nNice:    %d\nCpuTime: %lu us\n",
             t.name, state_name(t.state), t.id, t.parent, t.group,
             t.program ? "program" : "kernel thread", t.cpu, t.nice, tsc_to_us(t.run_tsc));
+    show_class(&t);
+    kprintf("Switches: %lu\nPreempted: %lu\nLoans:   %lu\nWaited:  %lu us\nWorstWait: %lu us\n",
+            t.switches, t.preempted, t.loans, tsc_to_us(t.wait_tsc), tsc_to_us(t.worst_wait_tsc));
 }
 
-/* For programs that draw how busy the machine is: how long each CPU had
-   nothing to do since the start, and the time now, in microseconds. */
+/* For programs that draw how busy the machine is: the time now in
+   microseconds, and a "cpuN NAME VALUE" line for each thing that is known of
+   each CPU (sched.c). */
 static void show_stat(int pid) {
     (void)pid;
     kprintf("now %lu\n", tsc_to_us(tsc_now()));
-    for (int i = 0; i < cpu_count; i++) kprintf("cpu%d idle %lu\n", i, tsc_to_us(cpu_idle_tsc(i)));
+    sched_show_stat();
 }
 
 /* Every thread, for programs: id, process, parent, user, state, CPU, nice, CPU
@@ -271,6 +288,7 @@ static const struct proc_file files[] = {
     { "volumes",    show_volumes },
     { "stat",       show_stat },
     { "tasks",      show_tasks },
+    { "sched",      show_sched },
     { "caps",       show_caps },
     { "cmdline",    show_cmdline },
     { "modules",    show_modules },
