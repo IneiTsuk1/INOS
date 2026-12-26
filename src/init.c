@@ -21,7 +21,7 @@ bool init_start(bool desktop) {
     if (init_running() || !vfs_find(PROGRAM, &file) || file.is_directory) return false;
     /* No standard input, and what it prints goes to the console. */
     struct program_io io = { .env = "HOME=/root\nUSER=root\nPATH=/bin\n" };
-    int id = user_run_program(file.name, &file, desktop ? "desktop" : "", "/", &io);
+    int id = user_run_program(file.name, &file, 0, desktop ? "desktop" : "", "/", &io);
     if (id < 0) return false;
     init_id = id;
     return true;

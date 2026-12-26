@@ -4,6 +4,7 @@
    locks an account. */
 #include "libc.h"
 #include "account.h"
+#include "caps.h"
 
 int main(int argc, char **argv) {
     bool lock = false;
@@ -19,6 +20,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "passwd: not set-user-id root (chmod 4755 /bin/passwd as root)\n");
         return 1;
     }
+    caps_limit(CAP_FILES);                      /* for /etc/shadow; nothing else of root's */
     uid_t me = getuid();
     struct passwd *pw = optind < argc ? getpwnam(argv[optind]) : getpwuid(me);
     if (pw == NULL) {

@@ -253,6 +253,10 @@ run lua /tests/luatest.lua
 # Security (items 71 to 75). Users and permissions: what the guest user may
 # not do, and login, su and passwd
 run permtest
+# Capabilities: root's power in parts, and an app's limits, whoever starts it
+run captest
+run caps list | grep "init"
+run caps run -l none cat /etc/shadow 2> /tmp/e.txt; grep "denied" /tmp/e.txt
 # Apps: what a program gives up with deny, manifests and packages (docs/apps.md)
 run apptest
 run app list | grep "Text Editor"
@@ -367,6 +371,8 @@ service start nosuch 2> /tmp/e.txt; grep "no service nosuch" /tmp/e.txt
 service start httpd
 service start httpd 2> /tmp/e.txt; grep "runs already" /tmp/e.txt
 service | grep "httpd      manual   running, process"
+# It gave up root: user nobody, no capability, never any, and all rights but the network
+cat /proc/caps | grep "65534 0 0 3b httpd"
 service stop httpd
 service | grep "httpd      manual   stopped"
 run init 2> /tmp/e.txt; grep "it runs already" /tmp/e.txt

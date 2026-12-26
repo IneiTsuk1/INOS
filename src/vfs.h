@@ -209,6 +209,10 @@ void vfs_release(const struct vfs_node *node);
    and every call below that takes a path fails without that. */
 bool vfs_find(const char *path, struct vfs_node *out);
 
+/* The same, and in `real` (PATH_MAX bytes) the path it has without any
+   symbolic link. */
+bool vfs_find_real(const char *path, struct vfs_node *out, char *real);
+
 /* Like vfs_find, but if the last name is a symbolic link, give the link
    itself rather than what it points to (what ls -l and rm want). */
 bool vfs_find_link(const char *path, struct vfs_node *out);
