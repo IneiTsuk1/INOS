@@ -63,7 +63,9 @@ churn)
     done
     ;;
 clean)
-    for d in $disks; do rm -r "$d/churn" || wrong=1; done
+    for d in $disks; do                         # not there: the crash came before the first commit
+        if [ -e "$d/churn" ]; then rm -r "$d/churn" || wrong=1; fi
+    done
     ;;
 *)
     wrong=1
