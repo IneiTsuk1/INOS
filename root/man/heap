@@ -1,0 +1,29 @@
+NAME
+    heap - find misuse of the kernel heap, and who holds its memory
+
+USAGE
+    heap                errors so far, and how much is in use
+    heap check          look at every list, canary and freed object now
+    heap test           make each mistake on purpose: is it found?
+    heap top [N]        the N places in the kernel that hold the most memory
+    heap mark           remember this moment
+    heap leaks          what was allocated since then and is still there
+    heap info ADDRESS   whose memory that is, or was
+
+DESCRIPTION
+    A double free, a free of something that kmalloc did not give, and a damaged
+    list of free memory are always noticed. The kernel reports them in lines
+    that start with [HEAP] and goes on.
+
+    The rest needs the debug mode, which is on when the kernel's command line has
+    the word heapdebug (make run HEAPDEBUG=1). Then every allocation has canaries
+    around it and a record of who made it, and freed memory is filled with a
+    pattern and kept back for a while. top, mark, leaks and info work only then.
+
+    heap check reports each damaged allocation once.
+
+EXAMPLES
+    heap mark; run stress 10; heap leaks
+
+SEE ALSO
+    slabs, mem, pmm

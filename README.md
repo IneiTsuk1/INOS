@@ -244,6 +244,10 @@ Actions runs too:
   them). `slabs` lists the caches; `bench alloc` times both ways. A slab page whose
   objects are all free goes back to the page allocator (one empty page per
   size is kept); `slabs flush` empties the per-CPU stacks first.
+- `heap` finds misuse of that memory. Double and invalid frees and damaged
+  free lists are always caught; `make run HEAPDEBUG=1` adds canaries, poisoned
+  freed memory, `heap top` (who holds memory) and `heap leaks`
+  ([docs/testing.md](docs/testing.md)).
 - The scheduler has priorities: `nice VALUE ID|NAME` (-10 runs first, 10
   last; `spin 10` starts at 10, and programs can call `nice()`). A thread
   that is passed over ages one step each time, so even nice 10 gets a turn.

@@ -120,6 +120,27 @@ myos.iso: build/kernel limine.conf
 test.iso: build/kernel tests/limine.conf
 	$(call make_iso,tests/limine.conf,$@)
 
+# HEAPDEBUG=1 with run, selftest or stress boots the same kernel with
+# "heapdebug" on its command line: every kernel allocation is watched
+# (src/heapdebug.h).
+HEAPDEBUG ?= 0
+ISO := $(if $(filter 1,$(HEAPDEBUG)),myos-heapdebug.iso,myos.iso)
+TESTISO := $(if $(filter 1,$(HEAPDEBUG)),test-heapdebug.iso,test.iso)
+
+build/limine-heapdebug.conf: limine.conf Makefile
+	@mkdir -p build
+	sed '0,/^    path:.*/s//&\n    cmdline: heapdebug/; s/cmdline: recovery/& heapdebug/' $< > $@
+
+build/test-heapdebug.conf: tests/limine.conf Makefile
+	@mkdir -p build
+	sed 's/cmdline: selftest/& heapdebug/' $< > $@
+
+myos-heapdebug.iso: build/kernel build/limine-heapdebug.conf
+	$(call make_iso,build/limine-heapdebug.conf,$@)
+
+test-heapdebug.iso: build/kernel build/test-heapdebug.conf
+	$(call make_iso,build/test-heapdebug.conf,$@)
+
 # Two disks on one IDE channel:
 #   disk 0 (master): root.img, a 64 MiB ext2 image of root/ plus the programs
 #   disk 1 (slave):  disk.img, the 64 MiB FAT32 image of disk/ from step 12
@@ -139,7 +160,7 @@ NIC := -nic user,model=e1000e,hostfwd=udp::5555-:7,hostfwd=tcp::8080-:80
 AVX ?= 1
 comma := ,
 QEMUCPU := qemu64,+smep,+smap,+rdrand,+fsgsbase$(if $(filter 1,$(AVX)),$(comma)+xsave$(comma)+xsaveopt$(comma)+avx$(comma)+avx2)
-QEMUFLAGS := -M q35 -cpu $(QEMUCPU) -smp 4 -device edu $(NIC) -m 256M -cdrom myos.iso -serial stdio -no-reboot -boot d $(DISKFLAGS)
+QEMUFLAGS := -M q35 -cpu $(QEMUCPU) -smp 4 -device edu $(NIC) -m 256M -cdrom $(ISO) -serial stdio -no-reboot -boot d $(DISKFLAGS)
 
 # ---- User programs ----------------------------------------------------------
 # Each user/NAME.c becomes a separate program, user/build/NAME.elf, linked
@@ -304,13 +325,13 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) $(PACKAGE_FILES) $
 	$(DEBUGFS) -w -f build/owners.debugfs root.img > build/owners.log 2>&1
 	@if grep -q -i "error\|not found\|usage" build/owners.log; then cat build/owners.log; rm -f root.img; exit 1; fi
 
-run: myos.iso root.img disk.img
+run: $(ISO) root.img disk.img
 	qemu-system-x86_64 $(QEMUFLAGS)
 
 # The same, plus the hardware docs/hardware.md describes: a USB keyboard,
 # mouse and stick (build/usb.img, made once) on an xHCI controller, and an
 # Intel HD Audio card playing through QEMU's default audio output.
-run-hw: myos.iso root.img disk.img build/part.img
+run-hw: $(ISO) root.img disk.img build/part.img
 	test -f build/usb.img || python3 tools/make_disk.py build/usb.img 8 mbr build/part.img
 	qemu-system-x86_64 $(QEMUFLAGS) -device qemu-xhci,id=xhci \
 		-device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0 \
@@ -318,7 +339,7 @@ run-hw: myos.iso root.img disk.img build/part.img
 		-device usb-storage,bus=xhci.0,drive=usbstick \
 		-device ich9-intel-hda -device hda-duplex
 
-debug: myos.iso root.img disk.img
+debug: $(ISO) root.img disk.img
 	qemu-system-x86_64 $(QEMUFLAGS) -d int,cpu_reset -no-shutdown
 
 # ---- Self-test --------------------------------------------------------------
@@ -367,7 +388,7 @@ ifeq ($(KVM),1)
 TESTCPU := $(TESTCPU),+tsc-deadline -accel kvm
 endif
 TESTQEMUFLAGS := -M q35 -cpu $(TESTCPU) -smp $(TESTCPUS) -device edu \
-                 -nic user,model=e1000e -m 256M -cdrom $(BENCH_FROM)/test.iso -serial stdio \
+                 -nic user,model=e1000e -m 256M -cdrom $(BENCH_FROM)/$(TESTISO) -serial stdio \
                  -display none -no-reboot -boot d \
                  -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
                  -device piix3-ide,id=piix \
@@ -426,7 +447,7 @@ testdisks: root.img disk.img $(TESTDISKIMAGES)
 test: selftest hwtest
 
 # The tests inside the machine, with no help from outside.
-selftest: test.iso root.img disk.img $(TESTDISKIMAGES)
+selftest: $(TESTISO) root.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 	./tests/run-selftest.sh $(TESTDIR)/test.log $(TESTQEMUFLAGS)
 	@echo "Checking the FAT32 disk the test wrote to:"
@@ -446,7 +467,7 @@ hwtest: myos.iso root.img disk.img $(TESTDISKIMAGES) | selftest
 # Every kind of program at once for a minute, on every CPU, then no memory may
 # be missing (item 76).
 STRESS_SECONDS ?= 60
-stress: test.iso root.img disk.img $(TESTDISKIMAGES)
+stress: $(TESTISO) root.img disk.img $(TESTDISKIMAGES)
 	@mkdir -p $(TESTDIR)
 	echo "run stress $(STRESS_SECONDS)" > $(TESTDIR)/stress.sh
 	$(call test_disks,$(TESTDIR)/stress.sh)
@@ -546,4 +567,4 @@ unit: build/unit/test-kernel build/unit/test-libc
 analyze: src/font8x16.h src/font8x16_more.h
 	ANALYZE_CFLAGS="$(CFLAGS)" ANALYZE_USER_CFLAGS="$(USER_CFLAGS)" tests/analyze.sh $(ANALYZE_FILES)
 clean:
-	rm -rf build myos.iso test.iso user/build
+	rm -rf build myos.iso test.iso myos-heapdebug.iso test-heapdebug.iso user/build

@@ -1,6 +1,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "heap.h"
+#include "heap_internal.h"
+#include "heapdebug.h"
+#include "canary.h"
+#include "cmdline.h"
 #include "memory.h"
 #include "pmm.h"
 #include "vmm.h"
@@ -25,7 +29,9 @@ struct block {
     size_t size;            /* bytes available after the header */
     bool free;
     struct block *next;     /* the block that follows in memory  */
+    uint64_t magic;         /* block_magic: kfree checks that this is one */
 };
+_Static_assert(sizeof(struct block) <= 32, "the header stays 32 bytes");
 
 #define HEADER_SIZE ((sizeof(struct block) + 15) & ~(size_t)15)  /* 32 bytes */
 #define MIN_SPLIT   (HEADER_SIZE + 16)   /* don't make free blocks smaller than this */
@@ -38,6 +44,11 @@ static uint64_t pages_returned;  /* pages given back by shrink() (step 38) */
 #define KEEP_FREE   (16 * 1024)       /* keep this much free at the end, for the next kmalloc */
 #define SHRINK_AT   (64 * 1024)       /* but only bother once 64 KiB more is free */
 #define BATCH_PAGES 64                /* unmap, shoot down and free this many at a time */
+
+uint64_t heap_secret;
+static uint64_t heap_allocs;     /* times this heap was asked, and not the slabs or vmalloc */
+
+static uint64_t block_magic(const struct block *b) { return heap_secret ^ (uint64_t)b; }
 
 /* Map one more page at the end of the heap. Returns false if out of memory. */
 static bool grow_one_page(void) {
@@ -53,12 +64,16 @@ static bool grow_one_page(void) {
 }
 
 void heap_init(void) {
+    heap_secret = canary_new();
+    heap_secret |= heap_secret >> 56;           /* a canary's lowest byte is 0 */
+    if (cmdline_has("heapdebug")) heapdebug_init();
     heap_end = HEAP_START;
     grow_one_page();
     first = (struct block *)HEAP_START;
     first->size = PAGE_SIZE - HEADER_SIZE;
     first->free = true;
     first->next = NULL;
+    first->magic = block_magic(first);
     kprintf("Heap: starts at %p\n", (void *)HEAP_START);
 }
 
@@ -69,6 +84,7 @@ static void split(struct block *b, size_t size) {
         rest->size = b->size - size - HEADER_SIZE;
         rest->free = true;
         rest->next = b->next;
+        rest->magic = block_magic(rest);
         b->size = size;
         b->next = rest;
     }
@@ -101,6 +117,7 @@ static void *kmalloc_unlocked(size_t size) {
             b->size = PAGE_SIZE - HEADER_SIZE;
             b->free = true;
             b->next = NULL;
+            b->magic = block_magic(b);
             last->next = b;
         }
     }
@@ -109,6 +126,7 @@ static void *kmalloc_unlocked(size_t size) {
 static void *heap_alloc(size_t size) {
     lock_acquire(&heap_lock);
     void *result = kmalloc_unlocked(size);
+    heap_allocs++;
     lock_release(&heap_lock);
     return result;
 }
@@ -147,14 +165,33 @@ void heap_stats(uint64_t *mapped, uint64_t *returned) {
     lock_release(&heap_lock);
 }
 
-static void heap_free(void *pointer) {
+uint64_t heap_alloc_count(void) {
+    return __atomic_load_n(&heap_allocs, __ATOMIC_RELAXED);
+}
+
+/* kfree got something it must not free: say so, and leave it alone. */
+static void bad_free(enum heap_error_kind kind, const void *pointer, uint64_t caller) {
+    struct heap_error e = { .kind = kind, .address = (uint64_t)pointer, .found_by = caller };
+    heap_report(&e);
+}
+
+static void heap_free(void *pointer, uint64_t caller) {
+    uint64_t address = (uint64_t)pointer;
     lock_acquire(&heap_lock);
-    struct block *b = (struct block *)((uint8_t *)pointer - HEADER_SIZE);
+    struct block *b = (struct block *)(address - HEADER_SIZE);
+    bool ok = address >= HEAP_START + HEADER_SIZE && address < heap_end && address % 16 == 0 &&
+              b->magic == block_magic(b);
+    if (!ok || b->free) {
+        lock_release(&heap_lock);
+        bad_free(ok ? HEAP_DOUBLE_FREE : HEAP_INVALID_FREE, pointer, caller);
+        return;
+    }
     b->free = true;
 
     /* Merge neighbouring free blocks so the heap does not break into crumbs. */
     for (struct block *x = first; x != NULL; x = x->next) {
         while (x->free && x->next != NULL && x->next->free) {
+            x->next->magic = 0;                 /* no block starts there any more */
             x->size += HEADER_SIZE + x->next->size;
             x->next = x->next->next;
         }
@@ -182,31 +219,34 @@ static void heap_free(void *pointer) {
 
    Slab pages come straight from the PMM and are reached through the
    HHDM, so kfree tells them from heap blocks by their address. Each page
-   starts with a header: its class, its own list of free objects, and how
-   many there are. A class keeps its pages that have a free object on a
+   starts with a header: its class, its own list of free objects, how many
+   there are, and a bit for each object that says if someone has it. That
+   bit is how kfree notices a double free. The links of the free lists are
+   mixed with a secret number, and checked when they are followed: a write
+   to a freed object is noticed there instead of handing out memory at an
+   address of the writer's choice. A class keeps its pages that have a free object on a
    list. When every object of a page is free again, the page goes back to
    the PMM, except one empty page per class, kept for the next burst. */
 
 #define SLAB_CLASSES     7          /* 16, 32, 64, 128, 256, 512, 1024 */
 #define SLAB_MIN_SHIFT   4
-#define SLAB_MAX_SIZE    1024
-#define SLAB_HEADER      64         /* keeps objects 16-byte aligned */
+#define SLAB_HEADER      128        /* keeps objects aligned to cache lines */
 #define MAGAZINE_SIZE    32         /* free objects each CPU keeps per class */
 #define MAGAZINE_BATCH   16         /* moved to or from the shared lists at once */
-#define SLAB_MAGIC       0x51AB51AB
 #define KEEP_EMPTY       1          /* empty pages a class keeps instead of freeing */
 
 struct free_object {
-    struct free_object *next;
+    uint64_t next;                  /* mixed: link_encode */
 };
 
 struct slab_page {
-    uint32_t magic;
+    uint64_t magic;                 /* page_magic */
     uint32_t class_index;
     uint32_t objects;               /* how many fit in the page */
     uint32_t free_count;            /* how many are on `free` now */
     struct free_object *free;
     struct slab_page *prev, *next;  /* the class's list of pages with free objects */
+    uint64_t taken[PAGE_SIZE / 16 / 64];    /* a bit per object that kmalloc gave out */
 };
 _Static_assert(sizeof(struct slab_page) <= SLAB_HEADER, "the slab page header must fit");
 
@@ -245,6 +285,42 @@ static struct slab_page *page_of(const void *object) {
     return (struct slab_page *)((uint64_t)object & ~(uint64_t)(PAGE_SIZE - 1));
 }
 
+static uint64_t page_magic(const struct slab_page *p) { return heap_secret ^ (uint64_t)p; }
+
+/* A link to `to`, kept in the free object `at`. (Its own inverse, for reading.) */
+static uint64_t link_encode(const struct free_object *at, uint64_t to) {
+    return to ^ heap_secret ^ (uint64_t)at >> 4;
+}
+
+/* Which object of page p is at `address`? -1 if none starts there. */
+static int object_index(const struct slab_page *p, uint64_t address) {
+    uint64_t offset = address - (uint64_t)p;
+    int shift = (int)p->class_index + SLAB_MIN_SHIFT;
+    if (offset < SLAB_HEADER || offset >= PAGE_SIZE) return -1;
+    offset -= SLAB_HEADER;
+    if ((offset & (((uint64_t)1 << shift) - 1)) != 0 || offset >> shift >= p->objects) return -1;
+    return (int)(offset >> shift);
+}
+
+/* Follow the link in the free object `o` of page p. False if it does not lead
+   to another object of the page (or to none): someone wrote over it. */
+static bool link_follow(const struct slab_page *p, const struct free_object *o,
+                        struct free_object **next) {
+    uint64_t to = link_encode(o, o->next);
+    if (to != 0 && object_index(p, to) < 0) return false;
+    *next = (struct free_object *)to;
+    return true;
+}
+
+/* Set or clear the object's bit; what it was before. Atomic: the page's
+   other objects may be taken and freed on other CPUs at the same time. */
+static bool mark_taken(struct slab_page *p, int index, bool taken) {
+    uint64_t bit = 1ull << (index % 64);
+    uint64_t old = taken ? __atomic_fetch_or(&p->taken[index / 64], bit, __ATOMIC_RELAXED)
+                         : __atomic_fetch_and(&p->taken[index / 64], ~bit, __ATOMIC_RELAXED);
+    return (old & bit) != 0;
+}
+
 static void partial_add(struct slab_class *k, struct slab_page *p) {
     p->prev = NULL;
     p->next = k->partial;
@@ -264,14 +340,15 @@ static bool slab_grow(struct slab_class *k, int c) {
     uint64_t frame = pmm_alloc_page();
     if (frame == 0) return false;
     struct slab_page *p = phys_to_virt(frame);
-    p->magic = SLAB_MAGIC;
+    p->magic = page_magic(p);
     p->class_index = (uint32_t)c;
     p->objects = p->free_count = 0;
     p->free = NULL;
+    memset(p->taken, 0, sizeof(p->taken));
     size_t size = class_size(c);
     for (size_t offset = SLAB_HEADER; offset + size <= PAGE_SIZE; offset += size) {
         struct free_object *o = (struct free_object *)((uint8_t *)p + offset);
-        o->next = p->free;
+        o->next = link_encode(o, (uint64_t)p->free);
         p->free = o;
         p->objects++;
         p->free_count++;
@@ -282,22 +359,34 @@ static bool slab_grow(struct slab_class *k, int c) {
     return true;
 }
 
-/* Fill this CPU's magazine from the class's pages: up to a batch. */
-static void magazine_refill(struct magazine *m, int c) {
+/* Fill this CPU's magazine from the class's pages: up to a batch. Returns a
+   free object whose link was written over, if it met one, else NULL. */
+static struct free_object *magazine_refill(struct magazine *m, int c) {
     struct slab_class *k = &classes[c];
+    struct free_object *broken = NULL;
     lock_acquire(&k->lock);
     k->refills++;
     while (m->count < MAGAZINE_BATCH) {
         if (k->partial == NULL && !slab_grow(k, c)) break;
         struct slab_page *p = k->partial;
         if (p->free_count == p->objects) k->empty--;     /* not empty any more */
-        struct free_object *o = p->free;
-        p->free = o->next;
+        struct free_object *o = p->free, *next;
+        if (!link_follow(p, o, &next)) {
+            /* The rest of the page's free objects cannot be reached now: do
+               without them, and never give the page back. */
+            broken = o;
+            p->free = NULL;
+            p->free_count = 0;
+            partial_remove(k, p);
+            continue;
+        }
+        p->free = next;
         p->free_count--;
         if (p->free_count == 0) partial_remove(k, p);    /* full: off the list */
         m->objects[m->count++] = o;
     }
     lock_release(&k->lock);
+    return broken;
 }
 
 /* Give a batch from this CPU's full magazine back to the objects' pages,
@@ -311,7 +400,7 @@ static void magazine_drain(struct magazine *m, int c, uint32_t keep) {
         struct free_object *o = m->objects[--m->count];
         struct slab_page *p = page_of(o);
         if (p->free_count == 0) partial_add(k, p);      /* was full: back on the list */
-        o->next = p->free;
+        o->next = link_encode(o, (uint64_t)p->free);
         p->free = o;
         p->free_count++;
         if (p->free_count == p->objects) {
@@ -330,22 +419,34 @@ static void magazine_drain(struct magazine *m, int c, uint32_t keep) {
     for (int i = 0; i < n; i++) pmm_free_page(release[i]);     /* outside the lock */
 }
 
-static void *slab_alloc(int c) {
+static void *slab_alloc(int c, uint64_t caller) {
     /* Interrupts off: we cannot move to another CPU, and an interrupt
        handler on this CPU cannot use the magazine halfway through. */
     uint64_t flags = interrupts_off();
     struct magazine *m = &magazines[cpu_current()->index][c];
-    if (m->count == 0) magazine_refill(m, c);
+    bool refill = m->count == 0;
+    struct free_object *broken = refill ? magazine_refill(m, c) : NULL;
     void *object = m->count ? m->objects[--m->count] : NULL;
+    if (object) {
+        struct slab_page *p = page_of(object);
+        mark_taken(p, object_index(p, (uint64_t)object), true);
+    }
     interrupts_restore(flags);
+    if (broken) bad_free(HEAP_CORRUPT, broken, caller);
+    else if (refill) heap_report_pending();     /* now and then is enough */
     if (object) __atomic_add_fetch(&classes[c].allocs, 1, __ATOMIC_RELAXED);
     return object;
 }
 
-static void slab_free(void *pointer) {
+static void slab_free(void *pointer, uint64_t caller) {
     struct slab_page *header = page_of(pointer);
-    if (header->magic != SLAB_MAGIC || header->class_index >= SLAB_CLASSES) {
-        kprintf("kfree: %p is not from kmalloc\n", pointer);
+    int index = header->magic == page_magic(header) ? object_index(header, (uint64_t)pointer) : -1;
+    if (index < 0) {
+        bad_free(HEAP_INVALID_FREE, pointer, caller);
+        return;
+    }
+    if (!mark_taken(header, index, false)) {
+        bad_free(HEAP_DOUBLE_FREE, pointer, caller);
         return;
     }
     int c = (int)header->class_index;
@@ -355,6 +456,73 @@ static void slab_free(void *pointer) {
     if (m->count == MAGAZINE_SIZE) magazine_drain(m, c, MAGAZINE_SIZE - MAGAZINE_BATCH);
     m->objects[m->count++] = pointer;
     interrupts_restore(flags);
+}
+
+bool slab_damage_link(void *object) {
+    struct slab_page *p = page_of(object);
+    struct slab_class *k = &classes[p->class_index];
+    bool found = false;
+    lock_acquire(&k->lock);
+    for (struct free_object *o = p->free; o && !found; ) {
+        found = o == object;
+        if (found) o->next ^= 0xFF;
+        else if (!link_follow(p, o, &o)) break;
+    }
+    lock_release(&k->lock);
+    return found;
+}
+
+/* Is class c's list of pages, and each page's list of objects, whole? */
+static bool slab_class_ok(int c, uint64_t *bad) {
+    struct slab_class *k = &classes[c];
+    bool ok = true;
+    lock_acquire(&k->lock);
+    uint64_t empty = 0;
+    for (struct slab_page *p = k->partial, *prev = NULL; p && ok; prev = p, p = p->next) {
+        *bad = (uint64_t)p;
+        ok = p->magic == page_magic(p) && p->class_index == (uint32_t)c && p->prev == prev &&
+             p->free_count > 0 && p->free_count <= p->objects;
+        uint32_t n = 0;
+        struct free_object *o = ok ? p->free : NULL;
+        while (ok && o != NULL && n <= p->free_count) {
+            int i = object_index(p, (uint64_t)o);
+            *bad = (uint64_t)o;
+            n++;
+            ok = i >= 0 && !(__atomic_load_n(&p->taken[i / 64], __ATOMIC_RELAXED) & 1ull << (i % 64)) &&
+                 link_follow(p, o, &o);
+        }
+        if (ok) *bad = (uint64_t)p;
+        ok = ok && n == p->free_count;
+        if (ok && n == p->objects) empty++;
+    }
+    if (ok && empty != k->empty) ok = false;
+    lock_release(&k->lock);
+    return ok;
+}
+
+/* The blocks of the first-fit heap must follow each other to its end. */
+static bool blocks_ok(uint64_t *bad) {
+    bool ok = true;
+    lock_acquire(&heap_lock);
+    uint64_t at = HEAP_START;
+    for (struct block *b = first; b && ok; b = b->next) {
+        *bad = (uint64_t)b;
+        ok = (uint64_t)b == at && b->magic == block_magic(b) && b->size <= heap_end - at - HEADER_SIZE;
+        if (ok) at += HEADER_SIZE + b->size;
+    }
+    ok = ok && at == heap_end;
+    lock_release(&heap_lock);
+    return ok;
+}
+
+uint64_t heap_check(void) {
+    uint64_t errors = 0, bad = 0;
+    for (int c = 0; c <= SLAB_CLASSES; c++) {
+        if (c < SLAB_CLASSES ? slab_class_ok(c, &bad) : blocks_ok(&bad)) continue;
+        bad_free(HEAP_CORRUPT, (void *)bad, (uint64_t)__builtin_return_address(0));
+        errors++;
+    }
+    return heapdebug_on ? errors + heapdebug_check() : errors;
 }
 
 /* ---- Big allocations: whole pages ------------------------------------------
@@ -420,12 +588,42 @@ static void vm_release(uint64_t first) {
     if (first < vm_hint) vm_hint = first;
 }
 
-void *vmalloc(size_t size) {
+/* In debug mode the addresses of the last areas that were freed stay
+   unused for a while (their memory does not): a pointer that is used too
+   late then hits an unmapped page, not somebody else's new area. */
+#define VM_RESTING 64
+static uint64_t vm_resting[VM_RESTING];             /* first page + 1; 0: none */
+static int vm_resting_next;
+
+/* With the lock. */
+static void vm_retire(uint64_t first) {
+    if (heapdebug_on) {
+        uint64_t oldest = vm_resting[vm_resting_next];
+        vm_resting[vm_resting_next] = first + 1;
+        vm_resting_next = (vm_resting_next + 1) % VM_RESTING;
+        if (oldest == 0) return;
+        first = oldest - 1;
+    }
+    vm_release(first);
+}
+
+static void vm_wake_all(void) {
+    for (int i = 0; i < VM_RESTING; i++) {
+        if (vm_resting[i]) vm_release(vm_resting[i] - 1);
+        vm_resting[i] = 0;
+    }
+}
+
+static void *pages_alloc(size_t size) {
     if (size == 0 || size > (VMALLOC_PAGES - 1) * PAGE_SIZE) return NULL;
     uint64_t pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
     uint64_t first;
     lock_acquire(&vmalloc_lock);
     bool ok = vm_reserve(pages + 1, &first);         /* + the guard page */
+    if (!ok && heapdebug_on) {
+        vm_wake_all();
+        ok = vm_reserve(pages + 1, &first);
+    }
     lock_release(&vmalloc_lock);
     if (!ok) return NULL;
     uint64_t start = VMALLOC_START + first * PAGE_SIZE;
@@ -456,8 +654,7 @@ static bool is_vmalloc(const void *pointer) {
     return a >= VMALLOC_START && a < VMALLOC_START + VMALLOC_PAGES * PAGE_SIZE;
 }
 
-void vfree(void *pointer) {
-    if (pointer == NULL) return;
+static void pages_free(void *pointer, uint64_t caller) {
     uint64_t a = (uint64_t)pointer;
     uint64_t first = (a - VMALLOC_START) / PAGE_SIZE;
     /* With the lock: the area before this one may be taken or given back right
@@ -467,7 +664,7 @@ void vfree(void *pointer) {
               (first == 0 || !bit_get(vm_used, first - 1) || bit_get(vm_last, first - 1));
     lock_release(&vmalloc_lock);
     if (!ok) {
-        kprintf("vfree: %p is not from vmalloc\n", pointer);
+        bad_free(HEAP_INVALID_FREE, pointer, caller);
         return;
     }
     /* The pages up to the guard (the end bit is on the guard page). */
@@ -483,7 +680,7 @@ void vfree(void *pointer) {
         done += n;
     }
     lock_acquire(&vmalloc_lock);
-    vm_release(first);
+    vm_retire(first);
     lock_release(&vmalloc_lock);
     __atomic_sub_fetch(&vm_areas, 1, __ATOMIC_RELAXED);
     __atomic_sub_fetch(&vm_pages, pages, __ATOMIC_RELAXED);
@@ -495,31 +692,66 @@ void vmalloc_stats(uint64_t *areas, uint64_t *pages, uint64_t *whole_pages) {
     *whole_pages = __atomic_load_n(&page_allocs, __ATOMIC_RELAXED);
 }
 
-void *kmalloc(size_t size) {
-    if (size == 0) return NULL;
+static void *plain_alloc(size_t size, uint64_t caller) {
     if (!slab_on) return heap_alloc(size);           /* the old way, to compare */
-    if (size <= SLAB_MAX_SIZE) return slab_alloc(class_for(size));
+    if (size <= SLAB_MAX_SIZE) return slab_alloc(class_for(size), caller);
     if (size <= PAGE_SIZE) {
         uint64_t frame = pmm_alloc_page();
         if (frame == 0) return NULL;
         __atomic_add_fetch(&page_allocs, 1, __ATOMIC_RELAXED);
         return phys_to_virt(frame);
     }
-    return vmalloc(size);
+    return pages_alloc(size);
 }
 
-void kfree(void *pointer) {
-    if (pointer == NULL) return;
+static void plain_free(void *pointer, uint64_t caller) {
     if (is_vmalloc(pointer)) {
-        vfree(pointer);
+        pages_free(pointer, caller);
     } else if (is_slab_object(pointer) && ((uint64_t)pointer & (PAGE_SIZE - 1)) == 0) {
         __atomic_sub_fetch(&page_allocs, 1, __ATOMIC_RELAXED);
         pmm_free_page((uint64_t)pointer - hhdm_offset);
     } else if (is_slab_object(pointer)) {
-        slab_free(pointer);
+        slab_free(pointer, caller);
     } else {
-        heap_free(pointer);
+        heap_free(pointer, caller);
     }
+}
+
+void *heap_raw_alloc(size_t size, bool pages, size_t *room) {
+    if (pages) *room = align_up(size);
+    else if (slab_on && size <= SLAB_MAX_SIZE) *room = class_size(class_for(size));
+    else *room = (size + 15) & ~(size_t)15;
+    return pages ? pages_alloc(size) : plain_alloc(size, 0);
+}
+
+void heap_raw_free(void *pointer, uint64_t caller) {
+    plain_free(pointer, caller);
+}
+
+void *kmalloc(size_t size) {
+    uint64_t caller = (uint64_t)__builtin_return_address(0);
+    if (size == 0) return NULL;
+    if (heapdebug_on) return heapdebug_alloc(size, caller, false);
+    return plain_alloc(size, caller);
+}
+
+void kfree(void *pointer) {
+    uint64_t caller = (uint64_t)__builtin_return_address(0);
+    if (pointer == NULL) return;
+    if (heapdebug_on) heapdebug_free(pointer, caller);
+    else plain_free(pointer, caller);
+}
+
+void *vmalloc(size_t size) {
+    if (heapdebug_on) return heapdebug_alloc(size, (uint64_t)__builtin_return_address(0), true);
+    return pages_alloc(size);
+}
+
+void vfree(void *pointer) {
+    uint64_t caller = (uint64_t)__builtin_return_address(0);
+    if (pointer == NULL) return;
+    if (heapdebug_on) heapdebug_free(pointer, caller);
+    else pages_free(pointer, caller);
 }
 
 /* Empty this CPU's magazines into the pages, so wholly free pages can go
@@ -534,6 +766,7 @@ static void flush_this_cpu(void *arg) {
 }
 
 void slab_flush(void) {
+    if (heapdebug_on) heapdebug_flush();        /* freed objects that wait there */
     flush_this_cpu(NULL);
     smp_call_others(flush_this_cpu, NULL);
 }

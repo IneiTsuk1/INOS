@@ -12,6 +12,7 @@
 #include "shell.h"
 #include "print.h"
 #include "heap.h"
+#include "heapdebug.h"
 #include "pmm.h"
 #include "mmap.h"
 #include "shm.h"
@@ -666,24 +667,32 @@ static void cmd_prof(int argc, char **argv) {
     profile_report(top);
 }
 
-/* addr ADDRESS: which kernel function an address is in. */
-static void cmd_addr(int argc, char **argv) {
-    if (argc != 2) {
-        shell_usage(argv[0]);
-        return;
-    }
-    const char *p = argv[1];
+/* A hex address, with or without 0x. False if `text` is not one. */
+static bool parse_address(const char *text, uint64_t *out) {
+    const char *p = text;
     if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
     uint64_t address = 0;
     for (; *p; p++) {
         int digit = *p >= '0' && *p <= '9' ? *p - '0'
                   : *p >= 'a' && *p <= 'f' ? *p - 'a' + 10
                   : *p >= 'A' && *p <= 'F' ? *p - 'A' + 10 : -1;
-        if (digit < 0) {
-            shell_error("addr: %s is not a hex address\n", argv[1]);
-            return;
-        }
+        if (digit < 0) return false;
         address = address * 16 + (uint64_t)digit;
+    }
+    *out = address;
+    return true;
+}
+
+/* addr ADDRESS: which kernel function an address is in. */
+static void cmd_addr(int argc, char **argv) {
+    if (argc != 2) {
+        shell_usage(argv[0]);
+        return;
+    }
+    uint64_t address;
+    if (!parse_address(argv[1], &address)) {
+        shell_error("addr: %s is not a hex address\n", argv[1]);
+        return;
     }
     uint64_t offset;
     const char *name = ksyms_lookup(address, NULL, &offset);
@@ -730,6 +739,84 @@ static void cmd_slabs(int argc, char **argv) {
         return;
     }
     slab_list();
+}
+
+/* ---- heap: errors, and who has the memory ----------------------------------- */
+
+#define HEAP_SITES 256
+
+/* `heap mark` notes the number the next allocation gets: `heap leaks` lists
+   those from then on that are still there. */
+static uint64_t heap_mark;
+
+static void heap_show(void) {
+    kprintf("Heap errors found: %lu\n", heap_error_count());
+    kprintf("First-fit heap: %lu requests since boot%s\n", heap_alloc_count(),
+            slab_enabled() ? " (the slab caches and vmalloc serve kmalloc)" : "");
+    if (!heapdebug_on) {
+        kprintf("Debug mode: off (boot with heapdebug on the kernel's command line)\n");
+        return;
+    }
+    struct heapdebug_stats s;
+    heapdebug_get_stats(&s);
+    kprintf("Debug mode: on, %lu KiB of records\n", s.record_pages * 4);
+    kprintf("  In use:     %lu allocations, %lu KiB (at most %lu KiB)\n", s.live,
+            s.live_bytes / 1024, s.peak_bytes / 1024);
+    kprintf("  Since boot: %lu allocations\n", s.made);
+    kprintf("  Quarantine: %lu freed objects, %lu KiB\n", s.quarantined, s.quarantined_bytes / 1024);
+}
+
+/* Who made the allocations from number `since` on that are still there. */
+static void heap_show_sites(uint64_t since, int most) {
+    /* Not from kmalloc: it would be in its own list. */
+    static struct heap_site sites[HEAP_SITES];
+    static struct mutex sites_mutex;
+    mutex_lock(&sites_mutex);
+    int n = heapdebug_sites(since, sites, HEAP_SITES);
+    kprintf("   count       bytes  oldest  allocated by\n");
+    for (int i = 0; i < n && i < most; i++) {
+        uint64_t offset;
+        const char *name = ksyms_lookup(sites[i].caller - 1, NULL, &offset);
+        kprintf("  %6lu  %10lu  %5lus  %s+0x%lx\n", sites[i].count, sites[i].bytes,
+                (timer_ticks() - sites[i].oldest_tick) / 100, name ? name : "?",
+                name ? offset + 1 : sites[i].caller);
+    }
+    if (n > most) kprintf("  ... and %d more places\n", n - most);
+    mutex_unlock(&sites_mutex);
+}
+
+static void cmd_heap(int argc, char **argv) {
+    const char *what = argc > 1 ? argv[1] : "";
+    int most = 20;
+    uint64_t address;
+    if (argc == 1) {
+        heap_show();
+    } else if (argc == 2 && strcmp(what, "check") == 0) {
+        uint64_t errors = heap_check();
+        if (errors) shell_error("heap: %lu new errors\n", errors);
+        else kprintf("The heap is whole%s.\n", heapdebug_on ? ", canaries and quarantine too" : "");
+    } else if (argc == 2 && strcmp(what, "test") == 0) {
+        if (!heap_selftest()) shell_error("heap: a mistake was not found\n");
+    } else if (strcmp(what, "top") != 0 && strcmp(what, "mark") != 0 &&
+               strcmp(what, "leaks") != 0 && strcmp(what, "info") != 0) {
+        shell_usage(argv[0]);
+    } else if (!heapdebug_on) {
+        shell_error("heap: %s needs the debug mode: boot with heapdebug\n", what);
+    } else if (strcmp(what, "top") == 0 && (argc == 2 ||
+               (argc == 3 && shell_parse_int(argv[2], &most) && most > 0))) {
+        heap_show_sites(0, most);
+    } else if (argc == 2 && strcmp(what, "mark") == 0) {
+        struct heapdebug_stats s;
+        heapdebug_get_stats(&s);
+        heap_mark = s.made;
+        kprintf("Marked. heap leaks shows what is allocated from now on and not freed.\n");
+    } else if (argc == 2 && strcmp(what, "leaks") == 0) {
+        heap_show_sites(heap_mark, HEAP_SITES);
+    } else if (argc == 3 && strcmp(what, "info") == 0 && parse_address(argv[2], &address)) {
+        if (!heapdebug_describe(address)) shell_error("heap: nothing is known of %p\n", (void *)address);
+    } else {
+        shell_usage(argv[0]);
+    }
 }
 
 /* ---- top, nice, killall ---------------------------------------------------- */
@@ -998,6 +1085,7 @@ const struct command perf_commands[] = {
     { "taskset", "taskset [CPUS] ID|NAME", "show or set which CPUs a thread may run on (CPUS: 1, 0,2 or 0-1)", NEEDS_NOTHING, cmd_taskset },
     { "balance", "balance [on|off]", "the thread balancer, which evens out busy CPUs", NEEDS_NOTHING, cmd_balance },
     { "slabs", "slabs [on|off|flush]", "list the kmalloc slab caches, switch them, or flush them", NEEDS_NOTHING, cmd_slabs },
+    { "heap",  "heap [check|top [N]|mark|leaks|info ADDRESS|test]", "find misuse of the kernel heap, and who holds its memory", NEEDS_NOTHING, cmd_heap },
     { "dma",   "dma [on|off]",     "show or switch DMA for disk transfers", NEEDS_DISK, cmd_dma },
     { "prof",  "prof start|stop|[TOP]", "profile the kernel: where the CPUs spend their time", NEEDS_NOTHING, cmd_prof },
     { "addr",  "addr ADDRESS",     "name the kernel function at a hex address", NEEDS_NOTHING, cmd_addr },
