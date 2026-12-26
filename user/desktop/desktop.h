@@ -90,6 +90,7 @@ struct window {
     struct rect free;               /* its frame before it went to that zone */
     /* A new size takes effect when the program has drawn it. Until then: */
     bool asked;                     /* it has not answered yet */
+    bool placed;                    /* still where we put it when it opened */
     bool has_goal;                  /* where the frame goes: */
     struct rect goal;
     bool goal_right, goal_bottom;   /* these edges stay, if it takes another size */

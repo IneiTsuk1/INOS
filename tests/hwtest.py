@@ -1586,8 +1586,14 @@ def test_settings(args):
             check("guest logs in (settings test)", False, m)
             return
         m.combo("meta_l", "i")
+        check("Windows+I opens Settings", m.window("Settings") is not None, m)
+        for _ in range(20):                             # it may be there before the dock
+            dock = m.panel("dock")
+            if dock:
+                break
+            time.sleep(0.5)
         place = m.window("Settings")
-        check("Windows+I opens Settings", place is not None, m)
+        check("and the dock does not cover it", dock and place and place[1] + place[3] <= dock[1], m)
         if place is None:
             return
         x, y = place[0] + 3, place[1] + TITLE
