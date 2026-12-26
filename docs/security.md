@@ -125,7 +125,7 @@ a program cannot get back what it gave up ([apps.md](apps.md#permissions)).
 
 ## Capabilities
 
-Root's power is in ten parts. No check in the kernel asks "is this root?": each asks for
+Root's power is in eleven parts. No check in the kernel asks "is this root?": each asks for
 the one capability (`CAP_` in `include/inos/abi.h`) that the action needs.
 
 | Capability | `caps` calls it | What needs it |
@@ -140,6 +140,7 @@ the one capability (`CAP_` in `include/inos/abi.h`) that the action needs.
 | `CAP_POWER` | `power` | `reboot` |
 | `CAP_DISPLAY` | `display` | `display_open`; and the desktop lets it manage another user's windows |
 | `CAP_SERVICES` | `services` | init does what it asks: services, restart, power off |
+| `CAP_MODULES` | `modules` | `module_load`, `module_unload`: only signed modules, also with it ([modules.md](modules.md)) |
 
 ### The rules
 
@@ -152,8 +153,8 @@ the one capability (`CAP_` in `include/inos/abi.h`) that the action needs.
   power" could write `/etc/shadow`, or stop init, by being user 0.
 - A set-user-id file does not count for a program that can never have all of them again.
   It would run as root with something missing, and might not notice.
-- `deny` (what an app does without) also takes the five that are about the machine: `mount`, `network`,
-  `power`, `display` and `services`.
+- `deny` (what an app does without) also takes the six that are about the machine: `mount`, `network`,
+  `power`, `display`, `services` and `modules`.
 - `channel_peer` and `unix_peer` say what the other end had (`caps`). init and the desktop decide by that,
   not by the user id. The kernel fills it in, so a program cannot lie.
 
@@ -278,6 +279,12 @@ What had to change:
 
 The boot log and `aslr` (the kernel shell is root's) say where the kernel
 is. Programs cannot learn it.
+
+## Signed modules and Secure Boot
+
+The kernel only takes modules that are signed with its own key
+([modules.md](modules.md)), and `make secure.iso` builds an image that a PC with
+UEFI Secure Boot checks from the first step on ([secure-boot.md](secure-boot.md)).
 
 ## Trying it in QEMU
 

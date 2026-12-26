@@ -83,6 +83,7 @@ static int may(void) {
     if (!failed_with(display, EPERM)) caps |= CAP_DISPLAY;
     if (display >= 0) close(display);
     if (!failed_with(init_request(INIT_START_SERVICE, "nosuch", "", NULL), EPERM)) caps |= CAP_SERVICES;
+    if (!failed_with(module_unload("nosuch"), EPERM)) caps |= CAP_MODULES;
     if (seteuid(4242) == 0) caps |= CAP_USERS;  /* last: there may be no way back */
     return caps;
 }

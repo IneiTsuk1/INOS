@@ -6,7 +6,7 @@ static const struct { const char *name; int cap; } names[] = {
     { "files", CAP_FILES },         { "read-files", CAP_READ_FILES }, { "users", CAP_USERS },
     { "processes", CAP_PROCESSES }, { "resources", CAP_RESOURCES },   { "mount", CAP_MOUNT },
     { "network", CAP_NETWORK },     { "power", CAP_POWER },           { "display", CAP_DISPLAY },
-    { "services", CAP_SERVICES },
+    { "services", CAP_SERVICES },   { "modules", CAP_MODULES },
 };
 #define NAMES (sizeof(names) / sizeof(names[0]))
 

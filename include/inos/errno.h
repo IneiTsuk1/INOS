@@ -54,6 +54,7 @@
 #define EHOSTUNREACH   113   /* that machine does not answer         */
 #define EALREADY       114   /* it is connecting already             */
 #define EINPROGRESS    115   /* connecting: poll says when it is done */
+#define EKEYREJECTED   129   /* no signature, or not a good one      */
 
 #define ENOTSUP     EOPNOTSUPP
 #define EWOULDBLOCK EAGAIN

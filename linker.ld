@@ -36,6 +36,10 @@ SECTIONS
     rodata_start = .;
     .rodata : {
         *(.rodata .rodata.*)
+        . = ALIGN(4);
+        kexports_start = .;             /* what modules may call: src/kexports.c */
+        KEEP(*(.kexports))
+        kexports_end = .;
     } :rodata
 
     .dynsym   : { *(.dynsym) } :rodata

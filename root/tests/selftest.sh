@@ -455,6 +455,13 @@ run mount > /tmp/p.txt; grep "/tmp  (tmpfs on tmpfs)" /tmp/p.txt
 cat /proc/cmdline | grep selftest
 run umount /nosuch 2> /tmp/e.txt; grep "nothing is mounted there" /tmp/e.txt
 run admintest
+# Kernel modules: /etc/modules loaded one, and only signed ones load
+cat /proc/modules | grep "uuid "
+module | grep "Random UUIDs"
+cat /dev/uuid
+module unload uuid
+module load /tests/modules/otherkey.ko 2> /tmp/e.txt; grep "no good signature" /tmp/e.txt
+run moduletest
 
 # Speed: memory copies and disk reads, cold and warm cache
 bench

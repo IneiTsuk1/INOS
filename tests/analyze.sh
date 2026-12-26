@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.." || exit 2
 if [ -z "$ANALYZE_CFLAGS" ] || [ -z "$ANALYZE_USER_CFLAGS" ]; then
     exec make -s analyze ANALYZE_FILES="$*"
 fi
-[ $# -gt 0 ] || set -- $(find src user -name '*.c' | sort)
+[ $# -gt 0 ] || set -- $(find src modules user -name '*.c' | sort)
 out=$(mktemp -d) || exit 2
 trap 'rm -rf "$out"' EXIT
 
@@ -16,7 +16,7 @@ trap 'rm -rf "$out"' EXIT
 # run at once do not mix. clang's exit code says if it could read the file.
 export ANALYZE_CFLAGS ANALYZE_USER_CFLAGS out
 printf '%s\n' "$@" | xargs -P "$(nproc)" -I{} sh -c '
-    case $1 in src/*) flags=$ANALYZE_CFLAGS ;; *) flags=$ANALYZE_USER_CFLAGS ;; esac
+    case $1 in src/*|modules/*) flags=$ANALYZE_CFLAGS ;; *) flags=$ANALYZE_USER_CFLAGS ;; esac
     log=$out/$(echo "$1" | tr / _)
     clang --analyze --analyzer-output text $flags "$1" > "$log" 2>&1 || echo "$1: clang failed" >> "$log.failed"
 ' sh {}
