@@ -1,0 +1,27 @@
+NAME
+    calltest - system calls with hostile arguments, one kind at a time
+
+USAGE
+    run calltest [NAME ...]
+    run calltest stdin SIZE < FILE
+
+DESCRIPTION
+    Checks that the kernel trusts nothing a program passes to it. Each group
+    runs in a program of its own; without a NAME, all of them do:
+
+    pointers    every call that takes an address, with bad ones
+    paths       long and deep paths
+    offsets     file offsets and sizes that overflow
+    ranges      memory ranges that wrap or leave the program's memory
+    shared      shared mappings, and what failed calls must not keep
+    processes   priorities, signals, alarms and groups of other programs
+    threads     threads that race each other through one call
+
+    With stdin, several threads read FILE at once, and must get SIZE bytes
+    between them.
+
+EXIT STATUS
+    0 if the kernel refused all it should.
+
+SEE ALSO
+    fuzz, stress, syscalls

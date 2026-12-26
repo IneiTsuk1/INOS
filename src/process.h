@@ -39,6 +39,9 @@ int64_t process_fork(const struct interrupt_frame *frame);
    in *status; 0 with WNOHANG if none is ready; or -errno. */
 int64_t process_waitpid(int64_t id, int *status, int options);
 
+/* Is `id` a child of `parent` that it has not waited for yet? */
+bool process_is_child(struct thread *parent, int id);
+
 /* The old wait (for spawn's users): the shell-style exit code. */
 int64_t process_wait(int64_t id, int *code);
 

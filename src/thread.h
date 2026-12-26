@@ -269,8 +269,11 @@ bool thread_signal(int id, int sig);
 int thread_pgid_of(int id);
 int thread_sid_of(int id);
 
-/* Move program `id` into process group `pgid` (setpgid). */
-bool thread_set_pgid(int id, int pgid);
+/* Move program `id` into process group `pgid` (setpgid): 0, -ESRCH, or -EPERM.
+   It must be of session `sid`, and not lead it, and the group its own or one
+   that session has: whoever is in a group gets the signals of its terminal,
+   and whoever leads a session says which group a terminal signals. */
+int64_t thread_set_pgid(int id, int pgid, int sid);
 
 /* SIGSTOP and friends: take the pending signal `sig`, and stop the running
    thread until SIGCONT (or a kill). Does nothing if a SIGCONT took it back. */

@@ -270,6 +270,12 @@ run ssptest
 # calls are only in a DEMO_BUGS=1 kernel
 aslr | grep "above where it was linked"
 run exploit read 2> /tmp/e.txt; grep "no demo bugs" /tmp/e.txt
+# Every crossing from a program into the kernel: hostile pointers, paths, offsets
+# and ranges, and threads that race each other (docs/syscall-audit.md)
+run calltest
+run seq 1 20000 > /tmp/n.txt
+run calltest stdin 108894 < /tmp/n.txt
+rm /tmp/n.txt
 # Random system calls as the user nobody: no crash, no hang, no leak
 run fuzz 10
 syscalls | grep fork

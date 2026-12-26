@@ -42,12 +42,14 @@ bool process_find_program(const char *cwd, const char *given, struct vfs_node *f
     return found && !file->is_directory;
 }
 
-/* A slot in the parent's children[] and a record for a new child: one
-   reference for the parent, one for the child. -1 if there is no room. */
+/* Take a slot in the parent's children[] for a new child, with a record in it:
+   one reference for the parent, one for the child. Another thread of the
+   parent may be at the same thing, so the slot is taken at once; until
+   name_child the child has no number, and only waitpid(-1) can wait for it.
+   -1 if there is no room. */
 static int new_child_record(struct thread *me, struct child_status **out) {
     int slot = -1;
-    for (int i = 0; i < 16; i++) if (me->children[i] == NULL) { slot = i; break; }
-    struct child_status *st = slot >= 0 ? kmalloc(sizeof(*st)) : NULL;
+    struct child_status *st = kmalloc(sizeof(*st));
     if (st == NULL) return -1;
     memset(st, 0, sizeof(*st));
     st->id = -1;
@@ -55,15 +57,42 @@ static int new_child_record(struct thread *me, struct child_status **out) {
     st->code = 139;                             /* a crash, until it says otherwise */
     st->signal = SIGSEGV;
     st->refs = 2;
-    *out = st;
+    lock_acquire(&process_lock);
+    for (int i = 0; i < 16 && slot < 0; i++) {
+        if (me->children[i] == NULL) {
+            me->children[i] = st;
+            slot = i;
+        }
+    }
+    lock_release(&process_lock);
+    if (slot < 0) kfree(st);
+    else *out = st;
     return slot;
 }
 
-static void add_child(struct thread *me, int slot, struct child_status *st, int id) {
+/* Its number, before it first runs: from then on it may end at any time, and
+   another thread of the parent wait for it and free the record. */
+static void name_child(struct child_status *st, int id) {
     lock_acquire(&process_lock);
     st->id = id;
-    me->children[slot] = st;
     lock_release(&process_lock);
+}
+
+/* The child was not made after all. */
+static void drop_child_record(struct thread *me, int slot, struct child_status *st) {
+    lock_acquire(&process_lock);
+    me->children[slot] = NULL;
+    wait_queue_wake_all(&waiting_parents);      /* a waitpid(-1) may have counted on it */
+    lock_release(&process_lock);
+    kfree(st);
+}
+
+bool process_is_child(struct thread *parent, int id) {
+    bool found = false;
+    lock_acquire(&process_lock);
+    for (int i = 0; i < 16; i++) found |= parent->children[i] && parent->children[i]->id == id;
+    lock_release(&process_lock);
+    return found;
 }
 
 /* What a child takes from its parent, for spawn and fork alike. */
@@ -103,6 +132,7 @@ static bool setup_child(struct thread *child, void *arg) {
     child->denied |= child->denied_at_exec;     /* a new program, as after execve */
     child->denied_at_exec = 0;
     child->heap_limit = s->parent->heap_limit;
+    name_child(s->status, child->id);
     return true;
 }
 
@@ -120,10 +150,9 @@ int64_t process_spawn(const char *path, const char *args, const int fds[3], int 
                              setup_child, &setup, NULL };
     int id = user_run_program(file.name, &file, args, me->cwd, &io);
     if (id < 0) {
-        kfree(st);
+        drop_child_record(me, slot, st);
         return -ENOMEM;
     }
-    add_child(me, slot, st, id);
     return id;
 }
 
@@ -160,7 +189,7 @@ int64_t process_fork(const struct interrupt_frame *frame) {
     if (slot < 0) return -EAGAIN;
     struct interrupt_frame *start = kmalloc(sizeof(*start));
     if (start == NULL) {
-        kfree(st);
+        drop_child_record(me, slot, st);
         return -ENOMEM;
     }
     *start = *frame;
@@ -169,7 +198,7 @@ int64_t process_fork(const struct interrupt_frame *frame) {
     struct thread *child = thread_create_paused(me->name, fork_child_entry, start);
     if (child == NULL) {
         kfree(start);
-        kfree(st);
+        drop_child_record(me, slot, st);
         return -ENOMEM;
     }
     child->start_frame = start;
@@ -193,7 +222,7 @@ int64_t process_fork(const struct interrupt_frame *frame) {
     }
     if (!ok) {
         thread_discard(child);                  /* the idle thread frees it all */
-        kfree(st);
+        drop_child_record(me, slot, st);
         return -ENOMEM;
     }
     child->input_length = me->input_length;
@@ -217,7 +246,7 @@ int64_t process_fork(const struct interrupt_frame *frame) {
     inherit_process(me, child, st);
     child->affinity = caller->affinity;
     int id = child->id;
-    add_child(me, slot, st, id);
+    name_child(st, id);
     thread_resume(child);
     return id;
 }

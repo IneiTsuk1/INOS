@@ -14,7 +14,6 @@
 #include "print.h"
 #include "path.h"
 #include "line.h"
-#include "protect.h"
 #include "pmm.h"
 #include "memory.h"
 #include "tlb.h"
@@ -36,6 +35,7 @@
 #include "devfs.h"
 #include "eventfd.h"
 #include "unixsock.h"
+#include "usercopy.h"
 
 /* The system call layer. A program puts a call number in rax and its
    arguments in rdi, rsi, rdx, r10, r8 and r9, and runs syscall (or int
@@ -127,87 +127,7 @@ bool syscall_open_standard(struct thread *t) {
     return true;
 }
 
-/* ---- User memory ----------------------------------------------------------- */
-
-/* Is every byte from `address` to `address + length` user memory?
-   Never trust a pointer from a user program: it could point into the
-   kernel, or at nothing at all. With `writable`, the kernel is about to
-   write there, so the pages must be writable too. */
-static bool user_buffer_ok(uint64_t address, uint64_t length, bool writable) {
-    if (address + length < address) return false;            /* wraps around */
-    if (address + length > USER_SPACE_END) return false;     /* kernel half  */
-    for (uint64_t page = address & ~0xFFFull; page < address + length; page += 0x1000) {
-        /* Not there yet, but promised (demand paging), or copy-on-write
-           after fork? Then map or copy it now. */
-        if (!vmm_is_user_page(page, writable) && !vm_populate(page, writable)) return false;
-    }
-    return true;
-}
-
-/* The only ways the kernel touches user memory (step 39). Each checks the
-   pointer, then opens the SMAP window just for the copy. Anywhere else, a
-   kernel bug that follows a user pointer faults at once. */
-/* In a program with threads, another thread could unmap the buffer, or
-   fork could make it copy-on-write, between the check and the copy: so
-   each holds the memory map (vm_enter) from the check to the end. */
-bool copy_from_user(void *to, uint64_t from, uint64_t length) {
-    struct thread *p = process_current();
-    bool locked = vm_enter(p);
-    bool ok = user_buffer_ok(from, length, false);
-    if (ok) {
-        user_access_begin();
-        memcpy(to, (const void *)from, length);
-        user_access_end();
-    }
-    vm_leave(p, locked);
-    return ok;
-}
-
-bool copy_to_user(uint64_t to, const void *from, uint64_t length) {
-    struct thread *p = process_current();
-    bool locked = vm_enter(p);
-    bool ok = user_buffer_ok(to, length, true);
-    if (ok) {
-        user_access_begin();
-        memcpy((void *)to, from, length);
-        user_access_end();
-    }
-    vm_leave(p, locked);
-    return ok;
-}
-
-int64_t copy_string_from_user(char *out, uint64_t address, size_t size) {
-    struct thread *p = process_current();
-    bool locked = vm_enter(p);                  /* as copy_from_user */
-    int64_t result = -ENAMETOOLONG;
-    for (size_t i = 0; i < size; i++) {
-        uint64_t at = address + i;
-        if ((i == 0 || (at & 0xFFF) == 0) && !user_buffer_ok(at, 1, false)) {
-            result = -EFAULT;
-            break;
-        }
-        user_access_begin();
-        out[i] = *(const char *)at;
-        user_access_end();
-        if (out[i] == '\0') {
-            result = 0;
-            break;
-        }
-    }
-    vm_leave(p, locked);
-    return result;
-}
-
-/* A kernel copy of `length` bytes of user memory, from kmalloc, or NULL
-   if the pointer is bad or memory ran out. kfree it when done. */
-static void *copy_in(uint64_t address, uint64_t length) {
-    void *copy = kmalloc(length ? length : 1);
-    if (copy != NULL && !copy_from_user(copy, address, length)) {
-        kfree(copy);
-        copy = NULL;
-    }
-    return copy;
-}
+/* ---- Paths ----------------------------------------------------------------- */
 
 int64_t user_path(uint64_t address, char *path) {
     char given[PATH_MAX];
@@ -227,10 +147,18 @@ static void parent_of(const char *path, char *parent) {
 }
 
 int64_t path_error(const char *path) {
-    char parent[PATH_MAX];
+    /* Up from the end to the first directory that is there. In a loop: a path
+       can be 63 names deep, and once this called itself for each, any program
+       could run the kernel out of stack with a stat(). */
+    char at[PATH_MAX], parent[PATH_MAX];
     struct vfs_node n;
-    parent_of(path, parent);
-    if (!vfs_find(parent, &n)) return strcmp(parent, "/") == 0 ? -ENOENT : path_error(parent);
+    memcpy(at, path, strlen(path) + 1);
+    for (;;) {
+        parent_of(at, parent);
+        if (vfs_find(parent, &n)) break;
+        if (strcmp(parent, "/") == 0) return -ENOENT;
+        memcpy(at, parent, sizeof(at));
+    }
     if (!n.is_directory) return -ENOTDIR;
     return perm_may(&n, PERM_EXEC) ? -ENOENT : -EACCES;     /* may not look inside */
 }
@@ -358,36 +286,53 @@ __attribute__((noreturn)) void exit_program_signal(int sig) {
     thread_exit();
 }
 
+/* Guards where every reader of standard input has got to: `typed`, and each
+   process's input_offset. Several threads may read at once, and one that
+   looked, and then took what another had taken, would read past the end. */
+static struct lock input_lock;
+
+/* The next bytes of data[0..size), from *offset on. */
+static int64_t take_input(char *buffer, uint64_t length, const char *data, size_t size, size_t *offset) {
+    uint64_t left = size - *offset;
+    if (length > left) length = left;
+    memcpy(buffer, data + *offset, length);
+    *offset += length;
+    return (int64_t)length;
+}
+
 /* Read standard input: from the pipe, or a line at a time from the
-   keyboard, or nothing at all for a program running in the background. */
+   keyboard, or nothing at all for a program running in the background. At
+   most a line's worth: the lock is held for the copy. */
 static int64_t read_input(char *buffer, uint64_t length) {
     struct thread *t = process_current();
+    int64_t n;
     if (t->input) {
-        uint64_t left = t->input_length - t->input_offset;
-        if (length > left) length = left;
-        memcpy(buffer, t->input + t->input_offset, length);
-        t->input_offset += length;
-        return length;                           /* 0 at the end: end of file */
+        lock_acquire(&input_lock);
+        n = take_input(buffer, length, t->input, t->input_length, &t->input_offset);
+        lock_release(&input_lock);
+        return n;                                /* 0 at the end: end of file */
     }
-    if (!t->keyboard_input) return 0;
-    if (typed_offset == typed_length) {          /* nothing left: read a line */
-        char line[LINE_MAX];
-        t->reading_keyboard = true;
-        enum line_result result = t->keyboard_no_echo ? line_read_secret(line)
-                                                      : line_read("", line, NULL);
-        t->reading_keyboard = false;
-        if (result == LINE_CANCELLED) exit_program_signal(SIGINT);   /* Ctrl+C */
-        if (result == LINE_END) return 0;                             /* Ctrl+D */
-        typed_length = strlen(line);
-        memcpy(typed, line, typed_length);
-        typed[typed_length++] = '\n';
-        typed_offset = 0;
-    }
-    uint64_t left = typed_length - typed_offset;
-    if (length > left) length = left;
-    memcpy(buffer, typed + typed_offset, length);
-    typed_offset += length;
-    return length;
+    if (!t->keyboard_input || length == 0) return 0;
+    lock_acquire(&input_lock);
+    n = take_input(buffer, length, typed, typed_length, &typed_offset);
+    lock_release(&input_lock);
+    if (n > 0) return n;
+
+    char line[LINE_MAX];                         /* nothing left: read a line */
+    t->reading_keyboard = true;
+    enum line_result result = t->keyboard_no_echo ? line_read_secret(line)
+                                                  : line_read("", line, NULL);
+    t->reading_keyboard = false;
+    if (result == LINE_CANCELLED) exit_program_signal(SIGINT);   /* Ctrl+C */
+    if (result == LINE_END) return 0;                             /* Ctrl+D */
+    lock_acquire(&input_lock);
+    typed_length = strlen(line);
+    memcpy(typed, line, typed_length);
+    typed[typed_length++] = '\n';
+    typed_offset = 0;
+    n = take_input(buffer, length, typed, typed_length, &typed_offset);
+    lock_release(&input_lock);
+    return n;
 }
 
 /* ---- read, write, open, close ----------------------------------------------- */
@@ -464,9 +409,10 @@ static int64_t write_fd(uint64_t fd, uint64_t data, uint64_t length) {
     if (f->kind == FILE_UNIX) return unix_write(f, data, length, 0, NULL);
     if (length > IO_MAX) length = IO_MAX;
     if (f->kind == FILE_SOCKET) return socket_write(f, data, length, addr_v4(0), 0);
-    char *copy = copy_in(data, length);
-    if (copy == NULL) return -EFAULT;
-    int64_t n = length;
+    void *copy;
+    int64_t n = copy_in(data, length, &copy);
+    if (n) return n;
+    n = (int64_t)length;
     if (f->kind == FILE_OUTPUT || f->kind == FILE_ERRORS) {
         print_bytes(copy, length, f->kind == FILE_ERRORS);
     } else if (f->kind == FILE_PIPE_WRITE) {
@@ -478,6 +424,10 @@ static int64_t write_fd(uint64_t fd, uint64_t data, uint64_t length) {
         n = pty_write(f->pty, f->kind == FILE_PTY_MASTER, copy, length, f->flags & O_NONBLOCK);
     } else {
         bool append = f->flags & O_APPEND;
+        if (!append && f->offset > INT64_MAX - length) {        /* no file is that long */
+            kfree(copy);
+            return -EFBIG;
+        }
         n = vfs_write(&f->node, append ? VFS_APPEND : f->offset, copy, length);
         if (n < 0) n = -EIO;
         if (append) f->offset = f->node.size;
@@ -588,7 +538,9 @@ static int64_t sys_shm_open(struct interrupt_frame *f) {
         kfree(file);
         return error;
     }
-    return install(file, true);                 /* POSIX: FD_CLOEXEC is set */
+    int64_t fd = install_file(file, true);      /* POSIX: FD_CLOEXEC is set */
+    if (fd < 0) free_file(file);                /* and lets go of the object */
+    return fd;
 }
 
 static int64_t sys_shm_unlink(struct interrupt_frame *f) {
@@ -678,9 +630,11 @@ static int64_t sys_lseek(struct interrupt_frame *f) {
     if (whence > SEEK_END) return -EINVAL;
     int64_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? (int64_t)file->offset
                                                                : (int64_t)file->node.size;
-    if (base + offset < 0) return -EINVAL;
-    file->offset = (uint64_t)(base + offset);
-    return (int64_t)file->offset;
+    int64_t to;
+    if (__builtin_add_overflow(base, offset, &to)) return -EOVERFLOW;
+    if (to < 0) return -EINVAL;
+    file->offset = (uint64_t)to;
+    return to;
 }
 
 static void fill_stat(struct stat *st, const struct vfs_node *n) {
@@ -691,7 +645,7 @@ static void fill_stat(struct stat *st, const struct vfs_node *n) {
     st->st_mode = type | perms;
     st->st_uid = n->uid;
     st->st_gid = n->gid;
-    st->st_dev = ((uint64_t)n->ops >> 4) & 0xFFFF;          /* one number per file system */
+    st->st_dev = vfs_device(n);
     st->st_ino = n->id;
     st->st_nlink = n->links ? n->links : 1;
     st->st_size = (int64_t)n->size;
@@ -2295,13 +2249,12 @@ void syscall_reset_stats(void) {
 }
 
 static int64_t sys_syscall_stats(struct interrupt_frame *f) {
-    static struct syscall_stat all[SYS_COUNT];  /* too big for the kernel stack */
-    static struct lock lock;
     uint64_t count = ARG2 < SYS_COUNT ? ARG2 : SYS_COUNT;
-    lock_acquire(&lock);
+    struct syscall_stat *all = kmalloc(sizeof(*all) * SYS_COUNT);   /* too big for the kernel stack */
+    if (all == NULL) return -ENOMEM;
     syscall_get_stats(all);
-    bool ok = copy_to_user(ARG1, all, count * sizeof(struct syscall_stat));
-    lock_release(&lock);
+    bool ok = copy_to_user(ARG1, all, count * sizeof(*all));
+    kfree(all);
     return ok ? (int64_t)count : -EFAULT;
 }
 

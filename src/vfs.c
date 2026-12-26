@@ -45,6 +45,10 @@ static void stamp(struct vfs_node *node, struct vfs_mount *m) {
 
 static struct vfs_mount mounts[MAX_MOUNTS];
 
+uint64_t vfs_device(const struct vfs_node *node) {
+    return node->mount ? (uint64_t)(node->mount - mounts) + 1 : 0;
+}
+
 /* The table itself: every VFS call holds it shared while it uses a mount;
    mount and unmount take it alone. Lock order: table, then one mount, then
    one of its files. */

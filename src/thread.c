@@ -1504,16 +1504,27 @@ int thread_sid_of(int id) {
     return found;
 }
 
-bool thread_set_pgid(int id, int pgid) {
-    bool found = false;
+/* With threads_lock held: has session `sid` a process group `group`? */
+static bool group_in_session(int group, int sid) {
+    struct thread *t = first;
+    do {
+        if (t->group == group && t->sid == sid && t->address_space != 0 && t->state != THREAD_DEAD) return true;
+        t = t->next;
+    } while (t != first);
+    return false;
+}
+
+int64_t thread_set_pgid(int id, int pgid, int sid) {
+    int64_t result = -ESRCH;
     lock_acquire(&threads_lock);
     struct thread *t = find_locked(id);
     if (t && t->state != THREAD_DEAD && t->address_space != 0) {
-        t->group = pgid;
-        found = true;
+        bool may = t->sid == sid && t->id != t->sid && (pgid == id || group_in_session(pgid, sid));
+        result = may || t->group == pgid ? 0 : -EPERM;      /* it is there already: fine */
+        if (may) t->group = pgid;
     }
     lock_release(&threads_lock);
-    return found;
+    return result;
 }
 
 int thread_get_nice(int id) {

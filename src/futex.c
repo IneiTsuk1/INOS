@@ -3,8 +3,8 @@
 #include "memory.h"
 #include "mmap.h"
 #include "pmm.h"
-#include "syscall.h"
 #include "thread.h"
+#include "usercopy.h"
 #include "vmm.h"
 #include "inos/errno.h"
 
