@@ -242,6 +242,32 @@ What it does not do:
 - **Never run on a real machine:** only QEMU's IOMMU was tried, with 3 and 4 levels of
   tables and in caching mode. Memory shared with firmware was not: QEMU has none.
 
+## A device that misbehaves is cut off
+
+After 16 strikes in a minute (`devguard.c`) a device is cut off until the next boot:
+
+1. **At once**, from wherever the last strike was noticed, even an interrupt: bus mastering
+   goes off, and the IOMMU sends the device's accesses nowhere.
+2. **Then** the thread `devices` calls what the driver gave to `guard_on_cut`. That ends
+   the requests under way with an error, and has the rest of the kernel go on:
+
+| Device | What happens |
+| --- | --- |
+| virtio, AHCI and NVMe disks | the disk is gone, as if pulled out (`storage_disk_lost`): open files give errors |
+| IDE | goes on without DMA, a word at a time: nothing is lost |
+| USB controller | everything on it is gone, as if pulled out |
+| Network card, sound card | as if there were none |
+
+If the root file system is on a disk that is cut off, inos stays up but cannot read its
+files. `drivers cut 00:05.0` tries it, and `make faultytest` does so for every kind of
+device while programs use it.
+
+This is a first step towards isolated drivers, and it is about **devices**. The drivers
+themselves still run in the kernel, with all its rights: a mistake in a driver's own code
+can still bring down inos. Moving drivers into programs would need interrupts and device
+registers handed to user space. What is here is what that would build on: each device
+has its own memory, and the kernel can take the device away from its driver at any time.
+
 ## Tests
 
 - `make IOMMU=1 selftest`: everything, with an IOMMU, and `iommu test`.

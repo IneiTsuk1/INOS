@@ -6,6 +6,7 @@ word: these say what no working one would, and inos must refuse it and go on.
            script over QEMU's usb-redir: some made by hand, then random ones
   disk     virtio disks that finish requests nobody made, played by this script
            over vhost-user: a wrong number, a count that jumps, a mad size
+  cut      each device is cut off while programs use it (drivers cut)
   names    disks whose name has line ends and escape codes in it
 
     tests/faultytest.py DIRECTORY QEMU-ARGUMENTS...
@@ -13,7 +14,7 @@ word: these say what no working one would, and inos must refuse it and go on.
 DIRECTORY has the disk images (test-root.img and so on). ONLY="usb disk" in the
 environment runs only those parts; SEED=N makes the random devices of another
 run again. Python's standard library only."""
-import mmap, os, random, select, socket, struct, sys, tempfile, threading, time
+import mmap, os, random, re, select, socket, struct, sys, tempfile, threading, time
 
 from hwtest import BOOT_TIMEOUT, Machine, results
 from storagetest import check
@@ -507,6 +508,45 @@ def test_disk(folder, args):
         m.stop()
 
 
+def test_cut(folder, args):
+    """Not a lie, but what comes of many: each device is cut off while it is busy."""
+    if not any("e1000e" in a for a in args):
+        args = args + ["-nic", "user,model=e1000e"]
+    m = UsbMachine(folder, args)
+    try:
+        if not m.booted("cut"):
+            return
+        devices = re.findall(r"(\w\w:\w\w\.\w)  \w{4}:\w{4}  ([\w-]+):", m.ask("drivers"))
+        places = {"virtio-blk": "/mnt/vda1", "ahci": "/mnt/sda1", "nvme": "/mnt/nvme0", "xhci": "/mnt/usb0p1"}
+        seen = set()
+        for where, driver in devices:
+            if driver in seen or driver == "ata":
+                continue                             # the first of a kind; inos runs from the IDE disk
+            seen.add(driver)
+            say = {"xhci": "xHCI: going on without USB", "hda": "going on without a sound card",
+                   "e1000e": "going on without a network card"}.get(driver, "storage: going on without")
+            if driver in places:
+                m.command("start sh /tests/usb.sh busy " + places[driver], "usb: busy", 20)
+                m.read_until("\0never\0", 1.5)
+            elif driver == "hda":
+                m.command("start play /sounds/tone.wav", "root:")
+            m.seen = len(m.out)
+            ok = m.command("drivers cut " + where, "is cut off", 30) and m.said(say, 40)
+            check("cut: %s, while it is in use: inos goes on" % driver, ok and alive(m), m)
+            if driver in places:
+                check("cut: %s: the programs on it end" % driver, m.said("usb: all have ended", 60), m)
+                check("cut: %s: its file system is gone" % driver, places[driver] not in m.ask("mount"), m)
+        where = [w for w, d in devices if d == "ata"][0]
+        m.command("drivers cut " + where, "going on without DMA", 30)
+        check("cut: ata: the disk is read and written without DMA",
+              m.command("cache drop; run filestress /home 2 2", "4 files checked, 0 wrong", 90), m)
+        check("cut: all are listed so", m.ask("drivers").count("cut off") == len(seen) + 1, m)
+        m.type("shutdown\r")
+        check("cut: and it switches off", m.wait_exit(40) == 0, m)
+    finally:
+        m.stop()
+
+
 def test_names(folder, args):
     bad = "evil\n\x1b[2Jmount ata9 ext2 1 /"
     m = Machine([a.replace("ide-hd,drive=sd,", "ide-hd,drive=sd,model=" + bad.replace(",", ",,") + ",") for a in args])
@@ -523,7 +563,7 @@ def test_names(folder, args):
 if __name__ == "__main__":
     folder, args = sys.argv[1], sys.argv[2:]
     only = os.environ.get("ONLY", "").split()
-    for name, test in (("usb", test_usb), ("disk", test_disk), ("names", test_names)):
+    for name, test in (("usb", test_usb), ("disk", test_disk), ("cut", test_cut), ("names", test_names)):
         if not only or name in only:
             test(folder, args)
     passed = sum(results)
