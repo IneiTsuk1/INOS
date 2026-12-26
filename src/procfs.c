@@ -7,6 +7,7 @@
 #include "e1000e.h"
 #include "heap.h"
 #include "journal.h"
+#include "module.h"
 #include "ipv6.h"
 #include "irq.h"
 #include "mutex.h"
@@ -241,6 +242,8 @@ static void show_volumes(int pid) {
     vfs_each_mount(volume_line, NULL);
 }
 
+static void show_modules(int pid)    { (void)pid; module_list(); }
+
 static void show_cmdline(int pid) {
     (void)pid;
     kprintf("%s\n", cmdline_text());
@@ -270,6 +273,7 @@ static const struct proc_file files[] = {
     { "tasks",      show_tasks },
     { "caps",       show_caps },
     { "cmdline",    show_cmdline },
+    { "modules",    show_modules },
 };
 #define FILE_COUNT (sizeof(files) / sizeof(files[0]))
 

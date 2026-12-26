@@ -9,7 +9,7 @@
 
 static int usage(void) {
     fprintf(stderr, "usage: caps [list | run [-u USER] [-l CAPS] [-k CAPS] PROGRAM [ARGUMENTS]]\n"
-                    "CAPS: all, none, or some of files,read-files,users,processes,resources,mount,network,power,display,services\n");
+                    "CAPS: all, none, or some of files,read-files,users,processes,resources,mount,network,power,display,services,modules\n");
     return 2;
 }
 

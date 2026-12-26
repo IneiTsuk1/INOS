@@ -12,6 +12,7 @@ Each part has a page of its own with the details:
 | [network.md](network.md) | From the card to the sockets |
 | [hardware.md](hardware.md) | Timers, power, serial port, USB, sound |
 | [security.md](security.md) | Users, permissions, capabilities, address randomisation, canaries |
+| [modules.md](modules.md), [secure-boot.md](secure-boot.md) | Signed kernel modules; a boot where each step checks the next |
 | [session.md](session.md) | init, services, logging in, shutting down |
 | [gui.md](gui.md), [desktop.md](desktop.md), [gui-api.md](gui-api.md) | The desktop, and programs with windows |
 | [apps.md](apps.md) | Application packages |
@@ -159,6 +160,7 @@ the other, and the thread sleeps for ever. `thread_block_interruptible` and
 | A system call | A number in `include/inos/syscalls.h`, `sys_x` and a `CALL` line in `src/`, a wrapper in `user/lib`, a line in [syscalls.md](syscalls.md), then `make syscall-docs`. Test it in `posixtest` or `ipctest`; the fuzzer calls it by itself |
 | A command of the kernel's shell | A function and a line in its table in a `cmd_*.c` (with `READS_INPUT` if it reads what is piped into it: see `shell.h`); a page in `root/man/` if one line does not explain it |
 | A program | `user/NAME.c`; it becomes `/bin/NAME` |
+| A kernel module | `modules/NAME.c`; it becomes `/lib/modules/NAME.ko`, signed ([modules.md](modules.md)) |
 | A disk driver | A file that fills in `struct blockdev` and calls `blockdev_add`, and its line in `storage.c` |
 | A file system | A file that fills in `struct vfs_ops` (`vfs.h`), and its line in `storage.c` |
 | A test | A line in `root/tests/selftest.sh` ([testing.md](testing.md)) |

@@ -2245,6 +2245,8 @@ static const struct syscall_entry table[SYS_COUNT] = {
     /* inos's own */
     CALL(SYS_SPAWN, sys_spawn, "spawn"),
     CALL(SYS_DENY, sys_deny, "deny"),
+    CALL(SYS_MODULE_LOAD, sys_module_load, "module_load"),
+    CALL(SYS_MODULE_UNLOAD, sys_module_unload, "module_unload"),
     CALL(SYS_DISPLAY_OPEN, sys_display_open, "display_open"),
     CALL(SYS_DISPLAY_INFO, sys_display_info, "display_info"),
     CALL(SYS_DISPLAY_PRESENT, sys_display_present, "display_present"),

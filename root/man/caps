@@ -7,9 +7,9 @@ USAGE
     run caps run [-u USER] [-l CAPS] [-k CAPS] PROGRAM [ARGUMENTS]
 
 DESCRIPTION
-    Root's power is in ten parts, the capabilities: files, read-files, users,
-    processes, resources, mount, network, power, display and services. The
-    kernel asks for one of them, not for root.
+    Root's power is in eleven parts, the capabilities: files, read-files, users,
+    processes, resources, mount, network, power, display, services and modules.
+    The kernel asks for one of them, not for root.
 
     caps alone shows what a program started here may do, and list shows it for
     every program that runs. run starts a program with less: -u as another
