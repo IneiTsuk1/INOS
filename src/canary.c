@@ -2,6 +2,7 @@
 #include "canary.h"
 #include "print.h"
 #include "console.h"
+#include "idt.h"
 #include "thread.h"
 #include "cpu.h"
 
@@ -65,6 +66,7 @@ __attribute__((noreturn)) void __stack_chk_fail(void) {
                   t->id, t->name);
     if (t->id > 0 && t->mutexes_held == 0) {     /* not main or an idle thread */
         kprintf_error("[kernel] ending the thread.\n");
+        idt_count_kernel_fault();
         thread_exit();
     }
     kprintf_error("*** KERNEL PANIC: stack smashed in a thread we cannot end ***\nSystem halted.\n");

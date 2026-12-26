@@ -15,3 +15,9 @@ void idt_init(void);
 
 /* Load the IDT that idt_init made, on another CPU (step 32). */
 void idt_load(void);
+
+/* How often the kernel itself did something wrong in a system call, and ended
+   only the program that made it: /proc/stat shows it, so that a test (fuzz)
+   notices a kernel bug that did not stop the machine. */
+void idt_count_kernel_fault(void);
+uint64_t idt_kernel_faults(void);

@@ -6,6 +6,7 @@
 #include "dhcp.h"
 #include "e1000e.h"
 #include "heap.h"
+#include "idt.h"
 #include "journal.h"
 #include "module.h"
 #include "ipv6.h"
@@ -133,11 +134,13 @@ static void show_status(int pid) {
 }
 
 /* For programs that draw how busy the machine is: how long each CPU had
-   nothing to do since the start, and the time now, in microseconds. */
+   nothing to do since the start, and the time now, in microseconds. And how many
+   system calls ended their program because of a mistake of the kernel's. */
 static void show_stat(int pid) {
     (void)pid;
     kprintf("now %lu\n", tsc_to_us(tsc_now()));
     for (int i = 0; i < cpu_count; i++) kprintf("cpu%d idle %lu\n", i, tsc_to_us(cpu_idle_tsc(i)));
+    kprintf("kernel_faults %lu\n", idt_kernel_faults());
 }
 
 /* Every thread, for programs: id, process, parent, user, state, CPU, nice, CPU

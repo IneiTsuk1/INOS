@@ -149,6 +149,10 @@ struct vfs_ops {
     bool live;
 };
 
+/* A number for the file system this node is on, as stat's st_dev tells it: which
+   mount it is, from 1 up. It says nothing about where the kernel keeps it. */
+uint64_t vfs_device(const struct vfs_node *node);
+
 /* Is this node a symbolic link? Reading one gives the path it holds. */
 static inline bool vfs_is_link(const struct vfs_node *node) {
     return (node->mode & VFS_MODE_TYPE) == VFS_MODE_LINK;

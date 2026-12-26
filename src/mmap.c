@@ -49,6 +49,12 @@ static enum huge_mode huge_mode = HUGE_MADVISE;
 #define MMAP_BASE 0x0000100000000000ull           /* 16 TiB */
 #define MMAP_END  (USER_STACK_LOWEST - USER_STACK_GUARD)
 
+/* Is [address, address + length) all below the end of user memory? Then
+   rounding its end up to a page cannot wrap around either. */
+static bool in_user_space(uint64_t address, uint64_t length) {
+    return address <= USER_SPACE_END && length <= USER_SPACE_END - address;
+}
+
 static uint64_t page_up(uint64_t x) {
     return (x + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
 }
@@ -692,10 +698,7 @@ static bool covered(struct thread *t, uint64_t start, uint64_t end) {
 
 static int64_t munmap_locked(uint64_t address, uint64_t length) {
     struct thread *t = process_current();
-    if ((address & (PAGE_SIZE - 1)) || length == 0 || address + length < address ||
-        address + length > USER_SPACE_END) {
-        return -EINVAL;
-    }
+    if ((address & (PAGE_SIZE - 1)) || length == 0 || !in_user_space(address, length)) return -EINVAL;
     uint64_t end = page_up(address + length);
     if (!split_at(t, address) || !split_at(t, end)) return -ENOMEM;
     for (struct vm_area **link = &t->areas; *link;) {
@@ -724,6 +727,8 @@ static int64_t mmap_locked(uint64_t address, uint64_t length, int prot, int flag
     }
     if ((flags & MAP_FIXED) && (address & (PAGE_SIZE - 1))) return -EINVAL;
     length = page_up(length);
+    /* Where each page is in the file must not wrap around to its start. */
+    if (!(flags & MAP_ANONYMOUS) && offset > INT64_MAX - length) return -EOVERFLOW;
     struct vm_area *a = kmalloc(sizeof(*a));
     if (a == NULL) return -ENOMEM;
     memset(a, 0, sizeof(*a));
@@ -748,11 +753,12 @@ static int64_t mmap_locked(uint64_t address, uint64_t length, int prot, int flag
     }
     bool fits = address >= MMAP_BASE && address + length <= MMAP_END && address + length > address;
     if (flags & MAP_FIXED) {
-        if (!fits) {
+        int64_t error = fits ? vm_munmap(address, length) : -ENOMEM;     /* replaces what was there */
+        if (error) {
+            mem_object_put(a->object);
             kfree(a);
-            return -ENOMEM;
+            return error;
         }
-        vm_munmap(address, length);                   /* replaces what was there */
     }
     if (over_limit(t, length)) {                      /* RLIMIT_AS: refuse cleanly */
         mem_object_put(a->object);
@@ -786,9 +792,9 @@ static int64_t mmap_locked(uint64_t address, uint64_t length, int prot, int flag
     t->areas = a;
     if ((flags & MAP_POPULATE) && prot != PROT_NONE) {
         for (uint64_t page = a->start; page < a->end;) {
-            uint64_t before = t->resident_pages;
-            if (!try_huge_page(t, page, pte_for(prot, a->shared), a) &&
-                !map_page(t, page, pte_for(prot, a->shared), a, false)) {
+            uint64_t before = t->resident_pages, rights = pte_for(prot, a->shared);
+            if (a->object ? !map_object_page(t, page, rights, a)
+                          : !try_huge_page(t, page, rights, a) && !map_page(t, page, rights, a, false)) {
                 break;                                /* the rest come on demand */
             }
             t->page_faults--;                         /* not a fault: asked for */
@@ -800,10 +806,8 @@ static int64_t mmap_locked(uint64_t address, uint64_t length, int prot, int flag
 
 static int64_t mprotect_locked(uint64_t address, uint64_t length, int prot) {
     struct thread *t = process_current();
-    if ((address & (PAGE_SIZE - 1)) || (prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) ||
-        address + length < address) {
-        return -EINVAL;
-    }
+    if ((address & (PAGE_SIZE - 1)) || (prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC))) return -EINVAL;
+    if (!in_user_space(address, length)) return -ENOMEM;
     uint64_t end = page_up(address + length);
     if (address == end) return 0;
     if (!covered(t, address, end)) return -ENOMEM;   /* POSIX: part of it is not mapped */
@@ -815,6 +819,7 @@ static int64_t mprotect_locked(uint64_t address, uint64_t length, int prot) {
         if (a->start < address || a->end > end) continue;
         a->prot = prot;
         uint64_t flags = pte_for(prot, a->shared);
+        harvest_dirty(t, a, a->start, a->end);      /* the new entries forget who wrote */
         /* The pages already there take the new rights now. A page still
            waiting for its copy-on-write stays read-only: the copy comes at
            the first write, as before. */
@@ -846,7 +851,8 @@ static int64_t brk_locked(uint64_t new_end) {
 
 static int64_t range_call_locked(uint64_t address, uint64_t length, int what) {
     struct thread *t = process_current();
-    if ((address & (PAGE_SIZE - 1)) || address + length < address) return -EINVAL;
+    if (address & (PAGE_SIZE - 1)) return -EINVAL;
+    if (!in_user_space(address, length)) return -ENOMEM;
     uint64_t end = page_up(address + length);
     if (what == VM_MSYNC) {
         /* Write back what shared file mappings in the range wrote. */

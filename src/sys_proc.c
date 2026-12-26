@@ -100,6 +100,7 @@ int64_t sys_sched_yield(struct interrupt_frame *f) {
 /* Which process `who` names for PRIO_PROCESS: 0 is the caller. */
 static int64_t priority_target(uint64_t which, uint64_t who) {
     if (which != PRIO_PROCESS) return -EINVAL;  /* groups and users: not yet */
+    if (who > 0x7FFFFFFF) return -ESRCH;        /* nor may it look like an error of ours */
     return who == 0 ? process_current()->id : (int64_t)who;
 }
 
@@ -193,14 +194,10 @@ int64_t sys_setpgid(struct interrupt_frame *f) {
     struct thread *me = process_current();
     int id = ARG1 == 0 ? me->id : (int)ARG1;
     int pgid = ARG2 == 0 ? id : (int)ARG2;
-    if ((int64_t)ARG2 < 0) return -EINVAL;
+    if (pgid < 0) return -EINVAL;
     /* Only ourselves or a child of ours. */
-    bool mine = id == me->id;
-    for (int i = 0; i < 16 && !mine; i++) {
-        if (me->children[i] && me->children[i]->id == id) mine = true;
-    }
-    if (!mine) return -ESRCH;
-    return thread_set_pgid(id, pgid) ? 0 : -ESRCH;
+    if (id != me->id && !process_is_child(me, id)) return -ESRCH;
+    return thread_set_pgid(id, pgid, me->sid);
 }
 
 int64_t sys_getpgid(struct interrupt_frame *f) {
@@ -259,10 +256,12 @@ int64_t sys_brk(struct interrupt_frame *f) {
 }
 
 int64_t sys_mlock(struct interrupt_frame *f) {
+    if (ARG2 > UINT64_MAX - (ARG1 & 0xFFF)) return -EINVAL;
     return vm_range_call(ARG1 & ~0xFFFull, ARG2 + (ARG1 & 0xFFF), VM_MLOCK);
 }
 
 int64_t sys_munlock(struct interrupt_frame *f) {
+    if (ARG2 > UINT64_MAX - (ARG1 & 0xFFF)) return -EINVAL;
     return vm_range_call(ARG1 & ~0xFFFull, ARG2 + (ARG1 & 0xFFF), VM_MUNLOCK);
 }
 
@@ -349,7 +348,8 @@ int64_t sys_alarm(struct interrupt_frame *f) {
     struct thread *t = process_current();
     uint64_t now = timer_ticks();
     uint64_t left = t->alarm_tick > now ? (t->alarm_tick - now + 99) / 100 : 0;   /* seconds */
-    thread_set_alarm(t, ARG1 ? now + ARG1 * 100 : 0);   /* 100 ticks a second */
+    uint64_t seconds = ARG1 < UINT32_MAX ? ARG1 : UINT32_MAX;      /* 136 years: no overflow */
+    thread_set_alarm(t, seconds ? now + seconds * 100 : 0);     /* 100 ticks a second */
     return (int64_t)left;
 }
 

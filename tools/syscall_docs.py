@@ -3,11 +3,15 @@
 
     tools/syscall_docs.py          write docs/syscall-table.md
     tools/syscall_docs.py check    is it up to date, and is docs/syscalls.md?
+                                   And does every call go through usercopy.c?
 
 The table is made from include/inos/syscalls.h (the numbers) and src/ (which
 function answers each, and what the comment above it says). docs/syscalls.md
 is written by hand: the check makes sure that it has every call that the
 kernel answers, once, under its right number, and calls none of them missing.
+
+The check also looks for code that touches a program's memory by itself: only
+src/usercopy.c may, because it alone checks the address (docs/syscall-audit.md).
 
 Python's standard library only."""
 import glob, re, sys
@@ -89,6 +93,28 @@ def table(nr, calls, where, docs):
     return "\n".join(lines) + "\n"
 
 
+def user_pointers():
+    """What is wrong with how the kernel reaches programs' memory: a list."""
+    wrong = []
+    for path in sorted(glob.glob("src/*.[ch]")):
+        # Without comments, and without the calls that are wrong on purpose
+        # (make DEMO_BUGS=1). Line numbers stay.
+        blank = lambda m: re.sub(r"[^\n]", " ", m[0])
+        text = re.sub(r"/\*.*?\*/", blank, read(path), flags=re.S)
+        text = re.sub(r"^#ifdef INOS_DEMO_BUGS$.*?^#endif", blank, text, flags=re.S | re.M)
+        line = lambda at: "%s:%d: " % (path, text.count("\n", 0, at) + 1)
+        if path not in ("src/usercopy.c", "src/protect.h"):
+            for m in re.finditer(r"\buser_access_begin\b|\bstac\b", text):
+                wrong.append(line(m.start()) + "only src/usercopy.c may open user memory")
+        for f in re.finditer(r"^(?:static )?\w[\w ]*\*?\w+\(struct interrupt_frame \*\w+\) \{(.*?)(?:\}$|^\})", text,
+                             flags=re.S | re.M):
+            # The arguments, and the variables that hold one.
+            names = ["ARG\\d"] + re.findall(r"\b(\w+) = ARG\d\b", f[1])
+            for m in re.finditer(r"\*\s*\)\s*\(*\s*(?:%s)\b" % "|".join(names), f[1]):
+                wrong.append(line(f.start(1) + m.start()) + "a program's address made into a pointer")
+    return wrong
+
+
 def main():
     nr, calls, where, docs = numbers(), answered(), functions(), documented()
     wrong = []
@@ -116,6 +142,7 @@ def main():
     for name in calls:
         if name in nr and nr[name] not in seen:
             wrong.append("syscalls.md: nothing about %d (%s)" % (nr[name], calls[name][1]))
+    wrong += user_pointers()
     for line in wrong:
         print("syscall docs: " + line)
     text = table(nr, calls, where, docs)

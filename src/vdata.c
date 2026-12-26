@@ -27,10 +27,10 @@ static int64_t monotonic_now(void) {
 void vdata_init(void) {
     if (tsc_per_ms == 0) {
         kprintf("vdata: no TSC rate: programs read the clocks by system call\n");
-        return;
+    } else {
+        realtime_offset = (int64_t)rtc_now() * 1000000000ll - monotonic_now();
+        offset_known = true;
     }
-    realtime_offset = (int64_t)rtc_now() * 1000000000ll - monotonic_now();
-    offset_known = true;
     frame = pmm_alloc_page();
     if (frame == 0) {
         kprintf("vdata: no memory: programs read the clocks by system call\n");
@@ -38,8 +38,9 @@ void vdata_init(void) {
     }
     struct inos_vdata *v = phys_to_virt(frame);
     memset(v, 0, PAGE_SIZE);
-    v->tsc_per_ms = tsc_per_ms;
+    v->tsc_per_ms = tsc_per_ms;             /* 0: not known, make the system call */
     v->realtime_offset_ns = realtime_offset;
+    v->abi_version = INOS_ABI_VERSION;
     v->magic = INOS_VDATA_MAGIC;
 }
 

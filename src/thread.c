@@ -1340,13 +1340,19 @@ static bool kill_locked(struct thread *t, int sig, struct child_status **ended) 
     if (t->address_space == 0 || t->reading_keyboard) return false;
     bool killed = false;
     struct run_queue *q = lock_home(t);
-    /* Its time slice ended in the middle of a system call or a page fault: it
-       may hold memory that nobody else knows of. */
-    bool halfway = t->state == THREAD_READY && (t->in_syscall > 0 || t->in_fault > 0);
-    if (t->interruptible || t->state == THREAD_RUNNING || t->mutexes_held > 0 || t->waiting_for_mutex || halfway) {
+    /* In the middle of a system call or a page fault, whether its time slice
+       ended there or it waits: it may hold memory or a buffer that nobody
+       else knows of, or a disk's interrupt may be about to wake it. */
+    bool halfway = t->state != THREAD_DEAD && (t->in_syscall > 0 || t->in_fault > 0);
+    /* Not started yet: whoever made it is still filling it in, and will let
+       it run or give it up. */
+    bool unborn = t->state == THREAD_NEW;
+    if (t->interruptible || t->state == THREAD_RUNNING || t->mutexes_held > 0 || t->waiting_for_mutex || halfway ||
+        unborn) {
         /* Running on another CPU, holding a mutex (step 36), in a mutex's
-           line of waiters, or halfway: it cannot just vanish. It ends itself
-           at an interrupt or the end of its call, once it holds no mutex. */
+           line of waiters, halfway, or new: it cannot just vanish. It ends
+           itself at an interrupt or the end of its call, once it holds no
+           mutex. */
         mark_killed(t, sig);
         killed = true;
         /* In an interruptible wait (a pipe, a child): wake it, and
@@ -1359,6 +1365,8 @@ static bool kill_locked(struct thread *t, int sig, struct child_status **ended) 
         if (t->interruptible) {
             if (t->state == THREAD_BLOCKED) make_ready(t);
             else t->wakeup_pending = true;
+        } else if (t->state == THREAD_SLEEPING) {
+            make_ready(t);               /* a sleep that may be long: cut it short */
         }
     } else if (t->state != THREAD_DEAD) {
         if (t->state == THREAD_READY) queue_remove(q, t);
@@ -1509,16 +1517,27 @@ int thread_sid_of(int id) {
     return found;
 }
 
-bool thread_set_pgid(int id, int pgid) {
-    bool found = false;
+/* With threads_lock held: has session `sid` a process group `group`? */
+static bool group_in_session(int group, int sid) {
+    struct thread *t = first;
+    do {
+        if (t->group == group && t->sid == sid && t->address_space != 0 && t->state != THREAD_DEAD) return true;
+        t = t->next;
+    } while (t != first);
+    return false;
+}
+
+int64_t thread_set_pgid(int id, int pgid, int sid) {
+    int64_t result = -ESRCH;
     lock_acquire(&threads_lock);
     struct thread *t = find_locked(id);
     if (t && t->state != THREAD_DEAD && t->address_space != 0) {
-        t->group = pgid;
-        found = true;
+        bool may = t->sid == sid && t->id != t->sid && (pgid == id || group_in_session(pgid, sid));
+        result = may || t->group == pgid ? 0 : -EPERM;      /* it is there already: fine */
+        if (may) t->group = pgid;
     }
     lock_release(&threads_lock);
-    return found;
+    return result;
 }
 
 int thread_get_nice(int id) {

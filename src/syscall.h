@@ -52,11 +52,6 @@ void syscall_init_cpu(void);
    for the syscall instruction, with the same kind of frame. */
 void syscall_dispatch(struct interrupt_frame *frame);
 
-/* Copy to and from a program's memory, checking the address first (step 39).
-   False if it is not the program's, or not writable for copy_to_user. */
-bool copy_from_user(void *to, uint64_t from, uint64_t length);
-bool copy_to_user(uint64_t to, const void *from, uint64_t length);
-
 /* End the running program with exit code `code`. */
 __attribute__((noreturn)) void exit_program(int64_t code);
 

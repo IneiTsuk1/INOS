@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "idt.h"
+#include "usercopy.h"
 #include "inos/abi.h"
 #include "inos/errno.h"
 #include "inos/syscalls.h"
@@ -28,10 +29,6 @@ typedef int64_t (*syscall_fn)(struct interrupt_frame *f);
 #define EINTR_TIMED 512
 
 #define IO_MAX 65536                /* the most one read or write may move */
-
-/* Copy a '\0'-terminated string from a program: 0, -EFAULT, or
-   -ENAMETOOLONG if it does not fit in `size` bytes. */
-int64_t copy_string_from_user(char *out, uint64_t address, size_t size);
 
 /* Copy a path from a program and make it whole, from its working
    directory, into `path` (PATH_MAX bytes). 0 or -errno. */

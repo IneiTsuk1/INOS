@@ -15,6 +15,9 @@ same three headers, so they cannot disagree:
 | [`include/inos/errno.h`](../include/inos/errno.h) | The error numbers |
 | [`include/inos/abi.h`](../include/inos/abi.h) | Flags (`O_`, `PROT_`, `MAP_`, `SIG`, `SA_` ...) and structures (`struct stat`, `struct timespec` ...) |
 
+[abi.md](abi.md) is the contract: which of this may change, how the ABI gets a new
+version, and the rules for a new call or structure.
+
 ## Calling convention
 
 System calls run with interrupts on, so a long one can be preempted like
@@ -66,7 +69,7 @@ lives in it), sets `environ` and calls `main(argc, argv, envp)`. When
 **The time page.** Every program also has one read-only page at
 `INOS_VDATA_ADDRESS` (`0x7FFFFFFFF000`, just above the highest stack):
 `struct inos_vdata` in `abi.h`, with the TSC rate and the offset from
-`CLOCK_MONOTONIC` to `CLOCK_REALTIME`. The library's `clock_gettime` for
+`CLOCK_MONOTONIC` to `CLOCK_REALTIME`, and the version of the ABI. The library's `clock_gettime` for
 those two clocks, and `gettimeofday`, read it with `rdtsc` and make no
 system call (about 156 TSC cycles instead of 1,722 under QEMU; `run
 sysbench` measures both). The library also keeps `getpid`'s answer after
@@ -376,6 +379,8 @@ They give `ENOSYS`, and will not be used again.
 
 ## Testing
 
+- `run calltest` passes hostile addresses, paths, offsets and ranges, and `run fuzz` random ones
+  ([syscall-audit.md](syscall-audit.md)).
 - `run posixtest` exercises the calls above through the library, and
   `run threadtest` the threads.
 - `proctest`, `sigtest`, `mmaptest` and `fattest` cover files, pipes, signals
