@@ -4,6 +4,7 @@
    another choice (session.h). */
 #include "libc.h"
 #include "account.h"
+#include "caps.h"
 #include "session.h"
 #include "ui.h"
 
@@ -22,6 +23,8 @@ int main(void) {
         fprintf(stderr, "greeter: only the session manager runs this\n");
         return 1;
     }
+    /* To read /etc/shadow, and to come first at the display server. */
+    caps_limit(CAP_READ_FILES | CAP_DISPLAY);
     unsetenv("HOME");                           /* everyone's theme, not root's own */
     if (ui_open(&ui, "Log in", W, H, 0) < 0) {
         fprintf(stderr, "greeter: cannot open a window: %s\n", strerror(errno));

@@ -50,8 +50,9 @@ MODULE("hello", "Says hello", hello_init, hello_exit);
 
 `module_load` (`src/module.c`), in this order:
 
-1. **Who asks.** Root, with all its rights: an app that root runs may not
-   (`EPERM`).
+1. **Who asks.** It needs the capability `CAP_MODULES`
+   ([security.md](security.md#capabilities)), which root has, but never an app with
+   limits (`EPERM`). It also has to be allowed to read the file (`EACCES`).
 2. **The signature** (`src/modsig.c`), over a copy in the kernel's own memory. Only that
    copy is used from here on, so changing the file meanwhile does nothing
    (`EKEYREJECTED`).

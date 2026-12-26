@@ -1,6 +1,7 @@
 /* System calls for time and the system: clocks, sleeping, uname,
    sysinfo, getrandom and reboot. */
 #include "syscall_internal.h"
+#include "caps.h"
 #include "power.h"
 #include "cpu.h"
 #include "gfx.h"
@@ -159,7 +160,7 @@ int64_t sys_getrandom(struct interrupt_frame *f) {
 }
 
 int64_t sys_reboot(struct interrupt_frame *f) {
-    if (process_current()->euid != 0 || perm_denied(DENY_ALL)) return -EPERM;
+    if (!caps_have(CAP_POWER)) return -EPERM;
     if (ARG1 == RB_SOON_OFF || ARG1 == RB_SOON_RESTART) {
         gfx_going_down(ARG1 == RB_SOON_OFF ? "Shutting down..." : "Restarting...");
         return 0;

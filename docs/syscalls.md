@@ -113,7 +113,7 @@ entry, so it returns `ENOSYS`.
 | 31 | `poll(fds, n, timeout)` | yes | Up to 64 descriptors. `POLLIN`, `POLLOUT`, and `POLLERR`, `POLLHUP`, `POLLNVAL` always. Timeout in ms: 0 just looks, -1 waits for ever. A signal gives `EINTR`. Pipes, channels (and so windows) and sockets wake a poll at once; the keyboard is looked at every 10 ms. A pipe has `POLLOUT` with room for `PIPE_BUF` bytes. Files are always ready |
 | 32 | `ioctl(fd, request, arg)` | partial | For terminals; anything else gives `ENOTTY`. `TCGETS` and `TCSETS` (`tcgetattr`, `tcsetattr`): on the text console only `ECHO` counts; a pseudo-terminal has `ICANON`, `ECHO`, `ECHONL`, `ISIG`, `ICRNL`, `OPOST` and `ONLCR`. `TIOCGWINSZ`: its size in characters. For pseudo-terminals also `TIOCSWINSZ` (sends `SIGWINCH`) and `TIOCSCTTY` (a session leader's group gets its signals) |
 | 33 | `statvfs(path, st)` | yes | How full a file system is. `f_bavail` is `f_bfree`; `f_blocks` is 0 for one that does not count, such as `/proc`. FAT counts its free clusters the first time |
-| 34, 35 | `mount(source, path, type)`, `umount(path)` | inos's own | Root only, with every right (`EPERM`). `source` is a disk's name (`vda1`) or `tmpfs`; `type` may be `NULL`. `EBUSY` for a disk that is mounted, a place that is taken, or an unmount while files are open; `ENODEV`, `EINVAL` for no known file system |
+| 34, 35 | `mount(source, path, type)`, `umount(path)` | inos's own | Needs `CAP_MOUNT`, as root has (`EPERM`). `source` is a disk's name (`vda1`) or `tmpfs`; `type` may be `NULL`. `EBUSY` for a disk that is mounted, a place that is taken, or an unmount while files are open; `ENODEV`, `EINVAL` for no known file system |
 
 A process can have 64 descriptors open (`RLIMIT_NOFILE`). Its threads share
 them: a call that uses a descriptor holds a reference to its open file
@@ -137,7 +137,7 @@ until it returns, so another thread's `close` takes effect then.
 | 55, 56 | `setpgid`, `getpgid` | yes | The process group is also what Ctrl+C signals |
 | 57, 58 | `sched_setaffinity(pid, size, mask)`, `sched_getaffinity` | yes | A bit per CPU (`cpu_set_t`, `CPU_SET` ... in `sched.h`); inos reads the first 8 bytes. `pid` 0 is the caller. A mask with no running CPU gives `EINVAL`. Kept across `fork` and `spawn`. The shell's `taskset` sets it too |
 | 59 | `getcpu(cpu, node, 0)` | yes | The CPU the caller runs on now (`sched_getcpu` in the library). `node` is always 0 |
-| 200 | `spawn(request)` | yes | inos's own: start a program as a child, choosing its standard files. Wait for it with `waitpid` |
+| 200 | `spawn(request)` | yes | inos's own: start a program as a child, choosing its standard files. Wait for it with `waitpid`. A set-user-id program runs as its owner, as with `execve`. A priority above normal, and above the caller's own, needs `CAP_RESOURCES` (`EPERM`) |
 
 **Threads.** A program can run several threads (`pthread.h`):
 
@@ -272,7 +272,8 @@ without `SA_RESTART`, not `signal`.
 | # | Call | Status | Notes |
 | --- | --- | --- | --- |
 | 110-113 | `getuid`, `geteuid`, `getgid`, `getegid` | yes | |
-| 114-117 | `setuid`, `seteuid`, `setgid`, `setegid` | yes | Root (euid 0) may set any id. Anyone else may only go back to the real id |
+| 114-117 | `setuid`, `seteuid`, `setgid`, `setegid` | yes | Root (`CAP_USERS`) may set any id. Anyone else may only go back to the real id |
+| 118 | `capabilities(what, caps)` | inos's own | What root may do, in parts (`CAP_` bits in `abi.h`, [security.md](security.md#capabilities)). `CAPS_NOW`: which the process has. `CAPS_LIMIT`: never again any but `caps`, nor may its children; gives what is left. `CAPS_KEEP`: still have `caps` without being root; `EPERM` for one it does not have. The library has `caps_now`, `caps_limit` and `caps_keep` (`caps.h`) |
 
 Ids are kept per process and inherited by `fork` and `spawn`. The kernel
 shell and what it starts run as root, with umask 022; `/bin/login` and
@@ -293,7 +294,7 @@ accounts.
 | 134 | `clock_nanosleep` | partial | As `nanosleep`. Also takes `TIMER_ABSTIME` |
 | 135 | `sysinfo(info)` | yes | Uptime, RAM, threads and CPUs |
 | 136 | `getrandom(buf, n, flags)` | yes | RDRAND when the CPU has it. At most 256 bytes per call |
-| 137 | `reboot(cmd)` | yes | `RB_AUTOBOOT` or `RB_POWER_OFF`, for root only. inos adds `RB_SOON_OFF` and `RB_SOON_RESTART`: only announce it, so that the screen shows a picture when the desktop goes |
+| 137 | `reboot(cmd)` | yes | `RB_AUTOBOOT` or `RB_POWER_OFF`, with `CAP_POWER`, as root has. inos adds `RB_SOON_OFF` and `RB_SOON_RESTART`: only announce it, so that the screen shows a picture when the desktop goes |
 
 ### Shared memory
 
@@ -306,7 +307,7 @@ accounts.
 | 184 | `channel_accept(listener)` | inos's own | The server's end of the next channel |
 | 185 | `channel_send(channel, data, length, fd)` | inos's own | One message of 1 to 4096 bytes, kept whole and in order. With `fd` >= 0 it carries that open file (a file, a pipe end, shared memory or an eventfd; not a channel or a Unix socket). Waits with 64 unread, or `EAGAIN` with `O_NONBLOCK`. `EPIPE` (no signal) once the other end is closed |
 | 186 | `channel_receive(channel, buffer, size, &fd)` | inos's own | The next message's length, or 0 once the other end is closed. `fd` is a new descriptor for the file it carried, or -1. `EMSGSIZE` if `size` is too small: the message stays |
-| 187 | `channel_peer(channel, &peer)` | inos's own | Who has the other end: process id, user, group and the rights it gave up (`denied`), from the kernel |
+| 187 | `channel_peer(channel, &peer)` | inos's own | Who has the other end: process id, user, group, the rights it gave up (`denied`) and the capabilities it had (`caps`), from the kernel |
 | 188 | `openpty(fds)` | inos's own | A pseudo-terminal: `fds[0]` is the master (what is typed, and what to show), `fds[1]` the slave (a terminal for programs). The master reads 0 once every slave descriptor is closed; when the master closes, the group gets `SIGHUP`, and the slave reads 0 and gives `EIO` for writes |
 
 Channel descriptors have `FD_CLOEXEC` set, and work with `poll`.
@@ -325,7 +326,7 @@ The shell's `shm` lists the objects and the shared file mappings.
 | 195 | `unix_connect(s, path)` | inos's own | Needs write permission by the server's umask when it bound (`EACCES`). `ECONNREFUSED` if nobody listens, `EPROTOTYPE` for another type. Waits while the backlog is full, or `EAGAIN` with `O_NONBLOCK` |
 | 196, 197 | `unix_send`, `unix_receive` | inos's own | As `write` and `read`, with `MSG_DONTWAIT`, `MSG_PEEK`, `MSG_NOSIGNAL`, and an open file that goes along (a file, pipe, shared memory or eventfd; not a socket or channel, so no two can keep each other alive) |
 | 198 | `unix_shutdown(s, how)` | inos's own | `SHUT_RD`, `SHUT_WR`, `SHUT_RDWR` |
-| 199 | `unix_peer(s, &peer)` | inos's own | Who made the other end: process id, user, group and the rights it gave up |
+| 199 | `unix_peer(s, &peer)` | inos's own | Who made the other end: process id, user, group, the rights it gave up and the capabilities it had |
 
 `read`, `write`, `poll`, `dup` and `O_NONBLOCK` work on all of them. Writing
 to an end nobody reads gives `EPIPE` and `SIGPIPE`. The calls have their own
@@ -344,12 +345,12 @@ or be woken.
 | --- | --- | --- | --- |
 | 150-157 | `socket`, `bind`, `listen`, `accept`, `connect`, `sendto`, `recvfrom`, `socktimeout` | partial | Still in their step-51 forms: `socket(SOCKET_TCP or SOCKET_UDP)`, ports and `struct net_address` (IPv4 or IPv6) instead of `struct sockaddr_in`. `O_NONBLOCK` and `poll` work ([network.md](network.md)) |
 | 158 | `ping(ip, ms, &ttl)` | inos's own | One ICMP echo: the round trip in microseconds. `ETIMEDOUT` after `ms` (at most 5000), `ENODEV` without a card, `ENOTCONN` without an address, `EPERM` for an app without the network |
-| 159 | `net_renew()` | inos's own | Ask DHCP for an address again. Root only |
+| 159 | `net_renew()` | inos's own | Ask DHCP for an address again. Needs `CAP_NETWORK`, as root has |
 | 160, 161 | `setsockopt`, `getsockopt` | partial | `SO_BROADCAST`, `SO_ERROR`, `SO_TYPE`, `TCP_NODELAY`; every value is an `int`. Others give `ENOPROTOOPT` |
 | 162 | `shutdown(s, how)` | partial | `SHUT_WR` and `SHUT_RDWR` end our side. `SHUT_RD` alone gives `EOPNOTSUPP` |
 | 163, 164 | `getsockname`, `getpeername` | partial | With `struct net_address` |
 | 165 | `ping_address(&to, ms, &ttl)` | inos's own | `ping`, for IPv6 too |
-| 166 | `net_configure(&setup)` | inos's own | A fixed IPv4 address, or DHCP. Root only. `EINVAL` if the address, netmask and gateway do not fit together |
+| 166 | `net_configure(&setup)` | inos's own | A fixed IPv4 address, or DHCP. Needs `CAP_NETWORK`. `EINVAL` if the address, netmask and gateway do not fit together |
 
 **Next:** the POSIX shapes (`socket(AF_INET, SOCK_STREAM, 0)`, `struct
 sockaddr_in`, `send`, `recv`), and then `AF_UNIX` under those names too.
@@ -362,13 +363,13 @@ They give `ENOSYS`, and will not be used again.
 | # | Call | What it does |
 | --- | --- | --- |
 | 200 | `spawn` | Start a program with chosen standard files (see Processes) |
-| 208 | `display_open` | Take the screen, keyboard and mouse, for a display server ([gui.md](gui.md)). Root only; `EBUSY` while another program, such as the desktop, has them. `mmap(MAP_SHARED)` the descriptor to draw, `read` or `poll` it for `struct input_event`, close it (or end) to bring the console back |
+| 208 | `display_open` | Take the screen, keyboard and mouse, for a display server ([gui.md](gui.md)). Needs `CAP_DISPLAY`, as root has; `EBUSY` while another program, such as the desktop, has them. `mmap(MAP_SHARED)` the descriptor to draw, `read` or `poll` it for `struct input_event`, close it (or end) to bring the console back |
 | 211 | `display_info` | A display's size and where the pointer is, for a program that was given the descriptor |
 | 209 | `display_present` | Show part of the display's picture (x, y, width, height; cut to the screen) |
 | 210 | `display_cursor` | Move the pointer, or hide it |
-| 212 | `deny(what, flags)` | Give up rights for good (`DENY_` bits in `abi.h`): this program and all that it starts, or with `DENY_AT_EXEC` only from the next `execve` or `spawn` on. Returns all that is given up by now, so `deny(0, 0)` asks ([apps.md](apps.md#permissions)) |
-| 213 | `module_load(path)` | Add a signed module to the kernel ([modules.md](modules.md)). Root only. `EKEYREJECTED` without a good signature, `ENOEXEC` if it was built for another kernel, `EEXIST` if it is loaded |
-| 214 | `module_unload(name)` | Take it out. Root only. `ENOENT` if there is none, `EBUSY` if it has to stay |
+| 212 | `deny(what, flags)` | Give up rights for good (`DENY_` bits in `abi.h`): this program and all that it starts, or with `DENY_AT_EXEC` only from the next `execve` or `spawn` on. A program in an app's folder starts without what its manifest does not ask for. Returns all that is given up by now, so `deny(0, 0)` asks ([apps.md](apps.md#permissions)) |
+| 213 | `module_load(path)` | Add a signed module to the kernel ([modules.md](modules.md)). Needs `CAP_MODULES`. `EKEYREJECTED` without a good signature, `ENOEXEC` if it was built for another kernel, `EEXIST` if it is loaded |
+| 214 | `module_unload(name)` | Take it out. Needs `CAP_MODULES`. `ENOENT` if there is none, `EBUSY` if it has to stay |
 | 204 | `vmstat` | Paging counters |
 | 205 | `syscall_stats` | Calls, errors and TSC time for each call number |
 | 240, 241 | `buggy_peek`, `buggy_call` | Deliberately unsafe calls, for the `exploit` demo (step 39). Only in a kernel built with `make DEMO_BUGS=1`; otherwise `-ENOSYS` |

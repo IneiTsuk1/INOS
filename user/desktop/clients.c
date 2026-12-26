@@ -163,11 +163,12 @@ static void update_part(struct window *w, const struct display_message *m) {
     add_damage(w->x + BORDER + (int)x0, w->y + TITLE_H + (int)y0, (int)(x1 - x0), (int)(y1 - y0));
 }
 
-/* For root, and for the user whose desktop this is; but not for an app that
+/* For root (CAP_DISPLAY), and for the user whose desktop this is; but not for an app that
    does without some permission: we could be made to do that for it. */
 static bool is_trusted(int channel) {
     struct channel_peer who;
-    return channel_peer(channel, &who) == 0 && (who.uid == 0 || who.uid == geteuid()) && !who.denied;
+    if (channel_peer(channel, &who) < 0 || who.denied) return false;
+    return (who.caps & CAP_DISPLAY) || (who.uid == geteuid() && who.uid != 0);
 }
 
 static bool may_manage(const struct client *c) {

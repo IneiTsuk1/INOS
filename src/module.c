@@ -4,6 +4,7 @@
 #include "memory.h"
 #include "modsig.h"
 #include "mutex.h"
+#include "perm.h"
 #include "pmm.h"
 #include "print.h"
 #include "random.h"
@@ -361,6 +362,7 @@ int64_t module_load(const char *path) {
     struct vfs_node node;
     if (!vfs_find(path, &node)) return -ENOENT;
     if (node.is_directory) return -EISDIR;
+    if (!perm_may(&node, PERM_READ)) return -EACCES;
     if (node.size > MAX_FILE) return -EFBIG;
     uint8_t *file = vfs_read_file(&node);
     if (file == NULL) return -EIO;

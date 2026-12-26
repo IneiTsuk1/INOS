@@ -11,7 +11,7 @@ Each part has a page of its own with the details:
 | [storage.md](storage.md) | Disks, partitions, the block cache, file systems |
 | [network.md](network.md) | From the card to the sockets |
 | [hardware.md](hardware.md) | Timers, power, serial port, USB, sound |
-| [security.md](security.md) | Users, permissions, address randomisation, canaries |
+| [security.md](security.md) | Users, permissions, capabilities, address randomisation, canaries |
 | [modules.md](modules.md), [secure-boot.md](secure-boot.md) | Signed kernel modules; a boot where each step checks the next |
 | [session.md](session.md) | init, services, logging in, shutting down |
 | [gui.md](gui.md), [desktop.md](desktop.md), [gui-api.md](gui-api.md) | The desktop, and programs with windows |
