@@ -111,6 +111,7 @@ enum syscall_number {
     SYS_SETEUID     = 115,
     SYS_SETGID      = 116,
     SYS_SETEGID     = 117,
+    SYS_CAPABILITIES = 118, /* what root may do, one by one (docs/security.md)  */
 
     /* Time and the system (130-149) */
     SYS_UNAME           = 130,
