@@ -1,17 +1,14 @@
 #include "devfs.h"
+#include "lock.h"
 #include "sound.h"
 #include "string.h"
+#include "thread.h"
+#include "inos/errno.h"
 
-/* Node ids: 1 is /dev, then one per device below. */
+/* Node ids: 1 is /dev, then one per device below, then those that modules
+   added. No id is used twice: a file that is still open after its device
+   went must not become another device. */
 #define ROOT_ID 1
-
-struct device {
-    const char *name;
-    bool (*present)(void);                       /* NULL: always there */
-    int64_t (*read)(uint64_t offset, void *buffer, uint64_t length);
-    int64_t (*write)(uint64_t offset, const void *buffer, uint64_t length);
-    uint64_t (*size)(void);                      /* bytes to read now; NULL: 0 */
-};
 
 /* /dev/null: reads nothing, swallows writes. /dev/zero: reads zeros. */
 static int64_t null_read(uint64_t offset, void *buffer, uint64_t length) {
@@ -36,7 +33,7 @@ static uint64_t volume_size(void) {
     return (uint64_t)sound_volume_read(0, text, sizeof(text));
 }
 
-static const struct device devices[] = {
+static const struct devfs_device devices[] = {
     { "audio", sound_present, NULL, sound_write, NULL },
     { "volume", sound_present, sound_volume_read, sound_volume_write, volume_size },
     { "null", NULL, null_read, null_write, NULL },
@@ -63,23 +60,112 @@ static void make_node(const char *name, uint64_t id, bool directory, struct vfs_
     out->fs = &dev_dummy;
 }
 
-static void device_node(size_t i, struct vfs_node *out) {
-    make_node(devices[i].name, 2 + i, false, out);
-    if (devices[i].size) out->size = devices[i].size();
+static bool there(const struct devfs_device *d) {
+    return d->present == NULL || d->present();
 }
 
-static const struct device *device_of(const struct vfs_node *node) {
-    if (node->id < 2 || node->id - 2 >= DEVICE_COUNT) return NULL;
-    return &devices[node->id - 2];
+/* The devices that modules added. The lock guards the table; `users` keeps
+   a device, and so its module's code, while one of its calls runs. */
+#define ADDED_MAX 16
+static struct added {
+    const struct devfs_device *device;           /* NULL: free */
+    uint64_t id;
+    int users;
+} added[ADDED_MAX];
+static uint64_t next_id = 2 + DEVICE_COUNT;
+static struct lock added_lock;
+LOCK_STATS(added, &added_lock, "devfs");
+
+/* A device in use, until device_put. */
+struct used {
+    const struct devfs_device *device;
+    struct added *added;                         /* NULL: one of devices[] */
+    uint64_t id;
+};
+
+static bool device_get(uint64_t id, struct used *out) {
+    if (id < 2) return false;
+    *out = (struct used){ NULL, NULL, id };
+    if (id - 2 < DEVICE_COUNT) {
+        out->device = &devices[id - 2];
+        return true;
+    }
+    lock_acquire(&added_lock);
+    for (int i = 0; i < ADDED_MAX && out->device == NULL; i++) {
+        if (added[i].device == NULL || added[i].id != id) continue;
+        added[i].users++;
+        *out = (struct used){ added[i].device, &added[i], id };
+    }
+    lock_release(&added_lock);
+    return out->device != NULL;
+}
+
+static void device_put(const struct used *d) {
+    if (d->added == NULL) return;
+    lock_acquire(&added_lock);
+    d->added->users--;
+    lock_release(&added_lock);
+}
+
+/* The first device with an id from `id` on that is there: for going through all. */
+static bool device_from(uint64_t id, struct used *out) {
+    for (;; id++) {
+        lock_acquire(&added_lock);
+        uint64_t end = next_id;
+        lock_release(&added_lock);
+        if (id >= end) return false;
+        if (!device_get(id, out)) continue;
+        if (there(out->device)) return true;
+        device_put(out);
+    }
+}
+
+int devfs_add(const struct devfs_device *device) {
+    for (size_t i = 0; i < DEVICE_COUNT; i++) {
+        if (strcmp(devices[i].name, device->name) == 0) return -EEXIST;
+    }
+    int error = -ENOSPC;
+    struct added *place = NULL;
+    lock_acquire(&added_lock);
+    for (int i = 0; i < ADDED_MAX; i++) {
+        struct added *a = &added[i];
+        if (a->device && strcmp(a->device->name, device->name) == 0) error = -EEXIST;
+        if (a->device == NULL && a->users == 0 && place == NULL) place = a;
+    }
+    if (place && error != -EEXIST) {
+        *place = (struct added){ device, next_id++, 0 };
+        error = 0;
+    }
+    lock_release(&added_lock);
+    return error;
+}
+
+void devfs_remove(const struct devfs_device *device) {
+    struct added *place = NULL;
+    lock_acquire(&added_lock);
+    for (int i = 0; i < ADDED_MAX; i++) {
+        if (added[i].device == device) place = &added[i];
+    }
+    if (place) place->device = NULL;             /* nobody finds it from now on */
+    lock_release(&added_lock);
+    while (place) {
+        lock_acquire(&added_lock);
+        bool free = place->users == 0;
+        lock_release(&added_lock);
+        if (free) break;
+        thread_sleep(1);
+    }
+}
+
+static void device_node(const struct used *d, struct vfs_node *out) {
+    make_node(d->device->name, d->id, false, out);
+    if (d->device->size) out->size = d->device->size();
 }
 
 bool devfs_is_sound(const struct vfs_node *node, bool change) {
-    const struct device *d = node->ops == &devfs_ops ? device_of(node) : NULL;
-    return d != NULL && (d->write == sound_write || (change && d->write == sound_volume_write));
-}
-
-static bool there(const struct device *d) {
-    return d->present == NULL || d->present();
+    if (node->ops != &devfs_ops || node->id < 2 || node->id - 2 >= DEVICE_COUNT) return false;
+    const struct devfs_device *d = &devices[node->id - 2];
+    return d->write == sound_write || (change && d->write == sound_volume_write);
 }
 
 static void devfs_root(void *instance, struct vfs_node *out) {
@@ -90,12 +176,12 @@ static void devfs_root(void *instance, struct vfs_node *out) {
 static bool devfs_lookup(const struct vfs_node *dir, const char *name, size_t length,
                          struct vfs_node *out) {
     if (dir->id != ROOT_ID) return false;
-    for (size_t i = 0; i < DEVICE_COUNT; i++) {
-        if (there(&devices[i]) && strlen(devices[i].name) == length &&
-            memcmp(devices[i].name, name, length) == 0) {
-            device_node(i, out);
-            return true;
-        }
+    struct used d;
+    for (uint64_t id = 2; device_from(id, &d); id = d.id + 1) {
+        bool found = strlen(d.device->name) == length && memcmp(d.device->name, name, length) == 0;
+        if (found) device_node(&d, out);
+        device_put(&d);
+        if (found) return true;
     }
     return false;
 }
@@ -103,29 +189,37 @@ static bool devfs_lookup(const struct vfs_node *dir, const char *name, size_t le
 static void devfs_list(const struct vfs_node *dir, vfs_visit visit, void *context) {
     if (dir->id != ROOT_ID) return;
     struct vfs_node node;
-    for (size_t i = 0; i < DEVICE_COUNT; i++) {
-        if (!there(&devices[i])) continue;
-        device_node(i, &node);
+    struct used d;
+    for (uint64_t id = 2; device_from(id, &d); id = d.id + 1) {
+        device_node(&d, &node);
+        device_put(&d);
         if (!visit(&node, context)) return;
     }
 }
 
 static int64_t devfs_read(const struct vfs_node *file, uint64_t offset, void *buffer, uint64_t length) {
-    const struct device *d = device_of(file);
-    if (d == NULL) return -1;
-    return d->read ? d->read(offset, buffer, length) : 0;      /* nothing to read: at the end */
+    struct used d;
+    if (!device_get(file->id, &d)) return -1;
+    int64_t n = d.device->read ? d.device->read(offset, buffer, length) : 0;    /* nothing to read: at the end */
+    device_put(&d);
+    return n;
 }
 
 static int64_t devfs_write(struct vfs_node *file, uint64_t offset, const void *buffer, uint64_t length) {
-    const struct device *d = device_of(file);
-    if (d == NULL || d->write == NULL) return -1;
+    struct used d;
+    if (!device_get(file->id, &d)) return -1;
     if (offset == VFS_APPEND) offset = 0;                       /* the size stays 0 */
-    return d->write(offset, buffer, length);
+    int64_t n = d.device->write ? d.device->write(offset, buffer, length) : -1;
+    device_put(&d);
+    return n;
 }
 
 /* Opening for writing empties a file first: a device has nothing to empty. */
 static bool devfs_truncate(struct vfs_node *file) {
-    return device_of(file) != NULL;
+    struct used d;
+    if (!device_get(file->id, &d)) return false;
+    device_put(&d);
+    return true;
 }
 
 /* Lookups and listings share the mount. A write takes it alone, as on

@@ -7,8 +7,6 @@
 
 #define MAX_DEPTH 1024                  /* a chain that goes round in circles ends too */
 
-extern char text_start[], text_end[];   /* linker.ld */
-
 /* Where the entry stubs' calls into C return to. The registers they saved
    start right above that return address. */
 extern char common_return[]        __asm__("common_stub.return");
@@ -16,10 +14,6 @@ extern char syscall_return[]       __asm__("syscall_entry.return");
 extern char nmi_return[]           __asm__("nmi_entry.return");
 extern char debug_return[]         __asm__("debug_entry.return");
 extern char machine_check_return[] __asm__("machine_check_entry.return");
-
-static bool in_kernel_code(uint64_t address) {
-    return address >= (uint64_t)text_start && address < (uint64_t)text_end;
-}
 
 static bool read_word(uint64_t address, uint64_t *value) {
     if (!vmm_readable(address)) return false;
@@ -49,7 +43,7 @@ static bool add(struct backtrace *b, uint64_t address, enum trace_kind kind, uin
 static bool add_place(struct backtrace *b, uint64_t rip, uint64_t rsp, enum trace_kind kind, uint64_t vector) {
     if (!add(b, rip, kind, vector)) return false;
     uint64_t caller;
-    if (in_kernel_code(rip) || !read_word(rsp, &caller) || !in_kernel_code(caller)) return true;
+    if (ksyms_is_code(rip) || !read_word(rsp, &caller) || !ksyms_is_code(caller)) return true;
     return add(b, caller, TRACE_RETURN, 0);
 }
 
@@ -71,7 +65,7 @@ static void walk(struct backtrace *b, uint64_t rbp) {
     for (int depth = 0; depth < MAX_DEPTH; depth++) {
         uint64_t caller_rbp, returns_to;
         if (!read_word(rbp, &caller_rbp) || !read_word(rbp + 8, &returns_to)) return;
-        if (!in_kernel_code(returns_to)) return;                /* where the thread began */
+        if (!ksyms_is_code(returns_to)) return;                /* where the thread began */
         struct interrupt_frame f;
         if (entry_registers(returns_to, rbp + 16, &f)) {
             if ((f.cs & 3) == 3) {
@@ -127,7 +121,9 @@ static void print_lines(const struct backtrace *b, trace_printer print, bool nam
            then the return address is in the next one: look at the call. */
         uint64_t offset, back = l->kind == TRACE_RETURN ? 1 : 0;
         const char *name = names ? ksyms_lookup(l->address - back, NULL, &offset) : NULL;
+        const char *module = names && !name ? ksyms_module(l->address - back, &offset) : NULL;
         if (name) print("  %p  %s+0x%lx", (void *)l->address, name, offset + back);
+        else if (module) print("  %p  module %s, 0x%lx into its code", (void *)l->address, module, offset + back);
         else print("  %p", (void *)l->address);
         if (l->repeats) print("  (and %u more times)", l->repeats);
         print("\n");

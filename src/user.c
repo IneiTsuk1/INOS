@@ -1,5 +1,6 @@
 #include <stdbool.h>
 #include "user.h"
+#include "caps.h"
 #include "fpu.h"
 #include "elf.h"
 #include "thread.h"
@@ -142,16 +143,6 @@ uint64_t user_memory_limit(void) {
     return memory_limit;
 }
 
-/* A set-user-id program runs as its file's owner, a set-group-id one as
-   its group (item 71): how /bin/su and /bin/passwd may do what their
-   users may not, under the rules those programs keep. */
-static void apply_set_ids(struct thread *t, const struct vfs_node *file) {
-    if (t->denied) return;      /* it gave up rights: nothing may give it others */
-    if (!vfs_may_set_ids(file)) return;     /* on a stick, which anyone may have made */
-    if (file->mode & PERM_SETUID) t->euid = file->uid;
-    if (file->mode & PERM_SETGID) t->egid = file->gid;
-}
-
 void user_process_defaults(struct thread *t) {
     t->uid = t->euid = t->gid = t->egid = 0;     /* root, unless user_run_program says otherwise */
     t->umask = 022;
@@ -219,8 +210,8 @@ static bool load_image(const struct vfs_node *file, uint64_t *space_out, int *pc
     return true;
 }
 
-int64_t user_exec(struct thread *t, const struct vfs_node *file, struct program_args *pa,
-                  const char *name) {
+int64_t user_exec(struct thread *t, const struct vfs_node *file, uint32_t app_denied,
+                  struct program_args *pa, const char *name) {
     uint64_t space, entry, stack_top;
     int pcid;
     struct vm_area *areas;
@@ -265,9 +256,7 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, struct program_
     t->signal_depth = 0;
     t->saved_mask_valid = false;
     t->altstack_sp = t->altstack_size = 0;
-    t->denied |= t->denied_at_exec;             /* from here on (SYS_DENY) */
-    t->denied_at_exec = 0;
-    apply_set_ids(t, file);
+    caps_new_program(t, file, app_denied);
     user_exec_reset(t);
     t->areas = areas;                           /* the new program's segments */
     t->image_pages = loaded;
@@ -283,8 +272,8 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, struct program_
     enter_user_mode(entry, sp);                 /* interrupts go back on with its RFLAGS */
 }
 
-int user_run_program(const char *name, const struct vfs_node *file, const char *args,
-                     const char *cwd, const struct program_io *io) {
+int user_run_program(const char *name, const struct vfs_node *file, uint32_t app_denied,
+                     const char *args, const char *cwd, const struct program_io *io) {
     /* The program gets its own copy of the piped input: the shell frees
        its copy as soon as the program has started. */
     char *input = NULL;
@@ -348,15 +337,12 @@ int user_run_program(const char *name, const struct vfs_node *file, const char *
        is root. */
     struct thread *creator = process_current();
     if (creator) {
-        t->uid = creator->uid;
-        t->euid = creator->euid;
-        t->gid = creator->gid;
-        t->egid = creator->egid;
+        caps_inherit(creator, t);
         if (creator->address_space != 0) t->umask = creator->umask;
     }
-    apply_set_ids(t, file);
     bool ok = syscall_open_standard(t) && (io->setup == NULL || io->setup(t, io->setup_arg));
     if (ok) {
+        caps_new_program(t, file, app_denied);  /* last: nothing above may undo it */
         thread_resume(t);
         return id;
     }

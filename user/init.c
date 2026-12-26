@@ -253,7 +253,7 @@ static void drop_client(struct client *c) {
    oldest, but nobody else's program can drive out root's. */
 static void add_client(int channel) {
     struct channel_peer who;
-    bool trusted = channel_peer(channel, &who) == 0 && who.uid == 0 && !who.denied;
+    bool trusted = channel_peer(channel, &who) == 0 && (who.caps & CAP_SERVICES);
     struct client *place = NULL;
     for (int i = 0; i < MAX_CLIENTS; i++) {
         struct client *c = &clients[i];

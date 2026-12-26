@@ -7,16 +7,16 @@
                        /app.elf      the program
                        /icon.bmp     its icon, 96 x 96
 
-   The folder's name is the app's short name. `app run NAME` starts it, with
-   the permissions its manifest asks for and no others. */
+   The folder's name is the app's short name. `app run NAME` starts it. The
+   kernel gives it the permissions its manifest asks for and no others, also
+   when something else starts it. */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "inos/abi.h"
+#include "inos/permissions.h"
 
-#define APPS_DIR      "/apps"
-#define APPS_OWN_DIR  ".apps"       /* in the home directory */
 #define APP_NAME_MAX  24            /* a short name, with its '\0' */
 #define APPS_CATALOGUE "/packages"  /* packages that came with the system, not installed */
 #define APP_PACKAGE   ".app"        /* how a package's file name ends */

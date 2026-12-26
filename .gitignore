@@ -6,7 +6,13 @@ src/font8x16.h
 src/font8x16_more.h
 third_party/
 
+# Private keys: never in git (docs/secure-boot.md)
+/keys/
+*.key
+
 # Built by make
+src/module_key.h
+src/module_abi.h
 build/
 user/build/
 *.iso

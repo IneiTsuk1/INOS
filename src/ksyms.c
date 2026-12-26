@@ -1,28 +1,8 @@
 #include "ksyms.h"
 #include "elf.h"
 #include "heap.h"
+#include "module.h"
 #include "string.h"
-
-/* Section headers and symbols, as the ELF-64 format lays them out. */
-struct elf_section_header {
-    uint32_t name, type;
-    uint64_t flags, addr, offset, size;
-    uint32_t link, info;
-    uint64_t addralign, entsize;
-};
-
-struct elf_symbol {
-    uint32_t name;              /* offset in the string table */
-    uint8_t info;               /* type in the low 4 bits      */
-    uint8_t other;
-    uint16_t shndx;
-    uint64_t value, size;
-};
-
-#define SHT_SYMTAB     2
-#define STT_NOTYPE     0
-#define STT_FUNC       2
-#define SHF_EXECINSTR  4
 
 /* A C function, or an assembly label in the code: nasm gives those no
    type ("global name:function" would). */
@@ -123,4 +103,50 @@ const char *ksyms_lookup(uint64_t address, uint64_t *start, uint64_t *offset) {
     if (start) *start = s->start;
     if (offset) *offset = address - s->start;
     return s->name;
+}
+
+/* ---- Modules --------------------------------------------------------------- */
+
+extern char text_start[], text_end[];   /* linker.ld */
+
+#define MODULES_MAX 32
+
+static struct module_code {
+    uint64_t start, end;                /* start is 0: free; set last, and cleared first */
+    char name[MODULE_NAME_MAX];
+} modules[MODULES_MAX];
+
+/* module.c calls these two with its mutex held. */
+void ksyms_add_module(const char *name, uint64_t start, uint64_t size) {
+    for (int i = 0; i < MODULES_MAX; i++) {
+        struct module_code *m = &modules[i];
+        if (m->start) continue;
+        size_t length = strlen(name);
+        if (length >= sizeof(m->name)) length = sizeof(m->name) - 1;
+        memcpy(m->name, name, length);
+        m->name[length] = '\0';
+        m->end = start + size;
+        __atomic_store_n(&m->start, start, __ATOMIC_RELEASE);
+        return;
+    }
+}
+
+void ksyms_remove_module(uint64_t start) {
+    for (int i = 0; i < MODULES_MAX; i++) {
+        if (modules[i].start == start) __atomic_store_n(&modules[i].start, 0, __ATOMIC_RELEASE);
+    }
+}
+
+const char *ksyms_module(uint64_t address, uint64_t *offset) {
+    for (int i = 0; i < MODULES_MAX; i++) {
+        uint64_t start = __atomic_load_n(&modules[i].start, __ATOMIC_ACQUIRE);
+        if (start == 0 || address < start || address >= modules[i].end) continue;
+        if (offset) *offset = address - start;
+        return modules[i].name;
+    }
+    return NULL;
+}
+
+bool ksyms_is_code(uint64_t address) {
+    return (address >= (uint64_t)text_start && address < (uint64_t)text_end) || ksyms_module(address, NULL);
 }

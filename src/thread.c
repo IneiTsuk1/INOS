@@ -1,5 +1,6 @@
 #include <stdbool.h>
 #include "thread.h"
+#include "caps.h"
 #include "fpu.h"
 #include "lock.h"
 #include "heap.h"
@@ -393,10 +394,7 @@ struct thread *thread_create_member(void (*entry)(void *), void *arg) {
     t->group = p->group;
     t->sid = p->sid;
     t->parent_id = p->parent_id;
-    t->uid = p->uid;
-    t->euid = p->euid;
-    t->gid = p->gid;
-    t->egid = p->egid;
+    caps_inherit(p, t);
     t->prints_for = p->prints_for;
     t->affinity = me->affinity;
     t->nice = me->nice;
@@ -1275,13 +1273,20 @@ bool thread_exists(int id) {
     return found;
 }
 
-/* POSIX's rule for kill (item 71): root may signal anything; anyone else
-   only a process whose real or effective user id is theirs. */
+/* POSIX's rule for kill (item 71): with CAP_PROCESSES, anything; without,
+   only a process whose real or effective user id is ours. */
 static bool may_act_on_locked(const struct thread *me, struct thread *t) {
     const struct thread *p = thread_process(t);
-    if ((me->denied & DENY_PROCESSES) && p != me && p->parent_id != me->id) return false;
-    return me->euid == 0 || me->uid == p->uid || me->uid == p->euid ||
-           me->euid == p->uid || me->euid == p->euid;
+    bool ours = p == me || p->parent_id == me->id;
+    if ((me->denied & DENY_PROCESSES) && !ours) return false;
+    if (caps_of(me) & CAP_PROCESSES) return true;
+    /* Root without it: being root too is no reason, as every service is. */
+    bool root_counts = ours || !(me->caps_dropped & CAP_PROCESSES);
+    uint32_t mine[2] = { me->uid, me->euid };
+    for (int i = 0; i < 2; i++) {
+        if ((mine[i] == p->uid || mine[i] == p->euid) && (mine[i] != 0 || root_counts)) return true;
+    }
+    return false;
 }
 
 bool thread_may_act_on(int id) {
@@ -1652,6 +1657,9 @@ int thread_snapshot(struct thread_info *out, int max) {
             const struct thread *p = thread_process(t);
             i->process = p->id;
             i->uid = p->euid;
+            i->caps = caps_of(p);
+            i->caps_limit = caps_limit_of(p);
+            i->denied = p->denied;
             i->pages = t->address_space ? p->resident_pages : 0;
         }
         t = t->next;

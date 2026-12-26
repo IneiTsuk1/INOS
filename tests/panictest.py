@@ -30,8 +30,10 @@ KINDS = {
     "all": [r"(?s)(CPU \d: stopped, thread idle, panicked too: CPU \d panics together.*){2}",
             AT + r"panic_together\+\w+\n  " + AT + r"smp_call_poll\+"],
     "stuck": [r"CPU \d: stopped, thread \d+ \(stuck\)\n  " + AT + r"spin_thread\+"],
+    "module": [r"the kernel wrote to 0xffffd80000000000", AT + r"module faulty, 0x\w+ into its code\n  " + AT + "(start_module|module_load)"],
     "report": [r"(?s)(this part of the report failed: Page fault.*){2}", r"Reason: +a test whose report"],
 }
+OTHER_COMMANDS = {"module": "module load /tests/modules/faulty.ko"}
 EVERY = [r"INOS KERNEL PANIC", r"CPU: +\d of 4\n", r"Backtrace \(", r"CPU \d: stopped", r"The last messages before it:\n(.*\n)*.*Type help", r"System halted\."]
 
 
@@ -52,7 +54,7 @@ def one_panic(kind):
             return ["it did not boot"]
         m.settle()
         start = len(m.out)
-        m.type("panic %s\r" % kind)
+        m.type((OTHER_COMMANDS.get(kind) or "panic " + kind) + "\r")
         m.read_until("System halted.", 30, start)
         m.settle()
         text = m.out[start:].decode(errors="replace").replace("\r", "")

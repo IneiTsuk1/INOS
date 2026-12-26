@@ -137,6 +137,8 @@ struct thread {
     uint32_t umask;
     uint32_t denied;            /* DENY_ bits: what it gave up for good (SYS_DENY), */
     uint32_t denied_at_exec;    /* and what the next program it becomes or starts does */
+    uint32_t caps_dropped;      /* CAP_ bits it can never have again (caps.h) */
+    uint32_t caps_kept;         /* and those it has without being root */
     struct rlimit limits[RLIMIT_NLIMITS];
     struct thread *wait_queue_next;   /* in a wait_queue, while waiting */
     /* Demand paging (mmap.c): its mmap regions, where the next one goes,
@@ -378,6 +380,8 @@ struct thread_info {
     bool program;               /* a user program (not a kernel thread) */
     int process;                /* the id of the program's first thread; its own id for those */
     uint32_t uid;               /* who it runs as */
+    uint32_t caps, caps_limit;  /* CAP_ bits: what it has, and can ever have */
+    uint32_t denied;            /* DENY_ bits: what it gave up */
     uint64_t pages;             /* 4 KiB pages in its address space now */
 };
 

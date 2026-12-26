@@ -1,0 +1,24 @@
+NAME
+    caps - what programs may do that only root may
+
+USAGE
+    run caps
+    run caps list
+    run caps run [-u USER] [-l CAPS] [-k CAPS] PROGRAM [ARGUMENTS]
+
+DESCRIPTION
+    Root's power is in eleven parts, the capabilities: files, read-files, users,
+    processes, resources, mount, network, power, display, services and modules.
+    The kernel asks for one of them, not for root.
+
+    caps alone shows what a program started here may do, and list shows it for
+    every program that runs. run starts a program with less: -u as another
+    user, -l with these at most, for ever, and -k with these although it is
+    not root. CAPS is all, none, or names with commas between.
+
+EXAMPLES
+    run caps run -l none sh
+    run caps run -u nobody -k network -l network dhcp
+
+SEE ALSO
+    service

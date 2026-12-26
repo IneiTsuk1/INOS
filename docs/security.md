@@ -2,7 +2,8 @@
 
 This covers review items 71 to 75: users and permissions, a system call
 fuzzer, stack canaries in programs, the exploit demo's bugs behind a
-switch, and kernel address space layout randomisation (KASLR).
+switch, and kernel address space layout randomisation (KASLR). And
+[capabilities](#capabilities), which split what root may do into parts.
 
 ## Users and permissions (item 71)
 
@@ -33,11 +34,12 @@ holds the rules, and the system calls apply them:
   for less the umask.
 - `kill`, `setpriority` and `sched_setaffinity` need the target to be the
   caller's own (same real or effective user). Only root may raise a
-  priority (a negative nice) or reboot.
+  priority (a negative nice, also for a child with `spawn`) or reboot.
 - Shared memory (`shm_open`) has an owner and a mode too, and they are checked as a file's
   are. Its owner, root and the process that made it may remove the name.
 - Root (effective user 0) passes every check, except that it cannot run a
-  file with no `x` bit at all.
+  file with no `x` bit at all. That is what it has the
+  [capabilities](#capabilities) for, and it can give them up.
 
 `access()` uses the real ids, so a set-user-id program can ask what its
 caller could do.
@@ -109,8 +111,8 @@ by guest, and `/tmp` 1777. `debugfs` comes with `mke2fs` (e2fsprogs);
 ### Apps
 
 Installed apps run with less than their user may do: only what their manifest
-asks for. The kernel keeps the limits, and a program cannot get back what it gave up
-([apps.md](apps.md#permissions)).
+asks for. The kernel reads the manifest itself when the program starts, whoever starts it, and
+a program cannot get back what it gave up ([apps.md](apps.md#permissions)).
 
 ### What it does not do yet
 
@@ -120,6 +122,83 @@ asks for. The kernel keeps the limits, and a program cannot get back what it gav
 - The kernel shell's own commands (`cat`, `rm`, `edit` ...) are root's.
   To work as a user, use `login`, then the programs in `/bin`.
 - Sockets: any user may bind any port.
+
+## Capabilities
+
+Root's power is in eleven parts. No check in the kernel asks "is this root?": each asks for
+the one capability (`CAP_` in `include/inos/abi.h`) that the action needs.
+
+| Capability | `caps` calls it | What needs it |
+| --- | --- | --- |
+| `CAP_FILES` | `files` | Reading, changing and deleting every file and shared memory, whoever owns it; giving a file away |
+| `CAP_READ_FILES` | `read-files` | Only reading them, and searching every directory |
+| `CAP_USERS` | `users` | `setuid`, `setgid` and the like, to anyone |
+| `CAP_PROCESSES` | `processes` | Signals to, and the priority and CPUs of, other users' programs |
+| `CAP_RESOURCES` | `resources` | A priority above normal, and a higher hard limit |
+| `CAP_MOUNT` | `mount` | `mount`, `umount` |
+| `CAP_NETWORK` | `network` | `net_configure`, `net_renew` |
+| `CAP_POWER` | `power` | `reboot` |
+| `CAP_DISPLAY` | `display` | `display_open`; and the desktop lets it manage another user's windows |
+| `CAP_SERVICES` | `services` | init does what it asks: services, restart, power off |
+| `CAP_MODULES` | `modules` | `module_load`, `module_unload`: only signed modules, also with it ([modules.md](modules.md)) |
+
+### The rules
+
+- Root has all of them, any other user none.
+- `caps_limit(caps)` gives up the others for good, for the program and all that it starts.
+- `caps_keep(caps)` lets a program that has them still have them once it is not root.
+  Without that, `setuid` to another user leaves them all behind.
+- **Root without `CAP_FILES` owns nothing**, not even root's own files: it has what everyone has.
+  Without `CAP_PROCESSES` it signals only its own children. Otherwise "root without
+  power" could write `/etc/shadow`, or stop init, by being user 0.
+- A set-user-id file does not count for a program that can never have all of them again.
+  It would run as root with something missing, and might not notice.
+- `deny` (what an app does without) also takes the six that are about the machine: `mount`, `network`,
+  `power`, `display`, `services` and `modules`.
+- `channel_peer` and `unix_peer` say what the other end had (`caps`). init and the desktop decide by that,
+  not by the user id. The kernel fills it in, so a program cannot lie.
+
+`CAP_FILES` and `CAP_USERS` are each worth nearly all of root: who can change every file can change
+`/bin/su`, and who can become anyone can become root. Give them away only if you must.
+
+`src/caps.c` works out what a process has, `src/perm.c` applies it to files, and system call 118
+(`capabilities`) changes it.
+
+### Who has less
+
+| Program | What is left |
+| --- | --- |
+| `httpd` | Nothing: once it has port 80 it is the user `nobody`, and may only read what everyone may, and use the network. So a file in `/www` must be readable by everyone |
+| `passwd` | `files`, to write `/etc/shadow` |
+| `greeter` (the login screen) | `read-files`, to check a password, and `display` |
+
+`init`, `session`, `login` and `su` have all of them, because what they start may be root's.
+
+### Trying it
+
+```
+run caps                                     # what a program started here may do
+run caps list                                # every program that runs
+run caps run -l none cat /etc/shadow         # root, but: Permission denied
+run caps run -l read-files cat /etc/shadow   # only this
+run caps run -u nobody -k network -l network dhcp
+```
+
+`/proc/caps` has a line for each program: id, user, what it has, the most it can ever have, what it gave up
+with `deny` (all three in hex), and its name.
+
+A service can start with less in `/etc/services`:
+`NAME = boot /bin/caps run -u nobody -l none PROGRAM`.
+
+`run captest` (self-test) tries every capability alone, as root and as `nobody`, and checks that it opens its own doors and no others.
+
+### What it does not do yet
+
+- A file cannot say which capabilities its program gets, as on Linux: a set-user-id program starts with
+  all of them, and gives up what it does not need.
+- Manifests cannot ask for capabilities. An app that needs root for one action asks for root's password
+  ([apps.md](apps.md#what-only-root-may-do-from-a-window)).
+- Capabilities are for a whole process, not for one file or one other program.
 
 ## A system call fuzzer (item 72)
 
@@ -200,6 +279,12 @@ What had to change:
 
 The boot log and `aslr` (the kernel shell is root's) say where the kernel
 is. Programs cannot learn it.
+
+## Signed modules and Secure Boot
+
+The kernel only takes modules that are signed with its own key
+([modules.md](modules.md)), and `make secure.iso` builds an image that a PC with
+UEFI Secure Boot checks from the first step on ([secure-boot.md](secure-boot.md)).
 
 ## Trying it in QEMU
 
