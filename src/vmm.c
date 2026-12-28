@@ -1,10 +1,13 @@
 #include <stdbool.h>
 #include "vmm.h"
+#include "mapping.h"
 #include "swap.h"
 #include "memory.h"
 #include "pmm.h"
+#include "tlb.h"
 #include "string.h"
 #include "print.h"
+#include "user.h"
 
 /* Bits 12-51 of an entry hold the physical address of the next table or page. */
 #define PTE_ADDRESS_MASK 0x000FFFFFFFFFF000ull
@@ -27,7 +30,7 @@ static void halt_forever(void) {
    frames and rights, so one of them can change. The translation stays the
    same, so no TLB flush is needed yet. False if out of memory. */
 static bool split_huge(uint64_t *entry) {
-    uint64_t frame = pmm_alloc_page();
+    uint64_t frame = pmm_alloc_page_for(PAGE_TABLE);
     if (frame == 0) return false;
     uint64_t *pt = phys_to_virt(frame);
     uint64_t base = *entry & PTE_ADDRESS_MASK & ~(HUGE_SIZE - 1);
@@ -50,7 +53,7 @@ static uint64_t *next_table(uint64_t *table, uint64_t index, bool create) {
     }
     if (!(entry & PTE_PRESENT)) {
         if (!create) return NULL;
-        uint64_t frame = pmm_alloc_page();
+        uint64_t frame = pmm_alloc_page_for(PAGE_TABLE);
         if (frame == 0) return NULL;
         memset(phys_to_virt(frame), 0, PAGE_SIZE);
         /* Upper levels are permissive; the last level decides the real rights. */
@@ -68,6 +71,33 @@ static uint64_t leaf_flags(uint64_t virt, uint64_t flags) {
     /* A CPU without the NX bit faults on it: leave it out there. */
     if (!nx_flag) flags &= ~PTE_NO_EXECUTE;
     return flags | PTE_PRESENT;
+}
+
+static uint64_t refused;
+
+uint64_t vmm_refused(void) {
+    return __atomic_load_n(&refused, __ATOMIC_RELAXED);
+}
+
+/* Always false. A caller that asks for this has a bug: say which address, but
+   do not let it fill the log. */
+static bool refuse(uint64_t virt, uint64_t phys, uint64_t flags) {
+    const char *name = mapping_name(virt);
+    if (__atomic_add_fetch(&refused, 1, __ATOMIC_RELAXED) <= 20) {
+        kprintf_error("VMM: refused to map %p (%s) to a page of %s: %s%s%s\n", (void *)virt,
+                      name ? name : "outside every region", pmm_owner_name(pmm_owner(phys)),
+                      flags & PTE_USER ? "user " : "", flags & PTE_WRITABLE ? "write " : "",
+                      flags & PTE_NO_EXECUTE ? "" : "execute");
+    }
+    return false;
+}
+
+/* May a program have these `count` frames in its address space? */
+static bool for_programs(uint64_t phys, uint64_t count) {
+    for (uint64_t i = 0; i < count; i++) {
+        if (pmm_owner(phys + i * PAGE_SIZE) < PAGE_USER) return false;
+    }
+    return true;
 }
 
 /* Map one page in the address space whose top-level table is `top`.
@@ -94,15 +124,23 @@ static bool map_huge_in(uint64_t *top, uint64_t virt, uint64_t phys, uint64_t fl
 }
 
 bool vmm_map(uint64_t virt, uint64_t phys, uint64_t flags) {
+    if (virt < USER_SPACE_END || !mapping_allowed(virt, flags)) return refuse(virt, phys, flags);
     return map_in(pml4, virt, phys, flags);
 }
 
 bool vmm_map_user(uint64_t space, uint64_t virt, uint64_t phys, uint64_t flags) {
+    if (virt >= USER_SPACE_END || !mapping_allowed(virt, flags) || !for_programs(phys, 1)) {
+        return refuse(virt, phys, flags);
+    }
     return map_in(phys_to_virt(space), virt, phys, flags);
 }
 
 bool vmm_map_user_huge(uint64_t space, uint64_t virt, uint64_t phys, uint64_t flags) {
     if ((virt | phys) & (HUGE_SIZE - 1)) return false;
+    if (virt >= USER_SPACE_END || !mapping_allowed(virt, flags) ||
+        !mapping_allowed(virt + HUGE_SIZE - 1, flags) || !for_programs(phys, 512)) {
+        return refuse(virt, phys, flags);
+    }
     return map_huge_in(phys_to_virt(space), virt, phys, flags);
 }
 
@@ -264,7 +302,7 @@ uint64_t vmm_kernel_space(void) {
 }
 
 uint64_t vmm_create_address_space(void) {
-    uint64_t space = pmm_alloc_page();
+    uint64_t space = pmm_alloc_page_for(PAGE_TABLE);
     if (space == 0) return 0;
     uint64_t *top = phys_to_virt(space);
     /* Lower half (0-255): empty, for the program. Upper half (256-511):
@@ -299,6 +337,31 @@ uint64_t *vmm_user_pte(uint64_t space, uint64_t virt) {
     if (pt == NULL) return NULL;
     uint64_t *pte = &pt[(virt >> 12) & 511];
     return (*pte & PTE_PRESENT) ? pte : NULL;
+}
+
+bool vmm_protect_user(uint64_t space, uint64_t virt, uint64_t flags) {
+    uint64_t *pte = vmm_user_pte(space, virt);
+    if (pte == NULL) return true;
+    uint64_t old = __atomic_load_n(pte, __ATOMIC_ACQUIRE), new;
+    do {
+        /* The dirty bit stays: a shared file mapping must still be written
+           back. The CPU may set it right now (another thread writes). */
+        new = (old & (PTE_ADDRESS_MASK | PTE_COW | PTE_ACCESSED | PTE_DIRTY)) | leaf_flags(virt, flags);
+        if (old & PTE_COW) new &= ~PTE_WRITABLE;
+        uint64_t was = nx_flag ? old : old | PTE_NO_EXECUTE;    /* no NX bit: unknown */
+        if (!mapping_change_allowed(virt, was, flags)) return refuse(virt, old & PTE_ADDRESS_MASK, flags);
+    } while (!__atomic_compare_exchange_n(pte, &old, new, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+    return true;
+}
+
+bool vmm_make_writable(uint64_t *pte, uint64_t virt, uint64_t phys) {
+    uint64_t flags = (*pte & ~(PTE_ADDRESS_MASK | PTE_COW)) | PTE_WRITABLE;
+    uint64_t asked = nx_flag ? flags : flags | PTE_NO_EXECUTE;
+    if (virt >= USER_SPACE_END || !mapping_allowed(virt, asked) || !for_programs(phys, 1)) {
+        return refuse(virt, phys, asked);
+    }
+    __atomic_store_n(pte, phys | flags, __ATOMIC_RELEASE);
+    return true;
 }
 
 uint64_t *vmm_user_entry(uint64_t space, uint64_t virt) {
@@ -363,7 +426,7 @@ static bool fork_table(uint64_t *from, uint64_t *to, int level) {
             to[i] = entry;
             continue;
         }
-        uint64_t frame = pmm_alloc_page();
+        uint64_t frame = pmm_alloc_page_for(PAGE_TABLE);
         if (frame == 0) return false;
         memset(phys_to_virt(frame), 0, PAGE_SIZE);
         to[i] = frame | (entry & ~PTE_ADDRESS_MASK);
@@ -380,7 +443,7 @@ uint64_t vmm_fork_address_space(uint64_t space) {
     uint64_t *from = phys_to_virt(space), *to = phys_to_virt(child);
     for (int i = 0; i < 256; i++) {
         if (!(from[i] & PTE_PRESENT)) continue;
-        uint64_t frame = pmm_alloc_page();
+        uint64_t frame = pmm_alloc_page_for(PAGE_TABLE);
         if (frame == 0) {
             vmm_free_address_space(child);
             return 0;
@@ -445,13 +508,102 @@ uint64_t vmm_kernel_slide(void) {
     return kernel_base - KERNEL_LINK_BASE;
 }
 
+/* ---- The kernel's code, seen through the direct map ----------------------- */
+
+static uint64_t image_phys;         /* where the kernel is in RAM */
+
+/* Is this frame part of the kernel's code or constants? */
+static bool is_kernel_text(uint64_t phys) {
+    uint64_t virt = phys - image_phys + kernel_base;
+    return phys >= image_phys && ((virt >= (uint64_t)text_start && virt < (uint64_t)text_end) ||
+                                  (virt >= (uint64_t)rodata_start && virt < (uint64_t)rodata_end));
+}
+
+/* The direct map shows all of RAM, so also the kernel's code and constants,
+   writable: a stray write there would change the code as surely as one to its
+   own address. Make those pages read-only too. False if out of memory. */
+static bool protect_alias(char *start, char *end) {
+    for (uint64_t virt = (uint64_t)start; virt < (uint64_t)end; virt += PAGE_SIZE) {
+        bool huge;
+        uint64_t *entry = kernel_leaf(virt - kernel_base + image_phys + hhdm_offset, &huge);
+        if (entry == NULL) continue;            /* not in the direct map at all */
+        if (huge) {
+            if (!split_huge(entry)) return false;
+            entry = kernel_leaf(virt - kernel_base + image_phys + hhdm_offset, &huge);
+        }
+        *entry &= ~PTE_WRITABLE;
+    }
+    return true;
+}
+
+bool vmm_protect_module_page(uint64_t phys, bool on) {
+    uint64_t virt = phys + hhdm_offset;
+    bool huge;
+    uint64_t *entry = kernel_leaf(virt, &huge);
+    if (entry == NULL) return false;
+    if (huge && on) {
+        if (!split_huge(entry)) return false;
+        entry = kernel_leaf(virt, &huge);
+    }
+    /* Not split: it never was protected, so it is writable. */
+    if (!huge) {
+        if (on) __atomic_fetch_and(entry, ~PTE_WRITABLE, __ATOMIC_RELAXED);
+        else __atomic_fetch_or(entry, PTE_WRITABLE, __ATOMIC_RELAXED);
+        tlb_shootdown(virt, virt + PAGE_SIZE);
+    }
+    pmm_set_owner(phys, 1, on ? PAGE_MODULE : PAGE_KERNEL);
+    return true;
+}
+
+/* May nobody write to this frame, at whatever address? */
+static bool is_read_only(uint64_t phys) {
+    return is_kernel_text(phys) || pmm_owner(phys) == PAGE_MODULE;
+}
+
+/* One present entry of the last level, for vmm_audit. */
+static void audit_leaf(struct vmm_audit *a, uint64_t virt, uint64_t entry, uint64_t pages) {
+    if (!nx_flag) entry |= PTE_NO_EXECUTE;      /* the CPU cannot do it: nothing to check */
+    bool ok = true;
+    uint64_t phys = entry & PTE_ADDRESS_MASK & ~(pages * PAGE_SIZE - 1);
+    a->pages += pages;
+    if (entry & PTE_WRITABLE) a->writable += pages;
+    if (!(entry & PTE_NO_EXECUTE)) a->executable += pages;
+    for (uint64_t i = 0; ok && i < pages; i += pages == 1 ? 1 : 511) {      /* a big page: both its ends */
+        ok = mapping_allowed(virt + i * PAGE_SIZE, entry & ~PTE_COW);
+    }
+    for (uint64_t i = 0; ok && (entry & PTE_WRITABLE) && i < pages; i++) ok = !is_read_only(phys + i * PAGE_SIZE);
+    if (ok) return;
+    if (a->bad++ == 0) a->bad_address = virt;
+}
+
+/* The kernel's page tables only ever get new tables, never lose one, so they
+   can be read while other CPUs map and unmap. */
+static void audit_table(struct vmm_audit *a, uint64_t *table, uint64_t base, int shift) {
+    for (int i = shift == 39 ? 256 : 0; i < 512; i++) {
+        uint64_t entry = __atomic_load_n(&table[i], __ATOMIC_ACQUIRE);
+        uint64_t virt = base | (uint64_t)i << shift;
+        if (shift == 39) virt |= 0xFFFFull << 48;       /* the upper half */
+        if (!(entry & PTE_PRESENT)) continue;
+        if (shift == 12) audit_leaf(a, virt, entry, 1);
+        else if (shift == 21 && (entry & PTE_HUGE)) audit_leaf(a, virt, entry & ~PTE_HUGE, 512);
+        else audit_table(a, phys_to_virt(entry & PTE_ADDRESS_MASK), virt, shift - 9);
+    }
+}
+
+void vmm_audit(struct vmm_audit *out) {
+    memset(out, 0, sizeof(*out));
+    audit_table(out, pml4, 0, 39);
+}
+
 void vmm_init(struct limine_memmap_response *memmap,
               struct limine_executable_address_response *ka) {
     kernel_base = ka->virtual_base;
+    image_phys = ka->physical_base;
+    mapping_init();
     /* Limine turns on the NX feature (bit 11 of the EFER register) if the CPU has it. */
     nx_flag = (read_msr(0xC0000080) & (1 << 11)) ? PTE_NO_EXECUTE : 0;
 
-    pml4_phys = pmm_alloc_page();
+    pml4_phys = pmm_alloc_page_for(PAGE_TABLE);
     pml4 = phys_to_virt(pml4_phys);
     memset(pml4, 0, PAGE_SIZE);
 
@@ -497,6 +649,11 @@ void vmm_init(struct limine_memmap_response *memmap,
             phys += PAGE_SIZE;
             small_mapped++;
         }
+    }
+
+    if (!protect_alias(text_start, text_end) || !protect_alias(rodata_start, rodata_end)) {
+        kprintf("VMM: out of memory for the direct map\n");
+        halt_forever();
     }
 
     /* 3. Create every upper-half PDPT now. Each process copies these 256

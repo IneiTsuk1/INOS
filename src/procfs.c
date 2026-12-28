@@ -10,6 +10,7 @@
 #include "module.h"
 #include "ipv6.h"
 #include "irq.h"
+#include "kstack.h"
 #include "mutex.h"
 #include "neighbour.h"
 #include "net.h"
@@ -20,6 +21,7 @@
 #include "thread.h"
 #include "timer.h"
 #include "tsc.h"
+#include "vmm.h"
 
 /* Node ids:
      1                    the /proc directory
@@ -68,6 +70,24 @@ static void show_meminfo(int pid) {
     } else {
         kprintf("SwapTotal:    0 kB\nSwapFree:     0 kB\n");
     }
+}
+
+/* The same for programs, one fact a line: NAME VALUE, in kB. First what all of
+   RAM is used for (pmm.h; together that is `total`), then how many kernel
+   stacks there are and the most bytes that one has used, and how many
+   mappings the policy refused (mapping.h). */
+static void show_memory(int pid) {
+    (void)pid;
+    struct pmm_stats p;
+    pmm_get_stats(&p);
+    kprintf("total %lu\n", p.total_frames * 4);
+    for (int o = 0; o < PAGE_OWNERS; o++) kprintf("%s %lu\n", pmm_owner_name(o), p.owned[o] * 4);
+    int count;
+    uint64_t deepest;
+    char name[16];
+    kstack_stats(&count, &deepest, name);
+    kprintf("stack-count %d\nstack-size %d\nstack-deepest %lu\nrefused-mappings %lu\n", count, KSTACK_SIZE,
+            deepest, vmm_refused());
 }
 
 static void show_uptime(int pid) {
@@ -256,6 +276,7 @@ struct proc_file {
 
 static const struct proc_file files[] = {
     { "meminfo",    show_meminfo },
+    { "memory",     show_memory },
     { "uptime",     show_uptime },
     { "cpuinfo",    show_cpuinfo },
     { "mounts",     show_mounts },

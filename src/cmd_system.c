@@ -23,6 +23,7 @@
 #include "thread.h"
 #include "lock.h"
 #include "cpu.h"
+#include "kstack.h"
 #include "memory.h"
 #include "vmm.h"
 #include "smpcall.h"
@@ -663,7 +664,7 @@ static void cmd_heapdemo(int argc, char **argv) {
 }
 
 /* The TLB demo (step 38): show a stale TLB entry on another CPU. */
-#define DEMO_ADDRESS 0xffffd00000000000ull   /* an unused kernel address */
+#define DEMO_ADDRESS TLB_DEMO_PAGE      /* an unused kernel address */
 static void read_demo_byte(void *arg) {
     *(char *)arg = *(volatile char *)DEMO_ADDRESS;
 }
@@ -723,19 +724,40 @@ static int recurse(int depth) {
     return recurse(depth + 1) + data[0];    /* work after the call: no tail call */
 }
 
+/* The same with one frame that is bigger than a guard page, of which only the
+   far end is used: past the guard, in the stack of another thread, if the
+   compiler did not touch every page on the way (-fstack-clash-protection). */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wframe-larger-than"
+static __attribute__((noinline)) void big_frame(void) {
+    char data[KSTACK_SIZE + PAGE_SIZE / 2];
+    __asm__ volatile ("" : : "r"(data) : "memory");
+    data[0] = 1;
+    __asm__ volatile ("" : : "r"(data) : "memory");
+    deepest = 1;
+}
+#pragma clang diagnostic pop
+
 static void overflow_thread(void *arg) {
-    (void)arg;
-    recurse(1);
+    if (arg) big_frame();
+    else recurse(1);
 }
 
 static void cmd_overflow(int argc, char **argv) {
-    (void)argc; (void)argv;
+    bool big = argc == 2 && strcmp(argv[1], "big") == 0;
+    if (argc != 1 && !big) {
+        shell_usage(argv[0]);
+        return;
+    }
     deepest = 0;
-    int id = thread_create("overflow", overflow_thread, NULL);
+    int id = thread_create("overflow", overflow_thread, big ? (void *)1 : NULL);
     if (id < 0) return;
-    kprintf("Started thread %d, which calls itself forever...\n", id);
+    if (big) kprintf("Started thread %d, with a frame bigger than its stack...\n", id);
+    else kprintf("Started thread %d, which calls itself forever...\n", id);
     thread_sleep(500);
-    kprintf("It got %d calls deep before its stack ran out.\n", deepest);
+    if (!big) kprintf("It got %d calls deep before its stack ran out.\n", deepest);
+    else if (deepest == 0) kprintf("It ended at the guard page.\n");
+    else shell_error("overflow: it stepped over the guard page\n");
 }
 
 /* smash NAME: a kernel thread with a classic buffer overflow (step 40).
@@ -743,6 +765,7 @@ static void cmd_overflow(int argc, char **argv) {
    NAME runs past the array, over the canary, towards the return address. */
 static char smash_text[LINE_MAX];
 
+__attribute__((no_sanitize("undefined")))      /* its bug is there on purpose */
 static void greet_thread(void *arg) {
     const char *text = arg;
     char name[16];
@@ -1046,7 +1069,7 @@ const struct command system_commands[] = {
     { "irqs",   "irqs [IRQ CPU]",    "show IRQs, or send IRQ to another CPU",    NEEDS_NOTHING, cmd_irqs },
     { "heapdemo", "heapdemo",        "grow and shrink the heap",                 NEEDS_NOTHING, cmd_heapdemo },
     { "tlbdemo", "tlbdemo",          "show a stale TLB entry on another CPU",    NEEDS_NOTHING, cmd_tlbdemo },
-    { "overflow", "overflow",        "overflow a kernel thread's stack",         NEEDS_NOTHING, cmd_overflow },
+    { "overflow", "overflow [big]",  "overflow a kernel thread's stack",         NEEDS_NOTHING, cmd_overflow },
     { "smash",  "smash NAME",        "overflow a buffer on a kernel stack",      NEEDS_NOTHING, cmd_smash },
     { "canary", "canary",            "show each thread's stack canary",          NEEDS_NOTHING, cmd_canary },
     { "aslr",   "aslr [on|off]",     "show or switch stack randomisation",       NEEDS_NOTHING, cmd_aslr },

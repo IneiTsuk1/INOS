@@ -298,6 +298,20 @@ heap | grep "Heap errors found: 0"
 bench alloc | grep "all memory back"
 bench pages | grep "exact size"
 pmm | grep "in the CPUs"
+# Every page has one owner, and is not freed while someone still has it
+pmm test
+pmm owners
+# The mapping policy (docs/memory.md): every kernel page keeps to it, and the
+# functions that map pages refuse what it does not allow
+mappings test
+cat /proc/memory | grep "stack-count"
+stacks
+# Kernel stacks: running off one ends the thread and nothing else, also with a
+# frame bigger than the guard page; so does writing past an array on one
+overflow
+overflow big | grep "ended at the guard page"
+smash aaaaaaaaaaaaaaaaaaaaaaaaaaaa | grep "Copying 29 bytes"
+mappings check
 slabs flush
 slabs | grep "returned"
 bench check
@@ -466,7 +480,11 @@ run admintest
 cat /proc/modules | grep "uuid "
 module | grep "Random UUIDs"
 cat /dev/uuid
+mappings | grep "kernel modules"
+pmm owners | grep modules
+mappings check
 module unload uuid
+pmm owners | grep " 0 KiB  modules"
 module load /tests/modules/otherkey.ko 2> /tmp/e.txt; grep "no good signature" /tmp/e.txt
 run moduletest
 

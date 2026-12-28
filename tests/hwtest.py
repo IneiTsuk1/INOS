@@ -1202,6 +1202,14 @@ def test_small_apps(args):
         time.sleep(0.5)
         click(x + 500, y + 28 + 116 + 8 + 26 + 2 + 2 + 18 * 2 + 9)      # by name
         time.sleep(1.5)
+        # The page about memory: the list goes, and each kind has its line there.
+        rows = m.screen_part(x + 20, y + 190, 120, 200)
+        click(x + 322, y + 28 + 116 + 8 + 13)
+        time.sleep(1.5)
+        check("the Memory page shows what memory is used for",
+              m.screen_part(x + 20, y + 190, 120, 200) != rows and text_at(x + 480, y + 190, 100, 24), m)
+        click(x + 54, y + 28 + 116 + 8 + 13)             # the programs again
+        time.sleep(1.5)
         # Guest may end picture, which is after these by name.
         start = len(m.out)
         m.command("cat /proc/tasks", "root:")
