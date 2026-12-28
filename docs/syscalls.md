@@ -132,11 +132,13 @@ until it returns, so another thread's `close` takes effect then.
 | 47 | `sched_yield()` | yes | |
 | 48 | `nanosleep(req, rem)` | partial | At least as long as asked, and woken on time: the CPU's local APIC timer is armed for the moment (one-shot, or TSC-deadline mode where the CPU has it), so 2 ms takes about 2.1 ms. Signals do not cut it short yet; they arrive when it ends |
 | 49, 50 | `getpriority`, `setpriority` | partial | `PRIO_PROCESS` only. Nice values run from -10 to 10 (others are clamped). Only root may set a negative one, or another user's |
-| 51, 52 | `getrlimit`, `setrlimit` | partial | Kept for all limits. Enforced: `RLIMIT_NOFILE`, `RLIMIT_DATA` (the heap) and `RLIMIT_AS` (all of `mmap` and the heap; the shell's `ulimit -v` sets it) |
+| 51, 52 | `getrlimit`, `setrlimit` | partial | Kept for all limits. Enforced: `RLIMIT_CPU` (seconds: `SIGXCPU` each second over the soft limit, `SIGKILL` at the hard one), `RLIMIT_NOFILE`, `RLIMIT_DATA` (the heap) and `RLIMIT_AS` (all of `mmap` and the heap; the shell's `ulimit -v` sets it) |
 | 53, 54 | `setsid`, `getsid` | yes | |
 | 55, 56 | `setpgid`, `getpgid` | yes | The process group is also what Ctrl+C signals |
 | 57, 58 | `sched_setaffinity(pid, size, mask)`, `sched_getaffinity` | yes | A bit per CPU (`cpu_set_t`, `CPU_SET` ... in `sched.h`); inos reads the first 8 bytes. `pid` 0 is the caller. A mask with no running CPU gives `EINVAL`. Kept across `fork` and `spawn`. The shell's `taskset` sets it too |
 | 59 | `getcpu(cpu, node, 0)` | yes | The CPU the caller runs on now (`sched_getcpu` in the library). `node` is always 0 |
+| 65, 66 | `sched_setattr(id, attr)`, `sched_getattr(id, attr)` | yes | A thread's class (`SCHED_NORMAL`, `SCHED_IDLE`, `SCHED_DEADLINE`), nice value and reservation; `id` 0 is the caller. Linux's idea, with a struct of our own (`struct sched_attr` in `abi.h`). `attr->size` is the caller's `sizeof`: what a longer struct has and the kernel does not know must be 0, or `E2BIG`. `SCHED_DEADLINE` promises `runtime_ns` in every `period_ns` (0.1 ms and more in 1 ms to 10 s); `EBUSY` if no CPU has that left. To reserve, or set a negative nice, needs `CAP_RESOURCES` (`EPERM`). `fork` passes on the idle class, not a reservation ([architecture.md](architecture.md#who-runs-first)) |
+| 67 | `cpu_limit(pid, percent)` | yes | inos's own: the most CPU time a program may use, for all its threads together, in percent of one CPU. 0: no limit, -1: only ask. Returns the old one. To lift or raise one needs `CAP_RESOURCES`. Children get the same limit, each for itself |
 | 200 | `spawn(request)` | yes | inos's own: start a program as a child, choosing its standard files. Wait for it with `waitpid`. A set-user-id program runs as its owner, as with `execve`. A priority above normal, and above the caller's own, needs `CAP_RESOURCES` (`EPERM`) |
 
 **Threads.** A program can run several threads (`pthread.h`):
@@ -386,5 +388,6 @@ They give `ENOSYS`, and will not be used again.
 - `run threadtest swap` (after `swapon`) checks swap with threads.
 - `run admintest` covers `statvfs`, `mount`, `umount`, `ping`, `net_renew` and `net_configure`.
 - `run nettest` covers the sockets.
+- `run schedtest` covers the scheduling classes, reservations and CPU limits.
 - `make test` runs all of them in QEMU.
 - `syscalls` in the shell shows what every program has called so far.

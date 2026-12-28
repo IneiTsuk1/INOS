@@ -121,7 +121,21 @@ struct inos_dirent {
 #define PRIO_PGRP    1
 #define PRIO_USER    2
 
-#define RLIMIT_CPU     0
+/* Scheduling classes (sched_setattr). The numbers are Linux's. */
+#define SCHED_NORMAL   0        /* by nice value; none waits for ever                   */
+#define SCHED_IDLE     5        /* only while no other thread wants the CPU             */
+#define SCHED_DEADLINE 6        /* runtime_ns of CPU time in every period_ns, promised  */
+
+struct sched_attr {
+    uint32_t size;              /* sizeof(struct sched_attr): it may grow (docs/syscalls.md) */
+    uint32_t policy;            /* SCHED_...                                            */
+    int32_t nice;               /* -10 to 10                                            */
+    uint32_t reserved;          /* 0                                                    */
+    uint64_t runtime_ns;        /* for SCHED_DEADLINE, else 0                           */
+    uint64_t period_ns;
+};
+
+#define RLIMIT_CPU     0        /* CPU time, in seconds          */
 #define RLIMIT_FSIZE   1
 #define RLIMIT_DATA    2        /* the heap (brk), in bytes      */
 #define RLIMIT_STACK   3        /* the stack, in bytes           */
@@ -157,6 +171,7 @@ struct rlimit {
 #define SIGTTIN   21
 #define SIGTTOU   22
 #define SIGURG    23
+#define SIGXCPU   24            /* it used its RLIMIT_CPU                   */
 #define SIGWINCH  28
 #define NSIG      32            /* signals are 1 to 31                      */
 
@@ -487,7 +502,8 @@ struct channel_peer {
 #define CAP_READ_FILES   2      /* only read them, and search every directory        */
 #define CAP_USERS        4      /* become any user or group                          */
 #define CAP_PROCESSES    8      /* signals to, and priorities of, anyone's programs  */
-#define CAP_RESOURCES   16      /* a priority above normal, and higher hard limits   */
+#define CAP_RESOURCES   16      /* a priority above normal, CPU reservations, and
+                                   higher hard and CPU limits                        */
 #define CAP_MOUNT       32      /* mount and umount                                  */
 #define CAP_NETWORK     64      /* the network card's address                        */
 #define CAP_POWER      128      /* restart the machine and switch it off             */

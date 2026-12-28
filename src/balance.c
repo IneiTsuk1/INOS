@@ -25,6 +25,7 @@ static int source_count;
 static volatile bool enabled;
 static uint64_t last_tsc[MAX_CPUS], last_idle[MAX_CPUS];
 static uint64_t busy[MAX_CPUS];     /* percent, over the last second */
+static uint64_t last_switches[MAX_CPUS], switches[MAX_CPUS], worst_wait[MAX_CPUS];
 static uint64_t moves;
 
 /* Adapters, so every kind of source looks the same. */
@@ -66,6 +67,10 @@ static void measure(void) {
         busy[c] = dt && di < dt ? 100 - di * 100 / dt : 0;
         last_tsc[c] = now;
         last_idle[c] = idle;
+        uint64_t all = __atomic_load_n(&cpus[c].switches, __ATOMIC_RELAXED);
+        switches[c] = dt ? (all - last_switches[c]) * tsc_per_ms * 1000 / dt : 0;
+        last_switches[c] = all;
+        worst_wait[c] = tsc_to_us(cpu_take_recent_wait(c));
     }
     for (int i = 0; i < source_count; i++) {
         uint64_t now = sources[i].count(sources[i].n);
@@ -139,6 +144,12 @@ void balance_set(bool on) {
 
 bool balance_on(void) {
     return enabled;
+}
+
+void balance_recent(int cpu, struct cpu_recent *out) {
+    out->busy = busy[cpu];
+    out->switches = switches[cpu];
+    out->worst_wait_us = worst_wait[cpu];
 }
 
 void balance_show(void) {

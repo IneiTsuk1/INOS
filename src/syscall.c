@@ -2188,6 +2188,9 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_SCHED_SETAFFINITY, sys_sched_setaffinity, "sched_setaffinity"),
     CALL(SYS_SCHED_GETAFFINITY, sys_sched_getaffinity, "sched_getaffinity"),
     CALL(SYS_GETCPU, sys_getcpu, "getcpu"),
+    CALL(SYS_SCHED_SETATTR, sys_sched_setattr, "sched_setattr"),
+    CALL(SYS_SCHED_GETATTR, sys_sched_getattr, "sched_getattr"),
+    CALL(SYS_CPU_LIMIT, sys_cpu_limit, "cpu_limit"),
     /* Memory */
     CALL(SYS_MMAP, sys_mmap, "mmap"),
     CALL(SYS_MUNMAP, sys_munmap, "munmap"),
@@ -2370,6 +2373,7 @@ void syscall_dispatch(struct interrupt_frame *frame) {
        way out, holding nothing. */
     int killed_by = thread_killed_by(me);
     if (killed_by && me->mutexes_held == 0) exit_program_signal(killed_by);
+    thread_check_limits();          /* its CPU time: it may have to wait, or get a signal */
     signal_deliver_interrupted(frame, number, restart);     /* a handler to run first? */
     if (me->saved_mask_valid) {     /* sigsuspend, but no handler ran: the mask goes back */
         me->signal_mask = me->saved_mask;

@@ -20,6 +20,17 @@ struct mutex {
     uint64_t wait_tsc;          /* TSC time threads slept waiting for it */
 };
 
+/* Priority inheritance: while a thread waits for a mutex, the one that
+   holds it is at least as urgent as the waiter, and so is the one that that
+   one waits for, and so on. It ends when the holder has let go of every
+   mutex it holds. On unless switched off, to measure what it does. */
+void mutex_inheritance_set(bool on);
+bool mutex_inheritance(void);
+
+/* The running thread `me` lets go of a mutex, or of something that counts as
+   one (mutexes_held). */
+void mutex_count_down(struct thread *me);
+
 void mutex_lock(struct mutex *m);
 /* Take it only if it is free now: false if not. Never sleeps. */
 bool mutex_trylock(struct mutex *m);
@@ -29,10 +40,13 @@ void mutex_unlock(struct mutex *m);
    read), or one alone (to change things). Waiters are served in the order
    they came, so a stream of readers cannot keep a writer out forever.
    Statistics go in `stats` (shown by the locks command if named). */
+#define RW_HOLDERS 4
 struct rwmutex {
     struct lock guard;
     int readers;                /* holding it shared now */
     bool writer;                /* held alone now        */
+    struct thread *holders[RW_HOLDERS]; /* who does, for priority inheritance: readers past
+                                   these are not in here, and are lent nothing */
     struct thread *first_waiter, *last_waiter;
     struct mutex stats;         /* only its counters are used */
 };
