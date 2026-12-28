@@ -162,6 +162,8 @@ ICONS.update({
                         line(4, 13.6, 12, 13.6, 1.3, BLUE), line(6.4, 6, 9.6, 6, 1.1, BLUE), line(6.4, 9, 9.6, 9, 1.1, BLUE)],
     "place-downloads": [line(8, 2.4, 8, 10, 1.4, BLUE), line(4.8, 7, 8, 10.2, 1.4, BLUE), line(11.2, 7, 8, 10.2, 1.4, BLUE),
                         line(3, 13.4, 13, 13.4, 1.4, BLUE)],
+    "place-updates": [line(8, 2.6, 8, 10.6, 1.4, BLUE), line(4.8, 5.8, 8, 2.6, 1.4, BLUE), line(11.2, 5.8, 8, 2.6, 1.4, BLUE),
+                      line(3, 13.4, 13, 13.4, 1.4, BLUE)],
     "place-music": [disc(5, 12, 2.1, BLUE), line(6.5, 12, 6.5, 3.6, 1.2, BLUE), line(6.5, 3.6, 12.5, 2.8, 1.5, BLUE),
                     line(12.5, 2.8, 12.5, 10.6, 1.2, BLUE), disc(11, 10.8, 2.1, BLUE)],
     "place-pictures": [line(2.4, 3.4, 13.6, 3.4, 1.3, BLUE), line(2.4, 12.6, 13.6, 12.6, 1.3, BLUE), line(2.4, 3.4, 2.4, 12.6, 1.3, BLUE),

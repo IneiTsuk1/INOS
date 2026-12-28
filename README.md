@@ -25,7 +25,7 @@ part of it is explained step by step there.
 | Storage | Block devices for IDE (DMA), virtio-blk, AHCI (NCQ) and NVMe (a queue per CPU) disks with queued requests and MSI-X, sectors of 512 bytes to 4 KiB, MBR and GPT partitions, retries and read-only after disk errors; a block cache with read-ahead and write-back, whose pages mapped files share; read/write ext2 (with ext3's journal) and FAT32 (long names), tmpfs at `/tmp`, `/proc`; a virtual file system with a lock per mount and per file, `mount`/`umount`, clean/dirty marks checked at boot ([docs/storage.md](docs/storage.md)); file descriptors, tar |
 | Shell | Line editing and history, pipes whose commands run at once, redirection, variables, `man`, a full-screen text editor |
 | Security | Users and groups with ext2 permissions checked on every path, `login`, `su` and `passwd` with SHA-256-crypt hashes in `/etc/shadow`, set-user-id programs, capabilities that split root's power into parts, a versioned system call ABI ([docs/abi.md](docs/abi.md)), an audit of every way into the kernel ([docs/syscall-audit.md](docs/syscall-audit.md)) and a system call fuzzer in the self-test, stack canaries in the kernel and in programs, SMEP/SMAP, ASLR for programs and for the kernel itself (KASLR) ([docs/security.md](docs/security.md)); kernel modules that load only if they are signed ([docs/modules.md](docs/modules.md)), and an image for UEFI Secure Boot ([docs/secure-boot.md](docs/secure-boot.md)); no page both writable and executable, an owner for every page, a guard page under every kernel stack ([docs/memory.md](docs/memory.md)) |
-| Apps | A file manager, a text editor, an image viewer, a calculator, a system monitor, a log viewer, a web browser (`http` only) and an application manager; apps are packages with a manifest, icon and permissions that the kernel enforces, installed with `app` or by a double click ([docs/apps.md](docs/apps.md)) |
+| Apps | A file manager, a text editor, an image viewer, a calculator, a system monitor, a log viewer, a web browser (`http` only) and an application manager; apps are packages with a manifest, icon and permissions that the kernel enforces, installed with `app` or by a double click ([docs/apps.md](docs/apps.md)); signed packages, catalogues, dependencies and upgrades that happen completely or not at all ([docs/packages.md](docs/packages.md)) |
 | Sessions | `/bin/init` runs the background services in the order they need each other and starts crashed ones again; a login screen, a desktop that runs as the user, startup programs, and programs that close before the machine goes off ([docs/session.md](docs/session.md)); one system log for the kernel, services and apps, kept on the disk ([docs/logging.md](docs/logging.md)) |
 | Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
 | Devices | USB through xHCI (keyboards, mice, sticks as block devices), also behind hubs, plugged in and pulled out at any time, Intel HD Audio playing WAV files through `/dev/audio`, a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
@@ -208,6 +208,7 @@ Actions runs too:
 | `make storagetest` | Disks under load, crashes, and damaged disks |
 | `make panictest` | Every way the kernel can panic, and what it says then |
 | `make crashtest` | The ext2 journal after a power cut at many moments |
+| `make upgradecrashtest` | Apps after a power cut in the middle of their upgrade |
 | `make bench BASE=../other` | Benchmarks, next to another checkout |
 | `make check-docs` | Does the system call reference match the kernel? |
 
@@ -332,7 +333,8 @@ Actions runs too:
 | `keys/` | Your private keys, made by `make` the first time. Not in git |
 | `user/` | User programs; each `user/NAME.c` becomes `/bin/NAME` |
 | `user/apps/` | Apps; each `user/apps/NAME/` becomes `/apps/NAME` ([docs/apps.md](docs/apps.md)) |
-| `user/packages/` | Apps that come as packages to install, in `/packages` |
+| `user/app/` | `/bin/app`, which installs, updates and starts apps ([docs/packages.md](docs/packages.md)) |
+| `user/packages/` | Apps that come as signed packages to install, in `/packages` |
 | `root/` | Files copied onto the ext2 disk (`root.img`, disk 0) |
 | `disk/` | Files copied onto the FAT32 disk (`disk.img`, disk 1) |
 | `tools/make_keys.sh`, `tools/sign_module.py`, `tools/make_secure_iso.sh` | Make the keys, sign the modules, and build `secure.iso` |

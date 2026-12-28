@@ -12,5 +12,7 @@
 #   within=SECONDS  how long it may take to get ready (15)
 # log is first and, as the others come after it, ends last: it keeps what they say.
 log = boot ready=tell /bin/logd
-session = desktop after=log ready=tell /bin/session
+# apps finishes a change of the installed apps that a power cut interrupted.
+apps = boot after=log ready=end /bin/app recover
+session = desktop after=log,apps ready=tell /bin/session
 httpd = manual after=log ready=tell /bin/httpd

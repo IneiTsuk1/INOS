@@ -271,6 +271,7 @@ run logs -p logs -t shell | grep "self-test was here"
 run logs -l nonsense 2> /tmp/e.txt; grep "LEVEL: debug" /tmp/e.txt
 # Apps: what a program gives up with deny, manifests and packages (docs/apps.md)
 run apptest
+service | grep "apps       boot     done"
 run app list | grep "Text Editor"
 run app run calculator 2*(3+4)^2-sqrt(16)/8 | grep 97.5
 run app run calculator 0.1+0.2 | run wc -c | grep 4
@@ -513,6 +514,8 @@ run httpload -c 24 -t 2 localhost 80 /index.html
 run httpload -c 8 -t 2 -1 ::1 80 /status
 run get localhost 80 /index.html > /tmp/h.txt; grep "Hello from" /tmp/h.txt
 service stop httpd
+# Signed packages, catalogues, and upgrades that are cut off (docs/packages.md)
+run packagetest
 cat /proc/volumes | grep "mount ata0 ext2"
 run mount > /tmp/p.txt; grep "/tmp  (tmpfs on tmpfs)" /tmp/p.txt
 cat /proc/cmdline | grep selftest

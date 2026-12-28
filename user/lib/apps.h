@@ -16,9 +16,11 @@
 #include <stdint.h>
 #include "inos/abi.h"
 #include "inos/permissions.h"
+#include "appsign.h"
 
 #define APP_NAME_MAX  24            /* a short name, with its '\0' */
-#define APPS_CATALOGUE "/packages"  /* packages that came with the system, not installed */
+#define APPS_SIGNER   ".signer"     /* in an app's folder: whose key it was installed with */
+#define APPS_SYSTEM   "inos"        /* in `needs`: the system itself, by the version of its ABI */
 #define APP_PACKAGE   ".app"        /* how a package's file name ends */
 
 /* What a manifest says, checked. */
@@ -35,6 +37,7 @@ struct app_info {
     char permissions[96];           /* in words, as in the manifest */
     int denied;                     /* what follows from them: DENY_ bits */
     char opens[128];                /* ".txt .md text folder" */
+    char needs[128];                /* other apps: "org.inos.base 1.2, org.inos.other" */
 };
 
 /* Read and check the manifest in folder `dir`. NULL, or what is wrong with it. */
@@ -45,9 +48,34 @@ const char *apps_read(const char *dir, struct app_info *out);
 struct app_info *apps_installed(int *count);
 bool apps_find(const char *name, struct app_info *out);
 
-/* Run `app WHAT ON` and wait: "info", "install" or "remove". What it said goes
-   in `out`. Its exit code, 0 if it worked; or -1. */
-int apps_ask(const char *what, const char *on, char *out, size_t size);
+/* The folder where this user installs: /apps for root, else .apps at home. */
+bool apps_target(char *out, size_t size);
+
+/* Run `app` with these words (up to 6, then NULL) and wait. What it said goes in
+   `out`. Its exit code, 0 if it worked; or -1. */
+int apps_ask(const char *const words[], char *out, size_t size);
+
+/* What an app is and may do, for people: some lines. And who signed it. */
+void apps_describe(const struct app_info *app, char *out, size_t size);
+void apps_describe_signer(enum appsign result, const struct appsign_key *by, char *out, size_t size);
+/* Whose key it was installed with: the id. False: it was not signed. */
+bool apps_signer(const struct app_info *app, uint8_t id[SHA256_SIZE]);
+
+/* Below 0, 0, or above 0: a is older than b, the same, or newer. */
+int apps_compare_versions(const char *a, const char *b);
+/* The next in a list of what an app needs: 1, 0 after the last, or -1 if it is
+   not such a list. No version ("") means that any will do. */
+struct app_need { char id[64], version[16]; };
+int apps_next_need(const char **list, struct app_need *out);
+/* Is this system new enough, for a need of APPS_SYSTEM? */
+bool apps_system_has(const struct app_need *need);
+
+/* The parts of apps_read, for other files that say the same of an app
+   (catalogue.h): split a line at its '=', take what one says, and check all of it.
+   NULL, or what is wrong. */
+bool apps_split(char *line, char **key, char **value);
+const char *apps_take(struct app_info *app, const char *key, const char *value);
+const char *apps_check(struct app_info *app);
 
 /* What a permission is called in a manifest, and in words, for i from 0;
    false after the last. */

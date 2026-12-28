@@ -1,0 +1,5 @@
+# Where apps can be installed from, one a line (docs/packages.md):
+#   NAME = PLACE
+# PLACE is a folder, or http://HOST/PATH. The key that signs what is there is
+# /etc/app-keys/NAME.pub. If two have the same app, the first one counts.
+inos = /packages
