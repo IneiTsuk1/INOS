@@ -1,22 +1,63 @@
-/* System calls for processes, memory, signals and users. The table that
-   points here is in syscall.c; docs/syscalls.md describes each call. */
+/* System calls for processes: how they start and end, priorities, limits,
+   sessions and groups, and the CPUs they may use. (Scheduling classes and
+   reservations are in sys_sched.c, a program's threads in sys_thread.c.) */
 #include "syscall_internal.h"
 #include "caps.h"
+#include "cpu.h"
 #include "heap.h"
-#include "mmap.h"
+#include "lock.h"
+#include "path.h"
+#include "perm.h"
+#include "print.h"
 #include "process.h"
-#include "signal.h"
 #include "string.h"
 #include "syscall.h"
 #include "thread.h"
-#include "cpu.h"
 #include "user.h"
-#include "timer.h"
-#include "inos/abi.h"
-#include "perm.h"
-#include "inos/errno.h"
 
-/* ---- Processes ----------------------------------------------------------- */
+/* End the running program with `code`, telling whoever waits for it. */
+__attribute__((noreturn)) void exit_program(int64_t code) {
+    struct thread *t = thread_current();
+    struct thread *p = thread_process(t);
+    if (p != t) {
+        /* exit() in one of a program's threads ends the program, with
+           this code: its first thread reports it (thread_exit). Unless
+           the program is ending already: then the first word stands. */
+        lock_acquire(&p->files_lock);           /* one exit() wins (any short lock of the process does) */
+        bool first = !p->group_exiting && !__atomic_load_n(&p->threads_ending, __ATOMIC_SEQ_CST);
+        if (first) {
+            p->group_exit_code = (int)code;
+            p->group_exiting = true;
+        }
+        lock_release(&p->files_lock);
+        if (first) thread_kill_signal(p->id, SIGKILL);
+        thread_exit();
+    }
+    if (t->exit_code) *t->exit_code = code;
+    if (t->status) t->status->signal = 0;        /* it exited: no signal ended it */
+    if (t->prints_for == NULL && t->status == NULL) {   /* started with "start": say so */
+        kprintf("[kernel] thread %d exited with code %ld\n", t->id, code);
+    }
+    thread_exit();                               /* closes its files too */
+}
+
+__attribute__((noreturn)) void exit_program_signal(int sig) {
+    struct thread *t = thread_current();
+    if (t->owner) {
+        /* One of a program's threads: the signal ends the program, unless
+           it is ending already (and this is its first thread's kill). */
+        if (!__atomic_load_n(&t->owner->threads_ending, __ATOMIC_SEQ_CST)) {
+            thread_kill_signal(t->owner->id, sig);
+        }
+        thread_exit();
+    }
+    if (t->exit_code) *t->exit_code = 128 + sig;  /* as Unix shells report it */
+    if (t->status) t->status->signal = sig;
+    if (t->prints_for == NULL && t->status == NULL) {
+        kprintf("[kernel] thread %d ended by signal %d\n", t->id, sig);
+    }
+    thread_exit();
+}
 
 int64_t sys_exit(struct interrupt_frame *f) {
     exit_program((int64_t)(ARG1 & 0xFF));       /* POSIX keeps the low 8 bits */
@@ -85,10 +126,6 @@ int64_t sys_getpid(struct interrupt_frame *f) {
 int64_t sys_getppid(struct interrupt_frame *f) {
     (void)f;
     return process_current()->parent_id;
-}
-
-int64_t sys_kill(struct interrupt_frame *f) {
-    return signal_kill((int64_t)ARG1, ARG2);
 }
 
 int64_t sys_sched_yield(struct interrupt_frame *f) {
@@ -224,192 +261,4 @@ int64_t sys_spawn(struct interrupt_frame *f) {
         }
     }
     return process_spawn(path, args, r.fds, r.nice);
-}
-
-/* deny(what, flags): give up rights (DENY_ bits), now or at the next execve
-   or spawn. There is no way back. Returns all that the program has given up
-   by now. */
-int64_t sys_deny(struct interrupt_frame *f) {
-    struct thread *t = process_current();
-    if ((ARG1 & ~(uint64_t)DENY_ALL) || (ARG2 & ~(uint64_t)DENY_AT_EXEC)) return -EINVAL;
-    if (ARG2 & DENY_AT_EXEC) __atomic_fetch_or(&t->denied_at_exec, (uint32_t)ARG1, __ATOMIC_SEQ_CST);
-    else caps_deny(t, (uint32_t)ARG1);
-    return t->denied;
-}
-
-/* ---- Memory ------------------------------------------------------------- */
-
-int64_t sys_mmap(struct interrupt_frame *f) {
-    return vm_mmap(ARG1, ARG2, (int)ARG3, (int)ARG4, (int)(int64_t)ARG5, ARG6);
-}
-
-int64_t sys_munmap(struct interrupt_frame *f) {
-    return vm_munmap(ARG1, ARG2);
-}
-
-int64_t sys_mprotect(struct interrupt_frame *f) {
-    return vm_mprotect(ARG1, ARG2, (int)ARG3);
-}
-
-int64_t sys_brk(struct interrupt_frame *f) {
-    return vm_brk(ARG1);
-}
-
-int64_t sys_mlock(struct interrupt_frame *f) {
-    if (ARG2 > UINT64_MAX - (ARG1 & 0xFFF)) return -EINVAL;
-    return vm_range_call(ARG1 & ~0xFFFull, ARG2 + (ARG1 & 0xFFF), VM_MLOCK);
-}
-
-int64_t sys_munlock(struct interrupt_frame *f) {
-    if (ARG2 > UINT64_MAX - (ARG1 & 0xFFF)) return -EINVAL;
-    return vm_range_call(ARG1 & ~0xFFFull, ARG2 + (ARG1 & 0xFFF), VM_MUNLOCK);
-}
-
-int64_t sys_msync(struct interrupt_frame *f) {
-    if ((ARG3 & MS_ASYNC) && (ARG3 & MS_SYNC)) return -EINVAL;
-    return vm_range_call(ARG1, ARG2, VM_MSYNC);
-}
-
-int64_t sys_madvise(struct interrupt_frame *f) {
-    switch (ARG3) {
-    case MADV_NORMAL: case MADV_RANDOM: case MADV_SEQUENTIAL:
-        return vm_range_call(ARG1, ARG2, VM_ADVICE);     /* nothing to do */
-    case MADV_WILLNEED:
-        return vm_range_call(ARG1, ARG2, VM_WILLNEED);
-    case MADV_DONTNEED:
-        return vm_range_call(ARG1, ARG2, VM_DONTNEED);
-    case MADV_HUGEPAGE:
-        return vm_range_call(ARG1, ARG2, VM_HUGEPAGE);
-    case MADV_NOHUGEPAGE:
-        return vm_range_call(ARG1, ARG2, VM_NOHUGEPAGE);
-    case MADV_PAGEOUT:
-        return vm_range_call(ARG1, ARG2, VM_PAGEOUT);
-    }
-    return -EINVAL;
-}
-
-int64_t sys_vmstat(struct interrupt_frame *f) {
-    struct vm_stats st;
-    vm_stats(&st);
-    return copy_to_user(ARG1, &st, sizeof(st)) ? 0 : -EFAULT;
-}
-
-/* ---- Signals ------------------------------------------------------------ */
-
-int64_t sys_sigaction(struct interrupt_frame *f) {
-    struct inos_sigaction act, old;
-    if (ARG2 && !copy_from_user(&act, ARG2, sizeof(act))) return -EFAULT;
-    int64_t error = signal_action((int)ARG1, ARG2 ? &act : NULL, ARG3 ? &old : NULL);
-    if (error) return error;
-    if (ARG3 && !copy_to_user(ARG3, &old, sizeof(old))) return -EFAULT;
-    return 0;
-}
-
-int64_t sys_sigprocmask(struct interrupt_frame *f) {
-    uint64_t set, old;
-    if (ARG2 && !copy_from_user(&set, ARG2, sizeof(set))) return -EFAULT;
-    int64_t error = signal_procmask((int)ARG1, ARG2 ? &set : NULL, &old);
-    if (error) return error;
-    if (ARG3 && !copy_to_user(ARG3, &old, sizeof(old))) return -EFAULT;
-    return 0;
-}
-
-int64_t sys_sigpending(struct interrupt_frame *f) {
-    struct thread *t = thread_current();
-    uint64_t set = t->signals_pending & t->signal_mask;     /* blocked and waiting */
-    return copy_to_user(ARG1, &set, sizeof(set)) ? 0 : -EFAULT;
-}
-
-int64_t sys_sigsuspend(struct interrupt_frame *f) {
-    struct thread *t = thread_current();
-    uint64_t mask;
-    if (!copy_from_user(&mask, ARG1, sizeof(mask))) return -EFAULT;
-    t->saved_mask = t->signal_mask;             /* the handler's sigreturn puts it back */
-    t->saved_mask_valid = true;
-    t->signal_mask = (uint32_t)mask & ~UNBLOCKABLE;
-    return signal_wait_any();
-}
-
-int64_t sys_sigaltstack(struct interrupt_frame *f) {
-    struct inos_stack ss, old;
-    if (ARG1 && !copy_from_user(&ss, ARG1, sizeof(ss))) return -EFAULT;
-    int64_t error = signal_altstack(ARG1 ? &ss : NULL, ARG2 ? &old : NULL, f->rsp);
-    if (error) return error;
-    if (ARG2 && !copy_to_user(ARG2, &old, sizeof(old))) return -EFAULT;
-    return 0;
-}
-
-int64_t sys_pause(struct interrupt_frame *f) {
-    (void)f;
-    return signal_wait_any();
-}
-
-int64_t sys_alarm(struct interrupt_frame *f) {
-    struct thread *t = process_current();
-    uint64_t now = timer_ticks();
-    uint64_t left = t->alarm_tick > now ? (t->alarm_tick - now + 99) / 100 : 0;   /* seconds */
-    uint64_t seconds = ARG1 < UINT32_MAX ? ARG1 : UINT32_MAX;      /* 136 years: no overflow */
-    thread_set_alarm(t, seconds ? now + seconds * 100 : 0);     /* 100 ticks a second */
-    return (int64_t)left;
-}
-
-/* ---- Users ---------------------------------------------------------------- */
-
-int64_t sys_getuid(struct interrupt_frame *f) { (void)f; return process_current()->uid; }
-int64_t sys_geteuid(struct interrupt_frame *f) { (void)f; return process_current()->euid; }
-int64_t sys_getgid(struct interrupt_frame *f) { (void)f; return process_current()->gid; }
-int64_t sys_getegid(struct interrupt_frame *f) { (void)f; return process_current()->egid; }
-
-/* With CAP_USERS (root), any id; anyone else only back to its real id. */
-int64_t sys_setuid(struct interrupt_frame *f) {
-    struct thread *t = process_current();
-    uint32_t id = (uint32_t)ARG1;
-    if (caps_have(CAP_USERS)) t->uid = t->euid = id;
-    else if (id == t->uid) t->euid = id;
-    else return -EPERM;
-    return 0;
-}
-
-int64_t sys_seteuid(struct interrupt_frame *f) {
-    struct thread *t = process_current();
-    uint32_t id = (uint32_t)ARG1;
-    if (id != t->uid && !caps_have(CAP_USERS)) return -EPERM;
-    t->euid = id;
-    return 0;
-}
-
-int64_t sys_setgid(struct interrupt_frame *f) {
-    struct thread *t = process_current();
-    uint32_t id = (uint32_t)ARG1;
-    if (caps_have(CAP_USERS)) t->gid = t->egid = id;
-    else if (id == t->gid) t->egid = id;
-    else return -EPERM;
-    return 0;
-}
-
-int64_t sys_setegid(struct interrupt_frame *f) {
-    struct thread *t = process_current();
-    uint32_t id = (uint32_t)ARG1;
-    if (id != t->gid && !caps_have(CAP_USERS)) return -EPERM;
-    t->egid = id;
-    return 0;
-}
-
-/* capabilities(what, caps): see CAPS_ in inos/abi.h. Gives a set of CAP_ bits. */
-int64_t sys_capabilities(struct interrupt_frame *f) {
-    struct thread *t = process_current();
-    uint32_t caps = (uint32_t)ARG2;
-    if (ARG2 & ~(uint64_t)CAP_ALL) return -EINVAL;
-    switch (ARG1) {
-    case CAPS_NOW:
-        return caps ? -EINVAL : (int64_t)caps_of(t);
-    case CAPS_LIMIT:
-        __atomic_fetch_or(&t->caps_dropped, CAP_ALL & ~caps, __ATOMIC_SEQ_CST);
-        return caps_limit_of(t);
-    case CAPS_KEEP:
-        if (!caps_have(caps)) return -EPERM;
-        t->caps_kept = caps;
-        return caps;
-    }
-    return -EINVAL;
 }
