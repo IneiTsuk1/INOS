@@ -130,7 +130,10 @@ __attribute__((no_stack_protector)) void interrupt_dispatch(struct interrupt_fra
         panic_exception(frame, read_cr2());
     }
     dispatch(frame);
-    if ((frame->cs & 3) == 3 && frame->vector != 0x80) signal_deliver(frame);
+    if ((frame->cs & 3) == 3 && frame->vector != 0x80) {
+        thread_check_limits();
+        signal_deliver(frame);
+    }
 }
 
 /* Where the kernel was, for a bug that ends only its thread. */

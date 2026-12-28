@@ -78,6 +78,7 @@ static void inherit_process(const struct thread *parent, struct thread *child,
     caps_inherit(parent, child);
     child->umask = parent->umask;
     child->affinity = parent->affinity;         /* as Linux: fork and spawn keep it */
+    child->limit.percent = parent->limit.percent;   /* the same limit, for itself alone */
     child->times = parent->times;               /* a time command counts children too */
     cpu_times_get(child->times);
     memcpy(child->limits, parent->limits, sizeof(child->limits));
@@ -97,6 +98,7 @@ static bool setup_child(struct thread *child, void *arg) {
     struct spawn_setup *s = arg;
     if (!syscall_inherit_files(s->parent, child, s->fds)) return false;
     child->nice = s->nice;
+    thread_inherit_sched(child, s->parent);
     inherit_process(s->parent, child, s->status);
     child->heap_limit = s->parent->heap_limit;
     return true;
@@ -198,6 +200,7 @@ int64_t process_fork(const struct interrupt_frame *frame) {
     child->keyboard_input = me->keyboard_input;
     child->prints_for = me->prints_for;
     child->nice = caller->nice;
+    thread_inherit_sched(child, caller);
     child->fs_base = read_msr(MSR_FS_BASE);     /* ours, live: the fields are stale */
     fpu_fork(child);                            /* and our floating-point state */
     child->gs_base = read_msr(MSR_KERNEL_GS_BASE);

@@ -20,12 +20,12 @@
 #define SAMPLES  120
 #define CTRL(c)  ((c) & 0x1F)
 
-enum { PROGRAMS = 1, EVERYTHING, SERVICES, MEMORY, BY_BUSY, BY_MEMORY, BY_NAME, END, END_NOW, QUIT };
+enum { PROGRAMS = 1, EVERYTHING, SERVICES, MEMORY, PROCESSORS, BY_BUSY, BY_MEMORY, BY_NAME, END, END_NOW, QUIT };
 
 static struct ui ui;
 static struct ui_menu menus[] = {
-    { "Show", { "Programs", "Kernel threads too", "Services", "Memory", "Quit" },
-      { PROGRAMS, EVERYTHING, SERVICES, MEMORY, QUIT }, 5 },
+    { "Show", { "Programs", "Kernel threads too", "Services", "Memory", "Processors", "Quit" },
+      { PROGRAMS, EVERYTHING, SERVICES, MEMORY, PROCESSORS, QUIT }, 6 },
     { "Sort", { "By processor", "By memory", "By name" }, { BY_BUSY, BY_MEMORY, BY_NAME }, 3 },
 };
 static const struct ui_menu task_menu = { "", { "End", "End at once..." }, { END, END_NOW }, 2 };
@@ -36,9 +36,9 @@ static void draw_use(struct canvas *c, const struct ui_widget *w);
 static struct ui_widget busy_graph = UI_DRAWING_INIT(draw_busy), memory_graph = UI_DRAWING_INIT(draw_memory);
 static struct ui_widget use = UI_DRAWING_INIT(draw_use);        /* the page about memory */
 static struct ui_widget list = UI_ICONS_INIT(UI_VIEW_ROWS), status = UI_LABEL_INIT(""), end = UI_BUTTON_INIT("End");
-static const char *const views[] = { "Programs", "Everything", "Services", "Memory" };     /* PROGRAMS and on */
+static const char *const views[] = { "Programs", "Everything", "Services", "Memory", "CPUs" };   /* PROGRAMS and on */
 static const char *const orders[] = { "By processor", "By memory", "By name" };         /* BY_BUSY and on */
-static struct ui_widget tabs = UI_TABS_INIT(views, 4), sort = UI_CHOICE_INIT(orders, 3);
+static struct ui_widget tabs = UI_TABS_INIT(views, 5), sort = UI_CHOICE_INIT(orders, 3);
 static struct ui_widget heads[4] = { UI_LABEL_INIT("Program"), UI_LABEL_INIT(""), UI_LABEL_INIT(""), UI_LABEL_INIT("") };
 
 static struct machine machine;
@@ -168,6 +168,20 @@ static void fill_services(void) {
     list.count = count;
 }
 
+static void fill_processors(void) {
+    static char titles[MOST_PROCESSORS][24];
+    int count = machine.cpus < MOST_PROCESSORS ? machine.cpus : MOST_PROCESSORS;
+    for (int i = 0; i < count; i++) {
+        const struct processor *p = &machine.processors[i];
+        snprintf(titles[i], sizeof(titles[i]), "Processor %d", i + 1);
+        names[i] = titles[i];
+        icons[i] = "systemmonitor";
+        snprintf(note_text[i], sizeof(note_text[i]), "%.0f %%\t%d\t%.0f", p->busy, p->waiting, p->switches_s);
+        notes[i] = note_text[i];
+    }
+    list.count = count;
+}
+
 static void fill_tasks(void) {
     int count = 0;
     for (int i = 0; i < machine.task_count; i++) {
@@ -199,7 +213,10 @@ static void place_heads(void) {
 
 /* Fill the list again. The same program stays chosen, wherever it is now. */
 static void refresh(void) {
-    static const char *const words[2][4] = { { "Program", "CPU", "Memory", "Number" }, { "Service", "Starts", "State", "" } };
+    static const char *const task_words[4] = { "Program", "CPU", "Memory", "Number" };
+    static const char *const service_words[4] = { "Service", "Starts", "State", "" };
+    static const char *const processor_words[4] = { "Processor", "Busy", "Waiting", "Switches/s" };
+    const char *const *words = show == SERVICES ? service_words : show == PROCESSORS ? processor_words : task_words;
     const struct task *was = chosen();
     int id = was ? was->id : -1, line = list.selected, shown = (list.h - 8) / ROW_H;
     if (look(&machine)) {
@@ -208,6 +225,7 @@ static void refresh(void) {
         remember(memory_past, machine.memory_kb ? 1 - (double)machine.free_kb / (double)machine.memory_kb : 0);
     }
     if (show == SERVICES) fill_services();
+    else if (show == PROCESSORS) fill_processors();
     else if (show == MEMORY) look_at_memory(&uses);
     else fill_tasks();
     if (show == MEMORY) list.count = 0;
@@ -220,7 +238,7 @@ static void refresh(void) {
     for (int i = 0; shows_tasks() && i < list.count; i++) if (rows[i]->id == id) line = i;
     list.selected = line < list.count ? line : -1;
     if (list.top > list.count - shown) list.top = list.count > shown ? list.count - shown : 0;
-    for (int i = 0; i < 4; i++) heads[i].label = words[show == SERVICES][i];
+    for (int i = 0; i < 4; i++) heads[i].label = words[i];
     place_heads();
     say();
 }
@@ -258,7 +276,7 @@ static bool do_it(int id) {
     if (id == QUIT) return false;
     if (id == END || id == END_NOW) end_chosen(id == END_NOW);
     if (id >= BY_BUSY && id <= BY_NAME) order = id;
-    if (id >= PROGRAMS && id <= MEMORY && id != show) {
+    if (id >= PROGRAMS && id <= PROCESSORS && id != show) {
         show = id;
         list.selected = -1;
         list.top = 0;
@@ -266,7 +284,7 @@ static bool do_it(int id) {
     }
     ui_choose(&tabs, show - PROGRAMS);
     ui_choose(&sort, order - BY_BUSY);
-    sort.disabled = !shows_tasks();             /* the services stay in the order of their file */
+    sort.disabled = !shows_tasks();             /* the others stay in their own order */
     refresh();
     ui_draw(&ui);
     return true;
