@@ -191,6 +191,7 @@ static int64_t tmpfs_write(struct vfs_node *file, uint64_t offset, const void *b
     struct tmpfs *fs = file->fs;
     struct tmp_node *n = by_id(fs, file->id);
     if (n == NULL || is_dir(n)) return -1;
+    if (length == 0) return 0;                          /* an empty file has no data to point into */
     if (offset == VFS_APPEND) offset = n->size;
     if (offset + length < offset) return -1;
     if (!reserve(fs, n, offset + length)) return -1;
