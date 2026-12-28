@@ -18,7 +18,6 @@ struct run_queue {
 };
 
 #define MAX_CPUS       16
-#define CPU_STACK_SIZE 16384
 
 /* Everything the kernel keeps for one CPU. */
 struct cpu {
@@ -70,10 +69,14 @@ struct cpu {
     uint64_t calls;             /* how many such calls it has run              */
     uint64_t gdt[7];            /* its own GDT ...                             */
     struct tss tss;             /* ... and TSS                                  */
+    /* The stacks for the four exceptions that cannot trust the one in use.
+       These have no guard pages: they serve until gdt_guard_stacks has made
+       better ones (kstack.h), or if there is no memory for those. */
     uint8_t fault_stack[8192] __attribute__((aligned(16)));   /* for double faults (8 KiB from step 40) */
     uint8_t nmi_stack[4096] __attribute__((aligned(16)));     /* for NMIs: IST 2 (step 45) */
     uint8_t debug_stack[4096] __attribute__((aligned(16)));   /* debug exceptions: IST 3 */
     uint8_t mce_stack[4096] __attribute__((aligned(16)));     /* machine checks: IST 4   */
+    uint64_t guarded_ist[4];    /* the tops of the better ones, IST 1 to 4; 0: none */
     uint64_t nmis;              /* NMIs it has received (step 45)              */
     /* The lockup watchdog (nmi.c): when its timer last got through, and
        how often it was found with interrupts off for too long. */

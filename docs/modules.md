@@ -69,8 +69,8 @@ only be read, data can be written and not run. It is never writable and executab
 at once. The place is a random one in the half of the top 2 GiB
 where the kernel is not, because code reaches at most 2 GiB far.
 
-As with the kernel's own code, the same memory can be written through the direct
-map of all RAM. Only a bug in the kernel can use that.
+As with the kernel's own code, a module's code and constants cannot be written
+through the direct map of all RAM either ([memory.md](memory.md)).
 
 ## The signature
 

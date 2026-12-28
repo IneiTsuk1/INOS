@@ -361,9 +361,7 @@ static void begin(const struct interrupt_frame *frame, bool exception, const cha
 
 /* The old stack may be full, or belong to someone else. */
 __attribute__((noreturn)) static void report_on_own_stack(void) {
-    __asm__ volatile ("mov %0, %%rsp; xor %%ebp, %%ebp; call *%1; ud2"
-                      : : "r"(stack + sizeof(stack)), "r"(report));
-    __builtin_unreachable();
+    kstack_run_on(stack + sizeof(stack), report);
 }
 
 __attribute__((noinline)) void panic(const char *format, ...) {
