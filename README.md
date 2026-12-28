@@ -206,6 +206,7 @@ Actions runs too:
 | `make usbtest` | USB devices that are plugged in and pulled out, and hubs |
 | `make faultytest` | USB devices and disks that lie to the kernel |
 | `make storagetest` | Disks under load, crashes, and damaged disks |
+| `make panictest` | Every way the kernel can panic, and what it says then |
 | `make crashtest` | The ext2 journal after a power cut at many moments |
 | `make bench BASE=../other` | Benchmarks, next to another checkout |
 | `make check-docs` | Does the system call reference match the kernel? |
@@ -238,7 +239,8 @@ Actions runs too:
   `prof` lists the busiest kernel functions (named from the kernel's own
   symbol table, which Limine hands over), the busiest programs, and idle
   time. To profile one command: `prof start; bench disk; prof stop; prof`.
-  `addr ADDRESS` names the function at a kernel address, for crash reports.
+  `addr ADDRESS` names the function at a kernel address, for crash reports
+  that have no names ([docs/panics.md](docs/panics.md)).
 - `kmalloc` serves sizes up to 1 KiB from slab caches: one free list per
   power-of-two size, and in front of it a small stack of free objects on
   each CPU, used without a lock. Sizes up to 4 KiB get a whole page of
@@ -254,6 +256,12 @@ Actions runs too:
 - The scheduler has priorities: `nice VALUE ID|NAME` (-10 runs first, 10
   last; `spin 10` starts at 10, and programs can call `nice()`). A thread
   that is passed over ages one step each time, so even nice 10 gets a turn.
+  Mutexes have priority inheritance (`inversion` shows what that saves).
+- `sched` shows what each CPU does (also `/proc/sched`): how busy it is, its
+  threads by state, context switches, and how long threads waited for it.
+  `sched reserve MS PERIOD ID|NAME` promises a thread CPU time, `sched idle`
+  lets it run only when nobody else wants to, and `cpulimit PERCENT ID|NAME`
+  caps a program.
 - CPU time is measured exactly, with the TSC at every thread switch: `ps`
   shows it in ms, `top [SECONDS]` shows which threads used the CPUs, and
   `killall NAME` stops programs by name.

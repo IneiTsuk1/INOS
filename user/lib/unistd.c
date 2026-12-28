@@ -131,6 +131,10 @@ int sched_getaffinity(int pid, size_t size, cpu_set_t *set) {
     return r < 0 ? -1 : 0;                      /* the kernel gives the size, as Linux */
 }
 
+int sched_setattr(int id, const struct sched_attr *attr) { return (int)CALL2(SYS_SCHED_SETATTR, id, attr); }
+int sched_getattr(int id, struct sched_attr *attr) { return (int)CALL2(SYS_SCHED_GETATTR, id, attr); }
+int cpu_limit(int pid, int percent) { return (int)CALL2(SYS_CPU_LIMIT, pid, (long)percent); }
+
 int sched_getcpu(void) {
     unsigned cpu;
     return CALL3(SYS_GETCPU, &cpu, 0, 0) < 0 ? -1 : (int)cpu;

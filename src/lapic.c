@@ -1,4 +1,5 @@
 #include "lapic.h"
+#include "cpu_features.h"
 #include "profile.h"
 #include "memory.h"
 #include "vmm.h"
@@ -10,6 +11,7 @@
 #include "lock.h"
 #include "nmi.h"
 #include "refclock.h"
+#include "panic.h"
 
 /* Local APIC registers: offsets from its base address. Each is 32 bits,
    on a 16-byte boundary. Every CPU sees ITS OWN local APIC at the same address. */
@@ -36,7 +38,7 @@
 static volatile uint32_t *lapic;
 uint64_t tsc_per_ms;                    /* tsc.h */
 static uint32_t counts_per_tick;     /* timer counts in 10 ms (one 100 Hz tick) */
-static bool tsc_deadline;            /* CPUID.1:ECX bit 24: the TSC-deadline mode */
+static bool tsc_deadline;            /* in the TSC-deadline mode */
 
 static uint32_t lapic_read(uint32_t reg) {
     return lapic[reg / 4];
@@ -60,8 +62,7 @@ void lapic_init_bsp(void) {
     uint64_t lapic_phys = read_msr(0x1B) & 0xFFFFF000;   /* IA32_APIC_BASE */
     uint64_t lapic_virt = lapic_phys + hhdm_offset;
     if (!vmm_map(lapic_virt, lapic_phys, PTE_WRITABLE | PTE_NO_CACHE | PTE_NO_EXECUTE)) {
-        kprintf("LAPIC: out of memory for page tables\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+        panic("LAPIC: out of memory for page tables");
     }
     lapic = (volatile uint32_t *)lapic_virt;
 
@@ -146,13 +147,13 @@ void lapic_timer_init(void) {
     if (!measure_with_refclock(&counts_per_tick)) measure_with_pit(&counts_per_tick);
     lapic_write(LAPIC_TIMER_INITIAL, 0);                 /* stop it */
 
-    uint32_t eax, ebx, ecx, edx;
-    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
-    tsc_deadline = (ecx >> 24) & 1;
+    tsc_deadline = cpu_has.tsc_deadline;
     if (tsc_deadline && !tsc_deadline_works()) {
         kprintf("Local APIC timer: the CPU's TSC-deadline mode does not work\n");
         tsc_deadline = false;
     }
+    cpu_on.tsc_deadline = tsc_deadline;
+    cpu_on.invariant_tsc = cpu_has.invariant_tsc;       /* the clocks count on it */
     kprintf("Local APIC timer: %u counts per 10 ms; TSC: %lu MHz; %s; measured against %s\n",
             counts_per_tick, tsc_per_ms / 1000, tsc_deadline ? "TSC-deadline mode" : "one-shot mode",
             refclock_name() ? refclock_name() : "the PIT");
@@ -166,8 +167,8 @@ void lapic_timer_list(void) {
 }
 
 /* The timer fires once per arming, at the next thing this CPU must do:
-   its next time-slice tick (while it runs threads), or the moment its
-   first sleeping thread is due. With neither, it is off. In TSC-deadline
+   its next time-slice tick (while it runs threads), the moment its
+   first sleeping thread is due, or a change in a reservation's budget. With neither, it is off. In TSC-deadline
    mode we give it that TSC value itself; otherwise we convert the time
    left into timer counts (at most a second's worth: it fires, finds
    nothing due, and arms again). Interrupts are off: only this CPU
@@ -181,6 +182,8 @@ void lapic_timer_arm(void) {
     uint64_t when = c->timer_stopped ? 0 : c->next_tick_tsc;
     uint64_t wake = c->queue.next_wake_tsc;
     if (wake && (when == 0 || wake < when)) when = wake;
+    uint64_t event = c->sched_event_tsc;
+    if (event && (when == 0 || event < when)) when = event;
     if (tsc_deadline) {
         write_msr(MSR_TSC_DEADLINE, when);      /* 0 disarms it; a past time fires at once */
         return;
@@ -263,6 +266,10 @@ void lapic_timer_tick(void) {
     }
     uint64_t wake = c->queue.next_wake_tsc;
     if (wake && now >= wake) thread_wake_sleepers(now);
+    if (c->sched_event_tsc && now >= c->sched_event_tsc) {
+        c->sched_event_tsc = 0;                 /* schedule() finds the next one */
+        c->need_switch = true;
+    }
     lapic_timer_arm();
     lapic_eoi();
 }
@@ -289,11 +296,20 @@ void lapic_send_nmi(uint32_t lapic_id) {
     interrupts_restore(flags);
 }
 
+void lapic_send_nmi_now(uint32_t lapic_id) {
+    if (lapic == NULL) return;
+    for (int i = 0; i < 1000000 && (lapic_read(LAPIC_ICR_LOW) & ICR_PENDING); i++) __asm__ volatile ("pause");
+    lapic_write(LAPIC_ICR_HIGH, lapic_id << 24);
+    lapic_write(LAPIC_ICR_LOW, (4u << 8) | ICR_ASSERT);
+}
+
 void ipi_received(void) {
-    /* Another CPU made a thread ready while we were idle (wake_a_cpu in
-       thread.c): look for it at the end of this interrupt. */
+    /* A thread became ready while we were idle, or one more urgent than the
+       one that runs (poke_cpu in thread.c): look for it at the end of this
+       interrupt. For the second kind need_switch is set already, or was, if
+       we switched since: then nothing is left to do. */
     struct cpu *c = cpu_current();
     c->ipis++;
-    c->need_switch = true;
+    if (c->current == c->idle) c->need_switch = true;
     lapic_eoi();
 }

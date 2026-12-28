@@ -6,6 +6,7 @@
 #include "inos/abi.h"
 #include "lock.h"
 #include "mutex.h"
+#include "reserve.h"
 
 #define MAX_FILES 64             /* open files per process        */
 #define ARGS_MAX  64             /* bytes of arguments, with '\0'  */
@@ -59,7 +60,19 @@ struct thread {
     uint64_t sys_tsc;           /* of that, time in system calls and page faults */
     struct cpu_times *times;    /* where its times go when it ends (time), or NULL */
     int nice;                   /* priority: -10 (first) to 10 (last); 0 normally */
+    int policy;                 /* its scheduling class: SCHED_NORMAL, _IDLE or _DEADLINE */
+    struct reservation reserve; /* for SCHED_DEADLINE */
+    int64_t lent_rank;          /* the rank of the most urgent thread that waits for a
+                                   mutex it holds, or RANK_NONE (mutex.c) */
+    struct mutex *waits_for;    /* the mutex, */
+    struct rwmutex *waits_for_rw;   /* or rwmutex, it waits for: guarded by mutex.c's lending lock */
+    uint64_t loans;             /* times it was lent a rank */
     int passed_over;            /* times it was ready but another was picked (aging) */
+    uint64_t ready_tsc;         /* since when it waits for the CPU, while it is ready */
+    uint64_t switches;          /* times it got a CPU */
+    uint64_t preempted;         /* times it lost one before it was done */
+    uint64_t wait_tsc;          /* time it was ready and waited for a CPU */
+    uint64_t worst_wait_tsc;    /* the longest of those waits */
     int cpu;                    /* its CPU: where it runs, or whose queue it is on (step 35) */
     uint64_t affinity;          /* the CPUs it may run on: bit n is CPU n          */
     struct thread *queue_next;  /* the next thread in that CPU's run queue (step 35) */
@@ -169,6 +182,11 @@ struct thread {
     int extra_threads;          /* on the first: its other threads not yet freed */
     struct mutex vm_mutex;      /* on the first: its memory map, page faults included */
     struct lock files_lock;     /* on the first: files[] and fd_flags[] */
+    struct cpu_limit limit;     /* on the first: the most CPU time they may use (cpu_limit), */
+    struct lock limit_lock;     /*   guarded by this, */
+    uint64_t process_tsc;       /*   and what all its threads used so far (RLIMIT_CPU) */
+    uint64_t cpu_warnings;      /*   SIGXCPUs it was sent: one for each second over */
+    bool throttled;             /* it waits because its program used too much CPU time */
     bool threads_ending;        /* on the first: its threads are being ended: no new ones */
     bool group_exiting;         /* on the first: exit() in some thread ends them all */
     int group_exit_code;        /*   with this code                                 */
@@ -303,6 +321,22 @@ void wait_queue_wake_all(struct wait_queue *q);
    return) meanwhile. False if a signal or a kill ended it. */
 bool wait_queue_sleep(struct wait_queue *q, struct lock *lock);
 
+/* How urgent a thread is, as one number: the lowest goes first.
+     RANK_RESERVED + its deadline   with a reservation that has budget left
+     its nice value                 as an ordinary thread
+     RANK_IDLE                      of the class SCHED_IDLE
+   or what a waiter lent it, if that is lower (priority inheritance, mutex.c). */
+#define RANK_RESERVED (-((int64_t)1 << 62))
+#define RANK_IDLE     ((int64_t)1 << 40)
+#define RANK_NONE     INT64_MAX
+int64_t thread_rank(const struct thread *t);
+
+/* Lend t the rank `rank`, until thread_return_rank: if that is more urgent
+   than it is now, it runs as such at once. False if it was not. */
+bool thread_lend_rank(struct thread *t, int64_t rank);
+/* The running thread holds no mutex any more: give the loan back. */
+void thread_return_rank(void);
+
 /* Make a blocked thread ready to run again. Safe to call from interrupts. */
 void thread_unblock(struct thread *t);
 
@@ -383,6 +417,10 @@ struct thread_info {
     uint32_t caps, caps_limit;  /* CAP_ bits: what it has, and can ever have */
     uint32_t denied;            /* DENY_ bits: what it gave up */
     uint64_t pages;             /* 4 KiB pages in its address space now */
+    int policy, limit;          /* its class, and its program's limit in percent */
+    bool throttled;
+    struct reservation reserve;
+    uint64_t switches, preempted, loans, wait_tsc, worst_wait_tsc;     /* as in struct thread */
 };
 
 /* Fill `out` with up to `max` live threads (idle threads not included).
@@ -409,6 +447,44 @@ void thread_orphan(int id, int parent);
 
 /* Time CPU `cpu` has spent idle, in TSC ticks, up to now. */
 uint64_t cpu_idle_tsc(int cpu);
+
+/* What the scheduler knows of one CPU (sched.c shows it). Its threads are
+   the ones that run on it, wait in its queue, or slept there last. */
+struct cpu_sched_stats {
+    int running;                /* 1, or 0 while the CPU is idle */
+    int ready, sleeping, blocked;
+    uint64_t switches, preempted, waits, wait_tsc, worst_wait_tsc;      /* as in struct cpu */
+    uint32_t reserved;          /* percent of it that reservations have */
+    uint64_t idle_tsc, total_tsc;       /* since the CPU started running threads */
+};
+
+/* Fill out[0] to out[cpu_count - 1]. */
+void thread_cpu_stats(struct cpu_sched_stats *out);
+
+/* The longest wait on `cpu` since the last call, in TSC ticks (balance.c
+   asks once a second). */
+uint64_t cpu_take_recent_wait(int cpu);
+
+/* Thread `id`'s scheduling class, nice value and reservation. Set returns 0,
+   -ESRCH, -EINVAL (no such class, or senseless times) or -EBUSY (no CPU that
+   it may use has that much left to promise). A thread with a reservation stays
+   on the CPU that keeps it. */
+int thread_set_sched(int id, const struct sched_attr *a);
+int thread_get_sched(int id, struct sched_attr *out);
+
+/* A new thread takes its creator's class; a reservation stays with the one
+   that has it. */
+void thread_inherit_sched(struct thread *child, const struct thread *parent);
+
+/* Limit program `id` to `percent` of a CPU (0: no limit, -1: only ask).
+   Returns what it was, -ESRCH, or -EPERM if that lifts a limit and may_raise
+   is false. */
+int thread_cpu_limit(int id, int percent, bool may_raise);
+
+/* The running thread is about to go back to its program, holding nothing: if
+   the program used more CPU time than cpu_limit allows, wait here; past
+   RLIMIT_CPU, it gets its signal. */
+void thread_check_limits(void);
 
 /* Set thread `id`'s nice value (-10 to 10). False if there is no such thread. */
 bool thread_set_nice(int id, int nice);

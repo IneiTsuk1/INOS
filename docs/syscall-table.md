@@ -68,6 +68,9 @@ GitHub Actions, fails when it is out of date.
 | 62 | `SYS_GETTID` | `gettid` | 0 | `sys_gettid` | [src/sys_thread.c](../src/sys_thread.c) | yes |
 | 63 | `SYS_SET_TLS` | `set_tls` | 1 | `sys_set_tls` | [src/sys_thread.c](../src/sys_thread.c) | yes |
 | 64 | `SYS_FUTEX` | `futex` | 4 | `sys_futex` | [src/sys_thread.c](../src/sys_thread.c) | partial |
+| 65 | `SYS_SCHED_SETATTR` | `sched_setattr` | 2 | `sys_sched_setattr` | [src/sys_sched.c](../src/sys_sched.c) | yes |
+| 66 | `SYS_SCHED_GETATTR` | `sched_getattr` | 2 | `sys_sched_getattr` | [src/sys_sched.c](../src/sys_sched.c) | yes |
+| 67 | `SYS_CPU_LIMIT` | `cpu_limit` | 2 | `sys_cpu_limit` | [src/sys_sched.c](../src/sys_sched.c) | yes |
 | 70 | `SYS_MMAP` | `mmap` | 6 | `sys_mmap` | [src/sys_proc.c](../src/sys_proc.c) | yes |
 | 71 | `SYS_MUNMAP` | `munmap` | 2 | `sys_munmap` | [src/sys_proc.c](../src/sys_proc.c) | yes |
 | 72 | `SYS_MPROTECT` | `mprotect` | 3 | `sys_mprotect` | [src/sys_proc.c](../src/sys_proc.c) | yes |

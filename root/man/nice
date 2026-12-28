@@ -10,4 +10,4 @@ DESCRIPTION
     moves up a step each time it is passed over, so even one at 10 gets a turn.
 
 SEE ALSO
-    ps, top, taskset
+    ps, sched, top, taskset

@@ -134,7 +134,7 @@ the one capability (`CAP_` in `include/inos/abi.h`) that the action needs.
 | `CAP_READ_FILES` | `read-files` | Only reading them, and searching every directory |
 | `CAP_USERS` | `users` | `setuid`, `setgid` and the like, to anyone |
 | `CAP_PROCESSES` | `processes` | Signals to, and the priority and CPUs of, other users' programs |
-| `CAP_RESOURCES` | `resources` | A priority above normal, and a higher hard limit |
+| `CAP_RESOURCES` | `resources` | A priority above normal, a CPU reservation, and a higher hard or CPU limit |
 | `CAP_MOUNT` | `mount` | `mount`, `umount` |
 | `CAP_NETWORK` | `network` | `net_configure`, `net_renew` |
 | `CAP_POWER` | `power` | `reboot` |

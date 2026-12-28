@@ -55,6 +55,8 @@ common_stub:
     mov rdi, rsp                   ; argument 1: pointer to everything we saved
     cld                            ; C code expects the direction flag clear
     call interrupt_dispatch
+global common_stub.return          ; the stack traces look for it (backtrace.c)
+.return:
 
     ; Going back into an NMI handler (step 45)? Then iretq would let the
     ; next NMI in too early: nmi.asm returns another way. CS is above the

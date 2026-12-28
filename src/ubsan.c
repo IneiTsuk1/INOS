@@ -7,6 +7,7 @@ int ubsan_list(void) { return 0; }
 #else
 
 #include "ksyms.h"
+#include "panic.h"
 #include "print.h"
 #include "serial.h"
 
@@ -114,7 +115,7 @@ UNCHECKED void __ubsan_handle_type_mismatch_v1(struct pointer_data *data, uint64
 void __ubsan_handle_builtin_unreachable(struct place *at);
 UNCHECKED void __ubsan_handle_builtin_unreachable(struct place *at) {
     report(at, "a place that cannot be reached was reached", CALLER);
-    for (;;) __asm__ volatile ("cli; hlt");
+    panic("undefined behaviour: a place that cannot be reached was reached (%s:%u)", at->file, at->line);
 }
 
 #endif

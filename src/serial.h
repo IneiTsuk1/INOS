@@ -4,6 +4,10 @@
 void serial_init(void);
 void serial_putc(char c);
 
+/* For a panic: the same, but it does not wait forever for a port that does
+   not answer. */
+void serial_panic_putc(char c);
+
 /* Serial console input (item 51): take COM1's receive interrupt (IRQ 4)
    and pass what is typed to the keyboard buffer, so the shell can be used
    with no screen and keyboard (QEMU's -serial stdio, or a real serial

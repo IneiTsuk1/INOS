@@ -38,6 +38,16 @@ void console_move_cursor(uint64_t column, uint64_t row);
    and draw everything. Text printed meanwhile is kept, and shows then. */
 void console_pause(bool pause);
 
-/* For a kernel that is about to halt: put the text on the whole screen,
-   whoever has it now, so its last message can be read. */
+/* For a kernel that stops: put the text on the whole screen, whoever has it
+   now, so its last message can be read. */
 void console_take_over(void);
+
+/* The screen of a panic (panic.c). It takes no lock and does not touch the
+   text kept above, because the CPU that was changing those may have been
+   stopped halfway. Start clears the screen; what no longer fits is left out,
+   except for the last PANIC_LAST_ROWS rows, which console_panic_end moves to. */
+#define PANIC_LAST_ROWS 2
+void console_panic_start(void);
+void console_panic_putc(char c);
+void console_panic_end(void);
+int console_panic_rows_left(void);      /* -1: there is no screen */

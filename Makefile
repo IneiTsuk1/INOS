@@ -10,6 +10,7 @@ CFLAGS := --target=x86_64-unknown-linux-gnu -std=gnu11 -O2 -g -Iinclude \
           -mstack-protector-guard=tls -mstack-protector-guard-reg=gs \
           -mstack-protector-guard-offset=16 \
           -fno-stack-check -fstack-clash-protection -Wframe-larger-than=4096 \
+          -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer \
           -fPIE -fvisibility=hidden -mno-red-zone \
           -mno-80387 -mno-mmx -mno-sse -mno-sse2
 # The two deliberately buggy system calls of the exploit demo (step 39) are
@@ -36,7 +37,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES)) build/sha256.c.o
 
-.PHONY: run-hw all run debug test testdisks crashtest usbtest faultytest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
+.PHONY: run-hw all run debug test testdisks crashtest usbtest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -581,6 +582,9 @@ faultytest: myos.iso root.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 	for i in 1 2; do python3 tools/make_disk.py $(TESTDIR)/test-stick$$i.img 8 mbr build/part.img; done
 	python3 tests/faultytest.py $(TESTDIR) $(HWQEMUFLAGS)
+# Every way the kernel can panic, and whether its last report is right (docs/panics.md).
+panictest: myos.iso test.iso root.img
+	python3 tests/panictest.py $(TESTDIR) $(MKE2FS) "$(TESTCPU)"
 
 # Cuts the power at many moments and checks what is left (tests/crash.py).
 crashtest: test.iso root.img
@@ -599,12 +603,12 @@ check-docs:
 # computer with the address and undefined-behaviour sanitizers, and run. Two
 # programs, because the kernel and the C library both have a memcpy. Their
 # symbols get "inos_" in front, so they do not replace the host's own.
-UNIT_KERNEL := rsa path match vars string print partition manifest caps perm
+UNIT_KERNEL := rsa path match vars string print partition manifest caps perm reserve
 UNIT_LIBC := printf strtod scanf malloc utf8 sha256 crypt string stdlib time inflate math getopt undo
 UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Iinclude \
                -ffunction-sections -fdata-sections -fno-omit-frame-pointer \
                -fsanitize=address,undefined -fno-sanitize-recover=undefined
-UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_rsa)
+UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_rsa test_reserve)
 UNIT_LIBC_OBJECTS := $(patsubst %,build/unit/libc/%.o,$(UNIT_LIBC) test_libc)
 UNIT_HEADERS := $(wildcard tests/unit/*.h src/*.h user/lib/*.h user/lib/sys/*.h include/inos/*.h) Makefile
 

@@ -25,3 +25,5 @@ user/fuzz.c: The left operand of '-' is a garbage value [core.UndefinedBinaryOpe
 user/lib/string.c: Array access (from variable 's') results in a null pointer dereference [core.NullDereference]
 # A text with a size has memory; an empty one gets it first.
 user/sh.c: Null pointer passed as 1st argument to memory copy function [unix.cstring.NullArg]
+# The panic command calls NULL on purpose.
+src/panic_test.c: Called function pointer is null (null dereference) [core.CallAndMessage]

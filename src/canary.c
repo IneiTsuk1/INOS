@@ -1,16 +1,11 @@
 #include <stdbool.h>
 #include "canary.h"
 #include "print.h"
-#include "console.h"
+#include "panic.h"
+#include "backtrace.h"
 #include "thread.h"
 #include "cpu.h"
-
-/* Does the CPU have RDRAND? CPUID leaf 1, ECX bit 30. */
-static bool have_rdrand(void) {
-    uint32_t eax, ebx, ecx, edx;
-    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
-    return ecx & (1u << 30);
-}
+#include "cpu_features.h"
 
 /* RDRAND asks the CPU's own random number generator. It sets the carry
    flag when it worked; it can fail for a moment, so try a few times. */
@@ -29,12 +24,10 @@ static uint64_t rdtsc(void) {
     return ((uint64_t)high << 32) | low;
 }
 
-static bool rdrand_works;
-
 /* No canary in here: an AP calls it before its GS is set up. */
 __attribute__((no_stack_protector)) uint64_t canary_new(void) {
     uint64_t value;
-    if (!rdrand_works || !rdrand(&value)) {
+    if (!cpu_has.rdrand || !rdrand(&value)) {
         /* Weak fallback: the time-stamp counter, which an attacker could
            guess roughly. Mixed so that nearby counts differ a lot. */
         value = rdtsc() * 0x9E3779B97F4A7C15ull;
@@ -51,23 +44,25 @@ __attribute__((no_stack_protector)) const char *canary_init(void) {
     struct cpu *c = &cpus[0];
     c->self = c;
     cpu_set_gs(c);                  /* now gs:16 is c->stack_canary */
-    rdrand_works = have_rdrand();
+    cpu_on.rdrand = cpu_has.rdrand;
     c->stack_canary = canary_new();
-    return rdrand_works ? "RDRAND" : "the time-stamp counter (weak: no RDRAND on this CPU)";
+    return cpu_on.rdrand ? "RDRAND" : "the time-stamp counter (weak: no RDRAND on this CPU)";
 }
 
 /* Called by the compiler's check when a canary has changed: a buffer
    overflow has written over this function's stack frame, perhaps its
    return address too. Returning is not safe, so never return. */
-__attribute__((noreturn)) void __stack_chk_fail(void) {
+__attribute__((noreturn, no_stack_protector)) void __stack_chk_fail(void) {
     struct thread *t = thread_current();
+    if (t == NULL || t->id <= 0 || t->mutexes_held != 0) {      /* main, idle, or one others wait for */
+        panic("stack smashing detected: a canary was overwritten");
+    }
     kprintf_error("\n[kernel] thread %d (%s): stack smashing detected, a canary was overwritten\n",
                   t->id, t->name);
-    if (t->id > 0 && t->mutexes_held == 0) {     /* not main or an idle thread */
-        kprintf_error("[kernel] ending the thread.\n");
-        thread_exit();
-    }
-    kprintf_error("*** KERNEL PANIC: stack smashed in a thread we cannot end ***\nSystem halted.\n");
-    console_take_over();
-    for (;;) __asm__ volatile ("cli; hlt");
+    struct backtrace trace;
+    backtrace_here(&trace);
+    kprintf_error("[kernel] the bug is in the function that called this one:\n");
+    backtrace_print(&trace, kprintf_error);
+    kprintf_error("[kernel] ending the thread.\n");
+    thread_exit();
 }

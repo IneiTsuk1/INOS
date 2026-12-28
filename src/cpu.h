@@ -48,6 +48,14 @@ struct cpu {
        current changes in schedule(), under this CPU's queue lock (step 35). */
     struct thread *current;     /* the thread running on this CPU              */
     struct thread *idle;        /* runs when there is nothing else to run      */
+    int64_t current_rank;       /* how urgent current is (sched_rank): a more urgent
+                                   thread that becomes ready takes the CPU at once.
+                                   Guarded by the queue's lock */
+    uint64_t charge_tsc;        /* until when current's CPU time was counted against
+                                   its reservation and its program's limits */
+    uint64_t sched_event_tsc;   /* when a reservation's budget ends or comes back, so
+                                   schedule() must look again (0: never) */
+    uint32_t reserved;          /* what reservations have of it (reserve.h): atomics */
     int slice_left;             /* ticks left in current's time slice          */
     volatile bool need_switch;  /* switch threads at the end of this interrupt */
     uint64_t idle_ticks;        /* ticks spent in the idle thread              */
@@ -58,6 +66,14 @@ struct cpu {
     struct run_queue queue;     /* its ready threads (step 35)                 */
     uint64_t steals;            /* threads it took from busier CPUs (step 35)  */
     uint64_t moved_in;          /* threads the balancer or affinity moved here */
+    /* Statistics (sched.c), changed in schedule() under the queue's lock. A
+       wait is the time from when a thread is ready until it gets the CPU. */
+    uint64_t switches;          /* times it went from one thread to another    */
+    uint64_t preempted;         /* of those, times the old one could have gone on */
+    uint64_t waits;             /* threads that got this CPU after a wait      */
+    uint64_t wait_tsc;          /* how long all of them waited                 */
+    uint64_t worst_wait_tsc;    /* the longest wait since the start            */
+    uint64_t recent_wait_tsc;   /* the longest since cpu_take_recent_wait      */
     /* A thread that may not run here any more (its affinity changed while
        it ran): schedule() parks it here, and once its registers are saved
        the next thread puts it on a CPU it may use (finish_move). */
@@ -107,6 +123,10 @@ static inline struct cpu *cpu_current(void) {
     __asm__ volatile ("mov %%gs:0, %0" : "=r"(cpu));
     return cpu;
 }
+
+/* The ID of the local APIC of the CPU this code is running on, from CPUID:
+   it says which CPU this is without GS. */
+uint32_t cpu_apic_id(void);
 
 /* Start the other CPUs (the APs) with Limine's help. Needs the heap. */
 void smp_init(void);
