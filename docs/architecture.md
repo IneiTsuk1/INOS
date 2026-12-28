@@ -29,7 +29,7 @@ Each part has a page of its own with the details:
                     \             |          |        |          /
  library             user/lib: POSIX headers, windows, widgets, pthreads
  ------------------------------ syscall / sysret ---------------------------------
- calls        syscall_entry.asm -> syscall.c (table) -> sys_proc, sys_time, sys_thread, sys_admin
+ calls        syscall_entry.asm -> syscall.c (table) -> sys_*.c, one for each subsystem
                     |                  |                    |                |
  objects      process, signal     vfs, pipe, pty       channel, unixsock   socket
               futex, mmap, shm    poll, eventfd        display             tcp, udp

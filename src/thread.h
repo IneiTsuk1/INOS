@@ -12,7 +12,7 @@
 #define ARGS_MAX  64             /* bytes of arguments, with '\0'  */
 #define ENV_MAX   512            /* bytes of exported variables    */
 
-struct open_file;                /* defined in syscall.c          */
+struct open_file;                /* defined in open_file.h        */
 struct captured;                 /* print.h                       */
 struct shell_stage;              /* shell.c                       */
 

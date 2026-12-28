@@ -5,7 +5,7 @@
 #include "net.h"
 
 /* Sockets (step 51): the network, for user programs. A socket is what a
-   file descriptor stands for after a program calls socket(). syscall.c
+   file descriptor stands for after a program calls socket(). sys_net.c
    checks the program's pointers and copies its data in and out; the
    calls here do the networking, with TCP (steps 49 and 50) and UDP
    (step 48) underneath. */

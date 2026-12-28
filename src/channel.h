@@ -10,7 +10,7 @@
 
    A server listens on a name ("/display"); connecting to the name makes a
    channel, and accept gives the server its end. The system calls are in
-   syscall.c: this file knows nothing of descriptors, and an open file in
+   sys_ipc.c: this file knows nothing of descriptors, and an open file in
    a message is only a pointer to it. */
 
 struct channel;

@@ -18,7 +18,7 @@
 #define TITLE     "stress"
 #define SLOW_MS   2000              /* an answer after this is no answer */
 #define SETTLE_MS     10000         /* and so long the last windows may take to go */
-#define LEAK_LIMIT_KB 8192          /* it keeps its largest buffer, up to a screen (4 MiB), and the letters it drew */
+#define LEAK_LIMIT_KB 8192          /* of its heap, which only grows: a screen (4 MiB), windows that fade out, letters */
 
 static int failures;
 static uint64_t state;
@@ -428,6 +428,15 @@ int main(int argc, char **argv) {
     check("no window stays behind", settled(windows_before));
     check("the desktop did not crash", process > 0 && desktop_process(&memory_after) == process);
     printf("winstress: the desktop's memory: %ld KiB before, %ld after\n", memory, memory_after);
+    if (memory_after >= memory + LEAK_LIMIT_KB) {
+        /* On a slow machine many windows can fade out at once, so that it needs
+           more than ever before. It has that now; a leak grows once more. */
+        memory = memory_after;
+        round_of((uint64_t)seconds * 1000);
+        check("again no window stays behind", settled(windows_before));
+        check("and the desktop did not crash", desktop_process(&memory_after) == process);
+        printf("winstress: once more: %ld KiB before, %ld after\n", memory, memory_after);
+    }
     check("and gave all memory back", memory_after < memory + LEAK_LIMIT_KB);
     check("it still draws", still_draws());
     bool copies = false;

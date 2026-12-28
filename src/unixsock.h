@@ -9,7 +9,7 @@
    unix_pair makes two that are connected already.
 
    Like channel.c, this file knows nothing of descriptors: the system calls
-   are in syscall.c, and an open file that goes along with a message is only
+   are in sys_ipc.c, and an open file that goes along with a message is only
    a pointer here. */
 
 struct unix_socket;
