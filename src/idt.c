@@ -107,6 +107,16 @@ void idt_load(void) {
     __asm__ volatile ("lidt %0" : : "m"(pointer));
 }
 
+static uint64_t kernel_faults;
+
+void idt_count_kernel_fault(void) {
+    __atomic_add_fetch(&kernel_faults, 1, __ATOMIC_RELAXED);
+}
+
+uint64_t idt_kernel_faults(void) {
+    return __atomic_load_n(&kernel_faults, __ATOMIC_RELAXED);
+}
+
 const char *idt_exception_name(uint64_t vector) {
     return vector < 32 ? exception_names[vector] : "an interrupt";
 }
@@ -271,6 +281,7 @@ static void dispatch(struct interrupt_frame *frame) {
             kprintf_error("\n[kernel] thread %d: %s at %p\n", t->id, what, (void *)cr2);
             print_trace(frame);
             kprintf_error("[kernel] ending the thread.\n");
+            idt_count_kernel_fault();
             thread_exit();
         }
     }
@@ -289,6 +300,7 @@ static void dispatch(struct interrupt_frame *frame) {
                           t->id, t->name, (void *)cr2);
             print_trace(frame);
             kprintf_error("[kernel] ending the thread.\n");
+            idt_count_kernel_fault();
             thread_exit();
         }
     }

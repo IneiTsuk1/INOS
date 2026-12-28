@@ -224,8 +224,10 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, uint32_t app_de
         if (pcid) pcid_free(pcid);
         return -E2BIG;
     }
-    memcpy(t->name, name, sizeof(t->name) - 1);
-    t->name[sizeof(t->name) - 1] = '\0';
+    size_t name_length = strlen(name);          /* and no more: it ends in its caller's stack */
+    if (name_length > sizeof(t->name) - 1) name_length = sizeof(t->name) - 1;
+    memset(t->name, 0, sizeof(t->name));
+    memcpy(t->name, name, name_length);
 
     /* Switch this thread to the new address space, with interrupts off so
        no switch comes in between; then the old one can go. */

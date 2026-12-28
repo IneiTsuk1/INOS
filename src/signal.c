@@ -5,6 +5,7 @@
 #include "string.h"
 #include "syscall.h"
 #include "thread.h"
+#include "usercopy.h"
 #include "user.h"
 #include "inos/abi.h"
 #include "inos/errno.h"
@@ -82,6 +83,7 @@ int64_t signal_procmask(int how, const uint64_t *set, uint64_t *old) {
 int64_t signal_kill(int64_t id, uint64_t sig) {
     if (sig >= NSIG) return -EINVAL;
     struct thread *me = process_current();
+    if (id < -0x7FFFFFFF) return -ESRCH;        /* no group has such a number */
     if (id == 0 || id < -1) {                   /* a process group: ours, or -id */
         int group = id == 0 ? me->group : (int)-id;
         if (sig == 0 && group == me->group) return 0;
@@ -117,7 +119,7 @@ int64_t signal_altstack(const struct inos_stack *ss, struct inos_stack *old, uin
     }
     if (ss->ss_flags != 0) return -EINVAL;
     if (ss->ss_size < MINSIGSTKSZ) return -ENOMEM;
-    if (ss->ss_sp >= USER_SPACE_END || ss->ss_sp + ss->ss_size > USER_SPACE_END) return -EFAULT;
+    if (ss->ss_sp >= USER_SPACE_END || ss->ss_size > USER_SPACE_END - ss->ss_sp) return -EFAULT;
     t->altstack_sp = ss->ss_sp;
     t->altstack_size = ss->ss_size;
     t->altstack_disabled = false;

@@ -170,6 +170,7 @@ static bool tmpfs_create(const struct vfs_node *dir, const char *name, size_t le
 /* Make room for `size` bytes, growing by doubling. */
 static bool reserve(struct tmpfs *fs, struct tmp_node *n, uint64_t size) {
     if (size <= n->capacity) return true;
+    if (size > fs->limit) return false;                 /* before doubling: that must end */
     uint64_t capacity = n->capacity ? n->capacity : 64;
     while (capacity < size) capacity *= 2;
     if (fs->used - n->capacity + capacity > fs->limit) {
