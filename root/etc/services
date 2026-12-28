@@ -3,5 +3,7 @@
 # WHEN is boot (with the machine), desktop (the same, but not in
 # recovery mode) or manual (when `service start NAME` asks). One that
 # crashes is started again. `service` lists them.
+# apps finishes a change of the installed apps that a power cut interrupted.
+apps = boot /bin/app recover
 session = desktop /bin/session
 httpd = manual /bin/httpd

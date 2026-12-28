@@ -37,7 +37,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES)) build/sha256.c.o
 
-.PHONY: run-hw all run debug test testdisks crashtest usbtest faultytest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs abi unit analyze clean
+.PHONY: run-hw all run debug test testdisks crashtest upgradecrashtest usbtest faultytest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs abi unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -256,13 +256,21 @@ USER_HEADERS := src/font8x16.h src/font8x16_more.h $(wildcard user/*.h) $(wildca
 # A program too big for one file has a directory: user/desktop/*.c make /bin/desktop.
 DESKTOP_OBJECTS := $(patsubst user/desktop/%.c,user/build/desktop/%.o,$(wildcard user/desktop/*.c))
 USER_ELFS += user/build/desktop.elf
-LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*.c))
+# The same for user/app/*.c, /bin/app.
+APP_PROGRAM_OBJECTS := $(patsubst user/app/%.c,user/build/app/%.o,$(wildcard user/app/*.c))
+USER_ELFS += user/build/app.elf
+LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*.c)) user/build/lib/rsa.o
 
 user/build/start.o: user/start.c $(USER_HEADERS) Makefile
 	@mkdir -p user/build
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 user/build/lib/%.o: user/lib/%.c $(USER_HEADERS) Makefile
+	@mkdir -p user/build/lib
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+# The kernel's RSA, for programs too (user/lib/appsign.c).
+user/build/lib/rsa.o: src/rsa.c src/rsa.h src/string.h Makefile
 	@mkdir -p user/build/lib
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
@@ -273,6 +281,14 @@ user/build/desktop/%.o: user/desktop/%.c $(wildcard user/desktop/*.h) $(USER_HEA
 user/build/desktop.elf: $(DESKTOP_OBJECTS) user/build/start.o $(LIBC_OBJECTS) user/linker.ld
 	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
 	      user/build/start.o $(DESKTOP_OBJECTS) $(LIBC_OBJECTS) -o $@
+
+user/build/app/%.o: user/app/%.c user/app/app.h $(USER_HEADERS) Makefile
+	@mkdir -p user/build/app
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+user/build/app.elf: $(APP_PROGRAM_OBJECTS) user/build/start.o $(LIBC_OBJECTS) user/linker.ld
+	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
+	      user/build/start.o $(APP_PROGRAM_OBJECTS) $(LIBC_OBJECTS) -o $@
 
 # Apps (docs/apps.md): user/apps/NAME/*.c make user/build/apps/NAME.elf, which
 # goes on the disk as /apps/NAME/app.elf, with the manifest and an icon beside
@@ -305,6 +321,22 @@ build/packages/%.app: user/build/apps/%.elf build/icons/%.bmp user/packages/%/ma
 	cp build/icons/$*.bmp build/packages/$*/icon.bmp
 	chmod 755 build/packages/$*/app.elf
 	tar --format=ustar --owner=0 --group=0 -C build/packages -cf $@ $*
+
+# Signed, with the key that every inos built here trusts (docs/packages.md), and
+# in a catalogue: /packages on the disk.
+$(KEYS)/apps.key:
+	tools/make_keys.sh $(KEYS) apps
+
+build/catalogue/index: $(PACKAGE_FILES) $(KEYS)/apps.key tools/app_repository.py tools/sign_module.py
+	rm -rf build/catalogue && mkdir -p build/catalogue
+	for p in $(PACKAGES); do tools/app_repository.py sign $(KEYS)/apps.key build/packages/$$p.app build/catalogue/$$p.app || exit 1; done
+	tools/app_repository.py index $(KEYS)/apps.key build/catalogue
+
+# What packagetest installs: /tests/packages on the disk, with a key of its own.
+build/test-packages/done: tests/make_packages.py tools/app_repository.py tools/make_keys.sh user/build/cat.elf
+	rm -rf build/test-packages build/test-package-keys
+	python3 tests/make_packages.py build/test-packages build/test-package-keys user/build/cat.elf
+	touch $@
 
 build/icons/%.bmp: tools/make_icons.py
 	@mkdir -p build/icons
@@ -374,18 +406,22 @@ build/wallpapers/%.bmp: tools/make_wallpaper.py
 	@mkdir -p build/wallpapers
 	python3 tools/make_wallpaper.py $* $@
 
-root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) $(PACKAGE_FILES) $(wildcard user/apps/*/manifest) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf tools/make_icons.py $(WALLPAPERS) $(MODULES) $(TEST_MODULES)
+root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/index build/test-packages/done $(wildcard user/apps/*/manifest) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf tools/make_icons.py $(WALLPAPERS) $(MODULES) $(TEST_MODULES)
 	rm -rf build/root root.img
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
 	         build/root/root build/root/home/guest
 	cp -r root/. build/root/
-	for p in $(USER_PROGRAMS) desktop lua; do cp user/build/$$p.elf build/root/bin/$$p; done
+	for p in $(USER_PROGRAMS) app desktop lua; do cp user/build/$$p.elf build/root/bin/$$p; done
 	mkdir -p $(addprefix build/root/apps/,$(APPS)) $(foreach home,root home/guest,$(addprefix build/root/$(home)/,Desktop Documents Downloads Music Pictures))
 	for a in $(APPS); do cp user/apps/$$a/manifest build/root/apps/$$a/; done
 	for a in $(patsubst user/build/apps/%.elf,%,$(APP_ELFS)); do \
 	    cp user/build/apps/$$a.elf build/root/apps/$$a/app.elf; cp build/icons/$$a.bmp build/root/apps/$$a/icon.bmp; done
-	mkdir -p build/root/packages
-	cp $(PACKAGE_FILES) build/root/packages/
+	mkdir -p build/root/etc/app-keys build/root/tests/packages
+	cp -r build/catalogue build/root/packages
+	cp -r build/test-packages/. build/root/tests/packages/
+	rm build/root/tests/packages/done
+	tools/app_repository.py public $(KEYS)/apps.key > build/root/etc/app-keys/inos.pub
+	for a in $(APPS); do tools/app_repository.py id $(KEYS)/apps.key > build/root/apps/$$a/.signer; done
 	mkdir -p build/root/lib/modules build/root/tests/modules
 	cp $(MODULES) build/root/lib/modules/
 	cp $(TEST_MODULES) build/root/tests/modules/
@@ -590,6 +626,10 @@ panictest: myos.iso test.iso root.img
 # Cuts the power at many moments and checks what is left (tests/crash.py).
 crashtest: test.iso root.img
 	MKE2FS=$(MKE2FS) python3 tests/crash.py build/crash $(CRASHES)
+
+# The same in the middle of an upgrade of two apps (tests/upgradecrash.py).
+upgradecrashtest: test.iso root.img
+	python3 tests/upgradecrash.py build/upgradecrash $(CRASHES)
 
 # ---- Checks that need no QEMU -------------------------------------------------
 # docs/syscall-table.md is made from the headers and the kernel (item 80), and

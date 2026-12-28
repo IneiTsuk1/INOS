@@ -1511,6 +1511,13 @@ def test_disks_and_network(args):
         m.stop()
 
 
+def snapshot(m, name):
+    """For people: the screen as a picture, if HWTEST_PICTURES names a folder."""
+    folder = os.environ.get("HWTEST_PICTURES")
+    if folder:
+        m.qmp_command("screendump", {"filename": f"{os.path.abspath(folder)}/{name}.ppm"})
+
+
 def test_app_manager(args):
     """Applications: install from the catalogue, start, play, and remove."""
     m = Machine(args)
@@ -1579,6 +1586,27 @@ def test_app_manager(args):
         m.key("ret")
         time.sleep(1.5)
         check("and then it is gone", not has_mines() and m.window("Applications") is not None, m)
+
+        # Two apps for everyone, and a catalogue that has newer ones (tests/make_packages.py).
+        def says(command, text):
+            start = len(m.out)
+            m.command(command, "root:")
+            return m.read_until(text, 15, start + len(command))
+
+        m.command("run cp /tests/packages/test.pub /etc/app-keys/test.pub", "root:")
+        m.command("save /etc/app-sources test = /tests/packages/v1", "root:")
+        check("root installs an app and what it needs", says("run app install testtool", "Installed Testbase 1.9"), m)
+        m.command("save /etc/app-sources test = /tests/packages/v2", "root:")
+        click(x + 80, y + 89)
+        time.sleep(2.5)
+        snapshot(m, "updates")
+        click(x + 230, y + h - 24)
+        check("Update all asks for root's password", m.window("Only root may do this") is not None, m)
+        m.keys("root")
+        m.key("ret")
+        time.sleep(4)
+        check("and then both are new", says("run app list", "testbase         1.10") and says("run app list", "testtool         2.0"), m)
+        snapshot(m, "updated")
     finally:
         m.stop()
 
@@ -2075,7 +2103,7 @@ def test_apps(args):
         m.command("save /tmp/notes/manifest id = org.inos.notes", "root:")
         for line in ("name = Notes", "version = 1.0", "program = app.elf", "icon = icon.bmp", "permissions = files"):
             m.command("append /tmp/notes/manifest " + line, "root:")
-        check("install an app while the desktop runs", says("run app install /tmp/notes", "Installed Notes 1.0"), m)
+        check("install an app while the desktop runs", says("run app install --unsigned /tmp/notes", "Installed Notes 1.0"), m)
         m.launch("notes")
         time.sleep(1.5)
         check("the launcher has an app installed just now", m.window("New text", 8) is not None, m)

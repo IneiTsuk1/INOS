@@ -22,6 +22,7 @@ request.
 | `make faultytest` | 5 min | What a device can do to the kernel by saying what is not true |
 | `make panictest` | 0.5 min | Whether the kernel's last report is right, for every way it can break ([panics.md](panics.md)) |
 | `make crashtest` | 1 min | What the ext2 journal does not save when the power goes |
+| `make upgradecrashtest` | 30 s | Apps that are half upgraded when the power goes ([packages.md](packages.md#tests)) |
 | `make bench BASE=DIR` | 3 min | What got slower |
 | `make check-docs` | 1 s | System calls that the docs do not have, or have wrong |
 
