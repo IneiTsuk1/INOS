@@ -7,6 +7,7 @@
 #include "dhcp.h"
 #include "e1000e.h"
 #include "heap.h"
+#include "idt.h"
 #include "journal.h"
 #include "module.h"
 #include "ipv6.h"
@@ -170,12 +171,14 @@ static void show_status(int pid) {
 }
 
 /* For programs that draw how busy the machine is: the time now in
-   microseconds, and a "cpuN NAME VALUE" line for each thing that is known of
-   each CPU (sched.c). */
+   microseconds, a "cpuN NAME VALUE" line for each thing that is known of each
+   CPU (sched.c), and how many system calls ended their program because of a
+   mistake of the kernel's. */
 static void show_stat(int pid) {
     (void)pid;
     kprintf("now %lu\n", tsc_to_us(tsc_now()));
     sched_show_stat();
+    kprintf("kernel_faults %lu\n", idt_kernel_faults());
 }
 
 /* Every thread, for programs: id, process, parent, user, state, CPU, nice, CPU

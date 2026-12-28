@@ -395,9 +395,25 @@ static bool read_inode(struct ext2_fs *fs, uint32_t number, struct inode *out) {
     return true;
 }
 
-/* Entry `index` of a block full of block numbers. 0 if `block` is 0. */
+/* Is this block one of the file system's own: the superblock, the group
+   table, a bitmap or part of an inode table? No file may have it. On a disk
+   without a journal a crash can leave an indirect block that was never
+   written: what it held before, such as a directory with its small inode
+   numbers, then passes for block numbers. Such a file must not get the
+   bitmap freed, or written over, when it is removed or grows. */
+static bool is_own_block(const struct ext2_fs *fs, uint32_t block) {
+    if (block < fs->sb.first_data_block || block >= fs->sb.blocks_count) return false;
+    if (block <= fs->sb.first_data_block + fs->group_table_blocks) return true;
+    const struct group_desc *g = &fs->groups[(block - fs->sb.first_data_block) / fs->sb.blocks_per_group];
+    uint32_t inode_blocks = (fs->sb.inodes_per_group * fs->inode_size + fs->block_size - 1) / fs->block_size;
+    return block == g->block_bitmap || block == g->inode_bitmap ||
+           (block >= g->inode_table && block - g->inode_table < inode_blocks);
+}
+
+/* Entry `index` of a block full of block numbers. 0 if `block` is 0, or if
+   either is not a block a file can have. */
 static uint32_t read_pointer(struct ext2_fs *fs, uint32_t block, uint32_t index) {
-    if (block == 0 || index >= fs->block_size / 4) return 0;
+    if (block == 0 || index >= fs->block_size / 4 || is_own_block(fs, block)) return 0;
     /* Reading a big file asks the same indirect block for one entry after
        another: keep the last ones (item 39). Readers can run at once, so
        each copy has its own lock. */
@@ -411,14 +427,16 @@ static uint32_t read_pointer(struct ext2_fs *fs, uint32_t block, uint32_t index)
         c->block = 0;
     }
     mutex_unlock(&c->lock);
-    return result;
+    return is_own_block(fs, result) ? 0 : result;
 }
 
 /* Which disk block holds block `index` of the file? 0 means "none": a
    hole, which reads as zeros. */
 static uint32_t block_of(struct ext2_fs *fs, const struct inode *in, uint32_t index) {
     uint32_t per_block = fs->block_size / 4;         /* block numbers per block */
-    if (index < 12) return in->block[index];     /* direct                  */
+    if (index < 12) {                            /* direct                  */
+        return is_own_block(fs, in->block[index]) ? 0 : in->block[index];
+    }
     index -= 12;
     if (index < per_block) {                     /* singly indirect         */
         return read_pointer(fs, in->block[12], index);
@@ -740,6 +758,7 @@ static uint32_t group_of_inode(struct ext2_fs *fs, uint32_t number) {
 
 /* Set entry `index` of a block full of block numbers. */
 static bool write_pointer(struct ext2_fs *fs, uint32_t block, uint32_t index, uint32_t value) {
+    if (is_own_block(fs, block)) return false;                  /* the disk is damaged */
     uint32_t *pointers = kmalloc(fs->block_size);
     if (pointers == NULL) return false;
     bool ok = read_block(fs, block, pointers);
@@ -814,7 +833,7 @@ static uint32_t block_for_write(struct ext2_fs *fs, struct inode *in, uint32_t i
 /* Free every block in a block of block numbers, `depth` levels deep, and
    then the block itself. */
 static void free_tree(struct ext2_fs *fs, uint32_t block, int depth) {
-    if (block == 0) return;
+    if (block == 0 || is_own_block(fs, block)) return;
     if (depth > 0) {
         uint32_t *pointers = kmalloc(fs->block_size);
         if (pointers != NULL && read_block(fs, block, pointers)) {

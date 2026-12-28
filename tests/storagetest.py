@@ -8,15 +8,16 @@ make storagetest):
           inos must notice, check the disks and mount them, what was synced
           before must be there, and e2fsck must be able to repair the rest
   damage  debugfs breaks a disk that is switched off: wrong free counts must
-          be put right at the next boot, and a disk whose root is no longer
-          a directory must not be written to
+          be put right at the next boot, a disk whose root is no longer a
+          directory must not be written to, and a file whose blocks are the
+          file system's own must not take them along when it is removed
 
     tests/storagetest.py DIRECTORY QEMU-ARGUMENTS...
 
 DIRECTORY has the disk images (test-root.img and so on), which the QEMU
 arguments name too; they are changed. MKE2FS's folder has e2fsck and debugfs.
 Python's standard library only."""
-import os, random, shutil, subprocess, sys, time
+import os, random, re, shutil, subprocess, sys, time
 
 import hwtest
 from hwtest import BOOT_TIMEOUT, Machine, results
@@ -67,10 +68,15 @@ class Disk:
         return done.returncode, done.stdout + done.stderr
 
     def debugfs(self, *requests):
+        """Do these to the image, and return what debugfs said."""
         self.take_out()
+        said = ""
         for request in requests:
-            subprocess.run([tool("debugfs"), "-w", "-R", request, self.copy], check=True, capture_output=True)
+            done = subprocess.run([tool("debugfs"), "-w", "-R", request, self.copy], check=True,
+                                  capture_output=True, text=True)
+            said += done.stdout
         self.put_back()
+        return said
 
 
 def all_clean(folder, when):
@@ -156,10 +162,16 @@ def test_crash(folder, args):
 
 
 def test_damage(folder, args):
-    root, extra = Disk(folder, "test-root.img"), Disk(folder, "test-vdisk.img")
+    root, extra, third = (Disk(folder, name) for name in ("test-root.img", "test-vdisk.img", "test-sdisk.img"))
     root.debugfs("set_super_value free_blocks_count 7", "set_super_value free_inodes_count 7",
                  "set_block_group 0 free_blocks_count 3", "set_super_value state 0")
     extra.debugfs("set_inode_field / mode 0100644", "set_super_value state 0")
+    # As a crash leaves it when an indirect block was not written: numbers that
+    # mean something else. Here the block bitmap, and the inode table with the root.
+    bitmap, table = (int(re.search(what + r" at (\d+)", third.debugfs("show_super_stats")).group(1))
+                     for what in ("block bitmap", "inode table"))
+    third.debugfs("write %s /stale" % __file__, "set_inode_field /stale block[0] %d" % bitmap,
+                  "set_inode_field /stale block[IND] %d" % table)
     check("damage: e2fsck sees what debugfs did", root.fsck("-n")[0] != 0 and extra.fsck("-n")[0] != 0)
     m = boot(args, "damage")
     if m is None:
@@ -168,12 +180,17 @@ def test_damage(folder, args):
         check("damage: wrong free counts are noticed", b"not cleanly unmounted" in m.out, m)
         check("damage: a disk with no root directory is mounted read-only", b"mounting read-only" in m.out, m)
         m.command("save /mnt/vda1/new.txt no", "root:")
+        m.command("run rm /mnt/sda1/stale", "root:")
         check("damage: the machine still works", script(m, "-h together"), m)
         shut_down(m, "damage")
     finally:
         m.stop()
     code, said = root.fsck("-n")
     if not check("damage: the free counts are right again", code == 0):
+        print(said)
+    said = third.debugfs("testb %d" % bitmap, "testb %d" % table, "stat /stale")
+    if not check("damage: a file that claims the bitmap can be removed, and the bitmap stays",
+                 said.count("marked in use") == 2 and "Inode:" not in said):
         print(said)
 
 

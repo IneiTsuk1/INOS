@@ -11,6 +11,11 @@ USER_DATA equ 0x18 | 3      ; selector | requested privilege level 3
 USER_CODE equ 0x20 | 3
 
 enter_user_mode:
+    ; No interrupt may come between the swapgs and the iretq: it would find
+    ; itself in the kernel with the program's GS, and the first look at this
+    ; CPU's struct cpu would fault, again and again until the CPU resets.
+    ; The iretq turns interrupts back on, with the RFLAGS below.
+    cli
     mov ax, USER_DATA
     mov ds, ax
     mov es, ax
