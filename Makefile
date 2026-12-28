@@ -122,7 +122,7 @@ src/module_abi.h: $(MODULE_HEADERS) Makefile FORCE
 	printf '/* Made by the Makefile from the kernel headers and flags (module.h). */\n#pragma once\n#define MODULE_ABI "inos-%s"\n' $$abi > build/module_abi.h
 	@cmp -s build/module_abi.h $@ || cp build/module_abi.h $@
 
-build/module.c.o build/kexports.c.o build/procfs.c.o build/sys_admin.c.o build/main.c.o: src/module_abi.h
+build/module.c.o build/kexports.c.o build/procfs.c.o build/sys_security.c.o build/main.c.o: src/module_abi.h
 build/modsig.c.o: src/module_key.h
 
 # modules/NAME.c becomes /lib/modules/NAME.ko, and tests/modules/ is for moduletest.

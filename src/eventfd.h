@@ -5,7 +5,7 @@
 /* An eventfd: a 64-bit counter behind a descriptor. A write adds to it, and
    a read takes it (all of it, or 1 if it was made as a semaphore), waiting
    while it is 0. poll can wait for it, so one thread can wake another
-   that waits for descriptors. The system calls are in syscall.c. */
+   that waits for descriptors. The system calls are in sys_ipc.c. */
 
 struct eventfd;
 
