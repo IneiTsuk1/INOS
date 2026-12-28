@@ -6,7 +6,7 @@
 #include <inos/errno.h>
 #include <inos/syscalls.h>
 
-/* Version 1.2 */
+/* Version 1.3 */
 _Static_assert(SYS_READ == 0, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_WRITE == 1, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_OPEN == 2, "the ABI changed (docs/abi.md)");
@@ -409,7 +409,7 @@ _Static_assert(DENY_NETWORK == 4, "the ABI changed (docs/abi.md)");
 _Static_assert(DENY_SOUND == 8, "the ABI changed (docs/abi.md)");
 _Static_assert(DENY_PROGRAMS == 16, "the ABI changed (docs/abi.md)");
 _Static_assert(DENY_PROCESSES == 32, "the ABI changed (docs/abi.md)");
-_Static_assert(DENY_ALL >= 63, "the ABI changed (docs/abi.md)");
+_Static_assert(DENY_ALL >= 127, "the ABI changed (docs/abi.md)");
 _Static_assert(DENY_AT_EXEC == 1, "the ABI changed (docs/abi.md)");
 _Static_assert(CAP_FILES == 1, "the ABI changed (docs/abi.md)");
 _Static_assert(CAP_READ_FILES == 2, "the ABI changed (docs/abi.md)");
@@ -765,3 +765,25 @@ _Static_assert(offsetof(struct log_record, program) == 48, "the ABI changed (doc
 _Static_assert(sizeof(((struct log_record *)0)->program) == 16, "the ABI changed (docs/abi.md)");
 _Static_assert(offsetof(struct log_record, topic) == 64, "the ABI changed (docs/abi.md)");
 _Static_assert(sizeof(((struct log_record *)0)->topic) == 16, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_DEVICE_WATCH == 215, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_AUDIO_OPEN == 216, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_AUDIO_CONTROL == 217, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_CHANNEL_APP == 218, "the ABI changed (docs/abi.md)");
+_Static_assert(AUDIO_PLAY == 1, "the ABI changed (docs/abi.md)");
+_Static_assert(AUDIO_RECORD == 2, "the ABI changed (docs/abi.md)");
+_Static_assert(AUDIO_DRAIN == 1, "the ABI changed (docs/abi.md)");
+_Static_assert(AUDIO_DROP == 2, "the ABI changed (docs/abi.md)");
+_Static_assert(AUDIO_PAUSE == 3, "the ABI changed (docs/abi.md)");
+_Static_assert(AUDIO_VOLUME == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(AUDIO_QUEUED == 5, "the ABI changed (docs/abi.md)");
+_Static_assert(AUDIO_LOST == 6, "the ABI changed (docs/abi.md)");
+_Static_assert(DENY_MICROPHONE == 64, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(struct audio_format) >= 16, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct audio_format, size) == 0, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct audio_format *)0)->size) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct audio_format, direction) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct audio_format *)0)->direction) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct audio_format, rate) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct audio_format *)0)->rate) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct audio_format, channels) == 12, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct audio_format *)0)->channels) == 4, "the ABI changed (docs/abi.md)");

@@ -215,6 +215,12 @@ static bool wheel_init(void) {
     return wheel;
 }
 
+static bool present;
+
+bool mouse_present(void) {
+    return present;
+}
+
 bool mouse_init(int width, int height) {
     screen_width = width;
     screen_height = height;
@@ -242,6 +248,7 @@ bool mouse_init(int width, int height) {
     can_write();
     outb(PS2_DATA, config | CONFIG_MOUSE_IRQ);
     irq_register(12, mouse_irq);                    /* IRQ 12 is the mouse */
+    present = true;
     return true;
 }
 

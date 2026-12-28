@@ -4,8 +4,10 @@
    Windows+A. The mouse, or Tab and the arrows with Enter; Esc closes. The
    desktop starts it (user/desktop/shell.c), and puts glass under it. */
 #include "libc.h"
+#include "audio.h"
 #include "font.h"
 #include "icon.h"
+#include "netinfo.h"
 #include "notice.h"
 #include "panel.h"
 #include "settings.h"
@@ -55,17 +57,16 @@ static void keep_notice(const struct display_message *m, void *context) {
 
 static void look(void) {
     struct display_message m = { .type = DISPLAY_NOTICES };
-    char line[80], value[16];
+    struct network_state net;
+    char value[16];
     notice_count = all_count = 0;
     panel_ask(panel, &m, keep_notice, NULL);
     on[DARK] = setting_get(THEME_FILE, "base", value, sizeof(value)) && strcmp(value, "dark") == 0;
     on[QUIET] = setting_is_on(DESKTOP_FILE, "quiet", false);
     on[MOTION] = setting_is_on(DESKTOP_FILE, "animations", true);
     if (!sliding) volume = volume_get();
-    address[0] = '\0';
-    FILE *f = fopen("/proc/net", "re");
-    if (f && fgets(line, sizeof(line), f)) sscanf(line, "Address: %19s", address);
-    if (f) fclose(f);
+    network_look(&net);
+    snprintf(address, sizeof(address), "%s", net.address);
 }
 
 /* ---- Where things are ----------------------------------------------------------------- */

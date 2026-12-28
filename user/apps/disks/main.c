@@ -103,7 +103,7 @@ static void set_buttons(void) {
 static void refresh(void) {
     static struct volume before[MOST_VOLUMES];
     const struct volume *was = chosen();
-    char name[NAME_ROOM] = "";
+    char name[VOLUME_NAME] = "";
     if (was) snprintf(name, sizeof(name), "%s", was->name);
     memcpy(before, volumes, sizeof(before));
     memset(volumes, 0, sizeof(volumes));

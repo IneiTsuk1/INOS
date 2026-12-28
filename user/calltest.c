@@ -55,7 +55,7 @@ static long free_kb(void) {
 
 /* Every call that takes a pointer: `at` is the argument it is, `size` what the
    kernel moves there. The others are such that only the pointer is wrong. */
-enum { RW_FILE = -100, A_PIPE_IN, A_PIPE_OUT, A_DIR, A_UDP, A_TCP, A_UNIX, A_EVENT, A_CHANNEL, A_PTY, A_PATH, A_BUFFER };
+enum { RW_FILE = -100, A_PIPE_IN, A_PIPE_OUT, A_DIR, A_UDP, A_TCP, A_UNIX, A_EVENT, A_CHANNEL, A_SERVER, A_AUDIO_OUT, A_AUDIO_IN, A_DEVICES, A_PTY, A_PATH, A_BUFFER };
 
 static const struct pointer {
     short nr;
@@ -149,6 +149,11 @@ static const struct pointer {
     { SYS_CHANNEL_SEND, "channel_send", 1, IN, 64, { A_CHANNEL, 0, 64, -1 } },
     { SYS_CHANNEL_RECEIVE, "channel_receive", 1, OUT, 64, { A_CHANNEL, 0, 64, 0 } },
     { SYS_CHANNEL_PEER, "channel_peer", 1, OUT, 16, { A_CHANNEL, 0 } },
+    { SYS_CHANNEL_APP, "channel_app", 1, OUT, 1, { A_SERVER, 0, 128 } },
+    { SYS_AUDIO_OPEN, "audio_open", 0, IN | SIZED, sizeof(struct audio_format), { 0 } },
+    { SYS_WRITE, "write to a stream of sound", 1, IN, 64, { A_AUDIO_OUT, 0, 64 } },
+    { SYS_READ, "read from a stream of sound", 1, OUT, 64, { A_AUDIO_IN, 0, 64 } },
+    { SYS_READ, "read which devices changed", 1, OUT, 8, { A_DEVICES, 0, 8 } },
     { SYS_SOCKETPAIR, "socketpair", 1, OUT, 8, { SOCK_STREAM, 0 } },
     { SYS_UNIX_BIND, "unix_bind", 1, IN, 0, { A_UNIX, 0 } },
     { SYS_UNIX_CONNECT, "unix_connect", 1, IN, 0, { A_UNIX, 0 } },
@@ -160,7 +165,7 @@ static const struct pointer {
     { SYS_LOG_READ, "log_read", 0, IN | SIZED, sizeof(struct log_query), { 0 } },
 };
 
-static long stand_in[12];
+static long stand_in[A_BUFFER - RW_FILE + 1];
 
 static void open_stand_ins(void) {
     static uint8_t buffer[PAGE] __attribute__((aligned(PAGE)));
@@ -184,7 +189,14 @@ static void open_stand_ins(void) {
     SET(A_EVENT, CALL(SYS_EVENTFD, 0, EFD_NONBLOCK, 0, 0, 0));
     int l = (int)CALL(SYS_CHANNEL_LISTEN, "/calltest", 0, 0, 0, 0);
     SET(A_CHANNEL, CALL(SYS_CHANNEL_CONNECT, "/calltest", 0, 0, 0, 0));
-    (void)l;
+    SET(A_SERVER, CALL(SYS_CHANNEL_ACCEPT, l, 0, 0, 0, 0));
+    struct audio_format format = { .size = sizeof(format), .direction = AUDIO_PLAY, .rate = 48000, .channels = 2 };
+    SET(A_AUDIO_OUT, CALL(SYS_AUDIO_OPEN, &format, 0, 0, 0, 0));
+    format.direction = AUDIO_RECORD;
+    SET(A_AUDIO_IN, CALL(SYS_AUDIO_OPEN, &format, 0, 0, 0, 0));
+    int watch = (int)CALL(SYS_DEVICE_WATCH, 0, 0, 0, 0, 0);
+    fcntl(watch, F_SETFL, O_NONBLOCK);           /* nothing will change */
+    SET(A_DEVICES, watch);
     CALL(SYS_OPENPTY, two, 0, 0, 0, 0);
     SET(A_PTY, two[0]);
     SET(A_PATH, "/tmp/calltest");

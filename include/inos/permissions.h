@@ -10,6 +10,7 @@
     PERMISSION("files",      DENY_READ | DENY_WRITE, "Read, change and delete all your files") \
     PERMISSION("network",    DENY_NETWORK,           "Use the network")                        \
     PERMISSION("sound",      DENY_SOUND,             "Play sound")                             \
+    PERMISSION("microphone", DENY_MICROPHONE,        "Record sound")                           \
     PERMISSION("programs",   DENY_PROGRAMS,          "Start other programs")                   \
     PERMISSION("processes",  DENY_PROCESSES,         "End and slow down other programs")       \
     PERMISSION("all",        DENY_ALL,               "Everything that you may do")

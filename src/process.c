@@ -30,8 +30,8 @@ static void status_put(struct child_status *st) {
     if (st && __atomic_sub_fetch(&st->refs, 1, __ATOMIC_ACQ_REL) == 0) kfree(st);
 }
 
-/* The program `given` names, and what its app must do without. */
-static bool find_program(const char *cwd, const char *given, struct vfs_node *file, uint32_t *app_denied) {
+/* The program `given` names, and its app. */
+static bool find_program(const char *cwd, const char *given, struct vfs_node *file, struct program_app *app) {
     char path[PATH_MAX];
     bool found = false;
     bool bare = true;
@@ -39,9 +39,9 @@ static bool find_program(const char *cwd, const char *given, struct vfs_node *fi
     if (bare && strlen(given) + 6 < sizeof(path)) {
         memcpy(path, "/bin/", 5);                /* a bare name: a program in /bin */
         memcpy(path + 5, given, strlen(given) + 1);
-        found = manifest_find_program(path, file, app_denied);
+        found = manifest_find_program(path, file, app);
     }
-    if (!found) found = path_resolve(cwd, given, path) && manifest_find_program(path, file, app_denied);
+    if (!found) found = path_resolve(cwd, given, path) && manifest_find_program(path, file, app);
     return found && !file->is_directory;
 }
 
@@ -137,8 +137,8 @@ static bool setup_child(struct thread *child, void *arg) {
 int64_t process_spawn(const char *path, const char *args, const int fds[3], int nice) {
     struct thread *me = process_current();
     struct vfs_node file;
-    uint32_t app_denied;
-    if (!find_program(me->cwd, path, &file, &app_denied)) return -ENOENT;
+    struct program_app app;
+    if (!find_program(me->cwd, path, &file, &app)) return -ENOENT;
     if (!perm_may(&file, PERM_EXEC)) return -EACCES;
     struct child_status *st;
     int slot = new_child_record(me, &st);
@@ -147,7 +147,7 @@ int64_t process_spawn(const char *path, const char *args, const int fds[3], int 
     struct spawn_setup setup = { me, fds, nice, st };
     struct program_io io = { me->prints_for, NULL, 0, me->keyboard_input, me->env, NULL,
                              setup_child, &setup, NULL };
-    int id = user_run_program(file.name, &file, app_denied, args, me->cwd, &io);
+    int id = user_run_program(file.name, &file, &app, args, me->cwd, &io);
     if (id < 0) {
         drop_child_record(me, slot, st);
         return -ENOMEM;
@@ -412,9 +412,9 @@ int64_t process_execve(const char *given, struct program_args *args) {
     if (me->owner) return -EBUSY;
     char path[PATH_MAX];
     struct vfs_node file;
-    uint32_t app_denied;
+    struct program_app app;
     if (!path_resolve(me->cwd, given, path)) return -ENAMETOOLONG;
-    if (!manifest_find_program(path, &file, &app_denied)) return path_error(path);
+    if (!manifest_find_program(path, &file, &app)) return path_error(path);
     if (file.is_directory || !perm_may(&file, PERM_EXEC)) return -EACCES;
     /* POSIX: the other threads end first. Wait until they are freed:
        they use the address space that is about to go. */
@@ -429,5 +429,5 @@ int64_t process_execve(const char *given, struct program_args *args) {
     }
     me->threads_ending = false;                 /* the new program may make threads */
     char folder[VFS_NAME_MAX] = { 0 };
-    return user_exec(me, &file, app_denied, args, program_name(path, folder, sizeof(folder)));  /* returns only on failure */
+    return user_exec(me, &file, &app, args, program_name(path, folder, sizeof(folder)));  /* returns only on failure */
 }

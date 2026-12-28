@@ -26,6 +26,8 @@ enum file_kind {
     FILE_PTY_SLAVE,                 /* ... and the end programs run on  */
     FILE_EVENT,                     /* a counter (eventfd)              */
     FILE_UNIX,                      /* a Unix socket                    */
+    FILE_AUDIO,                     /* a stream of sound (audio_open)   */
+    FILE_DEVICES,                   /* tells when a device comes or goes */
 };
 
 /* An open file: what open, pipe or socket made. Descriptors point at it
@@ -43,9 +45,11 @@ struct open_file {
     struct pty *pty;                /* FILE_PTY_MASTER and _SLAVE only   */
     struct eventfd *event;          /* FILE_EVENT only                   */
     struct unix_socket *unix_socket;    /* FILE_UNIX only                */
+    struct sound_stream *audio;     /* FILE_AUDIO only                  */
     bool timed;                     /* FILE_SOCKET: its reads give up after a time */
     uint64_t offset;                /* where the next read or write goes; a
-                                       directory: the next entry's number */
+                                       directory: the next entry's number;
+                                       FILE_DEVICES: the last change it told */
     int flags;                      /* O_ACCMODE bits, O_APPEND, O_NONBLOCK */
     int refs;                       /* descriptors that share it          */
 };
@@ -99,7 +103,7 @@ void drop_file(void *file);
 int64_t close_fd(uint64_t fd);
 
 /* read and write for the kinds that have their own (sys_net.c, sys_ipc.c,
-   sys_device.c). */
+   sys_audio.c, sys_device.c). */
 struct net_addr;
 int64_t socket_read(const struct open_file *file, uint64_t buffer, uint64_t length, uint64_t address);
 int64_t socket_write(const struct open_file *file, uint64_t data, uint64_t length, struct net_addr to,
@@ -108,4 +112,7 @@ int64_t event_read(struct open_file *file, uint64_t buffer, uint64_t length);
 int64_t event_write(struct open_file *file, uint64_t data, uint64_t length);
 int64_t unix_read(struct open_file *file, uint64_t buffer, uint64_t length, int flags, uint64_t fd_address);
 int64_t unix_write(struct open_file *file, uint64_t data, uint64_t length, int flags, struct open_file *carried);
+int64_t audio_read(struct open_file *file, uint64_t buffer, uint64_t length);
+int64_t audio_write(struct open_file *file, uint64_t data, uint64_t length);
+int64_t device_watch_read(struct open_file *file, uint64_t buffer, uint64_t length);
 int64_t read_input_events(struct open_file *file, uint64_t buffer, uint64_t length);

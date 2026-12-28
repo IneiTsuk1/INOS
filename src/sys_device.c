@@ -1,10 +1,11 @@
-/* System calls for devices: the display with its keyboard and mouse, and
-   terminals (ioctl, openpty). A program reads and writes most others as files
+/* System calls for devices: the display with its keyboard and mouse, which
+   devices there are, and terminals (ioctl, openpty). Sound is in sys_audio.c. A program reads and writes most others as files
    in /dev (devfs.c). */
 #include "syscall_internal.h"
 #include "open_file.h"
 #include "caps.h"
 #include "console.h"
+#include "devices.h"
 #include "display.h"
 #include "heap.h"
 #include "pty.h"
@@ -74,6 +75,33 @@ int64_t read_input_events(struct open_file *file, uint64_t buffer, uint64_t leng
     int64_t n = display_read(events, (int)count, file->flags & O_NONBLOCK);
     if (n <= 0) return n;
     return copy_to_user(buffer, events, (uint64_t)n * sizeof(events[0])) ? n * (int64_t)sizeof(events[0]) : -EFAULT;
+}
+
+/* ---- Which devices there are ------------------------------------------------- */
+
+/* device_watch(): a descriptor that can be read (and poll says so) each time the
+   list in /proc/devices has changed since the last read. */
+int64_t sys_device_watch(struct interrupt_frame *f) {
+    (void)f;
+    struct open_file *file = new_file(FILE_DEVICES, O_RDONLY);
+    if (file == NULL) return -ENOMEM;
+    file->offset = devices_generation();
+    int64_t fd = install_file(file, true);
+    if (fd < 0) free_file(file);
+    return fd;
+}
+
+/* Gives the number of the newest change, as a uint64_t. */
+int64_t device_watch_read(struct open_file *file, uint64_t buffer, uint64_t length) {
+    uint64_t now;
+    if (length < sizeof(now)) return -EINVAL;
+    if (!user_buffer_ok(buffer, sizeof(now), true)) return -EFAULT;
+    int64_t error = devices_wait(file->offset, file->flags & O_NONBLOCK);
+    if (error) return error;
+    now = devices_generation();
+    if (!copy_to_user(buffer, &now, sizeof(now))) return -EFAULT;
+    file->offset = now;
+    return sizeof(now);
 }
 
 /* ---- Terminals --------------------------------------------------------------- */

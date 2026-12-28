@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include "usb.h"
+#include "devices.h"
 #include "heap.h"
 #include "keyboard.h"
 #include "inos/abi.h"
@@ -180,6 +181,7 @@ static void hid_thread(void *arg) {
             if (h->empty >= MOST_EMPTY) {       /* each failure is work for the controller too */
                 kprintf("USB: port %s: sends nothing but failures: not asked again\n", usb_port_name(h->device));
                 let_go(h);
+                devices_changed();
                 continue;
             }
             if (h->repeat_key && tsc_now() >= h->repeat_at) {
@@ -216,7 +218,22 @@ static bool hid_probe(struct usb_device *d, const struct usb_interface_descripto
     static bool started;                /* one thread for all, from the first one on */
     if (!started) started = thread_create("usbhid", hid_thread, NULL) >= 0;
     kprintf("USB: port %s: %s\n", usb_port_name(d), h->protocol == HID_KEYBOARD ? "keyboard" : "mouse");
+    devices_changed();
     return true;
+}
+
+void usb_hid_devices(void) {
+    mutex_lock(&hids_lock);
+    for (int i = 0; i < MAX_HID; i++) {
+        if (hids[i].device == NULL) continue;
+        bool keyboard = hids[i].protocol == HID_KEYBOARD;
+        char name[24] = "usb";
+        size_t n = strlen(usb_port_name(hids[i].device));
+        if (n > sizeof(name) - 4) n = sizeof(name) - 4;
+        memcpy(name + 3, usb_port_name(hids[i].device), n);     /* "usb5.2"; the rest is 0 */
+        device_line(keyboard ? "keyboard" : "mouse", name, NULL, "ready", true, keyboard ? "USB keyboard" : "USB mouse");
+    }
+    mutex_unlock(&hids_lock);
 }
 
 static void hid_removed(struct usb_device *d) {
@@ -225,6 +242,7 @@ static void hid_removed(struct usb_device *d) {
         if (hids[i].device == d) let_go(&hids[i]);
     }
     mutex_unlock(&hids_lock);
+    devices_changed();
 }
 
 const struct usb_class_driver usb_hid_driver = { "hid", hid_probe, hid_removed };

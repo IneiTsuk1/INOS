@@ -155,6 +155,7 @@ struct thread {
     uint32_t denied_at_exec;    /* and what the next program it becomes or starts does */
     uint32_t caps_dropped;      /* CAP_ bits it can never have again (caps.h) */
     uint32_t caps_kept;         /* and those it has without being root */
+    char app[PATH_MAX];         /* the folder of the app that its program is of (manifest.h), or "" */
     struct rlimit limits[RLIMIT_NLIMITS];
     struct thread *wait_queue_next;   /* in a wait_queue, while waiting */
     /* Demand paging (mmap.c): its mmap regions, where the next one goes,

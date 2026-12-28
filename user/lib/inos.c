@@ -126,6 +126,10 @@ int channel_peer(int channel, struct channel_peer *peer) {
     return (int)__syscall_ret(__syscall2(SYS_CHANNEL_PEER, channel, peer));
 }
 
+int channel_app(int channel, char *folder, size_t size) {
+    return (int)__syscall_ret(__syscall3(SYS_CHANNEL_APP, channel, (long)folder, (long)size));
+}
+
 int eventfd(unsigned count, int flags) { return (int)__syscall_ret(__syscall2(SYS_EVENTFD, count, flags)); }
 int eventfd_read(int fd, eventfd_t *value) { return read(fd, value, sizeof(*value)) == sizeof(*value) ? 0 : -1; }
 int eventfd_write(int fd, eventfd_t value) { return write(fd, &value, sizeof(value)) == sizeof(value) ? 0 : -1; }

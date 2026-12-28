@@ -2,6 +2,7 @@
    `app run texteditor [FILE]` */
 #include "libc.h"
 #include "dialog.h"
+#include "files.h"
 #include "ui.h"
 
 #define LOW_H   26                      /* the line at the bottom */
@@ -85,16 +86,8 @@ static struct timespec time_of(const char *file) {
 
 static bool write_to(const char *file) {
     const char *text = ui_text(&area);
-    size_t n = strlen(text);
-    FILE *f = fopen(file, "we");
-    bool ok = f && fwrite(text, 1, n, f) == n;
-    int error = errno;
-    if (f && fclose(f) != 0 && ok) {
-        ok = false;
-        error = errno;
-    }
-    if (!ok) {
-        dialog_message(&ui, "Not saved", strerror(error));
+    if (files_save(file, text, strlen(text)) < 0) {
+        dialog_message(&ui, "Not saved", strerror(errno));
         return false;
     }
     if (file != path) snprintf(path, sizeof(path), "%s", file);
@@ -142,33 +135,22 @@ static void set_text(const char *text, const char *file) {
 }
 
 static void load(const char *file) {
-    struct stat st;
-    char *text = NULL;
-    const char *problem = NULL;
-    int fd = open(file, O_RDONLY | O_CLOEXEC);
-    if (fd < 0 && errno == ENOENT) {            /* a new file with this name */
+    size_t length;
+    char *text = files_load(file, UI_AREA_MAX, &length);
+    if (text == NULL && errno == ENOENT) {      /* a new file with this name */
         set_text("", file);
         tell("A new file");
         return;
     }
-    if (fd < 0 || fstat(fd, &st) < 0) problem = strerror(errno);
-    else if (!S_ISREG(st.st_mode)) problem = "This is not a file.";
-    else if (st.st_size > UI_AREA_MAX) problem = "This file is too big: 4 MB is the most.";
-    else if ((text = malloc((size_t)st.st_size + 1)) == NULL) problem = strerror(errno);
-    size_t used = 0;
-    for (ssize_t n; problem == NULL && used < (size_t)st.st_size; used += (size_t)n) {
-        n = read(fd, text + used, (size_t)st.st_size - used);
-        if (n < 0) problem = strerror(errno);
-        if (n <= 0) break;
+    if (text == NULL) {
+        dialog_message(&ui, "Not opened", errno == EFBIG ? "This file is too big: 4 MB is the most." :
+                                          errno == EINVAL ? "This is not a file." : strerror(errno));
+    } else if (strlen(text) != length) {
+        dialog_message(&ui, "Not opened", "This is not a text file.");
+    } else {
+        set_text(text, file);
     }
-    if (problem == NULL) {
-        text[used] = '\0';
-        if (strlen(text) != used) problem = "This is not a text file.";
-    }
-    if (problem) dialog_message(&ui, "Not opened", problem);
-    else set_text(text, file);
     free(text);
-    if (fd >= 0) close(fd);
 }
 
 static void open_other(void) {

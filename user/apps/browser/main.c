@@ -10,6 +10,7 @@
 #include "html.h"
 #include "layout.h"
 #include "picture.h"
+#include "settings.h"
 #include "theme.h"
 #include "ui.h"
 
@@ -48,6 +49,8 @@ static struct ui_widget view = UI_DRAWING_INIT(draw_page);
 static struct page page = { .base = -1 };
 static struct layout layout;
 static char base[URL_MAX];              /* where the page's links start from */
+#define SMALLEST 10                     /* the text */
+#define LARGEST  32
 static int text_size;
 
 /* Where we have been; `now` is the one that shows, or is on its way. `web`:
@@ -319,9 +322,17 @@ static void follow(const char *link) {
 /* ---- The window ------------------------------------------------------------------------------------------- */
 
 static void set_size(int size) {
-    if (size < 10 || size > 32 || size == text_size) return;
+    if (size < SMALLEST || size > LARGEST || size == text_size) return;
     text_size = size;
     lay_out_again();
+}
+
+/* The user's choice, which stays; or what the theme says again. */
+static void choose_size(int size, bool usual) {
+    char text[8];
+    set_size(size);
+    snprintf(text, sizeof(text), "%d", text_size);
+    app_setting_set("text_size", usual ? NULL : text);
 }
 
 /* False: it closes. */
@@ -336,9 +347,9 @@ static bool press_key(int key, int modifiers) {
     else if (key == 27) stop();
     else if ((key == KEY_LEFT && alt) || key == '\b') go_along(-1);
     else if (key == KEY_RIGHT && alt) go_along(1);
-    else if (ctrl && (key == '+' || key == '=')) set_size(text_size + 2);
-    else if (ctrl && key == '-') set_size(text_size - 2);
-    else if (ctrl && key == '0') set_size(theme()->text_size + 2);
+    else if (ctrl && (key == '+' || key == '=')) choose_size(text_size + 2, false);
+    else if (ctrl && key == '-') choose_size(text_size - 2, false);
+    else if (ctrl && key == '0') choose_size(theme()->text_size + 2, true);
     else if (key == KEY_DOWN) scroll_to(view.top + STEP);
     else if (key == KEY_UP) scroll_to(view.top - STEP);
     else if (key == KEY_PAGE_DOWN || key == ' ') scroll_to(view.top + screenful);
@@ -359,7 +370,7 @@ static bool look(void) {
 }
 
 int main(int argc, char **argv) {
-    char url[URL_MAX];
+    char url[URL_MAX], saved[8];
     if (ui_open(&ui, "Web Browser", 860, 600, WINDOW_RESIZABLE) < 0) {
         fprintf(stderr, "browser: no desktop\n");
         return 1;
@@ -367,6 +378,10 @@ int main(int argc, char **argv) {
     struct ui_widget *all[] = { &view, &back, &forward, &home, &again, &address, &status };
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) ui_add(&ui, all[i]);
     text_size = theme()->text_size + 2;
+    if (app_setting_get("text_size", saved, sizeof(saved))) {
+        int size = atoi(saved);
+        if (size >= SMALLEST && size <= LARGEST) text_size = size;
+    }
     place();
     go_to(argc > 1 && url_typed(argv[1], url) ? url : "about:start", false);
     ui_focus(&ui, argc > 1 ? &view : &address);

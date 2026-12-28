@@ -26,6 +26,7 @@ SAME(DISPLAY_OPEN, 1); SAME(DISPLAY_UPDATE, 2); SAME(DISPLAY_RESIZE, 3); SAME(DI
 SAME(DISPLAY_PASTE, 5); SAME(DISPLAY_TITLE, 6); SAME(DISPLAY_DRAG, 7); SAME(DISPLAY_ACCEPT, 8);
 SAME(DISPLAY_ICON, 9); SAME(DISPLAY_FRAME, 10); SAME(EVENT_FRAME, 12);       /* version 2 */
 SAME(DISPLAY_NOTIFY, 11); SAME(EVENT_THEME, 13);      /* version 3 */
+SAME(DISPLAY_SETTING, 12); SAME(DISPLAY_ANSWER, 52);    /* version 4 */
 SAME(NOTICE_TEXT_AT, 32); SAME(NOTICE_ICON_AT, 104);
 SAME(DISPLAY_OPENED, 50); SAME(DISPLAY_EVENT, 51);
 SAME(EVENT_KEY, 1); SAME(EVENT_MOUSE, 2); SAME(EVENT_CLOSE, 3); SAME(EVENT_RESIZE, 4); SAME(EVENT_FOCUS, 5);
@@ -143,6 +144,16 @@ int main(void) {
     check("a notification is kept", hear(manager, m, 151, 0) && strcmp((char *)&m[TEXT], "apitest") == 0 &&
           strcmp((char *)&m[TEXT] + 32, "without a window") == 0);
     close(manager);
+
+    channel = open_as(4, m);
+    check("a version 4 program opens a window", m[ERROR] == 0 && m[VERSION] >= 4);
+    close(channel);
+    int32_t setting[NUMBERS] = { [TYPE] = 12, [VERSION] = 4, [KEY] = 0 };
+    strcpy((char *)&setting[TEXT], "size");
+    channel = channel_connect("/display");
+    say(channel, setting, -1);
+    check("asks for a setting, which only apps have", hear(channel, m, 52, 0) && m[ERROR] == EPERM);
+    close(channel);
 
     close(open_as(DISPLAY_VERSION + 1, m));
     check("a newer program is told that this desktop is too old", m[ERROR] == EOPNOTSUPP && m[VERSION] == DISPLAY_VERSION);

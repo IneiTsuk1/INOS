@@ -28,6 +28,7 @@
 #include "shell.h"
 #include "init.h"
 #include "devguard.h"
+#include "devices.h"
 #include "iommu.h"
 #include "ksyms.h"
 #include "module.h"
@@ -285,6 +286,7 @@ __attribute__((noreturn, no_stack_protector)) static void kmain_continue(void) {
     bool have_disk = storage_init() > 0;
     usb_init();                             /* USB keyboards, mice and sticks (item 52) */
     bool have_files = storage_mount_boot();
+    devices_init();
     usb_watch();                            /* and those that are plugged in later */
     if (!power_init()) kprintf("ACPI: no power button events\n");   /* after storage: a press syncs */
     /* A fixed address instead of DHCP's, if /etc/network says so (item 59). */

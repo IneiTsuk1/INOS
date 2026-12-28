@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "path.h"
 
 /* What an app may do is in the manifest in its folder (docs/apps.md). The
    kernel reads it itself each time a program from an app's folder starts, so
@@ -10,10 +11,15 @@
 
 struct vfs_node;
 
-/* Find the program at `path` (a whole path), as vfs_find does, and what its
-   app must do without (DENY_ bits): 0 for a program that is not in an app's
-   folder. */
-bool manifest_find_program(const char *path, struct vfs_node *file, uint32_t *denied);
+/* The app that a program belongs to. */
+struct program_app {
+    uint32_t denied;                /* what it must do without (DENY_ bits)    */
+    char folder[PATH_MAX];          /* "/apps/calculator"; or "": it is no app */
+};
+
+/* Find the program at `path` (a whole path), as vfs_find does, and its
+   app: nothing is denied to a program that is in no app's folder. */
+bool manifest_find_program(const char *path, struct vfs_node *file, struct program_app *app);
 
 /* The folder of the app that the file at `path` belongs to: how many of its
    characters name it. 0 if it is in none. */

@@ -67,7 +67,7 @@
      k  a struct inos_stack             q  a struct spawn_request
      c  an ioctl request                F  a command of fcntl
      x  a futex operation               y  a socket type
-     j  a struct sched_attr
+     j  a struct sched_attr            E  a struct audio_format
      L  a struct log_message            Q  a struct log_query
      e  code for a thread, which ends at once
    and before them, ! for a call that would spoil the child for the others:
@@ -139,6 +139,8 @@ static const struct call calls[] = {
     { SYS_DISPLAY_PRESENT, "display_present", "fnnss" }, { SYS_DISPLAY_CURSOR, "display_cursor", "fnnn" },
     { SYS_DISPLAY_INFO, "display_info", "fK" }, { SYS_DENY, "deny", "!nn" },
     { SYS_MODULE_LOAD, "module_load", "p" }, { SYS_MODULE_UNLOAD, "module_unload", "z" },
+    { SYS_DEVICE_WATCH, "device_watch", "" }, { SYS_AUDIO_OPEN, "audio_open", "E" },
+    { SYS_AUDIO_CONTROL, "audio_control", "fnn" }, { SYS_CHANNEL_APP, "channel_app", "CKs" },
     { SYS_LOG_WRITE, "log_write", "L" }, { SYS_LOG_READ, "log_read", "Q" },
 };
 #define CALL_COUNT ((int)(sizeof(calls) / sizeof(calls[0])))
@@ -384,6 +386,15 @@ static long shaped(struct fuzzer *f, char kind) {
         put(at, &ss, sizeof(ss));
         return (long)at;
     }
+    case 'E': {
+        static const uint32_t rates[] = { 48000, 44100, 4000, 192000, 0, UINT32_MAX };
+        struct audio_format a = { .size = below(f, 8) ? sizeof(a) : (uint32_t)below(f, PAGE + 2),
+                                  .direction = 1 + (uint32_t)below(f, 2) + (below(f, 16) == 0 ? 7 : 0),
+                                  .rate = PICK(f, rates), .channels = (uint32_t)below(f, 4) };
+        uint8_t *at = place(f, sizeof(a));
+        put(at, &a, sizeof(a));
+        return (long)at;
+    }
     case 'j': {
         static const uint32_t sizes[] = { sizeof(struct sched_attr), 0, 31, 40, PAGE, PAGE + 1 };
         static const uint32_t policies[] = { SCHED_NORMAL, SCHED_IDLE, SCHED_DEADLINE, 1 };
@@ -543,6 +554,11 @@ static void open_everything(struct fuzzer *f) {
         if (i < 3) RAW(SYS_BIND, network[i], 1 + below(f, 4), 0);
     }
     RAW(SYS_LISTEN, network[2], 4, 0);
+    for (uint32_t way = AUDIO_PLAY; way <= AUDIO_RECORD; way++) {
+        struct audio_format format = { sizeof(format), way, 48000, 2 };
+        RAW(SYS_AUDIO_OPEN, &format, 0, 0);
+    }
+    RAW(SYS_DEVICE_WATCH, 0, 0, 0);
 #undef RAW
     for (int fd = 3; fd < 44; fd++) {
         int flags = fcntl(fd, F_GETFL);

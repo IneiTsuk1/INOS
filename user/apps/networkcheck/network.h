@@ -1,17 +1,8 @@
-/* Network: how this machine is connected, and the questions that find out
-   what is wrong when it is not. */
+/* Network: how this machine is connected (netinfo.h), and the questions that
+   find out what is wrong when it is not. */
 #pragma once
 #include "libc.h"
-
-/* What /proc/net and /proc/netcard say. */
-struct card {
-    bool there, linked;                 /* a network card; its cable */
-    char address[16], netmask[16], router[16], dns[16];     /* or "" */
-    char mac[18];
-    unsigned lease;                     /* seconds; 0: not from DHCP */
-    unsigned long sent, received;       /* frames */
-};
-void card_look(struct card *out);
+#include "netinfo.h"
 
 /* ---- Questions ----
    They take seconds, so a thread of its own asks them. It adds a line for each

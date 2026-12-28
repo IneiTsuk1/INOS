@@ -153,5 +153,9 @@ GitHub Actions, fails when it is out of date.
 | 212 | `SYS_DENY` | `deny` | 2 | `sys_deny` | [src/sys_security.c](../src/sys_security.c) | inos's own |
 | 213 | `SYS_MODULE_LOAD` | `module_load` | 1 | `sys_module_load` | [src/sys_security.c](../src/sys_security.c) | inos's own |
 | 214 | `SYS_MODULE_UNLOAD` | `module_unload` | 1 | `sys_module_unload` | [src/sys_security.c](../src/sys_security.c) | inos's own |
+| 215 | `SYS_DEVICE_WATCH` | `device_watch` | 0 | `sys_device_watch` | [src/sys_device.c](../src/sys_device.c) | inos's own |
+| 216 | `SYS_AUDIO_OPEN` | `audio_open` | 1 | `sys_audio_open` | [src/sys_audio.c](../src/sys_audio.c) | inos's own |
+| 217 | `SYS_AUDIO_CONTROL` | `audio_control` | 3 | `sys_audio_control` | [src/sys_audio.c](../src/sys_audio.c) | inos's own |
+| 218 | `SYS_CHANNEL_APP` | `channel_app` | 3 | `sys_channel_app` | [src/sys_ipc.c](../src/sys_ipc.c) | inos's own |
 | 240 | `SYS_BUGGY_PEEK` | `buggy_peek` | 1 | `sys_buggy_peek` | [src/syscall.c](../src/syscall.c) | inos's own |
 | 241 | `SYS_BUGGY_CALL` | `buggy_call` | 1 | `sys_buggy_call` | [src/syscall.c](../src/syscall.c) | inos's own |

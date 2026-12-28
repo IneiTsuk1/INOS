@@ -4,6 +4,7 @@
    settings, with a dot when there is a new notification. The desktop
    starts it (user/desktop/shell.c), and puts glass under it. */
 #include "libc.h"
+#include "audio.h"
 #include "font.h"
 #include "icon.h"
 #include "panel.h"

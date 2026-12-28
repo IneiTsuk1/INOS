@@ -397,8 +397,8 @@ static void run_program(int argc, char **argv, bool wait, struct cpu_times *time
     shell_join(argc, argv, 2, args, sizeof(args));
 
     struct vfs_node file;
-    uint32_t app_denied;                        /* an app has its limits here too */
-    if (!manifest_find_program(path, &file, &app_denied) || file.is_directory) {
+    struct program_app app;                     /* an app has its limits here too */
+    if (!manifest_find_program(path, &file, &app) || file.is_directory) {
         shell_error("No such program: %s\n", path);
         return;
     }
@@ -420,7 +420,7 @@ static void run_program(int argc, char **argv, bool wait, struct cpu_times *time
         }
         if (ends.in == NULL) io.keyboard = !shell_given_input(&io.input, &io.input_length);
     }
-    int id = user_run_program(file.name, &file, app_denied, args, shell_cwd(), &io);
+    int id = user_run_program(file.name, &file, &app, args, shell_cwd(), &io);
     if (wait) shell_close_input();               /* only the program reads the pipe now */
     if (id < 0) {
         shell_error("Could not start %s\n", path);

@@ -86,19 +86,19 @@ TEST(capability_sets) {
 TEST(set_user_id_programs) {
     struct vfs_node su = { .mode = 04755, .uid = 0, .gid = 0 };
     struct thread *me = become(1000, 0, 0);
-    caps_new_program(me, &su, 0);
+    caps_new_program(me, &su, &(struct program_app){ 0 });
     CHECK_INT(me->euid, 0);
     CHECK_INT(me->uid, 1000);
     me = become(1000, CAP_POWER, 0);            /* it would be root with something missing */
-    caps_new_program(me, &su, 0);
+    caps_new_program(me, &su, &(struct program_app){ 0 });
     CHECK_INT(me->euid, 1000);
     me = become(1000, 0, 0);
-    caps_new_program(me, &su, DENY_SOUND);      /* an app's limits come first */
+    caps_new_program(me, &su, &(struct program_app){ .denied = DENY_SOUND });      /* an app's limits come first */
     CHECK_INT(me->euid, 1000);
     CHECK_INT(me->denied, DENY_SOUND);
     me = become(1000, 0, 0);
     me->denied_at_exec = DENY_WRITE;
-    caps_new_program(me, &su, DENY_READ);
+    caps_new_program(me, &su, &(struct program_app){ .denied = DENY_READ });
     CHECK_INT(me->denied, DENY_READ | DENY_WRITE);
     CHECK_INT(me->denied_at_exec, 0);
     become(0, 0, 0);

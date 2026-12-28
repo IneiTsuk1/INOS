@@ -1,5 +1,7 @@
 #include "desktop.h"
+#include "apps.h"
 #include "session.h"
+#include "settings.h"
 
 /* A connected program. It has a window once it has sent DISPLAY_OPEN, or one
    that is not in the pile (panels.c) after DISPLAY_PANEL. */
@@ -296,6 +298,73 @@ static bool panel_message(struct client *c, const struct display_message *m, int
     return false;
 }
 
+/* ---- What an app may ask, also one that does without some permission ----
+   What it says about itself counts for nothing: the kernel knows from which app's
+   folder the program came that connected. */
+
+#define APP_SETTINGS     ".settings"        /* in the home directory */
+#define APP_SETTINGS_MAX 8192               /* bytes, of one app */
+
+/* The installed app that has this channel, if it is of the user whose desktop this is. */
+static bool app_of(const struct client *c, struct app_info *out) {
+    struct channel_peer who;
+    char folder[128];
+    if (login_screen || channel_peer(c->channel, &who) < 0 || who.uid != geteuid() ||
+        channel_app(c->channel, folder, sizeof(folder)) <= 0) return false;
+    /* Anyone can make a folder with that name somewhere else. */
+    return apps_find(strrchr(folder, '/') + 1, out) && strcmp(out->dir, folder) == 0;
+}
+
+static bool setting_name_ok(const char *name) {
+    for (const char *p = name; *p; p++) if (!isalnum((unsigned char)*p) && !strchr(".-_", *p)) return false;
+    return name[0] != '\0';
+}
+
+static bool setting_value_ok(const char *value) {
+    size_t n = strlen(value);
+    for (const char *p = value; *p; p++) if (iscntrl((unsigned char)*p)) return false;
+    return n == 0 || (value[0] != ' ' && value[n - 1] != ' ');
+}
+
+/* An errno value, or 0. */
+static int app_setting(const struct client *c, struct display_message *m) {
+    struct app_info app;
+    struct stat st;
+    char file[sizeof(APP_SETTINGS) + APP_NAME_MAX], path[PATH_MAX], old[APP_SETTING_MAX];
+    const char *home = getenv("HOME");
+    char *name = m->text, *value = m->text + SETTING_VALUE_AT;
+    if (!app_of(c, &app)) return EPERM;
+    if (memchr(name, '\0', SETTING_VALUE_AT) == NULL || !setting_name_ok(name)) return EINVAL;
+    snprintf(file, sizeof(file), APP_SETTINGS "/%s", app.name);
+    bool there = setting_get(file, name, old, sizeof(old));
+    if (m->key == SETTING_GET) {
+        strcpy(value, old);
+        return there ? 0 : ENOENT;
+    }
+    if ((m->key != SETTING_SET && m->key != SETTING_REMOVE) || !setting_value_ok(value)) return EINVAL;
+    if (m->key == SETTING_SET && there && strcmp(old, value) == 0) return 0;
+    if (home == NULL || snprintf(path, sizeof(path), "%s/" APP_SETTINGS, home) >= (int)sizeof(path)) return ENOENT;
+    if (mkdir(path, 0700) < 0 && errno != EEXIST) return errno;     /* another user's apps have no business there */
+    snprintf(path, sizeof(path), "%s/%s", home, file);
+    if (m->key == SETTING_SET && stat(path, &st) == 0 && st.st_size > APP_SETTINGS_MAX) return ENOSPC;
+    return setting_set(file, name, m->key == SETTING_SET ? value : NULL) < 0 ? errno : 0;
+}
+
+/* From an app that we do not trust: it cannot pass for another program. */
+static void app_notice(const struct client *c, const struct display_message *m) {
+    struct app_info app;
+    struct channel_peer who;
+    char title[NOTICE_TEXT_AT], text[DISPLAY_TEXT_MAX] = "";
+    if (!app_of(c, &app) || channel_peer(c->channel, &who) < 0) return;
+    snprintf(title, sizeof(title), "%s", m->text);
+    bool same = title[0] == '\0' || strcmp(title, app.title) == 0;
+    snprintf(text, NOTICE_TEXT_AT, "%s", app.title);
+    snprintf(text + NOTICE_TEXT_AT, NOTICE_ICON_AT - NOTICE_TEXT_AT, "%s%s%.*s", same ? "" : title, same ? "" : ": ",
+             NOTICE_ICON_AT - NOTICE_TEXT_AT - 1, m->text + NOTICE_TEXT_AT);
+    snprintf(text + NOTICE_ICON_AT, sizeof(text) - NOTICE_ICON_AT, "%s", app.name);
+    notice_add(who.pid, app.name, text);
+}
+
 /* False if the program broke the protocol: its channel is closed. */
 static bool handle_message(struct client *c, struct display_message *m, int fd) {
     if (m->type == DISPLAY_OPEN) return open_window(c, m, fd);
@@ -303,8 +372,14 @@ static bool handle_message(struct client *c, struct display_message *m, int fd) 
     if (m->type >= DISPLAY_LIST) return manage(c, m);
     if (m->type == DISPLAY_NOTIFY) {
         struct channel_peer who;
-        if (may_manage(c) && channel_peer(c->channel, &who) == 0) notice_add(who.pid, m->text);
+        if (!may_manage(c)) app_notice(c, m);
+        else if (channel_peer(c->channel, &who) == 0) notice_add(who.pid, NULL, m->text);
         return true;
+    }
+    if (m->type == DISPLAY_SETTING) {
+        m->error = app_setting(c, m);
+        m->type = DISPLAY_ANSWER;
+        return reply(c, m);
     }
     if (c->window == NULL) return false;
     if (c->is_panel) return panel_message(c, m, fd);
@@ -362,12 +437,14 @@ static void drop_client(struct client *c) {
 static void read_client(struct client *c) {
     for (int i = 0; i < MESSAGES_A_TURN; i++) {
         struct display_message m;
+        bool slow = false;
         int fd = -1;
         ssize_t n = channel_receive(c->channel, &m, sizeof(m), &fd);
         if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
         bool ok = n == sizeof(m);               /* 0: the program has gone */
         if (ok) {
             m.text[sizeof(m.text) - 1] = '\0';
+            slow = m.type == DISPLAY_SETTING;
             ok = handle_message(c, &m, fd);
         }
         if (fd >= 0) close(fd);                 /* a mapping keeps what it needs */
@@ -375,6 +452,7 @@ static void read_client(struct client *c) {
             drop_client(c);
             return;
         }
+        if (slow) return;                       /* it went to the disk: now the others */
     }
 }
 

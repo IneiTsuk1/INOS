@@ -4,6 +4,7 @@
 #include "cmdline.h"
 #include "cpu.h"
 #include "cpu_features.h"
+#include "devices.h"
 #include "dhcp.h"
 #include "e1000e.h"
 #include "heap.h"
@@ -283,6 +284,7 @@ static void show_volumes(int pid) {
     vfs_each_mount(volume_line, NULL);
 }
 
+static void show_devices(int pid)    { (void)pid; devices_show(); }
 static void show_modules(int pid)    { (void)pid; module_list(); }
 
 static void show_cmdline(int pid) {
@@ -311,6 +313,7 @@ static const struct proc_file files[] = {
     { "connections", show_connections },
     { "neighbours", show_neighbours },
     { "volumes",    show_volumes },
+    { "devices",    show_devices },
     { "stat",       show_stat },
     { "tasks",      show_tasks },
     { "sched",      show_sched },

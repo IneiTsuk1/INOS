@@ -19,6 +19,9 @@ struct mouse_event {
    if no mouse answered. */
 bool mouse_init(int width, int height);
 
+/* Did one answer then? */
+bool mouse_present(void);
+
 /* True if QEMU's absolute pointer (the vmmouse) is in use: the pointer
    follows the host's pointer without QEMU having to capture it. */
 bool mouse_absolute(void);

@@ -395,9 +395,19 @@ usb | grep "mouse on port"
 ls /dev | grep audio
 run play /sounds/tone.wav
 run play /sounds/mono.wav
-sleep 1
-sound | grep "2 WAV files"
+run play /sounds/tone.wav
 sound | grep "volume 100"
+# /dev/audio takes a WAV file too
+run cp /sounds/mono.wav /dev/audio
+sleep 1
+sound | grep "1 WAV files"
+# Streams of sound: two at once, recording, and what an app may not
+run audiotest
+# Which devices there are, and what the library says about the machine
+run devicetest
+run devices | grep "microphone  sound0"
+run record 0.2 /tmp/r.wav
+run play /tmp/r.wav | grep "44100 Hz, mono, 0.20 s"
 run sh /tests/volume.sh > /tmp/volume.txt; grep refused /tmp/volume.txt
 grep 40 /tmp/volume.txt
 sound | grep "volume 40"
@@ -426,7 +436,7 @@ service start httpd
 service start httpd 2> /tmp/e.txt; grep "runs already" /tmp/e.txt
 service | grep "httpd      manual   running, process"
 # It gave up root: user nobody, no capability, never any, and all rights but the network
-cat /proc/caps | grep "65534 0 0 3b httpd"
+cat /proc/caps | grep "65534 0 0 7b httpd"
 service stop httpd
 service | grep "httpd      manual   stopped"
 run init 2> /tmp/e.txt; grep "it runs already" /tmp/e.txt

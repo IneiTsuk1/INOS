@@ -3,8 +3,6 @@
 #include "display_protocol.h"
 #include "libc.h"
 
-#define VOLUME "/dev/volume"
-
 static bool own_path(const char *file, const char *more, char *out, size_t size) {
     const char *home = getenv("HOME");
     if (home && snprintf(out, size, "%s/%s%s", home, file, more) < (int)size) return true;
@@ -85,29 +83,29 @@ int setting_set(const char *file, const char *name, const char *value) {
 
 int settings_changed(void) {
     struct display_message m = { .type = DISPLAY_SETTINGS };
-    int desktop = channel_connect_wait(DISPLAY_CHANNEL);
-    if (desktop < 0) return -1;
-    bool ok = channel_send(desktop, &m, sizeof(m), -1) == sizeof(m) &&
-              channel_receive(desktop, &m, sizeof(m), NULL) == sizeof(m);
-    close(desktop);
-    if (ok && m.error) errno = m.error;
-    return ok && m.error == 0 ? 0 : -1;
+    return desktop_ask(&m);
 }
 
-int volume_get(void) {
-    char text[8] = "";
-    int fd = open(VOLUME, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    ssize_t n = read(fd, text, sizeof(text) - 1);
-    close(fd);
-    return n > 0 ? atoi(text) : -1;
+/* ---- An app's own ---- */
+
+static int app_setting(int what, const char *name, const char *value, char *out, size_t size) {
+    struct display_message m = { .type = DISPLAY_SETTING, .version = DISPLAY_VERSION, .key = what };
+    if (strlen(name) >= SETTING_VALUE_AT || strlen(value) >= APP_SETTING_MAX) {
+        errno = EINVAL;
+        return -1;
+    }
+    strcpy(m.text, name);
+    strcpy(m.text + SETTING_VALUE_AT, value);
+    if (desktop_ask(&m) < 0) return -1;
+    if (out) snprintf(out, size, "%.*s", APP_SETTING_MAX - 1, m.text + SETTING_VALUE_AT);
+    return 0;
 }
 
-void volume_set(int volume) {
-    char text[8];
-    int n = snprintf(text, sizeof(text), "%d\n", volume < 0 ? 0 : volume > 100 ? 100 : volume);
-    int fd = open(VOLUME, O_WRONLY | O_CLOEXEC);
-    if (fd < 0) return;
-    write(fd, text, (size_t)n);
-    close(fd);
+bool app_setting_get(const char *name, char *out, size_t size) {
+    out[0] = '\0';
+    return app_setting(SETTING_GET, name, "", out, size) == 0;
+}
+
+int app_setting_set(const char *name, const char *value) {
+    return app_setting(value ? SETTING_SET : SETTING_REMOVE, name, value ? value : "", NULL, 0);
 }

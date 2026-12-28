@@ -28,7 +28,7 @@ part of it is explained step by step there.
 | Apps | A file manager, a text editor, an image viewer, a calculator, a system monitor, a log viewer, a web browser (`http` only) and an application manager; apps are packages with a manifest, icon and permissions that the kernel enforces, installed with `app` or by a double click ([docs/apps.md](docs/apps.md)); signed packages, catalogues, dependencies and upgrades that happen completely or not at all ([docs/packages.md](docs/packages.md)) |
 | Sessions | `/bin/init` runs the background services in the order they need each other and starts crashed ones again; a login screen, a desktop that runs as the user, startup programs, and programs that close before the machine goes off ([docs/session.md](docs/session.md)); one system log for the kernel, services and apps, kept on the disk ([docs/logging.md](docs/logging.md)) |
 | Power | `shutdown` switches the machine off through ACPI (S5), the ACPI power button does the same, and `reboot` uses the ACPI reset register; both sync the disks first |
-| Devices | USB through xHCI (keyboards, mice, sticks as block devices), also behind hubs, plugged in and pulled out at any time, Intel HD Audio playing WAV files through `/dev/audio`, a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
+| Devices | USB through xHCI (keyboards, mice, sticks as block devices), also behind hubs, plugged in and pulled out at any time, Intel HD Audio, on which several programs can play and record at once, one list of all devices that programs can watch for changes ([docs/app-api.md](docs/app-api.md)), a console on the serial port ([docs/hardware.md](docs/hardware.md)) |
 | Network | e1000e driver with two receive queues and checksums done by the card, a loopback interface, ARP, IPv4, IPv6 (neighbour discovery, SLAAC), ICMP (ping), UDP, DHCP with renewal or a fixed address, DNS, TCP with window scaling, SACK, timestamps and congestion control, non-blocking sockets with `poll`, a web server for many clients at once with a load generator ([docs/network.md](docs/network.md)) |
 | Graphics | A write-combining framebuffer, back-buffered drawing, the Spleen 8x16 font, smooth text in DejaVu Sans at any size, UTF-8, light and dark themes, a mouse pointer (QEMU's absolute pointer, or PS/2), BMP pictures with alpha, a desktop that is a program itself: a display server in user space that redraws only what changed, windows that can be moved, resized by any edge, maximised, snapped to halves and quarters, spread over four workspaces and minimised to a dock, a launcher with search, whose pixels programs share with it, a terminal window on a pseudo-terminal, and a small toolkit (buttons, text, lists, menus, sliders, dialogs for files and questions) a clipboard, and drag and drop between programs ([docs/desktop.md](docs/desktop.md), [docs/gui.md](docs/gui.md)) |
 
@@ -61,7 +61,8 @@ inos boots to a login screen. Log in as `guest` (password `guest`) or `root`
 how to choose the programs that start with the desktop. Click INOS at the top left, or press the Windows
 key, for the launcher: type to search for a program, or for Log out, Restart and Shut down.
 [docs/desktop.md](docs/desktop.md) says how to add a program to it, and
-[docs/gui-api.md](docs/gui-api.md) how to write one with a window.
+[docs/gui-api.md](docs/gui-api.md) how to write one with a window, and
+[docs/app-api.md](docs/app-api.md) how it plays sound, keeps its settings and more.
 
 If the desktop does not start, press a key in the first two seconds and pick
 `INOS (recovery mode)`: the kernel's messages and root's shell on the whole
@@ -143,6 +144,7 @@ set.
 | `time.h`, `sys/time.h`, `sys/utsname.h`, `sys/sysinfo.h`, `sys/random.h` | `clock_gettime`, `nanosleep`, `gettimeofday`, `time`, `uname`, `sysinfo`, `getrandom` |
 | `stdio.h`, `stdlib.h`, `string.h`, `ctype.h` | buffered `FILE`s (`fopen`, `fgets`, `getline`, `fprintf`, `fseek`, `popen`, `tmpfile`), `printf` with `%f %e %g %a`, `scanf`, `strtod`, `qsort`, `bsearch`, `system`, `atexit`, `getenv`, strings |
 | `math.h`, `setjmp.h`, `time.h`, `locale.h`, `assert.h`, `fnmatch.h` | `sqrt`, `pow`, `exp`, `log`, trigonometry; `setjmp`/`longjmp`; `gmtime`, `mktime`, `strftime`, `clock`; the "C" locale; `getopt`; shell wildcards |
+| `audio.h`, `device.h`, `storage.h`, `netinfo.h`, `machine.h`, `power.h`, `settings.h`, `files.h` | One interface for each kind of device, and what else an app asks of the system ([docs/app-api.md](docs/app-api.md)) |
 | `inos.h` | inos's own: `spawn` (start a program with chosen standard files), windows, `vmstat`, `syscall_stats`, and the sockets ([docs/network.md](docs/network.md)) |
 
 [docs/syscalls.md](docs/syscalls.md) describes the ABI: the registers, the

@@ -210,7 +210,7 @@ static bool load_image(const struct vfs_node *file, uint64_t *space_out, int *pc
     return true;
 }
 
-int64_t user_exec(struct thread *t, const struct vfs_node *file, uint32_t app_denied,
+int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct program_app *app,
                   struct program_args *pa, const char *name) {
     uint64_t space, entry, stack_top;
     int pcid;
@@ -258,7 +258,7 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, uint32_t app_de
     t->signal_depth = 0;
     t->saved_mask_valid = false;
     t->altstack_sp = t->altstack_size = 0;
-    caps_new_program(t, file, app_denied);
+    caps_new_program(t, file, app);
     user_exec_reset(t);
     t->areas = areas;                           /* the new program's segments */
     t->image_pages = loaded;
@@ -274,7 +274,7 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, uint32_t app_de
     enter_user_mode(entry, sp);                 /* interrupts go back on with its RFLAGS */
 }
 
-int user_run_program(const char *name, const struct vfs_node *file, uint32_t app_denied,
+int user_run_program(const char *name, const struct vfs_node *file, const struct program_app *app,
                      const char *args, const char *cwd, const struct program_io *io) {
     /* The program gets its own copy of the piped input: the shell frees
        its copy as soon as the program has started. */
@@ -344,7 +344,7 @@ int user_run_program(const char *name, const struct vfs_node *file, uint32_t app
     }
     bool ok = syscall_open_standard(t) && (io->setup == NULL || io->setup(t, io->setup_arg));
     if (ok) {
-        caps_new_program(t, file, app_denied);  /* last: nothing above may undo it */
+        caps_new_program(t, file, app);  /* last: nothing above may undo it */
         thread_resume(t);
         return id;
     }

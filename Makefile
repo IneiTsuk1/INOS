@@ -489,9 +489,11 @@ TESTDISKFLAGS := -drive id=vd,file=$(TESTDIR)/test-vdisk.img,format=raw,if=none 
                  -device virtio-blk-pci,drive=v4,disable-legacy=off,disable-modern=on,logical_block_size=4096,physical_block_size=4096
 # The hardware the drivers-and-hardware tests need (item 48-53): a USB
 # keyboard and mouse on the same xHCI controller, and an HD Audio card
-# whose output QEMU writes to $(TESTDIR)/test-audio.wav.
+# whose output QEMU writes to $(TESTDIR)/test-audio.wav. Its microphone is a
+# second codec, which hears silence: the wav audio device has no input.
 TESTHWFLAGS := -device usb-kbd,bus=xhci.0,id=ukbd -device usb-mouse,bus=xhci.0,id=umouse \
-               -device ich9-intel-hda -device hda-output,audiodev=snd0
+               -device ich9-intel-hda -device hda-output,audiodev=snd0 \
+               -audiodev none,id=snd1 -device hda-micro,audiodev=snd1
 # With KVM=1 the machine runs on the PC's own CPU, through Linux's /dev/kvm.
 # That is the only way QEMU has the local APIC timer's TSC-deadline mode:
 # its emulated CPU has just the one-shot mode.
@@ -567,8 +569,8 @@ selftest: $(TESTISO) root.img disk.img $(TESTDISKIMAGES)
 	fsck.fat -n $(TESTDIR)/test-v4disk.img
 	@echo "Checking the ext2 disk:"
 	$(E2FSCK) -fn $(TESTDIR)/test-root.img
-	@echo "Checking the sound the test played (two tones, 440 and 660 Hz):"
-	python3 tests/check_audio.py $(TESTDIR)/test-audio.wav 440 660
+	@echo "Checking the sound the test played (tones of 440 and 660 Hz, and two at once):"
+	python3 tests/check_audio.py $(TESTDIR)/test-audio.wav 440 660 1000+1540
 
 # After the self-test, which leaves its disks for this one to find.
 hwtest: myos.iso root.img disk.img $(TESTDISKIMAGES) | selftest
@@ -649,12 +651,12 @@ abi:
 # computer with the address and undefined-behaviour sanitizers, and run. Two
 # programs, because the kernel and the C library both have a memcpy. Their
 # symbols get "inos_" in front, so they do not replace the host's own.
-UNIT_KERNEL := rsa path match vars string print partition manifest caps perm usercopy reserve klog log
+UNIT_KERNEL := rsa path match vars string print partition manifest caps perm usercopy reserve klog log mix
 UNIT_LIBC := printf strtod scanf malloc utf8 sha256 crypt string stdlib servicelist time inflate math getopt undo log
 UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Iinclude \
                -ffunction-sections -fdata-sections -fno-omit-frame-pointer \
                -fsanitize=address,undefined -fno-sanitize-recover=undefined
-UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_usercopy test_rsa test_reserve test_log)
+UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_usercopy test_rsa test_reserve test_log test_mix)
 UNIT_LIBC_OBJECTS := $(patsubst %,build/unit/libc/%.o,$(UNIT_LIBC) test_libc)
 UNIT_HEADERS := $(wildcard tests/unit/*.h src/*.h user/lib/*.h user/lib/sys/*.h include/inos/*.h) Makefile
 

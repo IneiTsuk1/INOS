@@ -27,6 +27,10 @@
 /* Start handling key presses from the PS/2 keyboard (IRQ 1). */
 void keyboard_init(void);
 
+/* Has this machine a controller for a PS/2 keyboard? Whether one is plugged in
+   cannot be told. */
+bool keyboard_present(void);
+
 /* What a keyboard driver (PS/2 here, USB in usb_hid.c) reports: every key
    that goes down, up, or repeats while held. `code` is the key's USB HID
    usage number, whatever keyboard it is on; `state` and `modifiers` are the

@@ -1,5 +1,7 @@
 #include "caps.h"
+#include "manifest.h"
 #include "perm.h"
+#include "string.h"
 #include "thread.h"
 #include "vfs.h"
 
@@ -36,6 +38,7 @@ void caps_inherit(const struct thread *parent, struct thread *child) {
     child->denied_at_exec = parent->denied_at_exec;
     child->caps_dropped = parent->caps_dropped;
     child->caps_kept = parent->caps_kept;
+    memcpy(child->app, parent->app, sizeof(child->app));
 }
 
 /* A set-user-id program runs as its file's owner, a set-group-id one as
@@ -51,8 +54,9 @@ static void apply_set_ids(struct thread *t, const struct vfs_node *file) {
     if (file->mode & PERM_SETGID) t->egid = file->gid;
 }
 
-void caps_new_program(struct thread *t, const struct vfs_node *file, uint32_t app_denied) {
-    caps_deny(t, t->denied_at_exec | app_denied);
+void caps_new_program(struct thread *t, const struct vfs_node *file, const struct program_app *app) {
+    caps_deny(t, t->denied_at_exec | app->denied);
+    memcpy(t->app, app->folder, sizeof(t->app));
     t->denied_at_exec = 0;
     apply_set_ids(t, file);
 }
