@@ -6,7 +6,7 @@
 #include <inos/errno.h>
 #include <inos/syscalls.h>
 
-/* Version 1.0 */
+/* Version 1.1 */
 _Static_assert(SYS_READ == 0, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_WRITE == 1, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_OPEN == 2, "the ABI changed (docs/abi.md)");
@@ -683,3 +683,23 @@ _Static_assert(offsetof(struct channel_peer, denied) == 12, "the ABI changed (do
 _Static_assert(sizeof(((struct channel_peer *)0)->denied) == 4, "the ABI changed (docs/abi.md)");
 _Static_assert(offsetof(struct channel_peer, caps) == 16, "the ABI changed (docs/abi.md)");
 _Static_assert(sizeof(((struct channel_peer *)0)->caps) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_SCHED_SETATTR == 65, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_SCHED_GETATTR == 66, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_CPU_LIMIT == 67, "the ABI changed (docs/abi.md)");
+_Static_assert(SCHED_NORMAL == 0, "the ABI changed (docs/abi.md)");
+_Static_assert(SCHED_IDLE == 5, "the ABI changed (docs/abi.md)");
+_Static_assert(SCHED_DEADLINE == 6, "the ABI changed (docs/abi.md)");
+_Static_assert(SIGXCPU == 24, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(struct sched_attr) >= 32, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct sched_attr, size) == 0, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct sched_attr *)0)->size) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct sched_attr, policy) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct sched_attr *)0)->policy) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct sched_attr, nice) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct sched_attr *)0)->nice) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct sched_attr, reserved) == 12, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct sched_attr *)0)->reserved) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct sched_attr, runtime_ns) == 16, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct sched_attr *)0)->runtime_ns) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct sched_attr, period_ns) == 24, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct sched_attr *)0)->period_ns) == 8, "the ABI changed (docs/abi.md)");

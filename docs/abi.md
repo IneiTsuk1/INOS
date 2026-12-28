@@ -12,8 +12,8 @@ what is in `/proc` for people to read, or the text of messages.
 
 ## Versions
 
-The ABI has a version, `INOS_ABI_MAJOR.INOS_ABI_MINOR` in `abi.h`. It is **1.0** when this
-page is written.
+The ABI has a version, `INOS_ABI_MAJOR.INOS_ABI_MINOR` in `abi.h`. The table at the
+end says which one is the newest.
 
 - **Minor** goes up when something is added: a call, a flag, a field. A program
   built for 1.2 may use what came with 1.2; one built for 1.0 notices nothing.
@@ -115,3 +115,4 @@ build, on the compiler's own word.
 | Version | |
 | --- | --- |
 | 1.0 | All that there was when the record began: 143 calls |
+| 1.1 | `sched_setattr`, `sched_getattr` and `cpu_limit`, with `struct sched_attr`, the first structure that can grow; `SIGXCPU` |

@@ -51,6 +51,7 @@ static long free_kb(void) {
 
 #define IN  1                       /* the kernel reads there */
 #define OUT 2                       /* it writes there        */
+#define SIZED 4                     /* the structure begins with its size */
 
 /* Every call that takes a pointer: `at` is the argument it is, `size` what the
    kernel moves there. The others are such that only the pointer is wrong. */
@@ -110,6 +111,8 @@ static const struct pointer {
     { SYS_SETRLIMIT, "setrlimit", 1, IN, 16, { RLIMIT_CORE, 0 } },
     { SYS_SCHED_SETAFFINITY, "sched_setaffinity", 2, IN, 8, { 0, 8, 0 } },
     { SYS_SCHED_GETAFFINITY, "sched_getaffinity", 2, OUT, 8, { 0, 8, 0 } },
+    { SYS_SCHED_SETATTR, "sched_setattr", 1, IN | SIZED, sizeof(struct sched_attr), { 0, 0 } },
+    { SYS_SCHED_GETATTR, "sched_getattr", 1, OUT | SIZED, sizeof(struct sched_attr), { 0, 0 } },
     { SYS_GETCPU, "getcpu", 0, OUT, 4, { 0, 0 } },
     { SYS_SPAWN, "spawn", 0, IN, sizeof(struct spawn_request), { 0 } },
     { SYS_FUTEX, "futex", 0, IN, 4, { 0, FUTEX_WAIT, 12345, 0 } },
@@ -224,11 +227,13 @@ static void group_pointers(void) {
            last bytes of a path do not matter once it is too long. */
         size_t size = p->size ? p->size : 8;
         uint64_t end = (uint64_t)page + PAGE - size + (p->nr == SYS_FUTEX && p->at == 0 ? 4 : p->size ? 1 : 0);
+        if (p->way & SIZED) memcpy((void *)end, &(uint32_t){ (uint32_t)size }, sizeof(uint32_t));
         long r = with_pointer(p, end);
         if (r != -EFAULT && !(p->nr == SYS_WAITPID && r == -ECHILD)) {
             printf("  %s, running off the end: %ld\n", p->name, r);
             wrong++;
         }
+        if (p->way & SIZED) memset((void *)end, 'x', sizeof(uint32_t));
         if (p->way == OUT && (r = with_pointer(p, (uint64_t)constant)) != -EFAULT) {
             printf("  %s, a constant: %ld\n", p->name, r);
             wrong++;

@@ -67,6 +67,7 @@
      k  a struct inos_stack             q  a struct spawn_request
      c  an ioctl request                F  a command of fcntl
      x  a futex operation               y  a socket type
+     j  a struct sched_attr
      e  code for a thread, which ends at once
    and before them, ! for a call that would spoil the child for the others:
    it is made less often, and with !! hardly ever. */
@@ -95,6 +96,8 @@ static const struct call calls[] = {
     { SYS_SETSID, "setsid", "!" }, { SYS_GETSID, "getsid", "d" }, { SYS_SETPGID, "setpgid", "dd" },
     { SYS_GETPGID, "getpgid", "d" }, { SYS_SCHED_SETAFFINITY, "sched_setaffinity", "dsi" },
     { SYS_SCHED_GETAFFINITY, "sched_getaffinity", "dso" }, { SYS_GETCPU, "getcpu", "KK" },
+    { SYS_SCHED_SETATTR, "sched_setattr", "dj" }, { SYS_SCHED_GETATTR, "sched_getattr", "dj" },
+    { SYS_CPU_LIMIT, "cpu_limit", "!dn" },
     { SYS_THREAD_SPAWN, "thread_spawn", "emnom" }, { SYS_GETTID, "gettid", "" },
     { SYS_SET_TLS, "set_tls", "!m" }, { SYS_FUTEX, "futex", "ixnt" },
     { SYS_MMAP, "mmap", "mrPMfl" }, { SYS_MUNMAP, "munmap", "mr" }, { SYS_MPROTECT, "mprotect", "mrP" },
@@ -377,6 +380,19 @@ static long shaped(struct fuzzer *f, char kind) {
                                  0, PAGE * below(f, 8) };
         uint8_t *at = place(f, sizeof(ss));
         put(at, &ss, sizeof(ss));
+        return (long)at;
+    }
+    case 'j': {
+        static const uint32_t sizes[] = { sizeof(struct sched_attr), 0, 31, 40, PAGE, PAGE + 1 };
+        static const uint32_t policies[] = { SCHED_NORMAL, SCHED_IDLE, SCHED_DEADLINE, 1 };
+        struct sched_attr a = { .size = below(f, 2) ? sizes[0] : PICK(f, sizes), .policy = PICK(f, policies),
+                                .nice = (int)below(f, 24) - 12 };
+        if (below(f, 2)) {
+            a.runtime_ns = below(f, 8) ? 1000000 : next(f);
+            a.period_ns = below(f, 8) ? 10000000 : next(f);
+        }
+        uint8_t *at = place(f, sizeof(a));
+        put(at, &a, sizeof(a));
         return (long)at;
     }
     case 'q': {
