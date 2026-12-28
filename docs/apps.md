@@ -157,14 +157,16 @@ list takes an answer from there. It asks for no permission. `app run calculator 
 ## System Monitor
 
 `user/apps/systemmonitor`: how busy the processors and the memory were in the last two minutes, and the programs, kernel
-threads, services or processors, on four tabs, sorted as the drop-down beside them says. Percentages are of all processors
-together, except on the last tab: there each processor has a line, with the threads that wait for it and how often it switches.
- Delete ends a program, after a question; guest can only end its own.
-It reads `/proc/stat` and `/proc/tasks`, which are made for programs:
+threads, services, memory or processors, on five tabs. The drop-down beside them sorts the programs. The tab Memory shows what
+memory is used for; the tab CPUs has a line for each one, with the threads that wait for it and how often it switches.
+Percentages are of all processors together, except on that last tab. Delete ends a program, after a question; guest can only
+end its own.
+It reads `/proc/stat`, `/proc/tasks` and `/proc/memory`, which are made for programs:
 
 - `stat`: `now` in microseconds, and lines `cpuN NAME VALUE` for each CPU ([architecture.md](architecture.md#seeing-what-the-scheduler-does)).
 - `tasks`: a line for each thread: id, process (0: the kernel's), parent, user, state, CPU, nice, CPU time in microseconds, memory in
   kB, and the name.
+- `memory`: `NAME VALUE` lines, in kB ([memory.md](memory.md#the-figures)).
 
 ## Web Browser
 

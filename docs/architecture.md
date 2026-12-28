@@ -11,6 +11,7 @@ Each part has a page of its own with the details:
 | [storage.md](storage.md) | Disks, partitions, the block cache, file systems |
 | [network.md](network.md) | From the card to the sockets |
 | [hardware.md](hardware.md) | Timers, power, serial port, USB, sound |
+| [memory.md](memory.md) | What each page may be and whom it belongs to, kernel stacks |
 | [security.md](security.md) | Users, permissions, capabilities, address randomisation, canaries |
 | [modules.md](modules.md), [secure-boot.md](secure-boot.md) | Signed kernel modules; a boot where each step checks the next |
 | [session.md](session.md) | init, services, logging in, shutting down |
@@ -77,11 +78,15 @@ instead, and ends QEMU with the verdict.
 | from Limine's HHDM base | The direct map: all of RAM (random with KASLR) |
 | `0xFFFFC00000000000` | The kernel heap's blocks |
 | `0xFFFFC80000000000` | `vmalloc`: big allocations, a guard page after each |
-| `0xFFFFE00000000000` | Kernel stacks, 16 KiB each, a guard page below each |
+| `0xFFFFE00000000000` | Kernel stacks, 16 KiB each (main's 64 KiB), a guard page below each |
 | `0xFFFFFFFF80000000` and up | The kernel itself, moved by a random amount |
 
 - **Pages** come from `pmm.c`: a buddy allocator with a small cache on each CPU.
-  Code that needs one page calls `pmm_alloc_page`; only DMA needs more in a row.
+  Code that needs one page calls `pmm_alloc_page_for` and says what for; only
+  DMA needs more in a row.
+- **What a page may be** (read, written, run) is one table, `mapping.c`, that
+  the functions in `vmm.c` keep to: [memory.md](memory.md). A new part of the
+  kernel's address space needs a line there.
 - **Kernel memory** comes from `kmalloc`: slab caches up to 1 KiB, a page up to
   4 KiB, `vmalloc` above. `heapdebug` on the kernel's command line watches
   every allocation ([testing.md](testing.md)). The first-fit heap is only used with

@@ -9,7 +9,7 @@ CFLAGS := --target=x86_64-unknown-linux-gnu -std=gnu11 -O2 -g -Iinclude \
           -ffreestanding -fstack-protector-strong \
           -mstack-protector-guard=tls -mstack-protector-guard-reg=gs \
           -mstack-protector-guard-offset=16 \
-          -fno-stack-check \
+          -fno-stack-check -fstack-clash-protection -Wframe-larger-than=4096 \
           -fPIE -fvisibility=hidden -mno-red-zone \
           -mno-80387 -mno-mmx -mno-sse -mno-sse2
 # The two deliberately buggy system calls of the exploit demo (step 39) are
@@ -26,7 +26,7 @@ endif
 # which those written in assembly do not have.
 UBSAN ?= 0
 ifeq ($(UBSAN),1)
-CFLAGS += -DINOS_UBSAN -fsanitize=undefined -fno-sanitize=function
+CFLAGS += -DINOS_UBSAN -fsanitize=undefined -fno-sanitize=function -Wno-frame-larger-than
 endif
 
 LDFLAGS := -nostdlib -pie --no-dynamic-linker -z text -z max-page-size=0x1000 -T linker.ld
