@@ -1,6 +1,18 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "idt.h"
+
+/* What the paranoid entries (nmi.asm) saved: the 15 registers they
+   pushed, then the frame the CPU pushed. */
+struct nmi_frame {
+    uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
+    uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
+    uint64_t rip, cs, rflags, rsp, ss;
+};
+
+/* The same registers in the form that ordinary interrupts save them. */
+void nmi_frame_convert(const struct nmi_frame *from, int vector, struct interrupt_frame *to);
 
 /* Non-maskable interrupts (step 45). */
 

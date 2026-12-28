@@ -1,0 +1,24 @@
+NAME
+    panic - break the kernel on purpose
+
+USAGE
+    panic KIND
+
+DESCRIPTION
+    Stops the whole machine with one of these bugs, to see what the kernel says
+    about it. Nothing is saved first: type sync before it.
+
+    call      the kernel gives up by itself
+    read      it reads memory that is not there
+    write     it writes there
+    jump      it calls a function at address 0
+    stack     a thread that holds a mutex runs out of stack
+    smash     such a thread writes over its stack canary
+    printing  a fault while the print lock is held
+    gs        the CPU loses its own record
+    all       all the other CPUs panic at once
+    stuck     another CPU has interrupts off
+    report    the report has faults of its own
+
+SEE ALSO
+    overflow, smash, nmi, watchdog

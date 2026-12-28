@@ -4,6 +4,7 @@
 #include "storage.h"
 #include "line.h"
 #include "console.h"
+#include "power.h"
 #include "print.h"
 #include "string.h"
 #include "vfs.h"
@@ -1215,7 +1216,6 @@ static void shell_setup(bool have_disk, bool have_files) {
 /* ---- The self-test (make test) ------------------------------------------ */
 
 #define SELFTEST_SCRIPT "/tests/selftest.sh"
-#define DEBUG_EXIT_PORT 0xF4                /* QEMU's isa-debug-exit device */
 
 /* Run every line of the script. A line fails if its exit status is not 0.
    Returns how many failed, or -1 if the script cannot be read. */
@@ -1270,9 +1270,7 @@ void shell_selftest(bool have_disk, bool have_files) {
     }
     storage_sync();                         /* fsck.fat checks the disk afterwards */
     kprintf(failed == 0 ? "selftest: PASS\n" : "selftest: FAIL\n");
-    /* QEMU's isa-debug-exit ends QEMU with exit code (value << 1) | 1:
-       1 for a pass, 3 for a failure. Without that device, just stop. */
-    outb(DEBUG_EXIT_PORT, failed == 0 ? 0 : 1);
+    power_end_test(failed == 0);            /* without QEMU's device for it, just stop */
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
