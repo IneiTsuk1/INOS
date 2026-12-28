@@ -37,7 +37,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES)) build/sha256.c.o
 
-.PHONY: run-hw all run debug test testdisks crashtest usbtest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
+.PHONY: run-hw all run debug test testdisks crashtest usbtest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs abi unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -598,7 +598,7 @@ abi:
 # computer with the address and undefined-behaviour sanitizers, and run. Two
 # programs, because the kernel and the C library both have a memcpy. Their
 # symbols get "inos_" in front, so they do not replace the host's own.
-UNIT_KERNEL := rsa path match vars string print partition manifest caps perm usercopy reserve
+UNIT_KERNEL := rsa path match vars string print partition manifest caps perm usercopy reserve klog
 UNIT_LIBC := printf strtod scanf malloc utf8 sha256 crypt string stdlib time inflate math getopt undo
 UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Iinclude \
                -ffunction-sections -fdata-sections -fno-omit-frame-pointer \

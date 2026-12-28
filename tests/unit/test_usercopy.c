@@ -1,5 +1,6 @@
 /* Structures that grow with the ABI (usercopy.c, docs/abi.md). A program's
    memory is ours here, but for one address range that is not mapped. */
+#include "cpu_features.h"
 #include "unit.h"
 #include "inos/errno.h"
 #include "mmap.h"
@@ -7,7 +8,7 @@
 #include "usercopy.h"
 #include "vmm.h"
 
-bool smap_supported;
+struct cpu_features cpu_has;
 static bool unmapped;
 bool vm_enter(struct thread *t) { (void)t; return false; }
 void vm_leave(struct thread *t, bool locked) { (void)t, (void)locked; }

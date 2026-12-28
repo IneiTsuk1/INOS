@@ -15,7 +15,6 @@
 #include "print.h"
 #include "path.h"
 #include "line.h"
-#include "protect.h"
 #include "cpu_features.h"
 #include "pmm.h"
 #include "memory.h"

@@ -1,7 +1,6 @@
 #include <stdbool.h>
 #include "canary.h"
 #include "print.h"
-#include "console.h"
 #include "idt.h"
 #include "panic.h"
 #include "backtrace.h"
@@ -61,18 +60,11 @@ __attribute__((noreturn, no_stack_protector)) void __stack_chk_fail(void) {
     }
     kprintf_error("\n[kernel] thread %d (%s): stack smashing detected, a canary was overwritten\n",
                   t->id, t->name);
-    if (t->id > 0 && t->mutexes_held == 0) {     /* not main or an idle thread */
-        kprintf_error("[kernel] ending the thread.\n");
-        idt_count_kernel_fault();
-        thread_exit();
-    }
-    kprintf_error("*** KERNEL PANIC: stack smashed in a thread we cannot end ***\nSystem halted.\n");
-    console_take_over();
-    for (;;) __asm__ volatile ("cli; hlt");
     struct backtrace trace;
     backtrace_here(&trace);
     kprintf_error("[kernel] the bug is in the function that called this one:\n");
     backtrace_print(&trace, kprintf_error);
     kprintf_error("[kernel] ending the thread.\n");
+    idt_count_kernel_fault();
     thread_exit();
 }
