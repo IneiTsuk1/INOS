@@ -363,7 +363,8 @@ static int run(const struct app_info *app, char **arguments) {
     argv[0] = (char *)app->program;
     for (int i = 0; i < count; i++) argv[i + 1] = arguments[i];
     const char *failed = app->name;
-    if (deny(app->denied, DENY_AT_EXEC) == 0) {
+    /* It returns what is given up already: something, if an app started us. */
+    if (deny(app->denied, DENY_AT_EXEC) >= 0) {
         execv(app->program, argv);
         failed = app->program;
     }

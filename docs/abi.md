@@ -116,3 +116,4 @@ build, on the compiler's own word.
 | --- | --- |
 | 1.0 | All that there was when the record began: 143 calls |
 | 1.1 | `sched_setattr`, `sched_getattr` and `cpu_limit`, with `struct sched_attr`, the first structure that can grow; `SIGXCPU` |
+| 1.2 | `log_write` and `log_read`, with `struct log_message`, `struct log_query` and `struct log_record` |

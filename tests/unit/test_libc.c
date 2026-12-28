@@ -5,6 +5,7 @@
 #include "crypt.h"
 #include "fnmatch.h"
 #include "inflate.h"
+#include "log.h"
 #include "math.h"
 #include "sha256.h"
 #include "time.h"
@@ -421,4 +422,41 @@ TEST(undo_limits) {
     CHECK_INT(steps, 4);
     undo_free(&u);
     free(large);
+}
+
+/* ---- log.h: the lines of the files that logd keeps ------------------------------- */
+
+TEST(log_lines) {
+    struct log_entry e = { .ms = 1798471034007, .level = LOG_WARNING, .pid = 12, .uid = 1000, .program = "httpd",
+                           .text = "a - 5 % line: \xC3\xA4" }, back;
+    char line[LOG_LINE_MAX];
+    log_format(&e, line, sizeof(line));
+    CHECK_TEXT(line, "2026-12-28 15:17:14.007 warning httpd 12 1000 - a - 5 % line: \xC3\xA4\n");
+    CHECK(log_parse(line, &back));
+    CHECK(back.ms == e.ms);
+    CHECK_INT(back.level, LOG_WARNING);
+    CHECK_INT(back.pid, 12);
+    CHECK_INT(back.uid, 1000);
+    CHECK_TEXT(back.program, "httpd");
+    CHECK_TEXT(back.topic, "");
+    CHECK_TEXT(back.text, e.text);
+    strcpy(e.topic, "disk");
+    memset(e.text, 'x', LOG_TEXT_MAX);                  /* the longest */
+    strcpy(e.program, "fifteen_letters");
+    CHECK(log_format(&e, line, sizeof(line)) < (int)sizeof(line));
+    CHECK(log_parse(line, &back));
+    CHECK_TEXT(back.topic, "disk");
+    CHECK_TEXT(back.text, e.text);
+    CHECK(!log_parse("", &back));
+    CHECK(!log_parse("2026-12-28 15:17:14.007 loud httpd 12 1000 - text", &back));
+    CHECK(!log_parse("2026-13-28 15:17:14.007 info httpd 12 1000 - text", &back));
+    CHECK(!log_parse("half a li", &back));
+    log_file_for(&e, line, sizeof(line));
+    CHECK_TEXT(line, "/var/log/user-1000.log");
+    e.uid = 65534;
+    log_file_for(&e, line, sizeof(line));
+    CHECK_TEXT(line, LOG_SYSTEM);
+    e.flags = LOG_PRIVATE;
+    log_file_for(&e, line, sizeof(line));
+    CHECK_TEXT(line, LOG_HIDDEN);
 }

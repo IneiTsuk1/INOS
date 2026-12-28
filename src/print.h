@@ -66,6 +66,9 @@ void kvprintf_screen(const char *format, va_list args);
    program writes to file descriptor 1 or 2. */
 void print_bytes(const char *data, size_t length, bool error);
 
+/* Show on the console what a program put in the system log itself. */
+void print_logged(const char *program, const char *text, size_t length);
+
 /* Is someone printing now? (The lockup watchdog prints from a timer
    interrupt, and must not wait for a CPU that is stuck while printing.) */
 bool print_busy(void);

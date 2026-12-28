@@ -3,5 +3,6 @@
 # WHEN is boot (with the machine), desktop (the same, but not in
 # recovery mode) or manual (when `service start NAME` asks). One that
 # crashes is started again. `service` lists them.
+log = boot /bin/logd
 session = desktop /bin/session
 httpd = manual /bin/httpd

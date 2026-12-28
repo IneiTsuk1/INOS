@@ -1,0 +1,8 @@
+# See docs/apps.md
+id = org.inos.logviewer
+name = Log Viewer
+version = 1.0
+about = What the system and your programs say
+program = app.elf
+icon = icon.bmp
+permissions = files-read

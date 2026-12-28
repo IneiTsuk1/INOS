@@ -263,6 +263,12 @@ run permtest
 run captest
 run caps list | grep "init"
 run caps run -l none cat /etc/shadow 2> /tmp/e.txt; grep "denied" /tmp/e.txt
+# The system log: who may write and read what, and the files logd keeps (docs/logging.md)
+run logtest
+run logs -t acpi -n 1 > /tmp/l.txt; run wc -l /tmp/l.txt | grep "1 "
+run logs write -t shell The self-test was here
+run logs -p logs -t shell | grep "self-test was here"
+run logs -l nonsense 2> /tmp/e.txt; grep "LEVEL: debug" /tmp/e.txt
 # Apps: what a program gives up with deny, manifests and packages (docs/apps.md)
 run apptest
 run app list | grep "Text Editor"
