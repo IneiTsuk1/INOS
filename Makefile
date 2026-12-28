@@ -608,18 +608,22 @@ storagetest: myos.iso root.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 	python3 tests/storagetest.py $(TESTDIR) $(HWQEMUFLAGS)
 
+# Noon, for tests that count free memory: at dusk the desktop's wallpaper starts to
+# change, and that takes 4 MB which it keeps.
+NOON := -rtc base=2026-12-25T12:00:00
+
 # USB devices that are plugged in and pulled out, and hubs (item 52). ONLY="stick
 # hubs" in the environment runs only those parts.
 usbtest: myos.iso root.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 	for i in 1 2; do python3 tools/make_disk.py $(TESTDIR)/test-stick$$i.img 8 mbr build/part.img; done
-	python3 tests/usbtest.py $(TESTDIR) $(HWQEMUFLAGS)
+	python3 tests/usbtest.py $(TESTDIR) $(HWQEMUFLAGS) $(NOON)
 
 # Devices that lie: USB devices and disks played by a script (tests/faultytest.py).
 faultytest: myos.iso root.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 	for i in 1 2; do python3 tools/make_disk.py $(TESTDIR)/test-stick$$i.img 8 mbr build/part.img; done
-	python3 tests/faultytest.py $(TESTDIR) $(HWQEMUFLAGS)
+	python3 tests/faultytest.py $(TESTDIR) $(HWQEMUFLAGS) $(NOON)
 
 # Every way the kernel can panic, and whether its last report is right (docs/panics.md).
 panictest: myos.iso test.iso root.img
