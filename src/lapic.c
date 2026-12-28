@@ -87,22 +87,43 @@ void lapic_eoi(void) {
     lapic_write(LAPIC_EOI, 0);
 }
 
+/* The reference clock, the APIC timer and the TSC at one moment. They can only
+   be read one after another, and the host of a virtual machine may stop us in
+   between, for longer than we can allow. So read them a few times, and take the
+   time when it went fastest. */
+struct moment {
+    uint64_t reference, tsc;
+    uint32_t left;                      /* of the APIC timer's count */
+};
+
+static struct moment read_clocks(void) {
+    struct moment best = { 0 };
+    uint64_t shortest = UINT64_MAX;
+    for (int i = 0; i < 16; i++) {
+        uint64_t before = tsc_now();
+        uint64_t reference = refclock_read();
+        uint32_t left = lapic_read(LAPIC_TIMER_CURRENT);
+        uint64_t took = tsc_now() - before;
+        if (took >= shortest) continue;
+        shortest = took;
+        best = (struct moment){ .reference = reference, .tsc = before + took / 2, .left = left };
+    }
+    return best;
+}
+
 /* Measure the timer and the TSC against a reference clock (item 49):
    count how far each gets while it advances by about 50 ms. Interrupts
    play no part, so the result is as exact as the reference itself. */
 static bool measure_with_refclock(uint32_t *counts_10ms) {
     uint64_t hz = refclock_hz();
     if (hz == 0) return false;
-    uint64_t start = refclock_read();
     lapic_write(LAPIC_TIMER_INITIAL, 0xFFFFFFFF);
-    uint64_t tsc_start = tsc_now();
-    uint64_t now;
-    while ((now = refclock_read()) - start < hz / 20) __asm__ volatile ("pause");
-    uint32_t left = lapic_read(LAPIC_TIMER_CURRENT);
-    uint64_t tsc_end = tsc_now();
-    uint64_t elapsed = now - start;                     /* in reference counts */
-    tsc_per_ms = (tsc_end - tsc_start) * hz / (elapsed * 1000);
-    *counts_10ms = (uint32_t)((uint64_t)(0xFFFFFFFF - left) * hz / (elapsed * 100));
+    struct moment start = read_clocks();
+    while (refclock_read() - start.reference < hz / 20) __asm__ volatile ("pause");
+    struct moment end = read_clocks();
+    uint64_t elapsed = end.reference - start.reference; /* in reference counts */
+    tsc_per_ms = (end.tsc - start.tsc) * hz / (elapsed * 1000);
+    *counts_10ms = (uint32_t)((uint64_t)(start.left - end.left) * hz / (elapsed * 100));
     return true;
 }
 

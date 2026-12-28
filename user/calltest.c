@@ -306,7 +306,22 @@ static void far_writes(const char *path) {
     unlink(path);
 }
 
+static void writes_nothing(const char *path) {
+    char what[96];
+    struct stat st;
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    bool ok = fd >= 0 && write(fd, "x", 0) == 0;
+    ok = ok && lseek(fd, 1000, SEEK_SET) == 1000 && write(fd, "x", 0) == 0;
+    ok = ok && fstat(fd, &st) == 0 && st.st_size == 0;
+    snprintf(what, sizeof(what), "%s: a write of 0 bytes does nothing, also past the end", path);
+    check(ok, what);
+    close(fd);
+    unlink(path);
+}
+
 static void group_offsets(void) {
+    writes_nothing("/tmp/none");
+    writes_nothing("/home/none");
     far_writes("/tmp/far");
     far_writes("/home/far");
 }

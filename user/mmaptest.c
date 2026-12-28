@@ -263,7 +263,7 @@ int main(void) {
     char *p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     vmstat(&after);
     check(p != (char *)-1, "mmap 64 MiB");
-    check(before.free_pages - after.free_pages < 16, "it took (almost) no memory yet");
+    check(after.free_pages + 16 > before.free_pages, "it took (almost) no memory yet");
     for (uint64_t i = 0; i < size; i += 1 << 20) p[i] = (char)(i >> 20);
     vmstat(&after);
     check(after.faults - before.faults == 64 && after.mapped_pages == 64,
@@ -296,7 +296,7 @@ int main(void) {
     vmstat(&before);
     char *heap = memory(8192);
     vmstat(&after);
-    check(heap != (char *)-1 && before.free_pages - after.free_pages < 16, "a 32 MiB heap costs nothing until used");
+    check(heap != (char *)-1 && after.free_pages + 16 > before.free_pages, "a 32 MiB heap costs nothing until used");
     heap[0] = 1;
     heap[(32 << 20) - 1] = 1;
     vmstat(&after);

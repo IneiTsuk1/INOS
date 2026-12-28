@@ -362,8 +362,12 @@ killall spin
 # Tickless idle: with nothing to run, idle CPUs stop their timers (not the
 # one that runs this: with one CPU there is none to see)
 # Look first, while nothing else runs: a pipeline would keep other CPUs busy.
+# CPUs 0 and 1 always tick, for the watchdog. So this must run on one of them,
+# or only one CPU is left that can stop, and it may be busy just then.
 sleep 1
+taskset 0 main
 cpus > /tmp/cpus.txt
+run sh /tests/onecpu.sh || taskset 0-3 main
 run sh /tests/onecpu.sh || cat /tmp/cpus.txt | grep "(stopped)"
 
 # The lockup watchdog: a CPU with interrupts off for 1.5 s is reported (by
