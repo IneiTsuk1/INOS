@@ -1448,7 +1448,7 @@ def test_disks_and_network(args):
 
         # The network cable, which `devices -w` waits for.
         listed = m.qmp_command("human-monitor-command", {"command-line": "info network"})["return"]
-        card = re.search(r"^\s*(\S*e1000e\S*?):", listed, re.M).group(1)
+        card = re.search(r"(e1000e\.\d+): ", listed).group(1)
         m.command("start devices -w network", "net0")
         for up, word in ((False, "unplugged"), (True, "ready")):
             start = len(m.out)
