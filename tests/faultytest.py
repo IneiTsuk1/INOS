@@ -14,7 +14,7 @@ word: these say what no working one would, and inos must refuse it and go on.
 DIRECTORY has the disk images (test-root.img and so on). ONLY="usb disk" in the
 environment runs only those parts; SEED=N makes the random devices of another
 run again. Python's standard library only."""
-import mmap, os, random, re, select, socket, struct, sys, tempfile, threading, time
+import mmap, os, random, re, select, socket, struct, subprocess, sys, tempfile, threading, time
 
 from hwtest import BOOT_TIMEOUT, Machine, results
 from storagetest import check
@@ -287,6 +287,16 @@ def alive(m):
     return m.command("uptime", "Up for ", 60)
 
 
+def switched_off(m):
+    """Whether the machine closed everything and ended, as it was asked to."""
+    try:
+        ended = m.proc.wait(10) == 0
+    except subprocess.TimeoutExpired:
+        return False
+    m.read_until("\0never\0", 0.2)
+    return ended and b"init: ending every service" in m.out and b"Switching off." in m.out
+
+
 def usb_case(m, name, evil, say, settle=1.0):
     evil.start()
     m.qmp_command("chardev-add", {"id": "c" + name, "backend": {"type": "socket", "data": {
@@ -318,8 +328,21 @@ def test_usb(folder, args):
         print("faultytest: random devices from SEED=%d" % SEED)
         fine = 0
         for i in range(RANDOM_DEVICES):
-            usb_case(m, "r%d" % i, Random(SEED + i), None, 0.5)
-            if not alive(m):
+            try:
+                usb_case(m, "r%d" % i, Random(SEED + i), None, 0.5)
+                well = alive(m)
+            except (OSError, ValueError):               # QEMU is gone
+                well = False
+            if not well and switched_off(m):
+                # A keyboard may press Shut down on the login screen, and one has.
+                print("faultytest: device %d of SEED=%d switched the machine off" % (i, SEED))
+                well = b"(xhci)" not in m.out            # no strikes until then
+                m.stop()
+                m = UsbMachine(folder, args)
+                if not m.booted("usb"):
+                    return
+                before = free_memory(m)
+            if not well:
                 print("faultytest: device %d of SEED=%d" % (i, SEED))
                 break
             fine += 1
