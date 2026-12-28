@@ -6,6 +6,7 @@
 #include "libc.h"
 #include "caps.h"
 #include "net.h"
+#include "service.h"
 
 #define MAX_CONNECTIONS 48              /* of the 64 files a program may have open */
 #define REQUEST_MAX     4096            /* a request's line and headers */
@@ -433,6 +434,7 @@ int main(void) {
         return 1;
     }
     print("httpd: serving /www on port 80\n");
+    service_ready();
     for (;;) {
         struct pollfd fds[MAX_CONNECTIONS + 1];
         struct connection *who[MAX_CONNECTIONS + 1];
