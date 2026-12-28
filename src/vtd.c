@@ -232,7 +232,7 @@ static uint32_t config(uint8_t bus, uint8_t device, uint8_t function, uint8_t of
 /* Is the device in this list of scopes? Each is a way through the bridges from
    a bus that has a fixed number. */
 static bool in_scopes(const struct pci_device *d, const uint8_t *at, const uint8_t *end) {
-    while (at + 6 <= end && at[1] >= 8 && at + at[1] <= end) {
+    while (at + 6 <= end && at[1] >= 8 && at[1] % 2 == 0 && at + at[1] <= end) {
         uint8_t type = at[0], bus = at[5];
         const uint8_t *way = at + 6, *last = at + at[1] - 2;
         at += at[1];

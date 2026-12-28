@@ -37,7 +37,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES)) build/sha256.c.o
 
-.PHONY: run-hw all run debug test testdisks crashtest usbtest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
+.PHONY: run-hw all run debug test testdisks crashtest usbtest faultytest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -582,6 +582,7 @@ faultytest: myos.iso root.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 	for i in 1 2; do python3 tools/make_disk.py $(TESTDIR)/test-stick$$i.img 8 mbr build/part.img; done
 	python3 tests/faultytest.py $(TESTDIR) $(HWQEMUFLAGS)
+
 # Every way the kernel can panic, and whether its last report is right (docs/panics.md).
 panictest: myos.iso test.iso root.img
 	python3 tests/panictest.py $(TESTDIR) $(MKE2FS) "$(TESTCPU)"

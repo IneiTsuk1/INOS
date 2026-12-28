@@ -230,6 +230,7 @@ jobs:
       - name: Devices that lie
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: make MKE2FS=$MKE2FS faultytest
+
       - name: Kernel panics
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: make MKE2FS=$MKE2FS panictest
