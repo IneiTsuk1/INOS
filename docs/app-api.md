@@ -16,6 +16,7 @@ they need, and how to begin with them.
 | [Remember its own settings](#settings) | `settings.h` | nothing | the Calculator, the Web Browser |
 | [Log out, restart, switch off](#power) | `power.h` | `all` | |
 | [Know the machine](#system-information) | `machine.h` | nothing | System Monitor, Settings |
+| [Write to the system log](logging.md) | `log.h` | nothing | the services, Log Viewer |
 | [Open windows](gui-api.md) | `ui.h` and others | nothing | every app |
 
 The permissions are those of the app's [manifest](apps.md#permissions). The kernel and
