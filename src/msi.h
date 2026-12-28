@@ -19,5 +19,9 @@ typedef void (*msi_handler)(void *context);
    The handler runs with interrupts off and may not sleep. */
 int msi_enable(const struct pci_device *d, int wanted, msi_handler handler, void *const *contexts);
 
+/* One interrupt for what is no PCI device but sends messages all the same:
+   the address and data that it must write. False if no vector is left. */
+bool msi_take(msi_handler handler, void *context, uint32_t *address, uint32_t *data);
+
 /* Called by interrupt_dispatch for MSI_POOL_FIRST + index. */
 void msi_dispatch(int index);

@@ -27,6 +27,8 @@
 #include "keyboard.h"
 #include "shell.h"
 #include "init.h"
+#include "devguard.h"
+#include "iommu.h"
 #include "ksyms.h"
 #include "module.h"
 #include "syscall.h"
@@ -263,6 +265,8 @@ __attribute__((noreturn, no_stack_protector)) static void kmain_continue(void) {
     smp_init();                             /* wake the other CPUs: they run threads too */
 
     kprintf("PCI: found %d devices (type lspci to list them)\n", pci_scan());
+    guard_init();                           /* cuts off devices that go wrong */
+    iommu_init();                           /* before any driver: a device reaches only what it is given */
     if (!edu_init()) kprintf("edu: no card (add -device edu to QEMU for the MSI demo)\n");
     if (!msix_init()) kprintf("e1000e: no card with MSI-X\n");
     bool have_card = e1000e_init();         /* send and receive frames (step 46) */

@@ -174,10 +174,11 @@ static bool stick_start(struct stick *s) {
     uint8_t inquiry[36];
     uint8_t c_inquiry[6] = { 0x12, 0, 0, 0, sizeof(inquiry), 0 };
     if (!scsi(s, c_inquiry, 6, inquiry, sizeof(inquiry), true)) return false;
-    size_t n = copy_trimmed(s->dev.model, inquiry + 8, 8);
-    s->dev.model[n++] = ' ';
-    n += copy_trimmed(s->dev.model + n, inquiry + 16, 16);
-    s->dev.model[n] = '\0';
+    char model[8 + 1 + 16];
+    size_t n = copy_trimmed(model, inquiry + 8, 8);
+    model[n++] = ' ';
+    n += copy_trimmed(model + n, inquiry + 16, 16);
+    blockdev_set_model(&s->dev, model, n);
 
     /* A fresh device often answers its first commands with "unit
        attention" (it was just reset): ask what is wrong, and try again. */
@@ -197,13 +198,7 @@ static bool stick_start(struct stick *s) {
     if (!scsi(s, c_capacity, 10, capacity, sizeof(capacity), true)) return false;
     uint32_t last = (uint32_t)capacity[0] << 24 | (uint32_t)capacity[1] << 16 | (uint32_t)capacity[2] << 8 | capacity[3];
     uint32_t block = (uint32_t)capacity[4] << 24 | (uint32_t)capacity[5] << 16 | (uint32_t)capacity[6] << 8 | capacity[7];
-    if (block < 512 || block > 4096 || (block & (block - 1))) {
-        kprintf("USB storage: %u-byte blocks: only 512 to 4096 are supported\n", block);
-        return false;
-    }
-    s->dev.sector_size = block;
-    s->dev.sectors = ((uint64_t)last + 1) * (block / 512);
-    return true;
+    return blockdev_set_size(&s->dev, (uint64_t)last + 1, block);
 }
 
 static bool storage_probe(struct usb_device *d, const struct usb_interface_descriptor *i,

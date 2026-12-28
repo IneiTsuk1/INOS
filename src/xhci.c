@@ -1,5 +1,7 @@
 #include <stddef.h>
 #include "usb.h"
+#include "devguard.h"
+#include "dma.h"
 #include "heap.h"
 #include "memory.h"
 #include "mutex.h"
@@ -40,6 +42,7 @@
 /* Operational registers (after CAPLENGTH). */
 #define USBCMD      0x00
 #define USBSTS      0x04
+#define PAGESIZE    0x08    /* bit 0: it can use 4 KiB pages */
 #define CRCR        0x18
 #define DCBAAP      0x30
 #define CONFIG      0x38
@@ -108,6 +111,7 @@
 #define MAX_DEPTH    5          /* hubs one behind the other: the most USB allows */
 #define MAX_DRIVERS  8          /* interfaces of one device that have a driver */
 #define MAX_PORTS    32
+#define MOST_REGISTERS (1u << 20)
 #define BULK_BUFFER  65536      /* one TRB can move 64 KiB */
 #define TIMEOUT_MS   5000
 #define PORT_LOOK_MS 20         /* how often who waits looks if the device is still there */
@@ -172,6 +176,9 @@ struct usb_device {
 };
 
 static volatile uint8_t *cap, *op, *runtime;
+static uint64_t registers;                   /* how many bytes of them are mapped, from cap */
+static struct device_guard *guard;
+static volatile bool lost;                   /* the controller was cut off */
 static volatile uint32_t *doorbells;
 static struct pci_device pci;
 static uint32_t ctx_size;                    /* 32 or 64 bytes */
@@ -226,11 +233,7 @@ static void *zalloc(size_t size) {
 
 /* A zeroed page for the controller; NULL if out of memory. */
 static void *dma_page(uint64_t *phys) {
-    uint64_t p = pmm_alloc_page();
-    if (p == 0) return NULL;
-    memset(phys_to_virt(p), 0, PAGE_SIZE);
-    *phys = p;
-    return phys_to_virt(p);
+    return dma_alloc(guard, 1, PAGE_SIZE, phys);
 }
 
 static bool ring_init(struct ring *r) {
@@ -274,10 +277,16 @@ static struct usb_endpoint *endpoint_of(int slot, int dci) {
     return dci == 1 ? &devices[slot]->ep0 : devices[slot]->endpoints[dci];
 }
 
-/* Handle every new event. Called with usb_lock held. */
+/* Did the endpoint's ring have a TRB there? An event says which one it is about. */
+static bool in_ring(const struct ring *r, uint64_t at) {
+    return at >= r->phys && at < r->phys + (RING_TRBS - 1) * sizeof(struct trb);
+}
+
+/* Handle every new event, but no more than the ring holds: a controller that
+   goes on writing would keep us here. Called with usb_lock held. */
 static void process_events(void) {
     bool any = false;
-    for (;;) {
+    for (int seen = 0; seen < RING_TRBS; seen++) {
         struct trb *e = &events[event_index];
         if ((e->control & TRB_CYCLE) != event_cycle) break;
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
@@ -293,12 +302,15 @@ static void process_events(void) {
             command_done = true;
         } else if (type == TRB_TRANSFER_EVENT) {
             struct usb_endpoint *ep = endpoint_of(slot, (int)((e->control >> 16) & 0x1F));
-            if (ep) {
+            bool worked = code == CODE_SUCCESS || code == CODE_SHORT;
+            if (ep && worked && !in_ring(&ep->ring, e->parameter)) {
+                guard_strike(guard, "finished a transfer that nobody started");
+            } else if (ep) {
                 ep->code = code;
                 ep->residual = e->status & 0xFFFFFF;
                 ep->done = true;
             }
-            if (code != CODE_SUCCESS && code != CODE_SHORT) error_count++;
+            if (!worked) error_count++;
         }
         any = true;
         if (++event_index == RING_TRBS) {
@@ -336,7 +348,7 @@ static bool wait_event(volatile bool *flag, struct usb_device *d) {
     for (uint32_t spins = 0; ; spins++) {
         process_events();
         if (*flag) return true;
-        if ((d && d->gone) || tsc_now() > until) return false;
+        if (lost || (d && d->gone) || tsc_now() > until) return false;
         if (spins < 2000) {
             __asm__ volatile ("pause");
         } else {
@@ -364,6 +376,7 @@ static void claim(bool *busy) {
 
 /* Send a command and wait for its completion code (0: none came). */
 static uint8_t command(uint64_t parameter, uint32_t control, int *slot_out) {
+    if (lost) return 0;
     claim(&command_busy);
     command_done = false;
     command_at = ring_put(&commands, parameter, 0, control);
@@ -439,7 +452,8 @@ bool usb_control(struct usb_device *d, uint8_t request_type, uint8_t request, ui
     claim(&d->control_busy);
     bool ok = false;
     if (!d->gone) {
-        if (!in && length) memcpy(ep->buffer, data, length);
+        if (in) memset(ep->buffer, 0, length);      /* a short answer: the rest is 0, not the last one's */
+        else if (length) memcpy(ep->buffer, data, length);
         uint64_t setup = (uint64_t)request_type | (uint64_t)request << 8 | (uint64_t)value << 16 |
                          (uint64_t)index << 32 | (uint64_t)length << 48;
         uint32_t transfer_type = length == 0 ? 0 : in ? 3 : 2;
@@ -519,9 +533,8 @@ void usb_poll(void) {
 }
 
 static void free_endpoint(struct usb_endpoint *ep) {
-    if (ep->ring.trbs) pmm_free_page(ep->ring.phys);
-    if (ep->buffer_phys && ep->buffer_size > PAGE_SIZE) pmm_free_contiguous(ep->buffer_phys, ep->buffer_size / PAGE_SIZE);
-    else if (ep->buffer_phys) pmm_free_page(ep->buffer_phys);
+    if (ep->ring.trbs) dma_free(guard, ep->ring.phys, 1);
+    if (ep->buffer) dma_free(guard, ep->buffer_phys, ep->buffer_size / PAGE_SIZE);
 }
 
 /* The input slot context: the slot as the controller has it, but with room
@@ -551,19 +564,22 @@ struct usb_endpoint *usb_open_endpoint(struct usb_device *d, const struct usb_en
     ep->dci = number * 2 + (in ? 1 : 0);
     ep->type = kind == USB_BULK ? (in ? EP_BULK_IN : EP_BULK_OUT) : (in ? EP_INT_IN : EP_INT_OUT);
     ep->max_packet = e->max_packet & 0x7FF;
+    if (ep->max_packet == 0) {                          /* it could not send or take anything */
+        kfree(ep);
+        return NULL;
+    }
     if (kind == USB_BULK) {
-        ep->buffer_phys = pmm_alloc_contiguous(BULK_BUFFER / PAGE_SIZE, BULK_BUFFER);  /* no 64 KiB crossing */
+        ep->buffer = dma_alloc(guard, BULK_BUFFER / PAGE_SIZE, BULK_BUFFER, &ep->buffer_phys);  /* no 64 KiB crossing */
         ep->buffer_size = BULK_BUFFER;
     } else {
-        ep->buffer_phys = pmm_alloc_page();
+        ep->buffer = dma_page(&ep->buffer_phys);
         ep->buffer_size = PAGE_SIZE;
     }
-    if (ep->buffer_phys == 0 || d->endpoints[ep->dci] || !ring_init(&ep->ring)) {
+    if (ep->buffer == NULL || d->endpoints[ep->dci] || !ring_init(&ep->ring)) {
         free_endpoint(ep);
         kfree(ep);
         return NULL;
     }
-    ep->buffer = phys_to_virt(ep->buffer_phys);
 
     mutex_lock(&usb_lock);
     clear_input(d);
@@ -591,7 +607,8 @@ const struct usb_endpoint_descriptor *usb_find_endpoint(const struct usb_interfa
     uint16_t at = (uint16_t)((const uint8_t *)interface - config);
     for (at += interface->length; at + 2 <= config_length && config[at] >= 2; at += config[at]) {
         if (config[at + 1] == USB_DESC_INTERFACE) break;
-        if (config[at + 1] != USB_DESC_ENDPOINT || at + sizeof(struct usb_endpoint_descriptor) > config_length) continue;
+        if (config[at + 1] != USB_DESC_ENDPOINT || config[at] < sizeof(struct usb_endpoint_descriptor) ||
+            at + sizeof(struct usb_endpoint_descriptor) > config_length) continue;
         const struct usb_endpoint_descriptor *e = (const void *)(config + at);
         if ((e->attributes & 3) == kind && !!(e->address & USB_ENDPOINT_IN) == in) return e;
     }
@@ -647,6 +664,10 @@ static uint32_t port_keep(int port) {
 }
 
 void usb_root_port_look(int port, struct usb_port_state *out) {
+    if (lost) {                                 /* nothing is plugged in */
+        *out = (struct usb_port_state){ 0 };
+        return;
+    }
     uint32_t v = op32(PORTSC(port));
     /* First clear, then read: what changes in between is said again. */
     if (v & PORT_CHANGES) op_write32(PORTSC(port), port_keep(port) | (v & PORT_CHANGES));
@@ -681,7 +702,7 @@ static void release_device(struct usb_device *d) {
             if (d->endpoints[dci]) slot_command(TRB_STOP_EP, 0, d->slot, dci);
         }
     }
-    ours = slot_command(TRB_DISABLE_SLOT, 0, d->slot, 0) != 0;
+    ours = slot_command(TRB_DISABLE_SLOT, 0, d->slot, 0) != 0 || lost;
     if (ours) dcbaa[d->slot] = 0;
     devices[d->slot] = NULL;
     mutex_unlock(&usb_lock);
@@ -695,8 +716,8 @@ static void release_device(struct usb_device *d) {
         kfree(d->endpoints[dci]);
     }
     free_endpoint(&d->ep0);
-    if (d->context) pmm_free_page(d->context_phys);
-    if (d->input) pmm_free_page(d->input_phys);
+    if (d->context) dma_free(guard, d->context_phys, 1);
+    if (d->input) dma_free(guard, d->input_phys, 1);
     kfree(d);
 }
 
@@ -739,8 +760,12 @@ static struct usb_device *address_device(struct usb_device *hub, int port, int s
     mutex_lock(&usb_lock);
     uint8_t code = command(0, TRB_TYPE(TRB_ENABLE_SLOT), &slot);
     mutex_unlock(&usb_lock);
-    if (code != CODE_SUCCESS || slot < 1 || slot > MAX_SLOTS) {
+    if (code != CODE_SUCCESS || slot < 1 || slot > max_slots) {
         if (code == CODE_NO_SLOTS) kprintf("xHCI: there are too many devices\n");
+        return NULL;
+    }
+    if (devices[slot]) {                        /* only this thread changes these */
+        guard_strike(guard, "gave out a slot that is in use");
         return NULL;
     }
     struct usb_device *d = zalloc(sizeof(*d));
@@ -783,8 +808,14 @@ static struct usb_device *address_device(struct usb_device *hub, int port, int s
     /* The first 8 bytes say how big endpoint 0's packets really are. */
     if (!usb_control(d, USB_REQ_IN, USB_GET_DESCRIPTOR, USB_DESC_DEVICE << 8, 0, &d->descriptor, 8)) goto fail;
     uint8_t size = d->descriptor.max_packet0;
-    uint16_t mps = speed < USB_SUPER ? size : size < 16 ? (uint16_t)(1u << size) : 0;
-    if (mps != d->ep0.max_packet && mps >= 8) {
+    bool right = speed >= USB_SUPER ? size == 9 : speed == USB_HIGH ? size == 64 : speed == USB_LOW ? size == 8 :
+                 size == 8 || size == 16 || size == 32 || size == 64;
+    if (!right) {
+        kprintf("USB: port %s: packets of a size there is not (%u)\n", d->name, size);
+        goto fail;
+    }
+    uint16_t mps = speed >= USB_SUPER ? 512 : size;
+    if (mps != d->ep0.max_packet) {
         d->ep0.max_packet = mps;
         mutex_lock(&usb_lock);
         clear_input(d);
@@ -808,6 +839,10 @@ static void configure(struct usb_device *d) {
     struct usb_config_descriptor head;
     if (!usb_control(d, USB_REQ_IN, USB_GET_DESCRIPTOR, USB_DESC_CONFIG << 8, 0, &head, sizeof(head))) return;
     uint16_t total = head.total_length > PAGE_SIZE ? PAGE_SIZE : head.total_length;
+    if (total < sizeof(head)) {
+        kprintf("USB: port %s: no configuration\n", d->name);
+        return;
+    }
     uint8_t *config = kmalloc(total);
     if (config == NULL) return;
     if (!usb_control(d, USB_REQ_IN, USB_GET_DESCRIPTOR, USB_DESC_CONFIG << 8, 0, config, total) ||
@@ -816,7 +851,8 @@ static void configure(struct usb_device *d) {
         return;
     }
     for (uint16_t at = 0; at + 2 <= total && config[at] >= 2; at += config[at]) {
-        if (config[at + 1] != USB_DESC_INTERFACE || at + sizeof(struct usb_interface_descriptor) > total) continue;
+        if (config[at + 1] != USB_DESC_INTERFACE || config[at] < sizeof(struct usb_interface_descriptor) ||
+            at + sizeof(struct usb_interface_descriptor) > total) continue;
         const struct usb_interface_descriptor *i = (const void *)(config + at);
         if (i->alternate != 0) continue;
         for (size_t k = 0; k < sizeof(class_drivers) / sizeof(class_drivers[0]); k++) {
@@ -851,10 +887,16 @@ void usb_detach(struct usb_device *d) {
     release_device(d);
 }
 
+/* Are `length` bytes of registers from `offset` on there? Most offsets are the
+   controller's own word. */
+static bool have_registers(uint64_t offset, uint64_t length) {
+    return offset % 4 == 0 && offset <= registers && length <= registers - offset;
+}
+
 /* Hand the controller over from the firmware (USB legacy support). */
 static void take_ownership(uint32_t hccparams1) {
     uint32_t offset = (hccparams1 >> 16) * 4;
-    while (offset) {
+    while (offset && have_registers(offset, 8)) {
         volatile uint32_t *c = (volatile uint32_t *)(cap + offset);
         if ((*c & 0xFF) == 1) {                          /* USB legacy support */
             *c |= 1u << 24;                              /* "the OS wants it" */
@@ -874,10 +916,7 @@ static bool controller_init(void) {
     if (!wait_op(USBSTS, STS_HALTED, STS_HALTED, 100)) return false;
     op_write32(USBCMD, CMD_RESET);
     if (!wait_op(USBCMD, CMD_RESET, 0, 1000) || !wait_op(USBSTS, STS_NOT_READY, 0, 1000)) return false;
-
-    uint32_t params1 = cap32(HCSPARAMS1);
-    max_slots = (int)(params1 & 0xFF) < MAX_SLOTS ? (int)(params1 & 0xFF) : MAX_SLOTS;
-    max_ports = (int)(params1 >> 24) < MAX_PORTS ? (int)(params1 >> 24) : MAX_PORTS;
+    if (!(op32(PAGESIZE) & 1)) return false;
     ctx_size = (hccparams1 & (1u << 2)) ? 64 : 32;
     op_write32(CONFIG, (uint32_t)max_slots);
 
@@ -890,7 +929,7 @@ static bool controller_init(void) {
     if (scratch) {
         uint64_t array_phys;
         uint64_t *array = dma_page(&array_phys);
-        if (array == NULL || scratch > PAGE_SIZE / 8) return false;
+        if (array == NULL || scratch > PAGE_SIZE / sizeof(*array)) return false;
         for (uint32_t i = 0; i < scratch; i++) {
             if (dma_page(&array[i]) == NULL) return false;
         }
@@ -918,21 +957,56 @@ static bool controller_init(void) {
     return wait_op(USBSTS, STS_HALTED, 0, 100);
 }
 
+/* Map its registers, and find the four groups of them. False if one is not
+   where registers are. */
+static bool find_registers(void) {
+    registers = pci_bar_size(&pci, 0);
+    if (registers > MOST_REGISTERS) registers = MOST_REGISTERS;
+    cap = pci_map_bar(&pci, 0, 0, registers);
+    if (cap == NULL) return false;
+    pci_enable(&pci);
+    if (!have_registers(0, 0x20)) return false;
+    uint32_t params1 = cap32(HCSPARAMS1);
+    int slots = (int)(params1 & 0xFF), ports = (int)(params1 >> 24);
+    if (slots > MAX_SLOTS) slots = MAX_SLOTS;
+    if (ports > MAX_PORTS) ports = MAX_PORTS;
+    uint32_t op_at = *(volatile uint8_t *)(cap + CAPLENGTH);
+    uint32_t runtime_at = cap32(RTSOFF) & ~0x1Fu, doorbells_at = cap32(DBOFF) & ~0x3u;
+    if (slots == 0 || ports == 0 || !have_registers(op_at, PORTSC(ports + 1)) ||
+        !have_registers(runtime_at, ERDP + 8) || !have_registers(doorbells_at, 4 * ((uint64_t)slots + 1))) return false;
+    op = cap + op_at;
+    runtime = cap + runtime_at;
+    doorbells = (volatile uint32_t *)(cap + doorbells_at);
+    max_slots = slots;
+    max_ports = ports;
+    return true;
+}
+
+/* The controller was cut off: as if everything had been pulled out. The hub
+   thread takes it from there. */
+static void controller_lost(void *arg) {
+    (void)arg;
+    mutex_lock(&usb_lock);
+    lost = true;
+    op_write32(USBCMD, op32(USBCMD) & ~CMD_RUN);
+    for (int s = 1; s <= MAX_SLOTS; s++) if (devices[s]) devices[s]->gone = true;
+    ports_changed = true;
+    mutex_unlock(&usb_lock);
+    kprintf_error("xHCI: going on without USB\n");
+}
+
 int usb_init(void) {
     if (!pci_find_nth(0x0C, 0x03, 0x30, 0, &pci)) return 0;     /* serial bus, USB, xHCI */
-    uint64_t bar = pci_bar_address(&pci, 0);
-    if (bar == 0) return 0;
-    pci_enable(&pci);
-    cap = pci_map_mmio(bar, 0x10000);
-    if (cap == NULL) return 0;
-    op = cap + *(volatile uint8_t *)(cap + CAPLENGTH);
-    runtime = cap + (cap32(RTSOFF) & ~0x1Fu);
-    doorbells = (volatile uint32_t *)(cap + (cap32(DBOFF) & ~0x3u));
-    if (!controller_init()) {
+    guard = guard_add(&pci, "xhci");
+    if (guard == NULL) return 0;
+    if (!find_registers() || !controller_init()) {
         kprintf("xHCI: the controller did not start\n");
+        pci_disable(&pci);
+        max_ports = 0;                                           /* nobody looks after them */
         return 0;
     }
     kprintf("xHCI: %d ports, %d slots, %u-byte contexts\n", max_ports, max_slots, ctx_size);
+    guard_on_cut(guard, controller_lost, NULL);
     for (int port = 1; port <= max_ports; port++) {
         if (!(op32(PORTSC(port)) & PORT_POWER)) op_write32(PORTSC(port), PORT_POWER);
     }
@@ -952,8 +1026,9 @@ void usb_list(void) {
         kprintf("No xHCI controller.\n");
         return;
     }
-    kprintf("xHCI %x:%x at %x:%x.%x: %d ports, %lu events, %lu errors\n", pci.vendor_id, pci.device_id,
-            pci.bus, pci.device, pci.function, max_ports, event_count, error_count);
+    kprintf("xHCI %x:%x at %x:%x.%x: %d ports, %lu events, %lu errors%s\n", pci.vendor_id, pci.device_id,
+            pci.bus, pci.device, pci.function, max_ports, event_count, error_count,
+            lost ? ", cut off" : "");
     mutex_lock(&usb_lock);                      /* none goes away meanwhile */
     for (int s = 1; s <= MAX_SLOTS; s++) {
         struct usb_device *d = devices[s];

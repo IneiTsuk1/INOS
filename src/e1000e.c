@@ -1,9 +1,11 @@
 #include "e1000e.h"
+#include "devguard.h"
+#include "dma.h"
 #include "ip.h"
 #include "msix.h"
 #include "net.h"
-#include "pmm.h"
 #include "memory.h"
+#include "print.h"
 #include "random.h"
 #include "string.h"
 #include "lock.h"
@@ -107,6 +109,7 @@ _Static_assert(sizeof(union tx_desc) == 16, "a transmit descriptor is 16 bytes")
 #define TX_SUM     (2u << 8)
 
 #define RING_SIZE    256            /* descriptors in each ring: a page */
+#define RX_BUFFER    2048           /* what the card may write to each (RCTL)  */
 #define RETURN_AFTER 32             /* tell the card about empty buffers in batches: each
                                        write to it is slow, most of all in QEMU */
 #define MOST_WAITING 1024           /* frames kept while the transmit ring is full */
@@ -120,6 +123,8 @@ struct rx_queue {
 };
 
 static volatile uint32_t *regs;
+static struct device_guard *guard;
+static volatile bool lost;          /* it was cut off */
 static struct rx_queue rx[E1000E_RX_QUEUES];
 static uint64_t dropped, received_bad;
 
@@ -136,15 +141,6 @@ static uint64_t sent, checksums, waited;
 static uint32_t reg_read(uint32_t reg) { return regs[reg / 4]; }
 static void reg_write(uint32_t reg, uint32_t value) { regs[reg / 4] = value; }
 
-/* A page of memory for a ring: where the card and the kernel find it. */
-static uint64_t ring_page(void **virt) {
-    uint64_t phys = pmm_alloc_page();
-    if (phys == 0) return 0;
-    *virt = phys_to_virt(phys);
-    memset(*virt, 0, PAGE_SIZE);
-    return phys;
-}
-
 static void rx_give(struct rx_queue *q, uint32_t i, struct packet *p) {
     q->packets[i] = p;
     q->ring[i].ask.zero = 0;
@@ -160,18 +156,38 @@ static void init_scaling(void) {
     reg_write(REG_MRQC, MRQC_ENABLE | MRQC_HASHES);
 }
 
+/* The card was cut off. From here on it is as if there were none; what it had
+   still to send nobody will. */
+static void card_lost(void *arg) {
+    (void)arg;
+    lock_acquire(&tx_lock);
+    lost = true;
+    for (uint32_t i = 0; i < RING_SIZE; i++) {
+        packet_free(tx_packets[i]);
+        tx_packets[i] = NULL;
+    }
+    tx_clean = tx_next;
+    while (tx_first != NULL) {
+        struct packet *p = tx_first;
+        tx_first = p->next;
+        packet_free(p);
+    }
+    tx_waiting = 0;
+    lock_release(&tx_lock);
+    kprintf_error("e1000e: going on without a network card\n");
+}
+
 bool e1000e_init(void) {
     regs = msix_card_registers();
     if (regs == NULL) return false;
+    guard = msix_card_guard();
 
-    void *ring;
-    uint64_t rx_phys[E1000E_RX_QUEUES], tx_phys = ring_page(&ring);
-    if (tx_phys == 0) return false;
-    tx_ring = ring;
+    uint64_t rx_phys[E1000E_RX_QUEUES], tx_phys;
+    tx_ring = dma_alloc(guard, 1, PAGE_SIZE, &tx_phys);
+    if (tx_ring == NULL || !packet_let_reach(guard)) return false;
     for (int n = 0; n < E1000E_RX_QUEUES; n++) {
-        rx_phys[n] = ring_page(&ring);
-        if (rx_phys[n] == 0) return false;
-        rx[n].ring = ring;
+        rx[n].ring = dma_alloc(guard, 1, PAGE_SIZE, &rx_phys[n]);
+        if (rx[n].ring == NULL) return false;
         for (uint32_t i = 0; i < RING_SIZE; i++) {
             struct packet *p = packet_alloc_receive();
             if (p == NULL) return false;
@@ -213,15 +229,16 @@ bool e1000e_init(void) {
     reg_write(REG_TCTL, TCTL_EN | TCTL_PSP | (15u << 4) | (63u << 12));
     /* Gaps between frames: Linux's e1000e uses 8, 8 and 6 on copper. */
     reg_write(REG_TIPG, 8 | (8u << 10) | (6u << 20));
+    guard_on_cut(guard, card_lost, NULL);
     return true;
 }
 
 bool e1000e_present(void) {
-    return regs != NULL && rx[E1000E_RX_QUEUES - 1].returned != 0;
+    return regs != NULL && !lost && rx[E1000E_RX_QUEUES - 1].returned != 0;
 }
 
 bool e1000e_link_up(void) {
-    return (reg_read(REG_STATUS) & 2) != 0;
+    return !lost && (reg_read(REG_STATUS) & 2) != 0;
 }
 
 void e1000e_mac(uint8_t mac[6]) {
@@ -306,6 +323,11 @@ bool e1000e_send(struct packet *p) {
         return false;
     }
     lock_acquire(&tx_lock);
+    if (lost) {
+        lock_release(&tx_lock);
+        packet_free(p);
+        return false;
+    }
     if (tx_room() < RING_SIZE / 2) tx_reclaim();
     if (tx_first == NULL && tx_room() >= 2) {
         tx_add(p);
@@ -360,7 +382,9 @@ int e1000e_receive(int queue, void (*deliver)(struct packet *p)) {
         __atomic_thread_fence(__ATOMIC_ACQUIRE);    /* read the length after "done" */
         uint32_t length = q->ring[i].done.length;
         struct packet *p = q->packets[i];
-        bool good = (status & RX_LAST) && !(status & RX_BAD) && length <= FRAME_MAX;
+        bool good = (status & RX_LAST) && !(status & RX_BAD) && length >= ETHERNET_HEADER && length <= FRAME_MAX;
+        /* Too long can be the sender's fault, but more than the buffer holds is the card's. */
+        if (length > RX_BUFFER) guard_strike(guard, "received more than fits in a buffer");
         /* A new packet takes its place; without one this frame is dropped,
            and its packet used again. */
         struct packet *fresh = good ? packet_alloc_receive() : NULL;

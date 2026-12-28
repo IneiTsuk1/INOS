@@ -35,6 +35,7 @@
 #define MAX_HID          8
 #define POLL_MS          4
 #define EMPTY_POLL_MS    100            /* while there is none */
+#define MOST_EMPTY       250            /* reports in a row with nothing in them, or that failed */
 #define REPEAT_DELAY_MS  500
 #define REPEAT_EVERY_MS  33
 
@@ -50,6 +51,7 @@ struct hid {
     uint8_t repeat_key;                 /* the last key pressed, while held: its usage */
     uint64_t repeat_at;                 /* TSC of its next repeat */
     uint64_t reports;
+    int empty;                          /* how many in a row had nothing in them */
 };
 
 static struct hid hids[MAX_HID];
@@ -148,6 +150,14 @@ static void mouse_report(struct hid *h, const uint8_t *r, uint32_t length) {
                h->buttons);                      /* USB: down is positive, as on screen */
 }
 
+/* It is not used any more: no key stays down, and no button. */
+static void let_go(struct hid *h) {
+    static const uint8_t nothing[8];
+    if (h->protocol == HID_KEYBOARD) keyboard_report(h, nothing, sizeof(nothing));
+    else if (h->buttons) mouse_report(h, nothing, 3);
+    h->device = NULL;
+}
+
 static void hid_thread(void *arg) {
     (void)arg;
     for (;;) {
@@ -163,8 +173,14 @@ static void hid_thread(void *arg) {
             if (h->waiting && usb_finished(h->ep, &data, &length)) {
                 h->waiting = false;
                 h->reports++;
+                h->empty = length ? 0 : h->empty + 1;
                 if (h->protocol == HID_KEYBOARD) keyboard_report(h, data, length);
                 else mouse_report(h, data, length);
+            }
+            if (h->empty >= MOST_EMPTY) {       /* each failure is work for the controller too */
+                kprintf("USB: port %s: sends nothing but failures: not asked again\n", usb_port_name(h->device));
+                let_go(h);
+                continue;
             }
             if (h->repeat_key && tsc_now() >= h->repeat_at) {
                 report_key(h, h->repeat_key, INPUT_REPEATED);
@@ -204,14 +220,9 @@ static bool hid_probe(struct usb_device *d, const struct usb_interface_descripto
 }
 
 static void hid_removed(struct usb_device *d) {
-    static const uint8_t nothing[8];            /* no key down, no button */
     mutex_lock(&hids_lock);
     for (int i = 0; i < MAX_HID; i++) {
-        struct hid *h = &hids[i];
-        if (h->device != d) continue;
-        if (h->protocol == HID_KEYBOARD) keyboard_report(h, nothing, sizeof(nothing));
-        else if (h->buttons) mouse_report(h, nothing, 3);
-        h->device = NULL;
+        if (hids[i].device == d) let_go(&hids[i]);
     }
     mutex_unlock(&hids_lock);
 }
