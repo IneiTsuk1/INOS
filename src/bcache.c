@@ -155,7 +155,7 @@ static bool give_page(struct entry *e) {
         pmm_page_put(frame);
         e->data = NULL;
     }
-    uint64_t frame = pmm_alloc_page();
+    uint64_t frame = pmm_alloc_page_for(PAGE_FILE);
     if (frame == 0) return false;
     e->data = phys_to_virt(frame);
     return true;
@@ -322,7 +322,7 @@ static bool fill(struct blockdev *disk, struct entry *e) {
 static bool own_page(struct entry *e) {
     uint64_t old = (uint64_t)e->data - hhdm_offset;
     if (e->mapped > 0 || !pmm_page_shared(old)) return true;
-    uint64_t frame = pmm_alloc_page();
+    uint64_t frame = pmm_alloc_page_for(PAGE_FILE);
     if (frame == 0) return false;
     memcpy(phys_to_virt(frame), e->data, BCACHE_BLOCK_SIZE);
     e->data = phys_to_virt(frame);

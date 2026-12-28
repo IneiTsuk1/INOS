@@ -44,7 +44,10 @@ static uint64_t pages_of(uint64_t phys, uint64_t bytes) {
 }
 
 static uint64_t take_pages(uint64_t pages, uint64_t alignment) {
-    return pages == 1 && alignment <= PAGE_SIZE ? pmm_alloc_page() : pmm_alloc_contiguous(pages, alignment);
+    if (pages == 1 && alignment <= PAGE_SIZE) return pmm_alloc_page_for(PAGE_DMA);
+    uint64_t at = pmm_alloc_contiguous(pages, alignment);
+    if (at) pmm_set_owner(at, pages, PAGE_DMA);
+    return at;
 }
 
 static void give_pages(uint64_t phys, uint64_t pages) {

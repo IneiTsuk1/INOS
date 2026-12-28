@@ -14,7 +14,8 @@
    All of these may be called with interrupts off. */
 
 /* `pages` of zeroed memory that the device may read and write from now on, on
-   a multiple of `alignment` bytes: rings, tables, buffers. NULL if there is none. */
+   a multiple of `alignment` bytes: rings, tables, buffers. Its owner is PAGE_DMA
+   (pmm.h), so no program can have it in its address space. NULL if there is none. */
 void *dma_alloc(struct device_guard *g, uint64_t pages, uint64_t alignment, uint64_t *phys);
 
 /* Take it back, when the device is done with it. */

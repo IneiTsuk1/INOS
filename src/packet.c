@@ -43,7 +43,7 @@ static bool grow(void) {
         structs = phys_to_virt(page);
         structs_left = PAGE_SIZE / sizeof(struct packet);
     }
-    uint64_t physical = pmm_alloc_page();
+    uint64_t physical = pmm_alloc_page_for(PAGE_DMA);
     if (physical == 0) return false;
     for (int i = 0; i < card_count; i++) {
         if (dma_allow(cards[i], physical, PAGE_SIZE, true)) continue;

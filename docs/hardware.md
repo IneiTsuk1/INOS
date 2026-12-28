@@ -211,7 +211,8 @@ inos uses Intel's (VT-d) if the machine has one. `make IOMMU=1 run` gives QEMU's
 - **What is closed:** everything, from `iommu_init` on, which runs before any driver.
   A device without a driver reaches nothing. `guard_add` makes the device's own page
   tables, and if that fails the device is not used.
-- **What is open:** memory from `dma_alloc`, until `dma_free`. The pages of a disk request
+- **What is open:** memory from `dma_alloc`, until `dma_free`. It belongs to `devices` in
+  `pmm owners`, and programs cannot map it ([Memory](memory.md)). The pages of a disk request
   only while it is under way: `blockdev.c` does that for each driver that sets
   `blockdev.guard`. Network frames are open for good, as a pool of pages that hold nothing
   else (which is why `struct packet` is not next to its buffer). Opening them one by one

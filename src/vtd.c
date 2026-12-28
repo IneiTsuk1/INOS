@@ -157,12 +157,12 @@ static void put(const struct unit *u, uint64_t *entry, uint64_t value) {
 
 /* A zeroed page for a table, 0 if there is none. Interrupts may be off. */
 static uint64_t take_table(const struct unit *u) {
-    uint64_t page = pmm_alloc_page();
+    uint64_t page = pmm_alloc_page_for(PAGE_TABLE);
     lock_acquire(&reserve_lock);
     if (page == 0 && reserved > 0) {
         page = reserve[--reserved];
     } else if (page != 0 && reserved < RESERVE) {
-        uint64_t more = pmm_alloc_page();
+        uint64_t more = pmm_alloc_page_for(PAGE_TABLE);
         if (more) reserve[reserved++] = more;
     }
     lock_release(&reserve_lock);

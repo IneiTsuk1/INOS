@@ -60,6 +60,7 @@ static struct mem_object *new_picture(uint64_t bytes, uint32_t **pixels) {
     uint64_t phys = frames ? pmm_alloc_contiguous(count, 0) : 0;
     struct mem_object *made = NULL;
     if (phys) {
+        pmm_set_owner(phys, count, PAGE_GRAPHICS);
         *pixels = phys_to_virt(phys);
         memset(*pixels, 0, count * PAGE_SIZE);
         for (uint64_t i = 0; i < count; i++) frames[i] = phys + i * PAGE_SIZE;
