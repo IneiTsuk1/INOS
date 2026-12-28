@@ -2,6 +2,7 @@
 #include "cpu.h"
 #include "lapic.h"
 #include "lock.h"
+#include "nmi.h"
 
 volatile bool smp_calls_ready;
 static struct lock call_lock;          /* one cross-CPU call at a time */
@@ -34,7 +35,10 @@ static void call_cpus(int only, void (*fn)(void *), void *arg) {
         lapic_send_ipi(c->lapic_id, CALL_VECTOR);
         sent++;
     }
-    while (__atomic_load_n(&calls_done, __ATOMIC_ACQUIRE) < sent) __asm__ volatile ("pause");
+    while (__atomic_load_n(&calls_done, __ATOMIC_ACQUIRE) < sent) {
+        watchdog_poll_quietly();
+        __asm__ volatile ("pause");
+    }
     lock_release(&call_lock);
 }
 

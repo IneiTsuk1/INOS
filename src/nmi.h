@@ -44,6 +44,10 @@ void mce_init_cpu(void);
    and prints where it was, named through ksyms. It needs some other CPU
    whose timer runs (or that takes the PIT's interrupt) to notice. */
 void watchdog_poll(void);
+/* The same while this CPU waits for others with a lock held: it may be the only
+   one that looks, and wait for the very one that is stuck. A later
+   watchdog_poll prints it. */
+void watchdog_poll_quietly(void);
 /* The watchdog keeps the timers of CPUs 0 and 1 running even when they
    are idle, so one of them is always there to notice the other. */
 bool watchdog_needs_tick(int cpu);
