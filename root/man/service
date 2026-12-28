@@ -6,11 +6,21 @@ USAGE
     service start NAME [ARGUMENT]
     service stop NAME
     service restart NAME
+    service reload
 
 DESCRIPTION
     init, the first program, starts the services that /etc/services lists, and
     starts one that crashes again. service alone lists them, with
     those that failed. Only root may start and stop.
+
+    A service can need others (needs=NAME in /etc/services). start starts
+    those first, and comes back when the service is ready. stop stops first
+    what needs the service; that waits, and starts again with it.
+
+    reload reads /etc/services again. What runs goes on running.
+
+FILES
+    /etc/services       the services; the comment in it explains the options
 
 SEE ALSO
     shutdown, recovery
