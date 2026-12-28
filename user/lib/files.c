@@ -225,3 +225,92 @@ uint32_t files_look(const char *path) {
     closedir(d);
     return sum ? sum : 1;
 }
+
+/* ---- One file ---- */
+
+char *files_load(const char *path, size_t most, size_t *length) {
+    struct stat st;
+    int fd = open(path, O_RDONLY | O_CLOEXEC), error = 0;
+    if (fd < 0) return NULL;
+    char *text = NULL;
+    size_t used = 0, room = 0;
+    if (fstat(fd, &st) < 0) error = errno;
+    else if (!S_ISREG(st.st_mode)) error = EINVAL;
+    else if ((uint64_t)st.st_size > most) error = EFBIG;
+    /* One byte more than it says, to see that it ends there: it may grow, and in
+       /proc it says nothing. */
+    for (room = (size_t)st.st_size + 1; error == 0; ) {
+        char *more = realloc(text, room + 1);
+        if (more == NULL) {
+            error = errno;
+            break;
+        }
+        text = more;
+        ssize_t n = read(fd, text + used, room - used);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) error = errno;
+        if (n <= 0) break;
+        used += (size_t)n;
+        if (used > most) error = EFBIG;
+        if (used == room) room += room < BUFFER ? BUFFER : room;
+    }
+    close(fd);
+    if (error) {
+        free(text);
+        errno = error;
+        return NULL;
+    }
+    text[used] = '\0';
+    if (length) *length = used;
+    return text;
+}
+
+/* Write it all, and close. errno, or 0. */
+static int write_and_close(int fd, const char *data, size_t length) {
+    int error = 0;
+    while (length > 0 && error == 0) {
+        ssize_t n = write(fd, data, length);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) error = n < 0 ? errno : ENOSPC;
+        else data += n, length -= (size_t)n;
+    }
+    if (close(fd) < 0 && error == 0) error = errno;
+    return error;
+}
+
+/* A new file beside `path`, which has `old`'s owner and permissions (NULL: there is
+   none). Its descriptor, or -1: then `path` must be written over. */
+static int open_beside(const char *path, const struct stat *old, char *fresh) {
+    const char *slash = strrchr(path, '/');
+    int folder = slash ? (int)(slash - path) + 1 : 0;
+    if (snprintf(fresh, PATH_MAX, "%.*s.%s.%d", folder, path, path + folder, (int)getpid()) >= PATH_MAX) return -1;
+    int fd = open(fresh, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, old ? 0600 : 0666);
+    if (fd < 0 || old == NULL) return fd;
+    struct stat ours;
+    if (fstat(fd, &ours) == 0 &&
+        ((ours.st_uid == old->st_uid && ours.st_gid == old->st_gid) || fchown(fd, old->st_uid, old->st_gid) == 0) &&
+        fchmod(fd, old->st_mode & 0777) == 0) return fd;
+    close(fd);
+    unlink(fresh);
+    return -1;
+}
+
+/* ext2 puts the data on the disk before the name that leads to it (docs/storage.md). */
+int files_save(const char *path, const void *data, size_t length) {
+    char fresh[PATH_MAX];
+    struct stat st;
+    bool there = lstat(path, &st) == 0;
+    if (there && access(path, W_OK) < 0) return -1;     /* a folder would let us replace it all the same */
+    /* A link stays one, and a file with two names stays one file. */
+    int error, fd = !there || (S_ISREG(st.st_mode) && st.st_nlink == 1) ? open_beside(path, there ? &st : NULL, fresh) : -1;
+    if (fd >= 0) {
+        error = write_and_close(fd, data, length);
+        if (error == 0 && rename(fresh, path) < 0) error = errno;
+        if (error) unlink(fresh);
+    } else {
+        fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+        error = fd < 0 ? errno : write_and_close(fd, data, length);
+    }
+    if (error) errno = error;
+    return error ? -1 : 0;
+}

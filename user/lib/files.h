@@ -1,5 +1,5 @@
 /* Work on whole folders: for the file manager, the app installer and others
-   that copy, move and delete. */
+   that copy, move and delete; and to load and save one file. */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -17,6 +17,17 @@ struct files_job {
     volatile int files;             /* copied or deleted so far */
     char problem[256];              /* the path that the error is about */
 };
+
+/* All of a file: malloc'd, with a '\0' after it that `length` (which may be NULL)
+   does not count. NULL with errno: EFBIG if it has more than `most` bytes, EINVAL
+   if it is no file but a folder or a device. */
+char *files_load(const char *path, size_t most, size_t *length);
+/* Make this all of a file, old or new. If the disk is full the
+   old one stays, and if the machine stops there is either the old one or the new
+   one: that is written beside it, and then takes its name and its permissions.
+   Where that cannot be (a folder that we may not change, a link), the file is
+   written over; and on FAT nothing is promised if the power goes. 0, or -1. */
+int files_save(const char *path, const void *data, size_t length);
 
 /* Copy a file, a link, or a folder with all that is in it, to `to`, which
    must not be there. Links stay links. 0, or an error number; what was

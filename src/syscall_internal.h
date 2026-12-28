@@ -152,6 +152,7 @@ int64_t sys_shm_unlink(struct interrupt_frame *f);
 int64_t sys_channel_listen(struct interrupt_frame *f);
 int64_t sys_channel_connect(struct interrupt_frame *f);
 int64_t sys_channel_accept(struct interrupt_frame *f);
+int64_t sys_channel_app(struct interrupt_frame *f);
 int64_t sys_channel_send(struct interrupt_frame *f);
 int64_t sys_channel_receive(struct interrupt_frame *f);
 int64_t sys_channel_peer(struct interrupt_frame *f);
@@ -186,7 +187,12 @@ int64_t sys_ping_address(struct interrupt_frame *f);
 int64_t sys_net_renew(struct interrupt_frame *f);
 int64_t sys_net_configure(struct interrupt_frame *f);
 
-/* The display and terminals (sys_device.c). */
+/* Sound (sys_audio.c). */
+int64_t sys_audio_open(struct interrupt_frame *f);
+int64_t sys_audio_control(struct interrupt_frame *f);
+
+/* The display, which devices there are, and terminals (sys_device.c). */
+int64_t sys_device_watch(struct interrupt_frame *f);
 int64_t sys_display_open(struct interrupt_frame *f);
 int64_t sys_display_info(struct interrupt_frame *f);
 int64_t sys_display_present(struct interrupt_frame *f);

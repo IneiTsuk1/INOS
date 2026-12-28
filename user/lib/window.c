@@ -402,6 +402,21 @@ int window_event(int window, struct window_event *e, uint64_t ms) {
     return got;
 }
 
+int desktop_ask(struct display_message *m) {
+    int desktop = channel_connect_wait(DISPLAY_CHANNEL);
+    if (desktop < 0) return -1;
+    ssize_t n = send_message(desktop, m, -1);
+    while (n == 0) {
+        n = channel_receive(desktop, m, sizeof(*m), NULL);
+        if (n < 0 && errno == EINTR) n = 0;
+        else if (n == 0) break;
+    }
+    int error = n == sizeof(*m) ? m->error : n < 0 ? errno : EPIPE;    /* it closed the channel */
+    close(desktop);
+    errno = error;
+    return error ? -1 : 0;
+}
+
 int notify(const char *title, const char *text, const char *icon) {
     struct display_message m = { .type = DISPLAY_NOTIFY, .version = DISPLAY_VERSION };
     snprintf(m.text, NOTICE_TEXT_AT, "%s", title);

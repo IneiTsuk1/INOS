@@ -44,7 +44,6 @@
 
 #define CTL_RESET  0x01
 #define CTL_RUN    0x02
-#define STREAM_TAG 1        /* our stream's number on the link (1-15)        */
 
 /* ---- Codec commands ("verbs") ---------------------------------------------- *
    A verb is codec << 28 | node << 20 | command. Most commands are 12 bits
@@ -64,17 +63,26 @@
 #define P_NODE_COUNT       0x04     /* first node 23:16, count 7:0          */
 #define P_GROUP_TYPE       0x05     /* 1: an audio function group           */
 #define P_WIDGET_CAPS      0x09     /* type 23:20; bit 8: connection list   */
-#define P_PIN_CAPS         0x0C     /* bit 4: can output; bit 16: EAPD      */
+#define P_PIN_CAPS         0x0C     /* bit 4: output, 5: input, 16: EAPD; 15:8 voltages for a microphone */
+#define P_IN_AMP_CAPS      0x0D     /* 14:8 steps, 6:0 the 0 dB step        */
 #define P_CONNECTION_COUNT 0x0E     /* 6:0 entries; bit 7: long entries     */
 #define P_OUT_AMP_CAPS     0x12     /* 14:8 steps, 6:0 the 0 dB step        */
 
 #define TYPE_OUTPUT   0x0           /* a DAC                                 */
+#define TYPE_INPUT    0x1           /* an ADC                                */
 #define TYPE_MIXER    0x2
 #define TYPE_SELECTOR 0x3
 #define TYPE_PIN      0x4
 
 #define PIN_OUT_ENABLE 0x40
 #define PIN_HP_ENABLE  0x80
+#define PIN_IN_ENABLE  0x20
+#define PIN_VREF_80    0x04         /* 80% of the supply feeds the microphone */
+#define DEVICE_MIC     0xA          /* what a pin says is plugged into it    */
+#define WIDGET_IN_AMP  (1u << 1)
+#define WIDGET_OUT_AMP (1u << 2)
+#define WIDGET_OWN_AMP (1u << 3)    /* it says what its amplifiers can do; else its group does */
+#define WIDGET_DIGITAL (1u << 9)
 #define AMP_OUTPUT     (1u << 15)
 #define AMP_INPUT      (1u << 14)
 #define AMP_LEFT       (1u << 13)
@@ -82,11 +90,11 @@
 
 #define CORB_ENTRIES 256
 #define RIRB_ENTRIES 256
-#define RING_PAGES   16             /* 64 KiB: 0.37 s at 44.1 kHz stereo */
+#define RING_PAGES   16             /* 64 KiB: 0.34 s at 48 kHz stereo */
 #define BDL_ENTRIES  4              /* the ring in 4 pieces               */
 #define TIMEOUT_MS   200
 #define MOST_TIMEOUTS 4             /* in a row: then the codec is not asked again */
-#define SEARCH_COMMANDS 20000       /* the most questions about how a codec is wired */
+#define SEARCH_COMMANDS 20000       /* the most questions about how one codec is wired */
 #define NODES        128            /* a node's number has 7 bits */
 
 struct __attribute__((packed)) bdl_entry {
@@ -102,13 +110,22 @@ static volatile uint64_t *rirb;     /* 256 responses: low 32 bits the answer */
 static uint16_t corb_wp, rirb_rp;
 static struct device_guard *guard;
 static uint64_t corb_phys;
-static volatile uint8_t *stream;    /* our output stream's descriptor */
-static uint8_t *ring;
-static uint64_t ring_phys, bdl_phys;
-static int codec = -1;
-static uint32_t vendor;
-static int dac = -1, pin = -1, mixer = -1;   /* the path: dac -> (mixer) -> pin */
-static uint16_t format;
+static int codec = -1;              /* the one that command() talks to */
+
+/* A way through a codec, and the stream that feeds it or that it feeds:
+   DAC -> (mixer) -> pin to play, pin -> (selector) -> ADC to record. The two may
+   be on different codecs. */
+struct path {
+    int codec;                      /* -1: there is none */
+    uint32_t vendor;
+    int group;                      /* the function group they are in */
+    int converter, mixer, pin;      /* nodes; mixer -1: none between */
+    uint8_t tag;                    /* the stream's number on the link (1-15) */
+    volatile uint8_t *stream;       /* its descriptor */
+    uint64_t bdl_phys;
+};
+static struct path play = { .codec = -1, .converter = -1, .mixer = -1, .pin = -1, .tag = 1 };
+static struct path record = { .codec = -1, .converter = -1, .mixer = -1, .pin = -1, .tag = 2 };
 static uint64_t commands, timeouts;
 static int timeouts_in_a_row;
 static uint64_t last_command = UINT64_MAX;  /* while searching: `commands` may not get past this */
@@ -199,16 +216,20 @@ static int connection_count(int node) {
     return (int)(parameter(node, P_CONNECTION_COUNT) & 0x7F);
 }
 
-/* Unmute an amplifier at 0 dB (or its loudest step if it has no 0 dB). */
-static void unmute(int node, uint32_t which) {
-    uint32_t caps = parameter(node, P_OUT_AMP_CAPS);
+/* Unmute an amplifier at 0 dB (or its loudest step if it has no 0 dB). For one
+   on an input, `which` has the input's number in bits 11:8. A node without that
+   amplifier is left alone: QEMU takes a gain set on its pin for the DAC's. */
+static void unmute(const struct path *p, int node, uint32_t which) {
+    uint32_t widget = parameter(node, P_WIDGET_CAPS);
+    if (!(widget & (which & AMP_INPUT ? WIDGET_IN_AMP : WIDGET_OUT_AMP))) return;
+    uint32_t caps = parameter(widget & WIDGET_OWN_AMP ? node : p->group, which & AMP_INPUT ? P_IN_AMP_CAPS : P_OUT_AMP_CAPS);
     uint16_t gain = (uint16_t)(caps & 0x7F);
     if (gain == 0) gain = (uint16_t)((caps >> 8) & 0x7F);
     verb4(node, SET_AMP, (uint16_t)(which | AMP_LEFT | AMP_RIGHT | gain));
 }
 
 /* From an output pin, look for a DAC: directly, or through one mixer or
-   selector. Sets dac and mixer; true if found. */
+   selector. Sets the converter and the mixer; true if found. */
 static bool find_dac_from(int from) {
     int n = connection_count(from);
     for (int i = 0; i < n; i++) {
@@ -217,10 +238,10 @@ static bool find_dac_from(int from) {
         int type = widget_type(c);
         if (type == TYPE_OUTPUT) {
             verb12(from, SET_CONNECTION, (uint8_t)i);
-            dac = c;
+            play.converter = c;
             return true;
         }
-        if ((type == TYPE_MIXER || type == TYPE_SELECTOR) && mixer < 0) {
+        if ((type == TYPE_MIXER || type == TYPE_SELECTOR) && play.mixer < 0) {
             int m = connection_count(c);
             for (int j = 0; j < m; j++) {
                 int d = connection(c, j);
@@ -228,8 +249,8 @@ static bool find_dac_from(int from) {
                 verb12(from, SET_CONNECTION, (uint8_t)i);
                 if (type == TYPE_SELECTOR) verb12(c, SET_CONNECTION, (uint8_t)j);
                 else verb4(c, SET_AMP, (uint16_t)(AMP_INPUT | AMP_LEFT | AMP_RIGHT | (uint16_t)j << 8));
-                mixer = c;
-                dac = d;
+                play.mixer = c;
+                play.converter = d;
                 return true;
             }
         }
@@ -239,7 +260,7 @@ static bool find_dac_from(int from) {
 
 /* Walk the codec's audio function group for an output pin with a path
    to a DAC. Pins wired to nothing (port connectivity 1) are skipped. */
-static bool find_path(void) {
+static bool find_output(void) {
     uint32_t top = parameter(0, P_NODE_COUNT);
     int first_group = (int)((top >> 16) & 0xFF), groups = (int)(top & 0xFF);
     for (int g = first_group; g < first_group + groups && g < NODES; g++) {
@@ -252,9 +273,10 @@ static bool find_path(void) {
             if (!(parameter(n, P_PIN_CAPS) & (1u << 4))) continue;  /* cannot output */
             uint32_t config = verb12(n, GET_CONFIG_DEFAULT, 0);
             if ((config >> 30) == 1) continue;                       /* not connected */
-            mixer = -1;
+            play.mixer = -1;
             if (!find_dac_from(n)) continue;
-            pin = n;
+            play.pin = n;
+            play.group = g;
             return true;
         }
     }
@@ -263,15 +285,77 @@ static bool find_path(void) {
 
 /* Turn the path on: power, pin output, amplifiers, EAPD (an external
    amplifier some laptops need switched on). */
-static void open_path(void) {
-    verb12(dac, SET_POWER, 0);
-    verb12(pin, SET_POWER, 0);
-    if (mixer >= 0) verb12(mixer, SET_POWER, 0);
-    verb12(pin, SET_PIN_CONTROL, PIN_OUT_ENABLE | PIN_HP_ENABLE);
-    if (parameter(pin, P_PIN_CAPS) & (1u << 16)) verb12(pin, SET_EAPD, 0x02);
-    unmute(dac, AMP_OUTPUT);
-    unmute(pin, AMP_OUTPUT);
-    if (mixer >= 0) unmute(mixer, AMP_OUTPUT);
+static void open_output(void) {
+    verb12(play.converter, SET_POWER, 0);
+    verb12(play.pin, SET_POWER, 0);
+    if (play.mixer >= 0) verb12(play.mixer, SET_POWER, 0);
+    verb12(play.pin, SET_PIN_CONTROL, PIN_OUT_ENABLE | PIN_HP_ENABLE);
+    if (parameter(play.pin, P_PIN_CAPS) & (1u << 16)) verb12(play.pin, SET_EAPD, 0x02);
+    unmute(&play, play.converter, AMP_OUTPUT);
+    unmute(&play, play.pin, AMP_OUTPUT);
+    if (play.mixer >= 0) unmute(&play, play.mixer, AMP_OUTPUT);
+}
+
+/* How good is this node as the end of a recording path? 2: a microphone, 1:
+   another input, 0: none. */
+static int input_rank(int node) {
+    if (node < 0 || widget_type(node) != TYPE_PIN) return 0;
+    if (!(parameter(node, P_PIN_CAPS) & (1u << 5))) return 0;       /* cannot input */
+    uint32_t config = verb12(node, GET_CONFIG_DEFAULT, 0);
+    if ((config >> 30) == 1) return 0;                              /* not connected */
+    return ((config >> 20) & 0xF) == DEVICE_MIC ? 2 : 1;
+}
+
+/* Look for the best input pin that an ADC can hear, directly or through one
+   mixer or selector, and switch the way to it. */
+static bool find_input(void) {
+    int best = 0, at = 0, inner = 0;                                /* which of their connections lead there */
+    uint32_t top = parameter(0, P_NODE_COUNT);
+    int first_group = (int)((top >> 16) & 0xFF), groups = (int)(top & 0xFF);
+    for (int g = first_group; g < first_group + groups && g < NODES; g++) {
+        if ((parameter(g, P_GROUP_TYPE) & 0xFF) != 1) continue;     /* not audio */
+        verb12(g, SET_POWER, 0);
+        uint32_t nodes = parameter(g, P_NODE_COUNT);
+        int first = (int)((nodes >> 16) & 0xFF), count = (int)(nodes & 0xFF);
+        for (int n = first; n < first + count && n < NODES; n++) {
+            if (widget_type(n) != TYPE_INPUT || (parameter(n, P_WIDGET_CAPS) & WIDGET_DIGITAL)) continue;
+            int ways = connection_count(n);
+            for (int i = 0; i < ways; i++) {
+                int c = connection(n, i);
+                if (c < 0) continue;
+                int type = widget_type(c);
+                bool between = type == TYPE_MIXER || type == TYPE_SELECTOR;
+                int inputs = between ? connection_count(c) : 1;
+                for (int j = 0; j < inputs; j++) {
+                    int p = between ? connection(c, j) : c;
+                    int rank = input_rank(p);
+                    if (rank <= best) continue;
+                    best = rank;
+                    record.group = g;
+                    record.converter = n;
+                    record.mixer = between ? c : -1;
+                    record.pin = p;
+                    at = i;
+                    inner = j;
+                }
+            }
+        }
+    }
+    if (best == 0) return false;
+
+    verb12(record.converter, SET_POWER, 0);
+    verb12(record.pin, SET_POWER, 0);
+    if (connection_count(record.converter) > 1) verb12(record.converter, SET_CONNECTION, (uint8_t)at);
+    unmute(&record, record.converter, AMP_INPUT | (uint32_t)(at & 0xF) << 8);
+    if (record.mixer >= 0) {
+        verb12(record.mixer, SET_POWER, 0);
+        if (widget_type(record.mixer) == TYPE_SELECTOR) verb12(record.mixer, SET_CONNECTION, (uint8_t)inner);
+        unmute(&record, record.mixer, AMP_INPUT | (uint32_t)(inner & 0xF) << 8);
+        unmute(&record, record.mixer, AMP_OUTPUT);
+    }
+    bool power = parameter(record.pin, P_PIN_CAPS) & (1u << 12);    /* it can give 80% */
+    verb12(record.pin, SET_PIN_CONTROL, PIN_IN_ENABLE | (power ? PIN_VREF_80 : 0));
+    return true;
 }
 
 /* The stream format: rate = base (48 or 44.1 kHz) x multiplier / divisor,
@@ -290,7 +374,7 @@ static uint16_t make_format(uint32_t rate) {
     return 0;
 }
 
-static void stream_reset(void) {
+static void stream_reset(volatile uint8_t *stream) {
     stream[SD_CTL] = 0;                                     /* stop */
     wait_bits(stream, SD_CTL, 1, CTL_RUN, 0);
     stream[SD_CTL] = CTL_RESET;
@@ -299,46 +383,60 @@ static void stream_reset(void) {
     wait_bits(stream, SD_CTL, 1, CTL_RESET, 0);
 }
 
-static bool hda_start(uint32_t rate) {
-    uint16_t f = make_format(rate);
-    if (f == 0) return false;
-    format = f;
-    stream_reset();
-    *(volatile uint32_t *)(stream + SD_BDPL) = (uint32_t)bdl_phys;
-    *(volatile uint32_t *)(stream + SD_BDPU) = (uint32_t)(bdl_phys >> 32);
+static bool path_start(const struct path *p, uint32_t rate) {
+    uint16_t format = make_format(rate);
+    if (format == 0) return false;
+    volatile uint8_t *stream = p->stream;
+    stream_reset(stream);
+    *(volatile uint32_t *)(stream + SD_BDPL) = (uint32_t)p->bdl_phys;
+    *(volatile uint32_t *)(stream + SD_BDPU) = (uint32_t)(p->bdl_phys >> 32);
     *(volatile uint32_t *)(stream + SD_CBL) = RING_PAGES * PAGE_SIZE;
     *(volatile uint16_t *)(stream + SD_LVI) = BDL_ENTRIES - 1;
     *(volatile uint16_t *)(stream + SD_FMT) = format;
-    stream[SD_CTL + 2] = STREAM_TAG << 4;                   /* bits 23:20 */
-    verb4(dac, SET_FORMAT, format);
-    verb12(dac, SET_STREAM, STREAM_TAG << 4);               /* channel 0 first */
+    stream[SD_CTL + 2] = (uint8_t)(p->tag << 4);            /* bits 23:20 */
+    codec = p->codec;
+    verb4(p->converter, SET_FORMAT, format);
+    verb12(p->converter, SET_STREAM, (uint8_t)(p->tag << 4));   /* channel 0 first */
     stream[SD_STS] = 0x1C;                                  /* clear old status */
     stream[SD_CTL] = CTL_RUN;
     return true;
 }
 
-static void hda_stop(void) {
-    stream[SD_CTL] = 0;
-    wait_bits(stream, SD_CTL, 1, CTL_RUN, 0);
+static void path_stop(const struct path *p) {
+    p->stream[SD_CTL] = 0;
+    wait_bits(p->stream, SD_CTL, 1, CTL_RUN, 0);
 }
 
-static uint32_t hda_position(void) {
-    return *(volatile uint32_t *)(stream + SD_LPIB) % (RING_PAGES * PAGE_SIZE);
+static uint32_t path_position(const struct path *p) {
+    return *(volatile uint32_t *)(p->stream + SD_LPIB) % (RING_PAGES * PAGE_SIZE);
 }
+
+static bool play_start(uint32_t rate)     { return path_start(&play, rate); }
+static void play_stop(void)               { path_stop(&play); }
+static uint32_t play_position(void)       { return path_position(&play); }
+static bool record_start(uint32_t rate)   { return path_start(&record, rate); }
+static void record_stop(void)             { path_stop(&record); }
+static uint32_t record_position(void)     { return path_position(&record); }
 
 static void hda_list_driver(void) {
-    kprintf("HDA: controller %x:%x, version %u.%u, at %x:%x.%x\n", pci.vendor_id, pci.device_id,
-            r8(VMAJ), r8(VMIN), pci.bus, pci.device, pci.function);
-    kprintf("HDA: codec %d (vendor %x), path DAC %d -> ", codec, vendor, dac);
-    if (mixer >= 0) kprintf("mixer %d -> ", mixer);
-    kprintf("pin %d; %lu commands, %lu timed out\n", pin, commands, timeouts);
+    kprintf("HDA: controller %x:%x, version %u.%u, at %x:%x.%x; %lu commands, %lu timed out\n", pci.vendor_id,
+            pci.device_id, r8(VMAJ), r8(VMIN), pci.bus, pci.device, pci.function, commands, timeouts);
+    if (play.codec >= 0) {
+        kprintf("HDA: to play: codec %d (vendor %x), DAC %d -> ", play.codec, play.vendor, play.converter);
+        if (play.mixer >= 0) kprintf("mixer %d -> ", play.mixer);
+        kprintf("pin %d\n", play.pin);
+    }
+    if (record.codec >= 0) {
+        kprintf("HDA: to record: codec %d (vendor %x), pin %d -> ", record.codec, record.vendor, record.pin);
+        if (record.mixer >= 0) kprintf("mixer %d -> ", record.mixer);
+        kprintf("ADC %d\n", record.converter);
+    }
 }
 
 static struct sound_driver driver = {
-    .name = "Intel HDA",
-    .start = hda_start,
-    .stop = hda_stop,
-    .position = hda_position,
+    .name = "Intel HD Audio",
+    .play = { .start = play_start, .stop = play_stop, .position = play_position },
+    .record = { .start = record_start, .stop = record_stop, .position = record_position },
     .list = hda_list_driver,
 };
 
@@ -381,6 +479,22 @@ static bool controller_init(void) {
     return wait_bits(regs, CORBCTL, 1, 2, 2);
 }
 
+/* Memory for a path's ring, and the list of its pieces that the stream reads. */
+static bool make_ring(struct path *p, struct sound_ring *ring) {
+    uint64_t ring_phys;
+    uint8_t *memory = dma_alloc(guard, RING_PAGES, PAGE_SIZE, &ring_phys);
+    struct bdl_entry *bdl = dma_alloc(guard, 1, PAGE_SIZE, &p->bdl_phys);
+    if (memory == NULL || bdl == NULL) return false;
+    uint32_t piece = RING_PAGES * PAGE_SIZE / BDL_ENTRIES;
+    for (int i = 0; i < BDL_ENTRIES; i++) {
+        bdl[i].address = ring_phys + (uint64_t)i * piece;
+        bdl[i].length = piece;
+    }
+    ring->memory = memory;
+    ring->size = RING_PAGES * PAGE_SIZE;
+    return true;
+}
+
 bool hda_init(void) {
     if (!pci_find(0x04, 0x03, &pci)) return false;          /* multimedia: HD audio */
     regs = pci_map_bar(&pci, 0, 0, 0x80 + 0x20 * 30);       /* up to the last stream there can be */
@@ -390,40 +504,40 @@ bool hda_init(void) {
         kprintf("HDA: the controller did not come out of reset\n");
         return false;
     }
+    /* The first codec that can play, and the first that can record. */
+    uint16_t gcap = r16(GCAP);
+    int inputs = (gcap >> 8) & 0xF, outputs = (gcap >> 12) & 0xF;
     uint16_t codecs = r16(STATESTS);
-    for (int c = 0; c < 15; c++) {
+    for (int c = 0; c < 15 && (play.codec < 0 || record.codec < 0); c++) {
         if (!(codecs & (1u << c))) continue;
         codec = c;
         timeouts_in_a_row = 0;
         last_command = commands + SEARCH_COMMANDS;
-        vendor = parameter(0, P_VENDOR);
-        if (find_path()) break;
-        codec = -1;
+        uint32_t vendor = parameter(0, P_VENDOR);
+        if (play.codec < 0 && outputs > 0 && find_output()) {
+            open_output();
+            play.codec = c;
+            play.vendor = vendor;
+        }
+        if (record.codec < 0 && inputs > 0 && find_input()) {
+            record.codec = c;
+            record.vendor = vendor;
+        }
     }
     last_command = UINT64_MAX;
-    if (codec < 0) {
-        kprintf("HDA: no codec with an output\n");
+    timeouts_in_a_row = 0;                                  /* the last one may be another than ours */
+
+    record.stream = regs + 0x80;                            /* input streams come first */
+    play.stream = regs + 0x80 + 0x20 * inputs;
+    if (play.codec >= 0 && !make_ring(&play, &driver.play)) return false;
+    if (record.codec >= 0 && !make_ring(&record, &driver.record)) return false;
+    if (play.codec < 0 && record.codec < 0) {
+        kprintf("HDA: no codec with an output or an input\n");
         return false;
     }
-    open_path();
-
-    /* The ring, and the list of its pieces that the stream reads. */
-    uint16_t gcap = r16(GCAP);
-    int inputs = (gcap >> 8) & 0xF, outputs = (gcap >> 12) & 0xF;
-    if (outputs == 0) return false;
-    stream = regs + 0x80 + 0x20 * inputs;                   /* the first output stream */
-    ring = dma_alloc(guard, RING_PAGES, PAGE_SIZE, &ring_phys);
-    struct bdl_entry *bdl = dma_alloc(guard, 1, PAGE_SIZE, &bdl_phys);
-    if (ring == NULL || bdl == NULL) return false;
-    uint32_t piece = RING_PAGES * PAGE_SIZE / BDL_ENTRIES;
-    for (int i = 0; i < BDL_ENTRIES; i++) {
-        bdl[i].address = ring_phys + (uint64_t)i * piece;
-        bdl[i].length = piece;
-    }
-    driver.ring = ring;
-    driver.ring_size = RING_PAGES * PAGE_SIZE;
     sound_register(&driver);
     guard_on_cut(guard, sound_lost, NULL);
-    kprintf("HDA: codec %d, DAC %d to pin %d\n", codec, dac, pin);
+    if (play.codec >= 0) kprintf("HDA: plays through codec %d, DAC %d to pin %d\n", play.codec, play.converter, play.pin);
+    if (record.codec >= 0) kprintf("HDA: records from codec %d, pin %d to ADC %d\n", record.codec, record.pin, record.converter);
     return true;
 }

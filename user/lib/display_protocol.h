@@ -10,8 +10,8 @@
    against shrinking, and sends along: width * height of 0x00RRGGBB, row
    after row. They never pass through the server's channel.
 
-   This is version 3 (1 had no DISPLAY_ICON and DISPLAY_FRAME, 2 no
-   DISPLAY_NOTIFY and EVENT_THEME), and programs that are already built
+   This is version 4 (1 had no DISPLAY_ICON and DISPLAY_FRAME, 2 no
+   DISPLAY_NOTIFY and EVENT_THEME, 3 no DISPLAY_SETTING), and programs that are already built
    speak it, so what is here never changes: not a number, not the place of a field, not the
    size of the message (user/apitest.c checks that). What is new gets a new
    number or one of the spare fields, and a new DISPLAY_VERSION. A program
@@ -22,7 +22,7 @@
 #include <stdint.h>
 
 #define DISPLAY_CHANNEL "/display"
-#define DISPLAY_VERSION  3
+#define DISPLAY_VERSION  4
 #define DISPLAY_TEXT_MAX 120
 #define DISPLAY_MAX_SIDE 4096           /* a window's largest width or height */
 #define CLIPBOARD_MAX    (1 << 20)      /* bytes; and in a drag */
@@ -50,7 +50,14 @@ enum display_message_type {
     DISPLAY_NOTIFY = 11,    /* a notification, from a program of the user's or root's,
                                with or without a window. text: its title, from
                                NOTICE_TEXT_AT on what it says, and from NOTICE_ICON_AT
-                               on its icon's name                            */
+                               on its icon's name. An app that does without some
+                               permission gets its own title and icon        */
+    /* Since version 4 */
+    DISPLAY_SETTING = 12,   /* from an app of the user's, with or without a window: one
+                               of its own settings (settings.h). text: the name; key:
+                               SETTING_GET, SETTING_SET (from SETTING_VALUE_AT on its
+                               value) or SETTING_REMOVE. The answer is a
+                               DISPLAY_ANSWER, before anything else is read  */
 
     /* To a program */
     DISPLAY_OPENED = 50,    /* the answer to DISPLAY_OPEN: error, or the window's
@@ -59,6 +66,8 @@ enum display_message_type {
                                user/gui.h. EVENT_PASTE and EVENT_DROP: width bytes
                                of text, in the memory it carries, or 0.
                                EVENT_DRAG: id, for the answer                */
+    DISPLAY_ANSWER = 52,    /* to DISPLAY_SETTING: error, and the text again, with the
+                               value for SETTING_GET (ENOENT: it has none)   */
 
     /* To manage any window (the windows command): only for root and the user whose
        desktop it is, without anything denied (EPERM). Each is
@@ -106,6 +115,8 @@ enum display_message_type {
 #define DISPLAY_ICON_AT 64              /* a title is shorter */
 #define NOTICE_TEXT_AT  32
 #define NOTICE_ICON_AT  104
+#define SETTING_VALUE_AT 32             /* a name is shorter */
+enum { SETTING_GET, SETTING_SET, SETTING_REMOVE };
 
 /* After DISPLAY_LIST: what shows, or waits */
 #define LIST_LAUNCHER 1
@@ -140,3 +151,8 @@ struct display_message {
     int32_t spare[3];               /* 0 */
     char text[DISPLAY_TEXT_MAX];    /* always ends with a '\0' */
 };
+
+/* For the library (window.c): send this on a channel of its own, and wait for the
+   one message that answers it, which *m becomes. 0, or -1: ECONNREFUSED without a
+   desktop, or the error in the answer. */
+int desktop_ask(struct display_message *m);

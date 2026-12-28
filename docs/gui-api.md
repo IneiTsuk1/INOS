@@ -1,7 +1,8 @@
 # The application API
 
 What a program with windows uses, and what it can rely on.
-[desktop.md](desktop.md) describes how each part behaves.
+[desktop.md](desktop.md) describes how each part behaves, and [app-api.md](app-api.md) what
+there is besides windows: sound, files, devices, settings, power.
 
 | Header | What is in it |
 | --- | --- |
@@ -84,6 +85,7 @@ and the messages from 100 up, which only the `windows` command, the panels
 | 1 | Windows, dialogs, the clipboard, titles, drag and drop |
 | 2 | `window_icon`, `window_frame` |
 | 3 | `notify`; `EVENT_THEME`, and `UI_THEME` from `ui_wait` |
+| 4 | `app_setting_get`, `app_setting_set`; `notify` works for apps with few permissions too |
 
 ## Changing it
 

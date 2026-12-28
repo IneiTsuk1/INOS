@@ -5,6 +5,7 @@
 #include "syscall_internal.h"
 #include "open_file.h"
 #include "channel.h"
+#include "devices.h"
 #include "display.h"
 #include "eventfd.h"
 #include "heap.h"
@@ -18,6 +19,7 @@
 #include "pty.h"
 #include "shm.h"
 #include "socket.h"
+#include "sound.h"
 #include "string.h"
 #include "syscall.h"
 #include "thread.h"
@@ -94,6 +96,8 @@ int64_t sys_read(struct interrupt_frame *f) {
     if (file->kind == FILE_CHANNEL || file->kind == FILE_LISTENER) return -EINVAL;   /* channel_receive */
     if (file->kind == FILE_DISPLAY) return read_input_events(file, buffer, length);
     if (file->kind == FILE_EVENT) return event_read(file, buffer, length);
+    if (file->kind == FILE_AUDIO) return audio_read(file, buffer, length);
+    if (file->kind == FILE_DEVICES) return device_watch_read(file, buffer, length);
     if (file->kind == FILE_UNIX) return unix_read(file, buffer, length, 0, 0);
     if (length > IO_MAX) length = IO_MAX;
     if (!user_buffer_ok(buffer, length, true)) return -EFAULT;
@@ -137,6 +141,7 @@ static int64_t write_fd(uint64_t fd, uint64_t data, uint64_t length) {
     if (f->kind == FILE_SHM || f->kind == FILE_DISPLAY) return -EINVAL;             /* use mmap */
     if (f->kind == FILE_CHANNEL || f->kind == FILE_LISTENER) return -EINVAL;        /* channel_send */
     if (f->kind == FILE_EVENT) return event_write(f, data, length);
+    if (f->kind == FILE_AUDIO) return audio_write(f, data, length);
     if (f->kind == FILE_UNIX) return unix_write(f, data, length, 0, NULL);
     if (length > IO_MAX) length = IO_MAX;
     if (f->kind == FILE_SOCKET) return socket_write(f, data, length, addr_v4(0), 0);
@@ -314,6 +319,8 @@ static int file_poll(struct open_file *f, bool *recheck) {
     case FILE_PTY_SLAVE:  return pty_poll(f->pty, false);
     case FILE_EVENT:      return eventfd_poll(f->event);
     case FILE_UNIX:       return unix_poll(f->unix_socket);
+    case FILE_AUDIO:      return sound_poll(f->audio);
+    case FILE_DEVICES:    return devices_generation() != f->offset ? POLLIN : 0;
     case FILE_DISK:
     case FILE_DIR:
     case FILE_SHM:        break;

@@ -397,6 +397,10 @@ They give `ENOSYS`, and will not be used again.
 | 212 | `deny(what, flags)` | Give up rights for good (`DENY_` bits in `abi.h`): this program and all that it starts, or with `DENY_AT_EXEC` only from the next `execve` or `spawn` on. A program in an app's folder starts without what its manifest does not ask for. Returns all that is given up by now, so `deny(0, 0)` asks ([apps.md](apps.md#permissions)) |
 | 213 | `module_load(path)` | Add a signed module to the kernel ([modules.md](modules.md)). Needs `CAP_MODULES`. `EKEYREJECTED` without a good signature, `ENOEXEC` if it was built for another kernel, `EEXIST` if it is loaded |
 | 214 | `module_unload(name)` | Take it out. Needs `CAP_MODULES`. `ENOENT` if there is none, `EBUSY` if it has to stay |
+| 215 | `device_watch()` | A descriptor that `poll` finds readable once `/proc/devices` is another than at the last `read` of it, which gives the number of the change (a `uint64_t`) |
+| 216 | `audio_open(&format)` | A stream of sound, for `write` (`AUDIO_PLAY`) or `read` (`AUDIO_RECORD`), at `rate` (4000 to 192000) frames a second of one or two 16-bit samples. `EACCES` for an app without the permission `sound` or `microphone`, `ENODEV` without a card or microphone, `EMFILE` after 8 in one program, `EBUSY` after 32 in all |
+| 217 | `audio_control(stream, command, value)` | `AUDIO_DRAIN`: wait until all was heard. `AUDIO_DROP`: forget what was not heard, or not read. `AUDIO_PAUSE`: 1 or 0. `AUDIO_VOLUME`: 0 to 100. `AUDIO_QUEUED`: gives the frames that wait. `AUDIO_LOST`: gives how often it ran dry, or how many frames nobody read. `EIO` if the card failed |
+| 218 | `channel_app(channel, buffer, size)` | For who accepted: the folder of the app (`/apps/calculator`) that connected, or an empty text if it was none. The length, or `ERANGE` |
 | 204 | `vmstat` | Paging counters |
 | 205 | `syscall_stats` | Calls, errors and TSC time for each call number |
 | 240, 241 | `buggy_peek`, `buggy_call` | Deliberately unsafe calls, for the `exploit` demo (step 39). Only in a kernel built with `make DEMO_BUGS=1`; otherwise `-ENOSYS` |

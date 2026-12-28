@@ -1,5 +1,6 @@
 #include "blockdev.h"
 #include "bcache.h"
+#include "devices.h"
 #include "dma.h"
 #include "heap.h"
 #include "memory.h"
@@ -82,6 +83,7 @@ bool blockdev_add(struct blockdev *d) {
         return false;
     }
     if (d->parent == NULL) partition_scan(d);
+    devices_changed();
     return true;
 }
 
@@ -136,6 +138,7 @@ void blockdev_remove(struct blockdev *disk) {
         __atomic_store_n(&d->index, -1, __ATOMIC_RELEASE);  /* partition.c may use it again */
     }
     lock_release(&table_lock);
+    devices_changed();
     drop_requests(disk);
 }
 
@@ -444,6 +447,7 @@ static bool transfer_direct(struct blockdev *disk, bool write, uint64_t lba, uin
                           disk->name, write ? "write" : "read", lba, n, BLOCKDEV_RETRIES);
             if (failures >= BLOCKDEV_MAX_ERRORS && !disk->read_only) {
                 disk->read_only = true;
+                devices_changed();
                 kprintf_error("[disk] %s: %lu failed transfers: now read-only\n", disk->name, failures);
             }
             return false;

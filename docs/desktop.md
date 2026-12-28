@@ -142,6 +142,7 @@ does not stop the icons.
   seconds, unless Quiet is on. The desktop says there when a program
   crashes or cannot start. Any program of the user's or root's can send one with
   `notify(title, text, icon)`, also without a window. The server keeps the newest 20.
+  An app that does without some permission is shown under its own name, and has at most five.
 - **Settings** (`user/settings.c`): in the launcher, in quick settings, or
   Windows+I. Light or dark, the accent colour, the text size, animations, the
   wallpaper, the icons on it, the volume, quiet, and what the machine is.
@@ -162,6 +163,9 @@ volume = 100
 something writes the file and sends `DISPLAY_SETTINGS`. The server reads the files
 again and sends `EVENT_THEME` to every window. `window_event` reads the theme
 again when that comes, so a program only has to draw; `ui_wait` does that too.
+
+**An app's own settings** are kept by the server: `DISPLAY_SETTING` asks for one or changes it, and
+the answer is a `DISPLAY_ANSWER` ([app-api.md](app-api.md#settings)). They are in `~/.settings/NAME`.
 
 **The volume** is `/dev/volume`, 0 to 100. It works on the samples
 (`src/sound.c`), so it is the same with every sound card. Quick settings set it to the saved

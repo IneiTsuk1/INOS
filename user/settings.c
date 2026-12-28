@@ -3,7 +3,10 @@
    every program shows it at once. */
 #include "libc.h"
 #include "dirent.h"
+#include "audio.h"
 #include "canvas.h"
+#include "machine.h"
+#include "netinfo.h"
 #include "settings.h"
 #include "theme.h"
 #include "ui.h"
@@ -118,33 +121,18 @@ static void look(void) {
     show_volume();
 }
 
-/* The value after `name` in a file of "name: value" lines. */
-static void find_line(const char *path, const char *name, char *out, size_t size) {
-    char line[256];
-    FILE *f = fopen(path, "re");
-    out[0] = '\0';
-    while (f && out[0] == '\0' && fgets(line, sizeof(line), f)) {
-        if (strncmp(line, name, strlen(name)) != 0) continue;
-        const char *value = line + strlen(name);
-        value += strspn(value, " \t:");
-        snprintf(out, size, "%.*s", (int)strcspn(value, "\r\n"), value);
-    }
-    if (f) fclose(f);
-}
-
 static void describe_machine(void) {
-    struct sysinfo s = { 0 };
-    char address[32];
-    sysinfo(&s);
-    find_line("/proc/net", "Address", address, sizeof(address));
-    long minutes = (long)s.uptime / 60;
-    uint64_t unit = s.mem_unit ? s.mem_unit : 1;
+    struct machine_info m;
+    struct network_state net;
+    machine_describe(&m);
+    network_look(&net);
+    unsigned long minutes = (unsigned long)m.up_s / 60;
     snprintf(about_words, sizeof(about_words),
-             "INOS\n\nProcessors: %u\nMemory: %lu MiB, %lu MiB free\nNetwork: %s\nRunning for: %ld h %ld min\n"
+             "INOS\n\nProcessors: %d\n%s\nMemory: %lu MiB, %lu MiB free\nNetwork: %s\nRunning for: %lu h %lu min\n"
              "Threads: %d",
-             s.cpus, (unsigned long)(s.totalram * unit >> 20),
-             (unsigned long)(s.freeram * unit >> 20), address[0] ? address : "not connected", minutes / 60, minutes % 60,
-             (int)s.procs);
+             m.cpus, m.processor[0] ? m.processor : "Of an unknown kind", (unsigned long)(m.memory >> 20),
+             (unsigned long)(m.memory_free >> 20), net.address[0] ? net.address : "not connected", minutes / 60,
+             minutes % 60, m.threads);
     about.label = about_words;
 }
 

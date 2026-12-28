@@ -219,7 +219,7 @@ static void refresh(void) {
     const char *const *words = show == SERVICES ? service_words : show == PROCESSORS ? processor_words : task_words;
     const struct task *was = chosen();
     int id = was ? was->id : -1, line = list.selected, shown = (list.h - 8) / ROW_H;
-    if (look(&machine)) {
+    if (machine_look(&machine)) {
         if (sampled < SAMPLES) sampled++;
         remember(busy_past, machine.busy / 100);
         remember(memory_past, machine.memory_kb ? 1 - (double)machine.free_kb / (double)machine.memory_kb : 0);

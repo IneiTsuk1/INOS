@@ -202,7 +202,14 @@ bool keyboard_interrupted(void) {
     return __atomic_exchange_n(&interrupted, false, __ATOMIC_ACQ_REL);
 }
 
+static bool present;
+
+bool keyboard_present(void) {
+    return present;
+}
+
 void keyboard_init(void) {
+    present = inb(0x64) != 0xFF;                /* what nothing answers */
     while (inb(0x64) & 1) inb(KEYBOARD_DATA);   /* throw away any old bytes */
     irq_register(1, keyboard_irq);              /* IRQ 1 is the keyboard */
 }

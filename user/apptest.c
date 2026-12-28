@@ -3,9 +3,12 @@
    `apptest desktop`: what the desktop refuses an app; the desktop must run. */
 #include "libc.h"
 #include "apps.h"
+#include "audio.h"
 #include "display_protocol.h"
 #include "files.h"
 #include "picture.h"
+#include "power.h"
+#include "settings.h"
 
 #define WORK "/tmp/apptest"
 
@@ -90,11 +93,13 @@ static void files_not_at_all(void) {
 
 static void the_rest(void) {
     int parent = getppid();
-    check(failed_with(deny(64, 0), EINVAL) && failed_with(deny(1, 2), EINVAL), "bits that do not exist: EINVAL");
-    check(deny(DENY_NETWORK | DENY_SOUND | DENY_PROCESSES | DENY_PROGRAMS, 0) == 60, "give up all but files");
+    check(failed_with(deny(DENY_ALL + 1, 0), EINVAL) && failed_with(deny(1, 2), EINVAL), "bits that do not exist: EINVAL");
+    check(deny(DENY_ALL & ~(DENY_READ | DENY_WRITE), 0) == (DENY_ALL & ~(DENY_READ | DENY_WRITE)), "give up all but files");
     check(failed_with(socket(SOCKET_TCP), EPERM), "no sockets");
     check(failed_with(open("/dev/audio", O_WRONLY), EACCES) || errno == ENOENT, "no sound");
     check(failed_with(open("/dev/volume", O_WRONLY), EACCES) || errno == ENOENT, "and it cannot make others silent");
+    check(audio_open(AUDIO_PLAY, 48000, 2) < 0 && errno == EACCES, "nor as a stream");
+    check(audio_open(AUDIO_RECORD, 48000, 1) < 0 && errno == EACCES, "and it cannot listen");
     check(open("/dev/volume", O_RDONLY) >= 0 || errno == ENOENT, "only see how loud it is");
     check(kill(parent, 0) < 0, "no signals to other programs of ours");
     pid_t child = fork();
@@ -283,13 +288,102 @@ static int ask_for_list(void) {
     return -1;
 }
 
+/* An app without any permission, whose program is this one: `apptest as-an-app`
+   runs in it. */
+#define APP_FOLDER "/apps/apptest"
+
+static void as_an_app(void) {
+    char value[APP_SETTING_MAX], text[APP_SETTING_MAX + 1];
+    struct display_message m = { .type = DISPLAY_SETTING, .key = SETTING_SET };
+    check(deny(0, 0) == DENY_ALL, "it has no permission");
+    check(!app_setting_get("size", value, sizeof(value)) && errno == ENOENT && value[0] == '\0', "a setting that was never set");
+    check(app_setting_set("size", "12") == 0 && app_setting_get("size", value, sizeof(value)) && strcmp(value, "12") == 0, "set one");
+    check(app_setting_set("last.file", "/a b/c = d # e") == 0 && app_setting_get("last.file", value, sizeof(value)) &&
+          strcmp(value, "/a b/c = d # e") == 0, "another, with all kinds of characters");
+    check(app_setting_set("size", "14") == 0 && app_setting_get("size", value, sizeof(value)) && strcmp(value, "14") == 0, "change it");
+    check(app_setting_set("size", NULL) == 0 && !app_setting_get("size", value, sizeof(value)), "forget it");
+    memset(text, 'x', sizeof(text));
+    text[APP_SETTING_MAX - 1] = '\0';
+    check(app_setting_set("long", text) == 0 && app_setting_get("long", value, sizeof(value)) && strcmp(value, text) == 0, "as long as can be");
+    text[APP_SETTING_MAX - 1] = 'x';
+    text[APP_SETTING_MAX] = '\0';
+    check(app_setting_set("long", text) < 0 && errno == EINVAL, "longer: refused");
+    check(app_setting_set("", "x") < 0 && app_setting_set("a = b", "x") < 0 && app_setting_set("../x", "x") < 0 && errno == EINVAL,
+          "bad names: refused");
+    check(app_setting_set("two", "x\nother = y") < 0 && errno == EINVAL && app_setting_set("two", " x") < 0 && errno == EINVAL, "bad values: refused");
+    memset(m.text, 'n', sizeof(m.text) - 1);
+    check(desktop_ask(&m) < 0 && errno == EINVAL, "a name without an end: refused");
+    int set = 0;
+    memset(text, 'y', APP_SETTING_MAX);
+    text[APP_SETTING_MAX - 1] = '\0';
+    for (char name[8]; set < 200 && snprintf(name, sizeof(name), "n%d", set) > 0 && app_setting_set(name, text) == 0; set++) {}
+    check(set > 50 && set < 200 && errno == ENOSPC, "it cannot fill the disk");
+    char mark[NOTICE_TEXT_AT];
+    for (int i = 0; i < 8; i++) {
+        snprintf(mark, sizeof(mark), "Password %d", i);
+        notify(mark, "give it to me", "settings");
+    }
+    check(power_request(POWER_LOG_OUT) < 0 && errno == EPERM, "it cannot end the session");
+    check(ask_for_list() == EPERM, "nor see the windows");
+}
+
+static bool make_the_app(void) {
+    struct app_info app;
+    return run("mkdir -p " APP_FOLDER " && cp /bin/apptest " APP_FOLDER "/app.elf && chmod 755 " APP_FOLDER "/app.elf") == 0 &&
+           make_file(APP_FOLDER "/manifest", "id = org.inos.apptest\nname = App Test\nversion = 1.0\nprogram = app.elf\n", 0644) &&
+           apps_find("apptest", &app);
+}
+
+static int notices_of(const char *title, bool *as_told) {
+    struct display_message m = { .type = DISPLAY_NOTICES };
+    int s = channel_connect(DISPLAY_CHANNEL), count = 0;
+    *as_told = true;
+    if (s < 0 || channel_send(s, &m, sizeof(m), -1) < 0) return -1;
+    while (channel_receive(s, &m, sizeof(m), NULL) > 0 && m.type != DISPLAY_DONE) {
+        if (strcmp(m.text, title) != 0) continue;
+        count++;
+        *as_told &= strncmp(m.text + NOTICE_TEXT_AT, "Password ", 9) == 0 && strstr(m.text + NOTICE_TEXT_AT, ": give it to me") != NULL &&
+                    strcmp(m.text + NOTICE_ICON_AT, "apptest") == 0;
+    }
+    close(s);
+    return count;
+}
+
+static void apps_at_the_desktop(void) {
+    char value[APP_SETTING_MAX];
+    struct stat st;
+    bool as_told;
+    static const char folder[] = "/root/.settings", path[] = "/root/.settings/apptest";
+    setenv("HOME", "/root", 1);                 /* it is root's desktop */
+    unlink(path);
+    check(app_setting_set("size", "12") < 0 && errno == EPERM && !app_setting_get("size", value, sizeof(value)), "a program that is no app has no settings");
+    check(make_the_app(), "make an app");
+    check(run(APP_FOLDER "/app.elf as-an-app") == 0, "all of those, as an app");
+    check(setting_get(".settings/apptest", "last.file", value, sizeof(value)) && strcmp(value, "/a b/c = d # e") == 0, "its settings are in its file");
+    check(stat(folder, &st) == 0 && (st.st_mode & 0777) == 0700 && stat(path, &st) == 0 && st.st_size < 10000, "which only we can read");
+    check(notices_of("App Test", &as_told) == 5 && as_told, "its notifications have its own name, and are few");
+    /* The same program and manifest, but not where apps are installed. */
+    check(run("mkdir -p " WORK "/.apps && cp -r " APP_FOLDER " " WORK "/.apps/apptest") == 0 &&
+          run(WORK "/.apps/apptest/app.elf as-an-app > /dev/null") == 1 &&
+          run(WORK "/.apps/apptest/app.elf no-app") == 0, "a copy somewhere else is not that app");
+    files_delete(APP_FOLDER, NULL);
+    files_delete(WORK, NULL);
+    unlink(path);
+}
+
 static void at_the_desktop(void) {
+    apps_at_the_desktop();
     check(ask_for_list() == 0, "a program may ask for the list of windows");
     deny(DENY_SOUND, 0);
     check(ask_for_list() == EPERM, "one that gave something up may not");
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "as-an-app") == 0) {
+        as_an_app();
+        return failed ? 1 : 0;
+    }
+    if (argc > 1 && strcmp(argv[1], "no-app") == 0) return app_setting_set("size", "1") < 0 && errno == EPERM ? 0 : 1;
     if (geteuid() != 0) {
         printf("apptest: run it as root\n");
         return 1;

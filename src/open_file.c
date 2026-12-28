@@ -13,6 +13,7 @@
 #include "pty.h"
 #include "shm.h"
 #include "socket.h"
+#include "sound.h"
 #include "string.h"
 #include "syscall.h"
 #include "thread.h"
@@ -158,6 +159,7 @@ void free_file(struct open_file *f) {
     if (f->kind == FILE_DISPLAY) display_close();
     if (f->kind == FILE_EVENT) eventfd_free(f->event);
     /* Its messages can carry files too, but no sockets (may_be_carried). */
+    if (f->kind == FILE_AUDIO) sound_close(f->audio);
     if (f->kind == FILE_UNIX) unix_close(f->unix_socket, drop_file);
     if (f->kind == FILE_DISK || f->kind == FILE_DIR) vfs_release(&f->node);
     kfree(f);

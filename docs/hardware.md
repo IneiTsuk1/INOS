@@ -142,28 +142,33 @@ device_add usb-storage,id=stick,bus=xhci.0,port=4.1,drive=more
 device_del hub
 ```
 
-## Sound: Intel HD Audio and a WAV player (item 53)
+## Sound
 
-`hda.c` drives an Intel HD Audio controller: it resets it, talks to the
-codec through the CORB and RIRB rings, finds a path from a DAC to an
-output pin (directly, or through a mixer or selector), unmutes it, and
-plays a 64 KiB buffer the hardware loops over. `sound.c` is the generic
-part: it takes a WAV file (16-bit PCM, mono or stereo, any rate the card
-can do), turns mono into stereo, keeps the ring filled ahead of the
-hardware, counts underruns, and stops the card 100 ms after the sound
-ends. A new file waits for the last one to finish. Another card would
-only need a new `struct sound_driver`.
+What a program uses is in [app-api.md](app-api.md#sound). Four files are behind it:
 
-Programs reach it through `/dev/audio` (a small device file system,
-`devfs.c`, mounted at `/dev`): write a WAV file to it.
-`run play /sounds/tone.wav` does that; `tools/make_wav.py` made the test
-tones on the root disk. `/dev/volume` is how loud everything plays, 0 to 100
-(`echo 50 > /dev/volume` in `/bin/sh`); `sound.c` works it into the samples.
+| File | What it does |
+| --- | --- |
+| `hda.c` | The hardware, Intel HD Audio. It resets the controller, talks to its codecs through the CORB and RIRB rings, and looks for a path to play (a DAC to an output pin) and one to record (a microphone, or else another input, to an ADC), directly or through a mixer or selector. They may be on two codecs, as in many laptops. For each it has a 64 KiB ring that the controller plays, or fills, round and round |
+| `sound.c` | Streams, whatever the card. One thread, `sound`, looks every 10 ms how far the hardware got, adds every stream that plays to the ring up to 128 ms ahead, and copies what was heard to every stream that records. It alone calls the driver |
+| `mix.c` | The arithmetic: other rates, volume, several sounds into one without wrapping round. It has unit tests |
+| `sys_audio.c`, `sound_wav.c` | The system calls `audio_open` and `audio_control`, and `/dev/audio` |
+
+The card always runs at 48000 Hz, 16 bits, stereo, and stops 100 ms after the last sound. If it
+does not move for two seconds, or is cut off (below), every stream ends with `EIO` instead of
+waiting for ever. Between two frames of a sound at another rate, the mixer draws a straight line. That is
+cheap, and good enough for speech and music on small speakers; a better filter would go in `mix.c`.
+
+Another card needs only a `struct sound_driver` (`sound.h`): for each direction a ring, and how to start it, to stop
+it, and to see where it is.
+
+`/dev/audio` (a small device file system, `devfs.c`, mounted at `/dev`) takes a WAV file, as
+`cp /sounds/tone.wav /dev/audio` in a script. A new file waits for the last one to finish.
+`/dev/volume` is how loud everything plays, 0 to 100 (`echo 50 > /dev/volume` in `/bin/sh`).
 An app needs the permission `sound` to write to either.
 
-Try it: `make run-hw` (it adds `-device ich9-intel-hda -device
-hda-duplex`), then `run play /sounds/tone.wav`. `sound` shows the codec
-path and the counts.
+Try it: `make run-hw` (it adds `-device ich9-intel-hda -device hda-duplex`), then
+`run play /sounds/tone.wav`, or `run record 5 /tmp/me.wav`. `sound` shows the paths through the codecs, the streams, and
+how often one ran dry. Not tried on a real computer.
 
 ## Devices are not trusted
 
@@ -282,7 +287,8 @@ has its own memory, and the kernel can take the device away from its driver at a
   being armed, the USB keyboard and mouse being found, `/dev/audio`, and
   playing both test tones.
 - `tests/check_audio.py`: QEMU writes what the sound card played to
-  `build/test-audio.wav`; this checks it holds a 440 Hz and a 660 Hz tone.
+  `build/test-audio.wav`; this checks that it holds a 440 Hz and a 660 Hz tone,
+  and tones of 1000 and 1540 Hz at once. The microphone is a second codec that hears silence.
 - `tests/hwtest.py`: boots the normal shell with QMP and talks to it over
   the serial port: typing and arrow keys over serial, typing on the USB
   keyboard and moving the USB mouse (through QMP `input-send-event`),

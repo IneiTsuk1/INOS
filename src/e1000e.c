@@ -1,5 +1,6 @@
 #include "e1000e.h"
 #include "devguard.h"
+#include "devices.h"
 #include "dma.h"
 #include "ip.h"
 #include "msix.h"
@@ -160,6 +161,7 @@ static void init_scaling(void) {
    still to send nobody will. */
 static void card_lost(void *arg) {
     (void)arg;
+    devices_changed();
     lock_acquire(&tx_lock);
     lost = true;
     for (uint32_t i = 0; i < RING_SIZE; i++) {

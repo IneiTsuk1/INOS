@@ -187,8 +187,8 @@ int64_t sys_fstat(struct interrupt_frame *f) {
             st.st_size = mem_object_size(file->object);
         } else if (file->kind == FILE_PIPE_READ || file->kind == FILE_PIPE_WRITE) st.st_mode = S_IFIFO | 0600;
         else if (file->kind == FILE_SOCKET || file->kind == FILE_UNIX) st.st_mode = S_IFSOCK | 0777;
-        else if (file->kind == FILE_EVENT) st.st_mode = 0600;      /* no type, as on Linux */
-        else st.st_mode = S_IFCHR | 0620;      /* a terminal */
+        else if (file->kind == FILE_EVENT || file->kind == FILE_DEVICES) st.st_mode = 0600;      /* no type, as on Linux */
+        else st.st_mode = S_IFCHR | 0620;      /* a terminal, a stream of sound */
     }
     return copy_to_user(ARG2, &st, sizeof(st)) ? 0 : -EFAULT;
 }

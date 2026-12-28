@@ -116,3 +116,4 @@ build, on the compiler's own word.
 | --- | --- |
 | 1.0 | All that there was when the record began: 143 calls |
 | 1.1 | `sched_setattr`, `sched_getattr` and `cpu_limit`, with `struct sched_attr`, the first structure that can grow; `SIGXCPU` |
+| 1.2 | `device_watch`, `audio_open` with `struct audio_format`, `audio_control` and `channel_app`; `DENY_MICROPHONE` |

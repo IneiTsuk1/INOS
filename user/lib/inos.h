@@ -134,7 +134,9 @@ int window_icon(int window, const char *name);
 int window_frame(int window);
 /* Tell the user something, also without a window: it shows for a moment, and
    quick settings keep it. `title` has room for 31 bytes, `text` for 71;
-   `icon` is a name in /icons. 0, or -1: there is no desktop. */
+   `icon` is a name in /icons. For an app that does without some permission, the
+   desktop shows the app's own name and icon, and keeps its newest few only.
+   0, or -1: there is no desktop. */
 int notify(const char *title, const char *text, const char *icon);
 /* close() closes a window too, but keeps its pixels mapped until another
    window opens. */
@@ -186,6 +188,9 @@ int channel_accept(int listener);
 ssize_t channel_send(int channel, const void *data, size_t length, int fd);
 ssize_t channel_receive(int channel, void *buffer, size_t size, int *fd);
 int channel_peer(int channel, struct channel_peer *peer);
+/* For a server: the folder ("/apps/calculator") of the app that connected, or "" if
+   it was no app. The length, or -1 (ERANGE: `size` is too small; 128 always do). */
+int channel_app(int channel, char *folder, size_t size);
 
 /* ---- Sockets (step 51), still in their first shapes ----
    With O_NONBLOCK (fcntl), calls that would wait fail with EAGAIN, and

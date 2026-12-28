@@ -89,9 +89,11 @@ def test_stick(folder, args):
     try:
         if not m.booted("stick"):
             return
+        m.ask("start devices -w disk")
         m.stick(1, "4")
         check("stick: one that is plugged in is mounted", m.said("mounted usb1p1 at /mnt/usb1p1"), m)
         check("stick: its files are there", "found on an extra disk" in m.ask("cat /mnt/usb1p1/hello.txt"), m)
+        check("stick: a program that watches the devices hears of it", m.said("usb1     ready"), m)
         m.ask("save /mnt/usb1p1/new.txt written before it went")
         check("stick: unmount it first", "Unmounted" in m.ask("umount /mnt/usb1p1"), m)
         m.pull("st")

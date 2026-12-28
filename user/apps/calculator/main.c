@@ -2,6 +2,7 @@
    the list: a click takes the answer from there.
    `app run calculator`, or `app run calculator SUM` to print the answer. */
 #include "libc.h"
+#include "settings.h"
 #include "sum.h"
 #include "ui.h"
 
@@ -161,6 +162,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     for (int i = 0; i < KEPT; i++) items[i] = lines[i];
+    char saved[8];
+    degrees.value = app_setting_get("degrees", saved, sizeof(saved)) && strcmp(saved, "on") == 0;
     ui_add(&ui, &sum);
     for (int i = 0; i < KEYS; i++) {
         int wide = (W - 2 * PAD - (COLUMNS - 1) * GAP) / COLUMNS;
@@ -182,7 +185,10 @@ int main(int argc, char **argv) {
         if (a.kind == UI_CLOSED) break;
         if (a.kind == UI_ENTERED) work_out();
         if (a.kind == UI_CHANGED && a.widget == &sum) typed();
-        if (a.kind == UI_CHANGED && a.widget == &degrees) show_answer(false);
+        if (a.kind == UI_CHANGED && a.widget == &degrees) {
+            show_answer(false);
+            app_setting_set("degrees", degrees.value ? "on" : "off");    /* for the next time */
+        }
         if (a.kind == UI_CLICKED) press((int)(a.widget - keys));
         if (a.kind == UI_OPENED && a.widget == &history) {
             if (fresh) set_sum("", 0);

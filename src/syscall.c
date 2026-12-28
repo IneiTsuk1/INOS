@@ -201,6 +201,10 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL_AGAIN(SYS_UNIX_RECEIVE, sys_unix_receive, "unix_receive"),
     CALL(SYS_UNIX_SHUTDOWN, sys_unix_shutdown, "unix_shutdown"),
     CALL(SYS_UNIX_PEER, sys_unix_peer, "unix_peer"),
+    CALL(SYS_DEVICE_WATCH, sys_device_watch, "device_watch"),
+    CALL(SYS_AUDIO_OPEN, sys_audio_open, "audio_open"),
+    CALL_AGAIN(SYS_AUDIO_CONTROL, sys_audio_control, "audio_control"),
+    CALL(SYS_CHANNEL_APP, sys_channel_app, "channel_app"),
     CALL(SYS_VMSTAT, sys_vmstat, "vmstat"),
     CALL(SYS_SYSCALL_STATS, sys_syscall_stats, "syscall_stats"),
 #ifdef INOS_DEMO_BUGS

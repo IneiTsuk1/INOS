@@ -106,12 +106,14 @@ static uint32_t read_denied(const char *path, size_t length) {
     return denied;
 }
 
-bool manifest_find_program(const char *path, struct vfs_node *file, uint32_t *denied) {
+bool manifest_find_program(const char *path, struct vfs_node *file, struct program_app *app) {
     /* Where it really is: a symbolic link elsewhere does not take an app
        out of its folder. */
     char real[PATH_MAX];
     if (!vfs_find_real(path, file, real)) return false;
     size_t folder = manifest_folder(real);
-    *denied = folder ? read_denied(real, folder) : 0;
+    app->denied = folder ? read_denied(real, folder) : 0;
+    memcpy(app->folder, real, folder);          /* it is shorter than `real` */
+    app->folder[folder] = '\0';
     return true;
 }

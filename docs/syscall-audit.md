@@ -21,6 +21,7 @@ again, or it does not count. A program can always skip the library and make the
 | An app's manifest | The text | `manifest.c`, in the kernel: what it does not understand gives no rights |
 | `ioctl` | The request and what it points at | Only the terminal's requests; the structure is copied first |
 | Files in `/dev` | What is written | `/dev/audio` and `/dev/volume` copy at most 64 KiB, and look at `DENY_SOUND`. No device gives a program the hardware's registers |
+| Streams of sound | Samples, and a rate | At most 64 KiB is copied at once; the rate has limits, so no sum can overflow; the mixer reads only the kernel's copy. `DENY_SOUND` and `DENY_MICROPHONE` count when a stream is opened |
 | Files in `/proc` | Nothing: they cannot be written | A user sees which programs run, as on most systems, but no addresses |
 | A mapped file or shared memory | The bytes, at any time | The kernel copies before it looks, and never puts anything of its own in such pages |
 | A descriptor from another program (channels, Unix sockets) | Which open file | It keeps the rights it was opened with. Channels and sockets cannot be passed on, so no two can keep each other alive |
@@ -61,7 +62,7 @@ counts in `kernel_faults` in `/proc/stat`.
 | `setuid` and its kind | Back to one's real id, or `CAP_USERS` |
 | `mount`, `umount`, `net_configure`, `net_renew`, `reboot`, `display_open`, `module_load`, `module_unload` | One capability each |
 | Memory calls | Only one's own memory; no call takes another process's |
-| Shared memory, channels and Unix sockets by name | The object's mode; for a channel anyone, and the server asks `channel_peer` who it is |
+| Shared memory, channels and Unix sockets by name | The object's mode; for a channel anyone, and the server asks `channel_peer` who it is, and `channel_app` which app |
 | `deny`, `capabilities` | Anyone, but only downwards |
 
 What the desktop checks as well, such as which window may read the clipboard, is between

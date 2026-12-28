@@ -2,6 +2,7 @@
 #include "heap.h"
 #include "inos/errno.h"
 #include "lock.h"
+#include "path.h"
 #include "poll.h"
 #include "string.h"
 #include "thread.h"
@@ -21,6 +22,7 @@ struct side {
 struct channel {
     struct lock lock;               /* guards both sides */
     struct side sides[2];
+    char app[PATH_MAX];             /* the folder of the app that connected, or "" */
     struct channel *next;           /* in a listener's queue; listeners_lock */
 };
 
@@ -87,13 +89,14 @@ int64_t channel_listen(const char *name, const struct channel_peer *me, struct l
     return 0;
 }
 
-int64_t channel_connect(const char *name, const struct channel_peer *me, struct channel **out) {
+int64_t channel_connect(const char *name, const struct channel_peer *me, const char *app, struct channel **out) {
     if (!valid_name(name)) return -EINVAL;
     struct channel *c = kmalloc(sizeof(*c));
     if (c == NULL) return -ENOMEM;
     memset(c, 0, sizeof(*c));
     c->sides[0].open = c->sides[1].open = true;
     c->sides[0].who = *me;
+    memcpy(c->app, app, strlen(app) + 1);
     int64_t result = 0;
     lock_acquire(&listeners_lock);
     struct listener *l = find_listener(name);
@@ -210,6 +213,10 @@ int64_t channel_receive(struct channel *c, int side, uint32_t size, bool nonbloc
 
 void channel_get_peer(struct channel *c, int side, struct channel_peer *out) {
     *out = c->sides[!side].who;             /* written once, before anyone has the channel */
+}
+
+const char *channel_app(const struct channel *c) {
+    return c->app;                          /* written once, too */
 }
 
 void channel_close(struct channel *c, int side, channel_drop_file drop) {

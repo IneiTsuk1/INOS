@@ -11,7 +11,7 @@
    when something that programs use changes or goes: then those built for the
    old one do not start. */
 #define INOS_ABI_MAJOR 1
-#define INOS_ABI_MINOR 1
+#define INOS_ABI_MINOR 2
 #define INOS_ABI_VERSION ((INOS_ABI_MAJOR << 16) | INOS_ABI_MINOR)
 
 /* ---- open, fcntl, access, lseek -------------------------------------------- */
@@ -491,17 +491,39 @@ struct channel_peer {
     uint32_t caps;              /* CAP_ bits: what it had           */
 };
 
+/* audio_open: a stream of samples to play (write) or to record (read), 16 bits
+   each, signed; with 2 channels the left one comes first. The kernel mixes all
+   programs' streams, and changes their rate to the card's. */
+#define AUDIO_PLAY   1
+#define AUDIO_RECORD 2
+struct audio_format {
+    uint32_t size;              /* sizeof(struct audio_format): it may grow (docs/abi.md) */
+    uint32_t direction;         /* AUDIO_PLAY or AUDIO_RECORD                */
+    uint32_t rate;              /* frames a second: 4000 to 192000           */
+    uint32_t channels;          /* 1 or 2                                    */
+};
+
+/* audio_control(fd, command, value). The value is 0 where none is named. */
+#define AUDIO_DRAIN  1          /* wait until all that was written was heard */
+#define AUDIO_DROP   2          /* forget what is waiting to be played or read */
+#define AUDIO_PAUSE  3          /* 1: play or record nothing for now; 0: go on */
+#define AUDIO_VOLUME 4          /* 0 to 100: this stream's own, for playing  */
+#define AUDIO_QUEUED 5          /* gives the frames written and not heard yet, or recorded and not read */
+#define AUDIO_LOST   6          /* gives how often it ran dry; recording: the frames that nobody
+                                   read in time                              */
+
 /* deny: what a program gives up, for itself and for all that it starts, and
    never gets back. On files, it is then treated as a user who owns nothing:
    only what a file allows everyone is left (docs/apps.md). */
 #define DENY_READ       1       /* reading what its user may read, but not everyone  */
 #define DENY_WRITE      2       /* changing, making and deleting that                */
 #define DENY_NETWORK    4       /* sockets                                           */
-#define DENY_SOUND      8       /* /dev/audio, and changing /dev/volume              */
+#define DENY_SOUND      8       /* playing sound, and changing /dev/volume           */
 #define DENY_PROGRAMS  16       /* starting other programs (spawn and execve)        */
 #define DENY_PROCESSES 32       /* signals to, and priorities of, programs that are
                                    neither itself nor its children                   */
-#define DENY_ALL       63
+#define DENY_MICROPHONE 64      /* recording (audio_open)                            */
+#define DENY_ALL      127
 #define DENY_AT_EXEC    1       /* deny's second argument: not now, but for the program
                                    that execve or spawn starts next                  */
 

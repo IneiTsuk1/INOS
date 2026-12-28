@@ -182,6 +182,10 @@ enum syscall_number {
     SYS_DENY        = 212,  /* give up rights for good (docs/apps.md)          */
     SYS_MODULE_LOAD = 213,  /* add a signed module to the kernel (docs/modules.md) */
     SYS_MODULE_UNLOAD = 214,
+    SYS_DEVICE_WATCH = 215, /* a descriptor that says when a device comes or goes */
+    SYS_AUDIO_OPEN  = 216,  /* a stream of sound, to play or to record         */
+    SYS_AUDIO_CONTROL = 217,/* pause it, its volume, wait for its end          */
+    SYS_CHANNEL_APP = 218,  /* which app connected to this server              */
     SYS_BUGGY_PEEK  = 240,  /* demo builds only (make DEMO_BUGS=1): reads a pointer (step 39) */
     SYS_BUGGY_CALL  = 241,  /* demo builds only (make DEMO_BUGS=1): calls a pointer (step 39) */
 

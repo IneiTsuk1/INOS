@@ -251,7 +251,9 @@ bool wallpaper_is_old(void);        /* time for the next one */
 
 /* ---- notices.c ----------------------------------------------------------------------- */
 
-void notice_add(pid_t from, const char *text);  /* text: DISPLAY_TEXT_MAX bytes, as in DISPLAY_NOTIFY */
+/* text: DISPLAY_TEXT_MAX bytes, as in DISPLAY_NOTIFY. app: the short name of an app
+   that we do not trust, which has only a few at once; or NULL. */
+void notice_add(pid_t from, const char *app, const char *text);
 void show_notice(const char *format, ...) __attribute__((format(printf, 1, 2)));     /* one of ours */
 bool notice_get(int number, struct display_message *out);       /* 0: the newest. False: no more */
 bool notice_dismiss(int id, bool show);     /* 0: all. False: there is none */

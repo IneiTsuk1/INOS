@@ -10,6 +10,7 @@
 #include "perm.h"
 #include "pipe.h"
 #include "shm.h"
+#include "string.h"
 #include "thread.h"
 #include "unixsock.h"
 #include "vfs.h"
@@ -112,7 +113,7 @@ int64_t sys_channel_connect(struct interrupt_frame *f) {
     struct channel_peer me = caller();
     struct open_file *file = new_file(FILE_CHANNEL, O_RDWR);
     if (file == NULL) return -ENOMEM;
-    error = channel_connect(name, &me, &file->channel);
+    error = channel_connect(name, &me, process_current()->app, &file->channel);
     if (error) {
         kfree(file);
         return error;
@@ -121,6 +122,20 @@ int64_t sys_channel_connect(struct interrupt_frame *f) {
     int64_t fd = install_file(file, true);
     if (fd < 0) free_file(file);
     return fd;
+}
+
+/* channel_app(channel, buffer, size): the folder of the app that connected to us,
+   or "" if it was none: how the desktop knows whose settings to give. Unlike the
+   process, that cannot change: it is from the moment of the connection. The
+   length, or -ERANGE. */
+int64_t sys_channel_app(struct interrupt_frame *f) {
+    struct open_file *file = get_file(ARG1);
+    if (file == NULL) return -EBADF;
+    if (file->kind != FILE_CHANNEL || file->side != 1) return -EINVAL;
+    const char *app = channel_app(file->channel);
+    size_t length = strlen(app);
+    if (ARG3 <= length) return -ERANGE;
+    return copy_to_user(ARG2, app, length + 1) ? (int64_t)length : -EFAULT;
 }
 
 int64_t sys_channel_accept(struct interrupt_frame *f) {

@@ -19,6 +19,7 @@
 
 struct thread;
 struct vfs_node;
+struct program_app;
 
 /* What process `p` has now, and what it would have as user `uid`. */
 uint32_t caps_of(const struct thread *p);
@@ -35,10 +36,10 @@ bool caps_have(uint32_t caps);
    manages the machine either: the CAP_MANAGE ones go too. */
 void caps_deny(struct thread *p, uint32_t denied);
 
-/* A child starts with its parent's user, group and rights. */
+/* A child starts with its parent's user, group and rights, and is of its app. */
 void caps_inherit(const struct thread *parent, struct thread *child);
 
 /* `t` becomes the program in `file`: what was to be given up now goes, with
-   what its app may not do (`app_denied`, manifest.h), and only then does a
-   set-user-id file count. */
-void caps_new_program(struct thread *t, const struct vfs_node *file, uint32_t app_denied);
+   what its app may not do (manifest.h), and only then does a set-user-id
+   file count. */
+void caps_new_program(struct thread *t, const struct vfs_node *file, const struct program_app *app);

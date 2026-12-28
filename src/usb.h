@@ -156,6 +156,7 @@ extern const struct usb_class_driver usb_hub_driver;
 
 /* What each class driver says about its devices, for `usb`. */
 void usb_hid_list(void);
+void usb_hid_devices(void);         /* its lines for devices_show (devices.h) */
 void usb_storage_list(void);
 void usb_hub_list(void);
 

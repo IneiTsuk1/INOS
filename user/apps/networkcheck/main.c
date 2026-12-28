@@ -24,7 +24,7 @@ static struct ui_widget check_it = UI_BUTTON_INIT("Check the network"), renew = 
 static struct ui_widget host = UI_TEXTBOX_INIT, ping_it = UI_BUTTON_INIT("Ping"), look_up = UI_BUTTON_INIT("Look up");
 static struct ui_widget host_label = UI_LABEL_INIT("Machine"), list = UI_ICONS_INIT(UI_VIEW_ROWS), advice = UI_LABEL_INIT("");
 
-static struct card card;
+static struct network_state card;
 static struct line lines[MOST_LINES];
 static const char *names[MOST_LINES], *icons[MOST_LINES], *notes[MOST_LINES];
 static char advice_words[200];
@@ -84,7 +84,7 @@ static void fill_list(void) {
 }
 
 static void refresh(void) {
-    card_look(&card);
+    network_look(&card);
     fill_list();
 }
 
@@ -107,7 +107,7 @@ static void new_address(void) {
     enum admin_result result = admin_run(&ui, "Ask the network for a new address. Connections that are open may end.", "/bin/dhcp", said, sizeof(said));
     if (result == ADMIN_FAILED) dialog_message(&ui, "No new address", said[0] ? said : "It did not work.");
     if (result != ADMIN_DONE) return;
-    card_look(&card);
+    network_look(&card);
     char text[80];
     snprintf(text, sizeof(text), "This machine has the address %s.", card.address);
     dialog_message(&ui, "New address", text);

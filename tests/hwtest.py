@@ -1169,6 +1169,19 @@ def test_small_apps(args):
         time.sleep(0.8)
         check("12 + 30 with the buttons is 42", m.command("cat /tmp/answer.txt", "\n42"), m)
 
+        # It has no permission at all, and still remembers what the user chose.
+        def degrees(wanted):
+            m.command("windows raise Calculator", "root:")
+            here = m.window("Calculator")
+            click(here[0] + 3 + 332 - 12 - 88 + 8, here[1] + TITLE + 246 - 30 + 12)
+            return m.command("cat /home/guest/.settings/calculator", "degrees = " + wanted)
+
+        check("the calculator's setting is saved", degrees("on"), m)
+        m.combo("alt", "f4")
+        time.sleep(0.8)
+        m.launch("calc")
+        check("and is there when it opens again", m.window("Calculator", 8) is not None and degrees("off"), m)
+
         # The image viewer, with the file that it opens.
         m.command("start app open /pictures/sunset.bmp", "Started app")
         at = m.window("sunset.bmp", 8)
@@ -1432,6 +1445,16 @@ def test_disks_and_network(args):
                 m.qmp_command("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": "left"}}]})
                 time.sleep(0.05)
             time.sleep(0.4)
+
+        # The network cable, which `devices -w` waits for.
+        listed = m.qmp_command("human-monitor-command", {"command-line": "info network"})["return"]
+        card = re.search(r"^\s*(\S*e1000e\S*?):", listed, re.M).group(1)
+        m.command("start devices -w network", "net0")
+        for up, word in ((False, "unplugged"), (True, "ready")):
+            start = len(m.out)
+            m.qmp_command("set_link", {"name": card, "up": up})
+            check("a program hears that the cable is " + ("back" if up else "out"),
+                  m.read_until("net0     " + word, 10, start), m)
 
         def mounted(name):                           # and how the table looks
             start = len(m.out)

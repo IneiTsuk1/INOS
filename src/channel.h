@@ -31,10 +31,11 @@ typedef void (*channel_drop_file)(void *file);
    0, -EINVAL, -EADDRINUSE or -ENOMEM. */
 int64_t channel_listen(const char *name, const struct channel_peer *me, struct listener **out);
 
-/* Connect to `name`: *out is a new channel, and we are its side 0. It can be
+/* Connect to `name`: *out is a new channel, and we are its side 0. `app` is the
+   folder of the app that we are, or "" (less than PATH_MAX characters). It can be
    sent on at once, before the server accepts it. -ECONNREFUSED if nobody
    listens, -EAGAIN if too many wait to be accepted. */
-int64_t channel_connect(const char *name, const struct channel_peer *me, struct channel **out);
+int64_t channel_connect(const char *name, const struct channel_peer *me, const char *app, struct channel **out);
 
 /* Does anyone listen on `name`? */
 bool channel_listening(const char *name);
@@ -56,6 +57,9 @@ int64_t channel_receive(struct channel *c, int side, uint32_t size, bool nonbloc
 
 /* Who has the other side. */
 void channel_get_peer(struct channel *c, int side, struct channel_peer *out);
+
+/* The folder of the app that connected, when it did, or "". */
+const char *channel_app(const struct channel *c);
 
 /* Close one side, or stop listening. Never sleeps. */
 void channel_close(struct channel *c, int side, channel_drop_file drop);
