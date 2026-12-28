@@ -255,7 +255,7 @@ char *files_load(const char *path, size_t most, size_t *length) {
         if (used == room) room += room < BUFFER ? BUFFER : room;
     }
     close(fd);
-    if (error) {
+    if (error || text == NULL) {
         free(text);
         errno = error;
         return NULL;

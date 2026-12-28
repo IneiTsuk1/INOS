@@ -124,8 +124,7 @@ static void files(void) {
     fflush(stdout);
     pid_t child = fork();
     if (child == 0) {
-        setgid(1000);
-        setuid(1000);
+        if (setgid(1000) < 0 || setuid(1000) < 0) _exit(99);
         umask(022);
         bool shared = files_save(WORK "/b", "guest's", 7) == 0 && has(WORK "/b", "guest's");      /* its own, in root's folder */
         bool refused = files_save(WORK "/new", "x", 1) < 0 && errno == EACCES;
