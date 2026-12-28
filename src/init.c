@@ -1,8 +1,8 @@
 #include "init.h"
 #include "channel.h"
 #include "inos/abi.h"
+#include "log.h"
 #include "manifest.h"
-#include "print.h"
 #include "thread.h"
 #include "user.h"
 #include "vfs.h"
@@ -33,7 +33,7 @@ void init_power(bool restart) {
     if (!init_running()) return;
     thread_signal(init_id, restart ? SIGUSR1 : SIGUSR2);
     for (int waited = 0; waited < POWER_MS && init_running(); waited += 10) thread_sleep(10);
-    kprintf("init did not end everything in time: going on without it.\n");
+    klog(LOG_WARNING, "init", "it did not end everything in time: going on without it");
 }
 
 bool init_desktop_running(void) {

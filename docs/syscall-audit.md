@@ -64,6 +64,8 @@ counts in `kernel_faults` in `/proc/stat`.
 | Memory calls | Only one's own memory; no call takes another process's |
 | Shared memory, channels and Unix sockets by name | The object's mode; for a channel anyone, and the server asks `channel_peer` who it is, and `channel_app` which app |
 | `deny`, `capabilities` | Anyone, but only downwards |
+| `log_write` | Anyone, but only as themselves |
+| `log_read` | Anyone, for the system's messages and their own user's; all of them with `CAP_FILES` or `CAP_READ_FILES` ([logging.md](logging.md#who-sees-what)) |
 
 What the desktop checks as well, such as which window may read the clipboard, is between
 programs. The kernel does not know windows. It tells the desktop who is at the other end, and that cannot be

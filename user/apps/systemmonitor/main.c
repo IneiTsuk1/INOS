@@ -20,15 +20,16 @@
 #define SAMPLES  120
 #define CTRL(c)  ((c) & 0x1F)
 
-enum { PROGRAMS = 1, EVERYTHING, SERVICES, MEMORY, PROCESSORS, BY_BUSY, BY_MEMORY, BY_NAME, END, END_NOW, QUIT };
+enum { PROGRAMS = 1, EVERYTHING, SERVICES, MEMORY, PROCESSORS, MESSAGES, BY_BUSY, BY_MEMORY, BY_NAME, END, END_NOW, OPEN_LOG, QUIT };
 
 static struct ui ui;
 static struct ui_menu menus[] = {
-    { "Show", { "Programs", "Kernel threads too", "Services", "Memory", "Processors", "Quit" },
-      { PROGRAMS, EVERYTHING, SERVICES, MEMORY, PROCESSORS, QUIT }, 6 },
+    { "Show", { "Programs", "Kernel threads too", "Services", "Memory", "Processors", "Messages", "Quit" },
+      { PROGRAMS, EVERYTHING, SERVICES, MEMORY, PROCESSORS, MESSAGES, QUIT }, 7 },
     { "Sort", { "By processor", "By memory", "By name" }, { BY_BUSY, BY_MEMORY, BY_NAME }, 3 },
 };
-static const struct ui_menu task_menu = { "", { "End", "End at once..." }, { END, END_NOW }, 2 };
+static const struct ui_menu task_menu = { "", { "End", "End at once...", "What it said" }, { END, END_NOW, OPEN_LOG }, 3 };
+static const struct ui_menu others_menu = { "", { "What it said" }, { OPEN_LOG }, 1 };      /* one that we may not end */
 
 static void draw_busy(struct canvas *c, const struct ui_widget *w);
 static void draw_memory(struct canvas *c, const struct ui_widget *w);
@@ -36,9 +37,9 @@ static void draw_use(struct canvas *c, const struct ui_widget *w);
 static struct ui_widget busy_graph = UI_DRAWING_INIT(draw_busy), memory_graph = UI_DRAWING_INIT(draw_memory);
 static struct ui_widget use = UI_DRAWING_INIT(draw_use);        /* the page about memory */
 static struct ui_widget list = UI_ICONS_INIT(UI_VIEW_ROWS), status = UI_LABEL_INIT(""), end = UI_BUTTON_INIT("End");
-static const char *const views[] = { "Programs", "Everything", "Services", "Memory", "CPUs" };   /* PROGRAMS and on */
+static const char *const views[] = { "Programs", "Everything", "Services", "Memory", "CPUs", "Messages" };   /* PROGRAMS and on */
 static const char *const orders[] = { "By processor", "By memory", "By name" };         /* BY_BUSY and on */
-static struct ui_widget tabs = UI_TABS_INIT(views, 5), sort = UI_CHOICE_INIT(orders, 3);
+static struct ui_widget tabs = UI_TABS_INIT(views, 6), sort = UI_CHOICE_INIT(orders, 3);
 static struct ui_widget heads[4] = { UI_LABEL_INIT("Program"), UI_LABEL_INIT(""), UI_LABEL_INIT(""), UI_LABEL_INIT("") };
 
 static struct machine machine;
@@ -145,7 +146,9 @@ static void say(void) {
     const struct task *t = chosen();
     int minutes = (int)(machine.up_s / 60), programs = 0;
     for (int i = 0; i < machine.task_count; i++) programs += !machine.tasks[i].kernel;
-    if (show == MEMORY) snprintf(said, sizeof(said), "%d kernel stacks. The most that one ever used: %.1f of %lu KB", uses.stacks,
+    if (show == MESSAGES) snprintf(said, sizeof(said), list.count == 0 ? "No warnings and no errors so far." :
+                                   "The newest warnings and errors. The Log Viewer has the rest.");
+    else if (show == MEMORY) snprintf(said, sizeof(said), "%d kernel stacks. The most that one ever used: %.1f of %lu KB", uses.stacks,
                                  (double)uses.stack_deepest / 1024, uses.stack_size / 1024);
     else if (t && t->kernel) snprintf(said, sizeof(said), "%s: a part of the kernel, %s", t->name, t->state);
     else if (t) snprintf(said, sizeof(said), "%s: %s's, %s, %d thread%s, %.1f s of work", t->name, user_name(t->uid), t->state,
@@ -153,7 +156,8 @@ static void say(void) {
     else if (minutes < 60) snprintf(said, sizeof(said), "%d programs. On for %d minute%s", programs, minutes, minutes == 1 ? "" : "s");
     else snprintf(said, sizeof(said), "%d programs. On for %d h %d min", programs, minutes / 60, minutes % 60);
     status.label = said;
-    end.disabled = !may_end(t);
+    end.label = show == MESSAGES ? "Open log" : "End";
+    end.disabled = show != MESSAGES && !may_end(t);
     end.hidden = show == MEMORY;
 }
 
@@ -182,6 +186,18 @@ static void fill_processors(void) {
     list.count = count;
 }
 
+static void fill_messages(void) {
+    int count = look_at_messages();
+    for (int i = 0; i < count; i++) {
+        const struct trouble *t = trouble(i);
+        names[i] = t->text;
+        icons[i] = t->error ? "mark-bad" : "mark-warning";
+        snprintf(note_text[i], sizeof(note_text[i]), "%s\t%s", t->from, t->when);
+        notes[i] = note_text[i];
+    }
+    list.count = count;
+}
+
 static void fill_tasks(void) {
     int count = 0;
     for (int i = 0; i < machine.task_count; i++) {
@@ -201,7 +217,7 @@ static void fill_tasks(void) {
 
 /* Above the columns of the list, which make room for its scroll bar. */
 static void place_heads(void) {
-    int columns = show == SERVICES ? 2 : 3, bar = list.count > (list.h - 8) / ROW_H ? 12 : 0;
+    int columns = show == SERVICES || show == MESSAGES ? 2 : 3, bar = list.count > (list.h - 8) / ROW_H ? 12 : 0;
     int x = ui.width - PAD - 4 - bar - NOTES_W, y = list.y - HEAD_H;
     heads[0].hidden = show == MEMORY;
     ui_place(&heads[0], PAD + 12, y, 150, HEAD_H);
@@ -216,9 +232,11 @@ static void refresh(void) {
     static const char *const task_words[4] = { "Program", "CPU", "Memory", "Number" };
     static const char *const service_words[4] = { "Service", "Starts", "State", "" };
     static const char *const processor_words[4] = { "Processor", "Busy", "Waiting", "Switches/s" };
-    const char *const *words = show == SERVICES ? service_words : show == PROCESSORS ? processor_words : task_words;
+    static const char *const message_words[4] = { "Message", "From", "Time", "" };
+    const char *const *words = show == SERVICES ? service_words : show == MESSAGES ? message_words : show == PROCESSORS ? processor_words : task_words;
     const struct task *was = chosen();
     int id = was ? was->id : -1, line = list.selected, shown = (list.h - 8) / ROW_H;
+    while (waitpid(-1, NULL, WNOHANG) > 0) { }  /* a Log Viewer that was closed */
     if (machine_look(&machine)) {
         if (sampled < SAMPLES) sampled++;
         remember(busy_past, machine.busy / 100);
@@ -226,6 +244,7 @@ static void refresh(void) {
     }
     if (show == SERVICES) fill_services();
     else if (show == PROCESSORS) fill_processors();
+    else if (show == MESSAGES) fill_messages();
     else if (show == MEMORY) look_at_memory(&uses);
     else fill_tasks();
     if (show == MEMORY) list.count = 0;
@@ -267,16 +286,17 @@ static void place(void) {
     ui_place(&sort, ui.width - PAD - 130, tabs_y, 130, TABS_H - 2);
     ui_place(&list, PAD, list_y, ui.width - 2 * PAD, ui.height - list_y - LOW_H);
     ui_place(&use, PAD, tabs_y + TABS_H + 8, ui.width - 2 * PAD, ui.height - tabs_y - TABS_H - 8 - LOW_H);
-    ui_place(&status, PAD + 4, ui.height - LOW_H + 6, ui.width - 2 * PAD - (show == MEMORY ? 0 : 90), 28);
-    ui_place(&end, ui.width - PAD - 72, ui.height - LOW_H + 6, 72, 28);
+    ui_place(&status, PAD + 4, ui.height - LOW_H + 6, ui.width - 2 * PAD - (show == MEMORY ? 0 : 98), 28);
+    ui_place(&end, ui.width - PAD - 80, ui.height - LOW_H + 6, 80, 28);
 }
 
 /* False: it closes. */
 static bool do_it(int id) {
     if (id == QUIT) return false;
     if (id == END || id == END_NOW) end_chosen(id == END_NOW);
+    if (id == OPEN_LOG) open_log(chosen() ? chosen()->id : 0);
     if (id >= BY_BUSY && id <= BY_NAME) order = id;
-    if (id >= PROGRAMS && id <= PROCESSORS && id != show) {
+    if (id >= PROGRAMS && id <= MESSAGES && id != show) {
         show = id;
         list.selected = -1;
         list.top = 0;
@@ -297,7 +317,7 @@ static int64_t now_ms(void) {
 }
 
 int main(void) {
-    if (ui_open(&ui, "System Monitor", 600, 554, WINDOW_RESIZABLE) < 0) {
+    if (ui_open(&ui, "System Monitor", 740, 554, WINDOW_RESIZABLE) < 0) {
         fprintf(stderr, "systemmonitor: no desktop\n");
         return 1;
     }
@@ -325,12 +345,14 @@ int main(void) {
             ui_redraw(&ui, &end);
         }
         if (a.kind == UI_MENU) on = do_it(a.id);
-        if (a.kind == UI_CLICKED && a.widget == &end) do_it(END);
-        if (a.kind == UI_KEY && a.key == KEY_DELETE) do_it(END);
+        if (a.kind == UI_CLICKED && a.widget == &end) do_it(show == MESSAGES ? OPEN_LOG : END);
+        if (a.kind == UI_OPENED && a.widget == &list && show == MESSAGES && trouble(a.id)) open_log(trouble(a.id)->pid);
+        if (a.kind == UI_KEY && a.key == KEY_DELETE && show != MESSAGES) do_it(END);
         if (a.kind == UI_KEY && a.key == CTRL('Q')) on = false;
         if (a.kind == UI_CONTEXT && a.widget == &list) {
             say();
             if (may_end(chosen())) ui_popup(&ui, &task_menu);
+            else if (chosen() && !chosen()->kernel) ui_popup(&ui, &others_menu);
             else ui_draw(&ui);
         }
         if (now_ms() >= next) {

@@ -11,7 +11,7 @@
    when something that programs use changes or goes: then those built for the
    old one do not start. */
 #define INOS_ABI_MAJOR 1
-#define INOS_ABI_MINOR 2
+#define INOS_ABI_MINOR 3
 #define INOS_ABI_VERSION ((INOS_ABI_MAJOR << 16) | INOS_ABI_MINOR)
 
 /* ---- open, fcntl, access, lseek -------------------------------------------- */
@@ -326,6 +326,54 @@ struct vm_stats {
     uint64_t swapped_pages;     /* its pages in swap now                               */
     uint64_t swap_ins;          /* pages it read back from swap                        */
 };
+
+/* The system log (docs/logging.md). Levels, from the least to the worst: */
+#define LOG_DEBUG    0          /* only of use to who looks for a mistake        */
+#define LOG_INFO     1          /* something happened, as it should              */
+#define LOG_WARNING  2          /* it goes on, but somebody may want to know     */
+#define LOG_ERROR    3          /* something did not work                        */
+
+#define LOG_PRIVATE  1          /* flags: only for the program's user, and root  */
+#define LOG_KERNEL   2          /* the kernel said it (log_write refuses this)   */
+
+#define LOG_TEXT_MAX 400        /* bytes in one message                          */
+#define LOG_NAME_MAX 16         /* in a program's name and a topic, with '\0'    */
+
+/* log_write: one message. Who says it, and when, the kernel adds itself. */
+struct log_message {
+    uint32_t size;              /* sizeof(struct log_message): it may grow       */
+    uint32_t level;             /* LOG_DEBUG to LOG_ERROR                        */
+    uint32_t flags;             /* LOG_PRIVATE, or 0                             */
+    uint32_t length;            /* of the text, in bytes: 1 to LOG_TEXT_MAX      */
+    uint64_t topic;             /* a pointer to a short name of what it is about, or 0 */
+    uint64_t text;              /* a pointer to it                               */
+};
+
+/* log_read: which messages, and where to. */
+struct log_query {
+    uint32_t size;              /* sizeof(struct log_query): it may grow         */
+    uint32_t room;              /* bytes at `buffer`: LOG_RECORD_MAX or more     */
+    uint64_t buffer;            /* gets struct log_records                       */
+    uint64_t from;              /* the first number wanted; becomes where to go on */
+    uint32_t level;             /* only this level and worse                     */
+    uint32_t lost;              /* becomes 1 if some from `from` on are gone     */
+};
+
+/* What log_read gives: one after another, each with its text and a '\0'. */
+struct log_record {
+    uint32_t size;              /* from this record to the next                  */
+    uint32_t text_at;           /* from this record to its text                  */
+    uint64_t number;            /* 1 for the first since the start, then more    */
+    int64_t time_ns;            /* CLOCK_MONOTONIC                               */
+    int32_t pid;                /* the process; 0: the kernel itself             */
+    uint32_t uid;               /* its user                                      */
+    uint32_t level, flags;
+    uint32_t length;            /* of the text                                   */
+    uint32_t reserved;
+    char program[LOG_NAME_MAX]; /* the process's name                            */
+    char topic[LOG_NAME_MAX];   /* what it is about, or ""                       */
+};
+#define LOG_RECORD_MAX 512      /* no record is longer                           */
 
 /* poll: what to wait for on each descriptor, and what happened. */
 struct pollfd {

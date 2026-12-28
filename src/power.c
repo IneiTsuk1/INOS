@@ -6,6 +6,7 @@
 #include "init.h"
 #include "storage.h"
 #include "thread.h"
+#include "log.h"
 #include "print.h"
 #include "io.h"
 
@@ -23,10 +24,10 @@ static void button_waiter(void *arg) {
     /* thread_unblock before thread_block leaves a note, so a press just
        after the check is not lost. */
     while (!__atomic_load_n(&button_pressed, __ATOMIC_ACQUIRE)) thread_block();
-    kprintf("\nPower button pressed: closing everything and switching off.\n");
+    klog(LOG_INFO, "power", "Power button pressed: closing everything and switching off.");
     init_power(false);
     power_off();
-    kprintf("power: ACPI did not switch the machine off\n");
+    klog(LOG_ERROR, "power", "ACPI did not switch the machine off");
 }
 
 bool power_init(void) {

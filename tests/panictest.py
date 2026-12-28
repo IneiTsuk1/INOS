@@ -25,7 +25,7 @@ KINDS = {
     "jump": [r"the kernel ran code at 0x0{16}, which is", r"  0x0{16}\n  " + AT + r"panic_test\+"],
     "stack": [r"Kernel stack overflow", r"Thread: +\d+ \(deep\)", AT + r"fill_stack\+\w+  \(and \d+ more times\)\n  " + AT + "thread_entry"],
     "smash": [r"stack smashing detected", r"Thread: +\d+ \(smash\)", AT + r"smash\+"],
-    "printing": [r"the kernel read 0xffffd80000000000", AT + r"print_format\+\w+\n  " + AT + r"kprintf\+"],
+    "printing": [r"the kernel read 0xffffd80000000000", AT + r"print_format\+\w+\n  (" + AT + r"kvprint\+\w+\n  )?" + AT + r"kprintf\+"],
     "gs": [r"GS: +was broken \(0x0{12}1000\)", AT + r"panic_test\+"],
     # Each other CPU panics too, or is stopped just before it does: both are right.
     "all": [r"(?s)(CPU \d: stopped, thread [^\n]*\n(  0x[^\n]*\n)?  " + AT + r"panic_together\+.*){2}",

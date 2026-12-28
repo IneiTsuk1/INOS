@@ -234,3 +234,11 @@ char *strsignal(int sig) {
     if (sig > 0 && sig < (int)(sizeof(names) / sizeof(names[0])) && names[sig]) return (char *)names[sig];
     return (char *)"Unknown signal";
 }
+
+char *strcasestr(const char *s, const char *part) {
+    size_t n = strlen(part);
+    for (; ; s++) {
+        if (strncasecmp(s, part, n) == 0) return (char *)s;
+        if (*s == '\0') return NULL;
+    }
+}

@@ -175,6 +175,7 @@ ICONS.update({
     # What came of a question.
     "mark-good": [disc(8, 8, 6.4, MINT), line(5.2, 8.2, 7.2, 10.3, 1.5, INK), line(7.2, 10.3, 11, 6, 1.5, INK)],
     "mark-bad": [disc(8, 8, 6.4, ROSE), line(5.8, 5.8, 10.2, 10.2, 1.5, WHITE), line(10.2, 5.8, 5.8, 10.2, 1.5, WHITE)],
+    "mark-warning": [disc(8, 8, 6.4, (224, 156, 52)), line(8, 4.6, 8, 8.8, 1.6, WHITE), disc(8, 11.5, 0.95, WHITE)],
     "mark-wait": [disc(4 + 4 * i, 8, 1.3, STEEL) for i in range(3)],
     "place-disk": [box(1.8, 4.4, 12.4, 7.2, BLUE, 1.6), box(3.1, 5.7, 9.8, 4.6, FROST, 0.6), disc(10.8, 8, 1, BLUE)],
 })
@@ -196,6 +197,9 @@ APP_ICONS = {
                   [box(3 + 2.7 * i, 7.2 + 2.2 * j, 1.9, 1.5, BLUE if i == 3 else PAPER, 0.5) for i in range(4) for j in range(3)],
     "systemmonitor": [tile(SEA), box(2, 3, 12, 10, DARK, 1.6), line(3.4, 9, 5.6, 9, 1.1, MINT), line(5.6, 9, 7, 5.4, 1.1, MINT),
                       line(7, 5.4, 9, 11, 1.1, MINT), line(9, 11, 10.4, 8, 1.1, MINT), line(10.4, 8, 12.6, 8, 1.1, MINT)],
+    "logviewer": [tile(PAPER), box(1.2, 1.2, 13.6, 13.6, DARK, 3.2)] +
+                 [disc(4.2, 4.6 + 3.4 * i, 0.95, c) for i, c in enumerate((MINT, CORAL, MINT))] +
+                 [line(6.4, 4.6 + 3.4 * i, x, 4.6 + 3.4 * i, 1.1, ICE) for i, x in enumerate((12, 10.4, 11.4))],
     "disks": [tile(DARK), box(2.6, 4.6, 10.8, 6.8, ICE, 1.6), box(3.4, 5.4, 9.2, 3.2, DEEP, 0.9), disc(11.2, 10, 0.75, MINT),
               line(4.2, 10, 8, 10, 0.9, STEEL)],
     "networkcheck": [tile(DEEP), arc(8, 8, 5, 1.2, 0, 360, WHITE), line(3, 8, 13, 8, 1, WHITE), line(8, 3, 8, 13, 1, WHITE),

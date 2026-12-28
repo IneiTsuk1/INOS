@@ -127,6 +127,8 @@ enum syscall_number {
     SYS_SYSINFO         = 135,
     SYS_GETRANDOM       = 136,
     SYS_REBOOT          = 137,
+    SYS_LOG_WRITE       = 138,  /* say something in the system log               */
+    SYS_LOG_READ        = 139,  /* read it                                       */
 
     /* Networking (150-179). Still the step-51 shapes: see docs/syscalls.md. */
     SYS_SOCKET      = 150,

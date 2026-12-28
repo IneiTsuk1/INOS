@@ -74,6 +74,10 @@ int64_t sys_setpgid(struct interrupt_frame *f);
 int64_t sys_getpgid(struct interrupt_frame *f);
 int64_t sys_spawn(struct interrupt_frame *f);
 
+/* The system log (sys_log.c). */
+int64_t sys_log_write(struct interrupt_frame *f);
+int64_t sys_log_read(struct interrupt_frame *f);
+
 /* Scheduling classes and CPU limits (sys_sched.c). */
 int64_t sys_sched_setattr(struct interrupt_frame *f);
 int64_t sys_sched_getattr(struct interrupt_frame *f);

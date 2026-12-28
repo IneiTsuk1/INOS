@@ -4,6 +4,7 @@
 #include "module.h"
 #include "devfs.h"
 #include "heap.h"
+#include "log.h"
 #include "mutex.h"
 #include "print.h"
 #include "random.h"
@@ -38,6 +39,7 @@ EXPORT(strlen);
 EXPORT(strcmp);
 EXPORT(strncmp);
 EXPORT(kprintf);
+EXPORT(klog);
 EXPORT(kmalloc);
 EXPORT(kfree);
 EXPORT(mutex_lock);

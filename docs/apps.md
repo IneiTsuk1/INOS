@@ -162,9 +162,10 @@ list takes an answer from there. It asks for no permission. `app run calculator 
 ## System Monitor
 
 `user/apps/systemmonitor`: how busy the processors and the memory were in the last two minutes, and the programs, kernel
-threads, services, memory or processors, on five tabs. The drop-down beside them sorts the programs. The tab Memory shows what
+threads, services, memory, processors or messages, on six tabs. The drop-down beside them sorts the programs. The tab Memory shows what
 memory is used for; the tab CPUs has a line for each one, with the threads that wait for it and how often it switches.
-Percentages are of all processors together, except on that last tab. Delete ends a program, after a question; guest can only
+Percentages are of all processors together, except on that tab. The tab Messages has the newest
+warnings and errors of the [system log](logging.md); "Open log", or "What it said" on a program's menu, opens the Log Viewer. Delete ends a program, after a question; guest can only
 end its own.
 It reads `/proc/stat`, `/proc/tasks` and `/proc/memory`, which are made for programs:
 
@@ -172,6 +173,17 @@ It reads `/proc/stat`, `/proc/tasks` and `/proc/memory`, which are made for prog
 - `tasks`: a line for each thread: id, process (0: the kernel's), parent, user, state, CPU, nice, CPU time in microseconds, memory in
   kB, and the name.
 - `memory`: `NAME VALUE` lines, in kB ([memory.md](memory.md#the-figures)).
+
+It has the permissions `processes`, for ending programs, and `programs` and `files-read`, because the Log Viewer that it opens
+gets no more rights than it has itself.
+
+## Log Viewer
+
+`user/apps/logviewer`: the [system log](logging.md), in a list that follows what is new while its end is in sight. The search box
+looks in the text, the program and the topic; the drop-downs choose the level, the source (kernel, services or programs) and
+whether to show what was kept from before this start. A click shows all of a message below the list. Ctrl+C copies it, and the menu
+copies everything that is shown. `logviewer NUMBER` or `logviewer PROGRAM` shows only one process or program.
+It may read files (`files-read`), and so what its user's programs said; the kernel decides what it sees.
 
 ## Web Browser
 
@@ -227,7 +239,7 @@ N starts again.
 - `run apptest` (self-test): each right that `deny` takes, manifests, and installing,
   updating and removing as guest, with broken and hostile packages; reading PNG pictures. `run apptest desktop`: what the desktop refuses an app.
 - `tests/hwtest.py`, apps: Files and the Text Editor with the mouse and the keys, and an app installed while the
-  desktop runs. Small apps: the calculator, the image viewer and the system monitor. App manager: installing a
+  desktop runs. Small apps: the calculator, the image viewer and the system monitor. Logs: the Log Viewer and the tab Messages. App manager: installing a
   game from the catalogue, playing it, and removing it. Disks and network: unmounting and mounting a USB stick with a
   wrong and the right password, the check, ping, and a new address. Browser: pages,
   pictures and links from a web server in the test itself.

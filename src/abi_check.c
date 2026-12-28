@@ -6,7 +6,7 @@
 #include <inos/errno.h>
 #include <inos/syscalls.h>
 
-/* Version 1.2 */
+/* Version 1.3 */
 _Static_assert(SYS_READ == 0, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_WRITE == 1, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_OPEN == 2, "the ABI changed (docs/abi.md)");
@@ -703,6 +703,68 @@ _Static_assert(offsetof(struct sched_attr, runtime_ns) == 16, "the ABI changed (
 _Static_assert(sizeof(((struct sched_attr *)0)->runtime_ns) == 8, "the ABI changed (docs/abi.md)");
 _Static_assert(offsetof(struct sched_attr, period_ns) == 24, "the ABI changed (docs/abi.md)");
 _Static_assert(sizeof(((struct sched_attr *)0)->period_ns) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_LOG_WRITE == 138, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_LOG_READ == 139, "the ABI changed (docs/abi.md)");
+_Static_assert(LOG_DEBUG == 0, "the ABI changed (docs/abi.md)");
+_Static_assert(LOG_INFO == 1, "the ABI changed (docs/abi.md)");
+_Static_assert(LOG_WARNING == 2, "the ABI changed (docs/abi.md)");
+_Static_assert(LOG_ERROR == 3, "the ABI changed (docs/abi.md)");
+_Static_assert(LOG_PRIVATE == 1, "the ABI changed (docs/abi.md)");
+_Static_assert(LOG_KERNEL == 2, "the ABI changed (docs/abi.md)");
+_Static_assert(LOG_TEXT_MAX == 400, "the ABI changed (docs/abi.md)");
+_Static_assert(LOG_NAME_MAX == 16, "the ABI changed (docs/abi.md)");
+_Static_assert(LOG_RECORD_MAX == 512, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(struct log_message) >= 32, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_message, size) == 0, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_message *)0)->size) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_message, level) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_message *)0)->level) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_message, flags) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_message *)0)->flags) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_message, length) == 12, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_message *)0)->length) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_message, topic) == 16, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_message *)0)->topic) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_message, text) == 24, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_message *)0)->text) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(struct log_query) >= 32, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_query, size) == 0, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_query *)0)->size) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_query, room) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_query *)0)->room) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_query, buffer) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_query *)0)->buffer) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_query, from) == 16, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_query *)0)->from) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_query, level) == 24, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_query *)0)->level) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_query, lost) == 28, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_query *)0)->lost) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(struct log_record) >= 80, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_record, size) == 0, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_record *)0)->size) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_record, text_at) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_record *)0)->text_at) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_record, number) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_record *)0)->number) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_record, time_ns) == 16, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_record *)0)->time_ns) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_record, pid) == 24, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_record *)0)->pid) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_record, uid) == 28, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_record *)0)->uid) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_record, level) == 32, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_record *)0)->level) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_record, flags) == 36, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_record *)0)->flags) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_record, length) == 40, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_record *)0)->length) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_record, reserved) == 44, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_record *)0)->reserved) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_record, program) == 48, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_record *)0)->program) == 16, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct log_record, topic) == 64, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct log_record *)0)->topic) == 16, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_DEVICE_WATCH == 215, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_AUDIO_OPEN == 216, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_AUDIO_CONTROL == 217, "the ABI changed (docs/abi.md)");

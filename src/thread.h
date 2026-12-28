@@ -5,6 +5,7 @@
 #include "path.h"
 #include "inos/abi.h"
 #include "lock.h"
+#include "log.h"
 #include "mutex.h"
 #include "reserve.h"
 
@@ -84,6 +85,8 @@ struct thread {
     struct thread *wait_next;   /* the next waiter for the same mutex (step 36) */
     struct captured *print_into;  /* print_into_start: printing goes here */
     struct shell_stage *shell_stage;  /* the shell command it runs, in a pipeline */
+    bool answers_person;        /* the shell: what it prints is not for the log (print.c) */
+    struct log_limit log_limit; /* on the first: how much its program logged lately */
     bool rw_wants_write;        /* waiting for an rwmutex: alone, or shared */
     bool rw_granted;            /* set by the thread that handed it the rwmutex */
     uint64_t wake_tsc;          /* when a sleeping thread wakes up (TSC) */

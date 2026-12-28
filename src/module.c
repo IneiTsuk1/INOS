@@ -8,6 +8,7 @@
 #include "mutex.h"
 #include "perm.h"
 #include "pmm.h"
+#include "log.h"
 #include "print.h"
 #include "random.h"
 #include "string.h"
@@ -246,7 +247,7 @@ static bool symbol_address(const struct image *im, uint64_t index, uint64_t *out
         if (s->name >= im->names_size) return false;
         const char *name = im->names + s->name;
         *out = kexport_find(name);
-        if (*out == 0) kprintf("module: it needs %s, which the kernel does not offer (src/kexports.c)\n", name);
+        if (*out == 0) klog(LOG_ERROR, "module", "it needs %s, which the kernel does not offer (src/kexports.c)", name);
         return *out != 0;
     }
     if (s->shndx >= im->count || im->where[s->shndx] == 0 || s->value > im->sections[s->shndx].size) return false;
@@ -269,7 +270,7 @@ static bool relocate(const struct image *im, const struct elf_section_header *ta
             value -= place;
             if ((int64_t)value != (int32_t)value) return false;     /* too far: cannot happen in the area */
         } else if (type != R_X86_64_64) {
-            kprintf("module: relocation type %u is not supported\n", type);
+            klog(LOG_ERROR, "module", "relocation type %u is not supported", type);
             return false;
         }
         memcpy((void *)place, &value, width);
@@ -394,9 +395,9 @@ int64_t module_load(const char *path) {
     if (error == 0) {
         m->next = modules;
         modules = m;
-        kprintf("module: %s loaded at %p, its signature is good\n", m->info->name, (void *)m->base);
+        klog(LOG_INFO, "module", "%s loaded at %p, its signature is good", m->info->name, (void *)m->base);
     } else {
-        kprintf("module: %s refused: %s (error %d)\n", path, problem, (int)-error);
+        klog(LOG_ERROR, "module", "%s refused: %s (error %d)", path, problem, (int)-error);
     }
     mutex_unlock(&modules_lock);
     kfree(im.where);
@@ -416,7 +417,7 @@ int64_t module_unload(const char *name) {
         struct module **link = &modules;
         while (*link != m) link = &(*link)->next;
         *link = m->next;
-        kprintf("module: %s unloaded\n", m->info->name);
+        klog(LOG_INFO, "module", "%s unloaded", m->info->name);
         ksyms_remove_module(m->base);
         unmap_pages(m, total_pages(m));
         kfree(m);
@@ -450,9 +451,9 @@ void module_load_boot(void) {
             if (length < MODULE_NAME_MAX) {
                 memcpy(path + sizeof(DIRECTORY) - 1, line, length);
                 memcpy(path + sizeof(DIRECTORY) - 1 + length, ".ko", 4);
-                if (module_load(path) == -ENOENT) kprintf("module: there is no %s\n", path);
+                if (module_load(path) == -ENOENT) klog(LOG_WARNING, "module", "there is no %s", path);
             } else {
-                kprintf("module: a name in /etc/modules is too long\n");
+                klog(LOG_WARNING, "module", "a name in /etc/modules is too long");
             }
         }
         line = next;

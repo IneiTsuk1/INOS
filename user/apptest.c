@@ -116,6 +116,11 @@ static void the_rest(void) {
     check(kill(child, SIGKILL) == 0 && waitpid(child, &status, 0) == child, "but it may end its own children");
 }
 
+static void an_app_starts_another(void) {
+    deny(DENY_NETWORK, 0);
+    check(run("app run calculator 2*21 | grep 42 > /dev/null") == 0, "an app that gave up something can start another app");
+}
+
 static void at_exec(void) {
     check(deny(DENY_WRITE, DENY_AT_EXEC) == 0, "ask for it at the next execve: not yet");
     int fd = open(WORK "/private", O_WRONLY);
@@ -404,6 +409,7 @@ int main(int argc, char **argv) {
         apart(files_only_read);
         apart(files_not_at_all);
         apart(the_rest);
+        apart(an_app_starts_another);
         apart(at_exec);
         shm_unlink("/apptest");
         close(memory);

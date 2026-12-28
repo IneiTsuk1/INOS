@@ -7,6 +7,7 @@ size_t strnlen(const char *s, size_t max);
 int strcmp(const char *a, const char *b);
 int strncmp(const char *a, const char *b, size_t n);
 int strcasecmp(const char *a, const char *b);
+char *strcasestr(const char *s, const char *part);     /* strstr for a and A alike */
 int strncasecmp(const char *a, const char *b, size_t n);
 int strcoll(const char *a, const char *b);          /* only the "C" locale: strcmp */
 size_t strxfrm(char *to, const char *from, size_t n);

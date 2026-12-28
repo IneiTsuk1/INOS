@@ -156,6 +156,8 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_SYSINFO, sys_sysinfo, "sysinfo"),
     CALL(SYS_GETRANDOM, sys_getrandom, "getrandom"),
     CALL(SYS_REBOOT, sys_reboot, "reboot"),
+    CALL(SYS_LOG_WRITE, sys_log_write, "log_write"),
+    CALL(SYS_LOG_READ, sys_log_read, "log_read"),
     /* Networking */
     CALL(SYS_SOCKET, sys_socket, "socket"),
     CALL(SYS_BIND, sys_bind, "bind"),

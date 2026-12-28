@@ -161,6 +161,8 @@ static const struct pointer {
     { SYS_UNIX_RECEIVE, "unix_receive", 1, OUT, 64, { A_UNIX, 0, 64, MSG_DONTWAIT, 0 } },
     { SYS_UNIX_PEER, "unix_peer", 1, OUT, 16, { A_UNIX, 0 } },
     { SYS_SYSCALL_STATS, "syscall_stats", 0, OUT, 256 * 24, { 0, 256 } },
+    { SYS_LOG_WRITE, "log_write", 0, IN | SIZED, sizeof(struct log_message), { 0 } },
+    { SYS_LOG_READ, "log_read", 0, IN | SIZED, sizeof(struct log_query), { 0 } },
 };
 
 static long stand_in[A_BUFFER - RW_FILE + 1];

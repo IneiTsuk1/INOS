@@ -68,6 +68,7 @@
      c  an ioctl request                F  a command of fcntl
      x  a futex operation               y  a socket type
      j  a struct sched_attr            E  a struct audio_format
+     L  a struct log_message            Q  a struct log_query
      e  code for a thread, which ends at once
    and before them, ! for a call that would spoil the child for the others:
    it is made less often, and with !! hardly ever. */
@@ -140,6 +141,7 @@ static const struct call calls[] = {
     { SYS_MODULE_LOAD, "module_load", "p" }, { SYS_MODULE_UNLOAD, "module_unload", "z" },
     { SYS_DEVICE_WATCH, "device_watch", "" }, { SYS_AUDIO_OPEN, "audio_open", "E" },
     { SYS_AUDIO_CONTROL, "audio_control", "fnn" }, { SYS_CHANNEL_APP, "channel_app", "CKs" },
+    { SYS_LOG_WRITE, "log_write", "L" }, { SYS_LOG_READ, "log_read", "Q" },
 };
 #define CALL_COUNT ((int)(sizeof(calls) / sizeof(calls[0])))
 
@@ -404,6 +406,28 @@ static long shaped(struct fuzzer *f, char kind) {
         }
         uint8_t *at = place(f, sizeof(a));
         put(at, &a, sizeof(a));
+        return (long)at;
+    }
+    case 'L': {
+        static const char calm[LOG_TEXT_MAX] = "fuzz said this";
+        static const uint32_t lengths[] = { 5, 0, LOG_TEXT_MAX, LOG_TEXT_MAX + 1, UINT32_MAX };
+        struct log_message m = { .size = below(f, 8) ? sizeof(m) : (uint32_t)below(f, PAGE + 2), .level = (uint32_t)below(f, 5),
+                                 .flags = (uint32_t)below(f, 4), .length = below(f, 2) ? lengths[0] : PICK(f, lengths),
+                                 .topic = below(f, 2) ? (uint64_t)"fuzz" : 0, .text = (uint64_t)calm };
+        /* Any text at all, but not where it would be shown on the console. */
+        if (m.level < LOG_WARNING && below(f, 2)) m.text = (uint64_t)place(f, LOG_TEXT_MAX);
+        if (below(f, 8) == 0) m.topic = next(f);
+        uint8_t *at = place(f, sizeof(m));
+        put(at, &m, sizeof(m));
+        return (long)at;
+    }
+    case 'Q': {
+        static const uint32_t rooms[] = { LOG_RECORD_MAX, 0, LOG_RECORD_MAX - 1, PAGE, UINT32_MAX };
+        struct log_query q = { .size = below(f, 8) ? sizeof(q) : (uint32_t)below(f, PAGE + 2), .room = PICK(f, rooms),
+                               .from = below(f, 2) ? 1 : next(f), .level = (uint32_t)below(f, 5) };
+        q.buffer = below(f, 8) ? (uint64_t)place(f, q.room < PAGE ? q.room : PAGE) : next(f);
+        uint8_t *at = place(f, sizeof(q));
+        put(at, &q, sizeof(q));
         return (long)at;
     }
     case 'q': {

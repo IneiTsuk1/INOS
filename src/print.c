@@ -9,6 +9,7 @@
 #include "string.h"
 #include "thread.h"
 #include "klog.h"
+#include "log.h"
 
 /* One kprintf at a time, so lines from different threads do not mix. */
 static struct lock print_lock;
@@ -22,6 +23,66 @@ enum stream { TO_OUTPUT, TO_ERRORS, TO_SCREEN };
 static enum stream printing_to;
 /* The capture whose output it added to, if any: is it time to call ready? */
 static struct print_capture *printed_into;
+
+/* ---- The system log ------------------------------------------------------------- */
+
+/* The line that is being printed, for the log (log.h). Guarded by print_lock. */
+static struct {
+    char text[LOG_TEXT_MAX];
+    size_t length;
+    struct thread *thread;      /* only compared, never followed */
+    bool program;               /* a program's own words, not the kernel's */
+    int level;
+    struct log_origin who;      /* whose thread printed it; pid 0: no program's */
+    char name[LOG_NAME_MAX];
+} line;
+static bool logging;            /* what is printed now is for the log */
+
+/* `limit`: how much the program may say, if it is the one that runs now. */
+static void line_end(struct log_limit *limit) {
+    if (line.program) log_program_line(&line.who, limit, line.level, line.text, line.length);
+    else log_kernel_line(line.who.pid ? &line.who : NULL, line.level, line.text, line.length);
+    line.length = 0;
+}
+
+/* Something is printed now. If the line before has no end yet, and is
+   somebody else's or of another kind, it stays without one. */
+static void line_start(bool program, int level) {
+    struct thread *t = thread_current(), *p = t ? thread_process(t) : NULL;
+    if (line.length > 0) {
+        if (line.thread == t && line.program == program && line.level == level) return;
+        line_end(NULL);
+    }
+    line.thread = t;
+    line.program = program;
+    line.level = level;
+    line.who = (struct log_origin){ .program = line.name };
+    line.name[0] = '\0';
+    if (p == NULL || p->address_space == 0) return;
+    line.who.pid = p->id;
+    line.who.uid = p->uid;
+    memcpy(line.name, p->name, sizeof(line.name));
+}
+
+static void line_char(char c) {
+    struct log_limit *limit = line.program ? &process_current()->log_limit : NULL;
+    if (c == '\n') {
+        line_end(limit);
+        return;
+    }
+    if (line.length == sizeof(line.text)) line_end(limit);       /* the rest is a message of its own */
+    line.text[line.length++] = (unsigned char)c < ' ' || c == 127 ? ' ' : c;
+}
+
+/* Is what the kernel prints with `format` a message for the log, or the shell's
+   answer to somebody? "[topic] ..." always is one: a disk that fails while
+   a command reads it belongs in the log. */
+static bool is_message(const char *format) {
+    const struct thread *t = thread_current();
+    if (t == NULL || (!t->answers_person && t->shell_stage == NULL)) return true;
+    while (*format == '\n') format++;
+    return *format == '[';
+}
 
 /* `ready` is called for this much text, if no line ends before that. */
 #define CAPTURE_READY 4096
@@ -49,6 +110,7 @@ static void put_char(char c) {
         capture_char(t->print_into, c);
         return;
     }
+    if (logging) line_char(c);
     /* A program the shell is running prints as if it were the shell, so
        "run cat x | wc" catches the program's output too. */
     if (t && t->prints_for) t = t->prints_for;
@@ -107,6 +169,7 @@ static void end_printing(void) {
                  (p->output->length >= CAPTURE_READY || p->output->data[p->output->length - 1] == '\n');
     printed_into = NULL;
     printing_to = TO_OUTPUT;
+    logging = false;
     lock_release(&print_lock);
     if (ready && may_sleep()) p->ready(p);
 }
@@ -183,6 +246,11 @@ void kvprintf_screen(const char *format, va_list args) {
 void print_bytes(const char *data, size_t length, bool error) {
     lock_acquire(&print_lock);
     printing_to = error ? TO_ERRORS : TO_OUTPUT;
+    /* A program that nobody at the shell waits for: a service, or the desktop
+       and what it starts. (The shell's own commands print here too.) */
+    const struct thread *t = thread_current();
+    logging = t->address_space != 0 && t->prints_for == NULL;
+    if (logging) line_start(true, error ? LOG_WARNING : LOG_INFO);
     for (size_t i = 0; i < length; i++) put_char(data[i]);
     end_printing();
 }
@@ -244,8 +312,44 @@ void print_format(void (*put)(char c), const char *format, va_list args) {
 static void kvprint(enum stream stream, const char *format, va_list args) {
     lock_acquire(&print_lock);
     printing_to = stream;
+    logging = stream != TO_SCREEN && is_message(format);
+    if (logging) line_start(false, stream == TO_ERRORS ? LOG_ERROR : LOG_INFO);
     print_format(put_char, format, args);
     end_printing();
+}
+
+static void put_on_console(char c) {
+    klog_putc(c);
+    serial_putc(c);
+    console_putc(c);
+}
+
+static void put_logged(char c) {
+    line_char(c);
+    if (line.level > LOG_DEBUG) put_on_console(c);
+}
+
+void klog(int level, const char *topic, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    lock_acquire(&print_lock);
+    line_start(false, level);
+    /* Nothing catches this, whatever the thread that happens to run is doing. */
+    put_string(put_logged, topic);
+    put_string(put_logged, ": ");
+    print_format(put_logged, format, args);
+    put_logged('\n');
+    lock_release(&print_lock);
+    va_end(args);
+}
+
+void print_logged(const char *program, const char *text, size_t length) {
+    lock_acquire(&print_lock);
+    put_string(put_on_console, program);
+    put_string(put_on_console, ": ");
+    for (size_t i = 0; i < length; i++) put_on_console(text[i]);
+    put_on_console('\n');
+    lock_release(&print_lock);
 }
 
 bool print_busy(void) {

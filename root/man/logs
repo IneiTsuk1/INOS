@@ -1,0 +1,23 @@
+NAME
+    logs - what the system and programs said
+
+USAGE
+    logs [-a] [-f] [-n COUNT] [-l LEVEL] [-p PROGRAM|NUMBER] [-t TOPIC] [TEXT]
+    logs write [-l LEVEL] [-t TOPIC] MESSAGE
+
+DESCRIPTION
+    Shows the system log since the machine started: messages of the kernel,
+    of services and of your own programs. Root sees everybody's.
+
+    -a          also those from before this start
+    -f          go on with new ones, until Ctrl+C
+    -n COUNT    only the last COUNT
+    -l LEVEL    debug, info (as without this), warning or error, and worse
+    -p PROGRAM  only this program, or the process with this number
+    -t TOPIC    only about this, for example acpi or disk
+    TEXT        only those with TEXT in them
+
+    logs write adds a message of your own.
+
+SEE ALSO
+    service. The Log Viewer shows the same in a window.
