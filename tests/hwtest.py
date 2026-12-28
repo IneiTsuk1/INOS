@@ -431,7 +431,9 @@ def test_boot_to_desktop(args):
         click(700, 600)
         check("clicking elsewhere closes it", not menu_shows(), m)
         click(30, 14)
-        click(*program(12))
+        m.keys("sket")                               # it is on the second page
+        time.sleep(0.3)
+        click(*program(0))
         check("choosing a program starts it", m.window("Sketch") is not None, m)
         check("choosing it closes the menu", not menu_shows(), m)
         m.key("meta_l")
@@ -1647,8 +1649,8 @@ def test_app_manager(args):
             time.sleep(0.7)
         click(*installed)
         time.sleep(1)
-        # Applications, Calculator, Disks, Files, Image Viewer, and then Mines.
-        click(first[0], first[1] + 5 * 26)
+        # Applications, Calculator, Disks, Files, Image Viewer, Log Viewer, and then Mines.
+        click(first[0], first[1] + 6 * 26)
         m.key("delete")
         time.sleep(0.7)
         check("Delete asks before it removes", m.window("Remove an app") is not None, m)

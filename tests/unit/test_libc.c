@@ -7,6 +7,7 @@
 #include "inflate.h"
 #include "log.h"
 #include "math.h"
+#include "servicelist.h"
 #include "sha256.h"
 #include "time.h"
 #include "undo.h"
@@ -459,4 +460,130 @@ TEST(log_lines) {
     e.flags = LOG_PRIVATE;
     log_file_for(&e, line, sizeof(line));
     CHECK_TEXT(line, LOG_HIDDEN);
+}
+
+/* ---- /etc/services ---------------------------------------------------------------- */
+
+static struct service_list services;
+static int complaints;
+
+static void count_complaint(const char *name, const char *what) {
+    (void)name;
+    (void)what;
+    complaints++;
+}
+
+/* Read these lines, all of them good, and work out the order. */
+static void read_list(const char *const *lines, int count) {
+    services.count = complaints = 0;
+    for (int i = 0; i < count; i++) CHECK_TEXT(service_list_add(&services, lines[i]), NULL);
+    CHECK_INT(services.count, count);
+    service_list_order(&services, count_complaint);
+}
+
+TEST(service_lines) {
+    services.count = 0;
+    CHECK_TEXT(service_list_add(&services, "# a comment\n"), NULL);
+    CHECK_TEXT(service_list_add(&services, "  \t\n"), NULL);
+    CHECK_TEXT(service_list_add(&services, ""), NULL);
+    CHECK_INT(services.count, 0);
+    /* As before there were options, also without spaces around the = */
+    CHECK_TEXT(service_list_add(&services, "httpd = manual /bin/httpd -p 80 a=b\n"), NULL);
+    CHECK_TEXT(service_list_add(&services, "x=boot /bin/x=y"), NULL);
+    CHECK_INT(services.count, 2);
+    CHECK_TEXT(services.lines[0].name, "httpd");
+    CHECK_TEXT(services.lines[0].command, "/bin/httpd -p 80 a=b");
+    CHECK_INT(services.lines[0].when, WHEN_MANUAL);
+    CHECK_INT(services.lines[0].ready, READY_START);
+    CHECK_INT(services.lines[0].within, 15);
+    CHECK_TEXT(services.lines[1].command, "/bin/x=y");
+    CHECK_TEXT(service_list_add(&services, "job = desktop needs=x needs=httpd after=x ready=end within=60 /bin/job\n"), NULL);
+    CHECK_TEXT(services.lines[2].needs_names, "x,httpd");
+    CHECK_TEXT(services.lines[2].after_names, "x");
+    CHECK_INT(services.lines[2].ready, READY_END);
+    CHECK_INT(services.lines[2].within, 60);
+    CHECK_TEXT(services.lines[2].command, "/bin/job");
+
+    static const char *const bad[] = {
+        "a", "a =", "a = boot", "a = boot needs=x", "a = sometimes /bin/a", "= boot /bin/a", "a,b = boot /bin/a",
+        "a = boot ready=soon /bin/a", "a = boot within=0 /bin/a", "a = boot within=5s /bin/a", "a = boot needs= /bin/a",
+        "a = boot color=red /bin/a", "httpd = boot /bin/again", "a_name_that_is_longer_than_31_bytes = boot /bin/a",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        if (service_list_add(&services, bad[i]) == NULL) CHECK_TEXT(bad[i], "refused");
+    }
+    char line[400] = "a = boot /bin/a ";
+    memset(line + strlen(line), 'x', 150);
+    CHECK(service_list_add(&services, line) != NULL);
+    memcpy(line, "a = boot needs=", 15);
+    CHECK(service_list_add(&services, line) != NULL);
+    CHECK_INT(services.count, 3);
+    for (int i = 3; i < MAX_SERVICES; i++) {
+        snprintf(line, sizeof(line), "s%d = boot /bin/a", i);
+        CHECK_TEXT(service_list_add(&services, line), NULL);
+    }
+    CHECK(service_list_add(&services, "more = boot /bin/a") != NULL);
+}
+
+TEST(service_order) {
+    static const char *const lines[] = {
+        "web = boot needs=net after=log /bin/a", "net = manual needs=setup /bin/a",
+        "setup = manual ready=end /bin/a",       "log = boot after=setup /bin/a",
+        "alone = boot /bin/a",
+    };
+    read_list(lines, 5);
+    CHECK_INT(complaints, 0);
+    CHECK_INT(services.lines[0].needs, 1 << 1);
+    CHECK_INT(services.lines[0].needs_all, 1 << 1 | 1 << 2);
+    CHECK_INT(services.lines[0].before, 1 << 1 | 1 << 2 | 1 << 3);
+    CHECK_INT(services.lines[3].needs_all, 0);
+    CHECK_INT(services.lines[3].before, 1 << 2);
+    CHECK_INT(services.lines[4].before, 0);
+}
+
+TEST(service_circles) {
+    /* a, b and c need each other; d needs one of them; e is fine */
+    static const char *const needs[] = {
+        "a = boot needs=b /bin/a", "b = boot needs=c /bin/a", "c = boot needs=a /bin/a",
+        "d = boot needs=a /bin/a", "e = boot /bin/a",         "f = boot needs=f /bin/a",
+        "g = boot needs=nosuch,e /bin/a",
+    };
+    read_list(needs, 7);
+    CHECK_INT(complaints, 5);
+    for (int i = 0; i < 7; i++) CHECK_INT(services.lines[i].broken, i != 3 && i != 4);
+    CHECK(services.lines[3].needs_all & 1);
+
+    /* With after=, only what would close the circle goes: all of them start. */
+    static const char *const after[] = {
+        "a = boot after=b,nosuch /bin/a", "b = boot after=c /bin/a", "c = boot after=a /bin/a", "d = boot needs=e /bin/a",
+        "e = boot after=d /bin/a",
+    };
+    read_list(after, 5);
+    CHECK_INT(complaints, 3);
+    CHECK_INT(services.lines[0].after, 1 << 1);
+    CHECK_INT(services.lines[1].after, 1 << 2);
+    CHECK_INT(services.lines[2].after, 0);
+    CHECK_INT(services.lines[4].after, 0);
+    for (int i = 0; i < 5; i++) CHECK(!services.lines[i].broken);
+}
+
+/* Whatever the lines say, nothing that can start comes before itself: init would wait for ever. */
+TEST(service_order_random) {
+    for (int round = 0; round < 2000; round++) {
+        services.count = 0;
+        for (int i = 0; i < MAX_SERVICES; i++) {
+            char line[128];
+            snprintf(line, sizeof(line), "s%d = boot needs=s%d after=s%d,s%d /bin/a", i,
+                     unit_random() % 3 ? (int)(unit_random() % (unsigned)(i + 1)) : (int)(unit_random() % MAX_SERVICES),
+                     (int)(unit_random() % MAX_SERVICES), (int)(unit_random() % MAX_SERVICES));
+            if (unit_random() % 2) snprintf(line, sizeof(line), "s%d = boot after=s%d /bin/a", i, (int)(unit_random() % MAX_SERVICES));
+            service_list_add(&services, line);
+        }
+        service_list_order(&services, count_complaint);
+        for (int i = 0; i < services.count; i++) {
+            const struct service_line *s = &services.lines[i];
+            if (!s->broken) CHECK(!(s->before & 1u << i));
+            CHECK((s->before & (s->needs_all | s->after)) == (s->needs_all | s->after));
+        }
+    }
 }

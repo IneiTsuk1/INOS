@@ -429,6 +429,9 @@ cat /proc/caps | grep "65534 0 0 3b httpd"
 service stop httpd
 service | grep "httpd      manual   stopped"
 run init 2> /tmp/e.txt; grep "it runs already" /tmp/e.txt
+# What a service needs starts before it, and stops after it (docs/session.md)
+run servicetest
+service nosuch 2> /tmp/e.txt; grep "service reload" /tmp/e.txt
 run desktop 2> /tmp/e.txt; grep "the session manager starts this" /tmp/e.txt
 desktop root
 start terminal

@@ -59,14 +59,34 @@ gets that list instead.
 `/etc/services` lists what init runs in the background, one a line:
 
 ```
-NAME = WHEN PROGRAM ARGUMENTS
+NAME = WHEN [OPTIONS] PROGRAM ARGUMENTS
 ```
 
 | WHEN | Started |
 | --- | --- |
 | `boot` | with the machine |
 | `desktop` | the same, but not in recovery mode |
-| `manual` | when `service start NAME` asks |
+| `manual` | when `service start NAME` asks, or a service that needs it starts |
+
+| Option | Meaning |
+| --- | --- |
+| `needs=A,B` | It runs only while A and B are ready. They start first, also if they are `manual` |
+| `after=A,B` | If A and B start too, they go first. It does not start them, and starts without them if they fail |
+| `ready=start` | It is ready as soon as it runs. This is so if nothing is said |
+| `ready=tell` | It is ready when it calls `service_ready()` (`user/lib/service.h`) |
+| `ready=end` | A job that is done once, such as a check: ready when it has ended with exit code 0 |
+| `within=SECONDS` | It has failed if it is not ready by then. 15 if nothing is said, at most 3600 |
+
+For example, a server that must have its database, and logs if there is a log:
+
+```
+log      = boot   ready=tell /bin/logd
+database = manual after=log ready=tell /bin/databased
+server   = boot   needs=database after=log /bin/serverd
+```
+
+Use `needs` only for what a service cannot work without: it is stopped when that
+stops or crashes. Everything else is `after`.
 
 To start one with less than root has, put `/bin/caps run` before it ([security.md](security.md#capabilities)).
 
@@ -74,12 +94,30 @@ To start one with less than root has, put `/bin/caps run` before it ([security.m
   ([logging.md](logging.md)): `logs -p httpd`.
 - `service` lists them, and `service start|stop|restart NAME` manages one. Only
   root (`CAP_SERVICES`) may do that. `service start httpd` starts the web server.
+  `start` comes back when the service is ready, or says why it cannot be.
+- **When one that others need stops or crashes**, those stop first (after a crash: at
+  once), wait, and start again when it is ready again. `service` shows them as
+  `waiting for NAME`.
+- **When one that others need cannot start**, they do not start either, and init says
+  so. The rest of the machine starts as usual.
+- **Mistakes**: services that need each other in a circle, or one that does not exist,
+  do not start. An `after` that closes a circle is left out. init says so at the start.
+- **`service reload`** reads the file again, without a restart of the machine. A new
+  line for a service that runs counts from its next start. If something runs that
+  the new list does not have, or without what it needs by the new list, init says so
+  and keeps the old list.
 - **One that fails or crashes** starts again after a moment. After five times
   within a minute of starting, init gives up on it. One that ends with exit code
   0 is done.
+- **In recovery mode** a `boot` service that needs a `desktop` one does not start.
 - **Asking init** is for many at once: a program that connects to init and says nothing keeps
   nobody waiting.
-- **Stopping one** sends `SIGTERM`, and `SIGKILL` after 8 seconds.
+- **Stopping one** sends `SIGTERM`, and `SIGKILL` after 8 seconds. Nobody else waits
+  for that: init goes on with the other services and requests meanwhile.
+
+`user/lib/servicelist.c` reads the lines and works out the order; it starts nothing, so
+`make unit` tests it. `user/init.c` compares what should run with what does, each time
+something changes, and does what can be done at once.
 
 ## When something crashes
 
@@ -99,7 +137,7 @@ everyone at the machine. From a shell, root has `shutdown` and `shutdown -r`. Th
 kernel shell's `shutdown` and `reboot` and the power button do the same:
 
 1. The desktop asks every window to close, and waits up to 1.5 seconds.
-2. init ends the services, the last one in the list first.
+2. init ends the services: each before what it needs or comes after, and the others at the same time.
 3. The kernel writes everything to the disks, and switches off or restarts.
 
 If init does not manage that in 20 seconds, the kernel goes on without it.
@@ -135,11 +173,11 @@ The session manager checks it too, and does not rely on the menu.
   out, as on most Unix systems.
 - One desktop at a time: no switching between users who are both logged in, and
   no lock screen.
-- Services start all at once. None can say that it needs another one first.
 
 ## Tests
 
-The self-test starts and stops services, and the desktop as root.
+The self-test starts and stops services, and the desktop as root. `run servicetest` adds its own
+services to `/etc/services` for a moment, and checks in which order they start, stop and come back.
 `tests/hwtest.py` logs in with the keyboard (a wrong password too), and kills
 the login screen, the desktop, the session manager and init in turn. It also
 logs out, restarts, shuts down and presses the power button.

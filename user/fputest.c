@@ -79,11 +79,13 @@ static bool registers_kept(long rounds) {
 
 static pid_t parent;
 static volatile bool sending;
+/* Until 50 have come. Another CPU may see a signal only at its next tick, so this
+   takes a while, however fast we send. */
 static void *send_signals(void *arg) {
     (void)arg;
     sigset_t usr1 = 1ull << (SIGUSR1 - 1);
     sigprocmask(SIG_BLOCK, &usr1, NULL);        /* so they go to the main thread */
-    for (int i = 0; i < 100000 && handled < 50; i++) {
+    for (uint64_t end = uptime() + 20000; handled < 50 && uptime() < end; ) {
         kill(parent, SIGUSR1);
         sched_yield();
     }
@@ -250,7 +252,8 @@ static void test_avx(void) {
         same = memcmp(in, out, sizeof(in)) == 0;
     }
     pthread_join(sender, NULL);
-    check(handled >= 50 && same, "AVX: a signal handler leaves them alone");
+    check(handled >= 50, "AVX: signals come while they are in use");
+    check(same, "AVX: a signal handler leaves them alone");
     check(ymm_dirty == 0, "AVX: and starts with clean ones");
 
     ymm_pattern(in, 11);
@@ -327,7 +330,8 @@ int main(int argc, char **argv) {
     bool kept = true;
     while (sending && kept) kept = registers_kept(200000);
     pthread_join(sender, NULL);
-    check(handled >= 50 && kept, "a signal handler leaves xmm registers alone");
+    check(handled >= 50, "signals come while xmm registers are in use");
+    check(kept, "a signal handler leaves xmm registers alone");
     check(get_mxcsr() == 0x1F80, "and the rounding mode");
 
     /* fork copies the state; execve starts clean. */

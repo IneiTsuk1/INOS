@@ -4,6 +4,7 @@
    to the files in /var/log (lib/log.h says which). */
 #include "libc.h"
 #include "log.h"
+#include "service.h"
 #include "sys/stat.h"
 
 #define LOOK_US   1000000
@@ -117,6 +118,7 @@ int main(void) {
     } else {
         log_warning("The log service starts again");
     }
+    service_ready();
     while (!stop) {
         write_new(&reader);
         usleep(LOOK_US);
