@@ -1,4 +1,5 @@
 #include "filemanager.h"
+#include "install.h"
 
 /* Start a program, and do not wait for it: main collects it when it ends. */
 static bool start(char *const argv[], const char *dir) {
@@ -28,15 +29,8 @@ static bool ends_with(const char *path, const char *end) {
 
 /* A package: say what it is and what it may do, and install it. */
 static void offer_to_install(struct ui *ui, const char *path) {
-    char text[1200], question[1400];
-    if (apps_ask("info", path, text, sizeof(text)) != 0) {
-        dialog_message(ui, "Not a package", text);
-        return;
-    }
-    snprintf(question, sizeof(question), "%s\nInstall it %s?", text, geteuid() == 0 ? "for everyone" : "for yourself");
-    if (!dialog_confirm(ui, "Install an app", question, "Install")) return;
-    apps_ask("install", path, text, sizeof(text));
-    dialog_message(ui, "Install an app", text);
+    char text[1200];
+    if (install_package(ui, path, text, sizeof(text)) != INSTALL_CANCELLED) dialog_message(ui, "Install an app", text);
 }
 
 static bool is_program(const char *path) {

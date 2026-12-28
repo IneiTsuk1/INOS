@@ -182,7 +182,8 @@ static void packages(void) {
     make_file("/home/guest/secret", "mine\n", 0600);
     check(run("app pack " WORK "/g/hello " WORK "/g/hello.app") == 0, "pack it");
     check(run("app info " WORK "/g/hello.app | grep org.inos.apptest > /dev/null") == 0, "look at the package");
-    check(run("app install " WORK "/g/hello.app") == 0 && apps_find("hello", &app) && app.own, "the guest installs it for itself");
+    check(run("app install " WORK "/g/hello.app 2> /dev/null") != 0 && !apps_find("hello", &app), "nobody signed it: refused");
+    check(run("app install --unsigned " WORK "/g/hello.app") == 0 && apps_find("hello", &app) && app.own, "the guest installs it for itself");
     check(run("app list | grep 'only yours' > /dev/null") == 0, "it is in the list");
     check(run("app run hello /home/guest/secret | grep mine > /dev/null") == 0, "it runs, and may read");
     check(run("! app run hello < /dev/null > /dev/null 2> /dev/null; app open " WORK "/g/x.apptest 2> /dev/null") != 0, "no such file to open");
@@ -195,17 +196,17 @@ static void packages(void) {
     memset(word, ' ', 10);
     memcpy(strstr(less, "1.0"), "1.1", 3);
     make_file(WORK "/g/hello/manifest", less, 0644);
-    check(run("app install " WORK "/g/hello | grep Updated > /dev/null") == 0, "an update, from a folder");
+    check(run("app install --unsigned " WORK "/g/hello | grep Updated > /dev/null") == 0, "an update, from a folder");
     check(run("app run hello /home/guest/secret > /dev/null 2>&1") != 0, "without the permission it may not read");
     check(run("app remove texteditor 2> /dev/null") != 0, "the guest cannot remove everyone's apps");
 
-    check(run("cp -r " WORK "/g/hello " WORK "/g/other && app install " WORK "/g/other 2> /dev/null") != 0, "the same app under another name: refused");
-    check(run("cp -r " WORK "/g/hello " WORK "/g/texteditor && app install " WORK "/g/texteditor 2> /dev/null") != 0, "another app's name: refused");
-    check(cut_short(WORK "/g/hello.app", WORK "/g/cut.app", 700) && run("app install " WORK "/g/cut.app 2> /dev/null") != 0, "half a package: refused");
-    check(run("app install /etc/passwd 2> /dev/null") != 0, "not a package: refused");
+    check(run("cp -r " WORK "/g/hello " WORK "/g/other && app install --unsigned " WORK "/g/other 2> /dev/null") != 0, "the same app under another name: refused");
+    check(run("cp -r " WORK "/g/hello " WORK "/g/texteditor && app install --unsigned " WORK "/g/texteditor 2> /dev/null") != 0, "another app's name: refused");
+    check(cut_short(WORK "/g/hello.app", WORK "/g/cut.app", 700) && run("app install --unsigned " WORK "/g/cut.app 2> /dev/null") != 0, "half a package: refused");
+    check(run("app install --unsigned /etc/passwd 2> /dev/null") != 0, "not a package: refused");
     check(run("app run hello /etc/passwd > /dev/null") == 0, "and the installed one is still whole");
     check(run("app remove hello > /dev/null") == 0 && !apps_find("hello", &app), "remove it");
-    check(run("ls -a /home/guest/.apps | grep -E 'new|old|hello' > /dev/null") != 0, "nothing stays behind");
+    check(run("ls -a /home/guest/.apps | grep -E 'change|hello' > /dev/null") != 0, "only what was put aside stays, until the next start");
     files_delete("/home/guest/.apps", NULL);
     unlink("/home/guest/secret");
 }

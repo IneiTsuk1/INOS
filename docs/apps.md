@@ -38,6 +38,7 @@ opens = text .txt .md .c .h
 | `about` | One line. May be left out, as may all that follow |
 | `icon` | A BMP with alpha, 96 x 96: it is made smaller for each place. Without it, the one in `/icons` with the app's short name |
 | `permissions` | What it may do, see below. None: nothing special |
+| `needs` | Other apps that must be there, and their lowest version: `org.inos.base 1.2, inos 1.1` ([packages.md](packages.md#what-an-app-needs)) |
 | `opens` | File endings, `text` for any other file that is text, `folder` for folders |
 
 `id`, `name`, `version` and `program` must be there. A key that the system does not
@@ -92,27 +93,28 @@ the desktop start a program for it. The checks are in `src/perm.c`.
 | `app info NAME`, or a package or folder | What it is, and what it may do |
 | `app run NAME [ARGUMENTS]` | Start it |
 | `app open FILE` | Start the app for this file |
-| `app install PACKAGE`, or a folder | Install or update: as root in `/apps`, as anyone else in `~/.apps` |
+| `app available` | What the catalogues have |
+| `app install NAME`, or a package or folder | Install or update, with what it needs: as root in `/apps`, as anyone else in `~/.apps`. `--unsigned` before it: also what nobody signed |
+| `app upgrade [NAME]` | Update everything that the catalogues have a newer version of, or only this |
 | `app remove NAME` | Remove it |
 | `app pack FOLDER PACKAGE` | Make a package |
 
 A package (`NAME.app`) is a tar archive (ustar) with one folder, so
 `tar --format=ustar -cf NAME.app NAME` on another machine makes one too. A double click in Files
-installs one, after showing what it may do.
+installs one, after showing what it may do and who signed it.
 
-An install is unpacked beside its place and checked there, then renamed: it is whole or
-not there. It is refused if a file would go outside the folder, or if another app has the
-name or the id. Packages are not signed: install what you trust. Close an app before you
-update or remove it: its program is read from the disk as it runs.
+Any number of apps is installed, updated or removed as one change: all of it happens or nothing, also if the power fails.
+An app that runs meanwhile goes on with its old files. A package is refused if a file would go outside its folder, if another app has the
+name or the id, or if it was changed after it was signed. [packages.md](packages.md) is about all of this: signatures, catalogues, what apps need, and upgrades.
 
-The catalogue, `/packages`, has packages that came with the system but are not installed. *Applications* shows them.
+The catalogue `/packages` came with the system.
 
 ## Making an app
 
 1. Make `user/apps/NAME/` with a `manifest`, a `main.c` and any other `.c` and `.h` files.
    `make` builds them into `/apps/NAME/app.elf` on the root disk.
 2. Add its icon to `APP_ICONS` in `tools/make_icons.py`. Without one it gets the icon for programs.
-   In `user/packages/NAME/` instead, it becomes the package `/packages/NAME.app` in the catalogue. The short name must be new.
+   In `user/packages/NAME/` instead, it becomes the signed package `/packages/NAME.app` in the catalogue. The short name must be new.
 3. For a line in the dock, add its short name to `root/etc/dock`.
 
 [app-api.md](app-api.md) is about sound, notifications, files, devices, settings and more, and
@@ -135,8 +137,8 @@ It has the permission `all`, because what it starts would otherwise have its lim
 
 ## Applications
 
-`user/apps/appmanager`: what is installed and what the catalogue has, what each app may do, and buttons to open,
-install, update and remove. "Install a file" takes a package from anywhere, and so does dropping one on the list. It uses
+`user/apps/appmanager`: what is installed, what the catalogues have, and what is newer there; what each app may do, and buttons to open,
+install, update and remove. Updating everyone's apps takes root's password. "Install a file" takes a package from anywhere, and so does dropping one on the list. It uses
 `/bin/app` for the work, so the same rules hold: guest installs for itself, and cannot remove what is everyone's.
 Terminal and Settings are parts of the system and stay. It has the permission `all` for the same reason as Files.
 
@@ -229,5 +231,6 @@ N starts again.
   game from the catalogue, playing it, and removing it. Disks and network: unmounting and mounting a USB stick with a
   wrong and the right password, the check, ping, and a new address. Browser: pages,
   pictures and links from a web server in the test itself.
+- `run packagetest`, `make upgradecrashtest`: [packages.md](packages.md#tests).
 - `run captest` (self-test): that an app has its limits however it is started.
 - `run admintest` (self-test): the system calls behind Disks and Network, and who may use them.
