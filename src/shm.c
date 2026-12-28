@@ -345,7 +345,7 @@ static uint64_t cached_page(struct mem_object *obj, uint64_t index) {
 
 /* A page of our own: zeroed, or with a copy of the file's. */
 static uint64_t copied_page(struct mem_object *obj, uint64_t index, bool *oom) {
-    uint64_t frame = pmm_alloc_page();
+    uint64_t frame = pmm_alloc_page_for(obj->is_file ? PAGE_FILE : PAGE_SHARED);
     if (frame == 0) {
         *oom = true;
         return 0;

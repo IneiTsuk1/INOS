@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 
 /* Selectors: the byte offset of each entry in the GDT. */
@@ -27,6 +28,11 @@ struct cpu;
 /* Fill in this CPU's own GDT and TSS, and load them. Each CPU calls it
    once, for itself. */
 void gdt_load(struct cpu *cpu);
+
+/* Give a CPU's exception stacks (IST 1 to 4) guard pages: new ones from
+   kstack.c. For the CPU that runs this, or one that has not started yet. False
+   if there is no memory: the CPU keeps those in its struct cpu. */
+bool gdt_guard_stacks(struct cpu *cpu);
 
 /* Set the stack the CPU we are running on switches to when an interrupt
    arrives in user mode. */

@@ -13,6 +13,7 @@
 #include "shm.h"
 #include "swap.h"
 #include "tsc.h"
+#include "mapping.h"
 #include "mutex.h"
 #include "inos/abi.h"
 #include "inos/errno.h"
@@ -44,10 +45,6 @@ static bool lazy_loading = true;
 static enum huge_mode huge_mode = HUGE_MADVISE;
 
 #define HUGE_SIZE  (512ull * PAGE_SIZE)          /* 2 MiB */
-
-/* mmap regions go here, upward, when the program names no address. */
-#define MMAP_BASE 0x0000100000000000ull           /* 16 TiB */
-#define MMAP_END  (USER_STACK_LOWEST - USER_STACK_GUARD)
 
 /* Is [address, address + length) all below the end of user memory? Then
    rounding its end up to a page cannot wrap around either. */
@@ -284,8 +281,8 @@ uint64_t vm_reclaim_runs(void) {
    first, and once more if there was none. */
 static uint64_t alloc_user_frame(void) {
     if (swap_enabled() && pmm_free_frames() < SWAP_LOW) vm_reclaim(SWAP_BATCH);
-    uint64_t frame = pmm_alloc_page();
-    if (frame == 0 && swap_enabled() && vm_reclaim(SWAP_BATCH) > 0) frame = pmm_alloc_page();
+    uint64_t frame = pmm_alloc_page_for(PAGE_USER);
+    if (frame == 0 && swap_enabled() && vm_reclaim(SWAP_BATCH) > 0) frame = pmm_alloc_page_for(PAGE_USER);
     return frame;
 }
 
@@ -387,6 +384,7 @@ static bool try_huge_page(struct thread *t, uint64_t page, uint64_t flags, struc
     if (start < a->start || start + HUGE_SIZE > a->end) return false;
     uint64_t phys = pmm_alloc_pages(9);
     if (phys == 0) return false;
+    pmm_set_owner(phys, 512, PAGE_USER);
     memset(phys_to_virt(phys), 0, HUGE_SIZE);
     if (!vmm_map_user_huge(t->address_space, start, phys, flags)) {
         pmm_free_pages(phys, 9);                 /* something is mapped there in 4 KiB pages */
@@ -548,13 +546,16 @@ void vm_sync_all(struct thread *t) {
 static bool copy_on_write(struct thread *t, uint64_t page, uint64_t *pte) {
     uint64_t old = *pte & PTE_ADDRESS;
     if (!pmm_page_shared(old)) {
-        *pte = (*pte & ~PTE_COW) | PTE_WRITABLE;
+        if (!vmm_make_writable(pte, page, old)) return false;
         t->cow_reused++;
     } else {
         uint64_t frame = alloc_user_frame();
         if (frame == 0) return false;
         memcpy(phys_to_virt(frame), phys_to_virt(old), PAGE_SIZE);
-        *pte = frame | (*pte & ~(PTE_ADDRESS | PTE_COW)) | PTE_WRITABLE;
+        if (!vmm_make_writable(pte, page, frame)) {
+            pmm_free_page(frame);
+            return false;
+        }
         pmm_page_put(old);
         t->cow_copies++;
     }
@@ -726,6 +727,11 @@ static int64_t mmap_locked(uint64_t address, uint64_t length, int prot, int flag
         return -EINVAL;
     }
     if ((flags & MAP_FIXED) && (address & (PAGE_SIZE - 1))) return -EINVAL;
+    /* The mapping policy: never writable and executable. Only a file has code. */
+    if (!mapping_allowed(MMAP_BASE, pte_for(prot, sharing == MAP_SHARED)) ||
+        ((prot & PROT_EXEC) && (flags & MAP_ANONYMOUS))) {
+        return -EACCES;
+    }
     length = page_up(length);
     /* Where each page is in the file must not wrap around to its start. */
     if (!(flags & MAP_ANONYMOUS) && offset > INT64_MAX - length) return -EOVERFLOW;
@@ -811,25 +817,20 @@ static int64_t mprotect_locked(uint64_t address, uint64_t length, int prot) {
     uint64_t end = page_up(address + length);
     if (address == end) return 0;
     if (!covered(t, address, end)) return -ENOMEM;   /* POSIX: part of it is not mapped */
-    for (struct vm_area *a = t->areas; a && (prot & PROT_WRITE); a = a->next) {
-        if (a->read_only && a->start < end && a->end > address) return -EACCES;
+    for (struct vm_area *a = t->areas; a; a = a->next) {
+        if (a->start >= end || a->end <= address) continue;
+        if (a->read_only && (prot & PROT_WRITE)) return -EACCES;
+        /* What could be written never becomes executable, nor the other way round. */
+        if (!mapping_change_allowed(a->start, pte_for(a->prot, a->shared), pte_for(prot, a->shared))) return -EACCES;
     }
     if (!split_at(t, address) || !split_at(t, end)) return -ENOMEM;
     for (struct vm_area *a = t->areas; a; a = a->next) {
         if (a->start < address || a->end > end) continue;
         a->prot = prot;
         uint64_t flags = pte_for(prot, a->shared);
-        harvest_dirty(t, a, a->start, a->end);      /* the new entries forget who wrote */
-        /* The pages already there take the new rights now. A page still
-           waiting for its copy-on-write stays read-only: the copy comes at
-           the first write, as before. */
+        /* The pages already there take the new rights now. */
         for (uint64_t page = a->start; page < a->end; page += PAGE_SIZE) {
-            uint64_t *pte = vmm_user_pte(t->address_space, page);
-            if (pte == NULL) continue;
-            uint64_t keep = *pte & (PTE_ADDRESS | PTE_PRESENT | PTE_COW);
-            uint64_t want = flags;
-            if (keep & PTE_COW) want &= ~PTE_WRITABLE;
-            *pte = keep | want;
+            if (!vmm_protect_user(t->address_space, page, flags)) return -EACCES;    /* checked above: a bug */
         }
     }
     tlb_user_flush(t, address, end);

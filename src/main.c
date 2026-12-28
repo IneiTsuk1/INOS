@@ -9,6 +9,7 @@
 #include "gfx.h"
 #include "mouse.h"
 #include "gdt.h"
+#include "kstack.h"
 #include "idt.h"
 #include "memory.h"
 #include "pmm.h"
@@ -105,7 +106,7 @@ uint64_t hhdm_offset;
 /* Stop the CPU forever. "hlt" sleeps until an interrupt; the loop sends it
    back to sleep if one ever arrives. The messages say why: show them, if
    the boot was a quiet one. */
-static void halt(void) {
+__attribute__((noreturn)) static void halt(void) {
     console_take_over();
     for (;;) {
         __asm__ volatile ("hlt");
@@ -141,6 +142,8 @@ static void show_memory_map(struct limine_memmap_response *memmap) {
 }
 
 /* ---- Entry point -------------------------------------------------------- */
+
+__attribute__((noreturn)) static void kmain_continue(void);
 
 /* No canary check in kmain: it starts before canary_init has set one up,
    and it never returns, so a check would never run anyway (step 40). */
@@ -214,6 +217,25 @@ __attribute__((no_stack_protector)) void kmain(void) {
     else if (gfx_write_combining()) kprintf("Framebuffer: write-combining\n");
     kprintf("TLB: kernel pages are global; PCIDs %s\n",
             tlb_have_pcid() ? "on" : "not supported by this CPU");
+
+    /* From here on, on a stack of our own, with a guard page below it: Limine's
+       has none. */
+    void *stack = kstack_main();
+    if (stack == NULL || !gdt_guard_stacks(&cpus[0])) {
+        kprintf("Out of memory for the kernel's stacks.\n");
+        halt();
+    }
+    kstack_run_on((uint8_t *)stack + KSTACK_MAIN_SIZE, kmain_continue);
+}
+
+/* The rest of kmain. No canary check, for the same reasons. */
+__attribute__((noreturn, no_stack_protector)) static void kmain_continue(void) {
+    struct limine_framebuffer *fb = framebuffer_request.response->framebuffers[0];
+    bool selftest = cmdline_has("selftest");
+    bool recovery = cmdline_has("recovery") || cmdline_has("text");
+    bool to_desktop = !selftest && !recovery;
+    kprintf("Stacks: %d KiB for this one, %d KiB for a thread's, each with a guard page\n",
+            KSTACK_MAIN_SIZE / 1024, KSTACK_SIZE / 1024);
 
     heap_init();
     if (executable_file_request.response && executable_file_request.response->executable_file) {

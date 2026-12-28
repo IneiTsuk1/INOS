@@ -3,7 +3,7 @@
 #include "fpu.h"
 #include "limine.h"
 #include "print.h"
-#include "heap.h"
+#include "kstack.h"
 #include "vmm.h"
 #include "idt.h"
 #include "timer.h"
@@ -122,14 +122,15 @@ void smp_init(void) {
         struct limine_mp_info *info = r->cpus[i];
         if (info->lapic_id == r->bsp_lapic_id) continue;      /* that is us */
         if (cpu_count == MAX_CPUS) break;
-        void *stack = kmalloc(CPU_STACK_SIZE);
+        void *stack = kstack_alloc("idle");
         if (stack == NULL) break;
 
         struct cpu *c = &cpus[cpu_count];
+        if (!gdt_guard_stacks(c)) kprintf("CPU %d: its exception stacks have no guard pages\n", cpu_count);
         c->self = c;
         c->index = cpu_count;
         c->lapic_id = info->lapic_id;
-        c->stack_top = (uint64_t)stack + CPU_STACK_SIZE;
+        c->stack_top = (uint64_t)stack + KSTACK_SIZE;
         cpu_count++;
 
         /* Everything the AP needs must be written before it is released:
