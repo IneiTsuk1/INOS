@@ -1,4 +1,5 @@
 #include "fpu.h"
+#include "cpu_features.h"
 #include "thread.h"
 #include "lock.h"
 #include "string.h"
@@ -11,8 +12,6 @@
 #define CR4_OSFXSR     (1ull << 9)  /* FXSAVE/FXRSTOR and SSE */
 #define CR4_OSXMMEXCPT (1ull << 10) /* SSE errors as #XM */
 #define CR4_OSXSAVE    (1ull << 18) /* XSAVE, XRSTOR and XCR0, and programs may look */
-#define CPUID1_ECX_XSAVE (1u << 26)
-#define CPUID1_ECX_AVX   (1u << 28)
 #define CPUID_XSTATE 0xD            /* the leaf about XSAVE's area */
 #define XSTATE_X87 (1ull << 0)
 #define XSTATE_SSE (1ull << 1)
@@ -42,12 +41,6 @@ static inline uint64_t read_cr0(void) {
 
 static inline void write_cr0(uint64_t v) {
     __asm__ volatile ("mov %0, %%cr0" : : "r"(v) : "memory");
-}
-
-static void cpuid(uint32_t leaf, uint32_t subleaf, uint32_t *eax, uint32_t *ebx, uint32_t *ecx) {
-    uint32_t edx;
-    __asm__ volatile ("cpuid" : "=a"(*eax), "=b"(*ebx), "=c"(*ecx), "=d"(edx)
-                      : "a"(leaf), "c"(subleaf));
 }
 
 static inline void xsetbv(uint64_t value) {     /* XCR0 */
@@ -90,17 +83,12 @@ static inline void stts(void) {
 
 /* The parts to save with XSAVE on this machine; 0 to use FXSAVE. */
 static uint64_t find_xstate(void) {
-    uint32_t eax, ebx, ecx;
-    cpuid(0, 0, &eax, &ebx, &ecx);
-    if (eax < CPUID_XSTATE) return 0;
-    cpuid(1, 0, &eax, &ebx, &ecx);
-    if (!(ecx & CPUID1_ECX_XSAVE) || !(ecx & CPUID1_ECX_AVX)) return 0;
+    if (!cpu_has.xsave || !cpu_has.avx || cpuid(0, 0).eax < CPUID_XSTATE) return 0;
     uint64_t want = XSTATE_X87 | XSTATE_SSE | XSTATE_AVX;
-    cpuid(CPUID_XSTATE, 0, &eax, &ebx, &ecx);
-    if ((eax & want) != want) return 0;
+    if ((cpuid(CPUID_XSTATE, 0).eax & want) != want) return 0;
     /* The AVX part's size and place: the area must hold it. */
-    cpuid(CPUID_XSTATE, __builtin_ctzll(XSTATE_AVX), &eax, &ebx, &ecx);
-    if ((uint64_t)ebx + eax > FPU_AREA) return 0;
+    struct cpuid_result avx = cpuid(CPUID_XSTATE, __builtin_ctzll(XSTATE_AVX));
+    if ((uint64_t)avx.ebx + avx.eax > FPU_AREA) return 0;
     return want;
 }
 
@@ -127,6 +115,9 @@ void fpu_init_cpu(void) {
     if (!made) {
         make_clean();
         xstate = find_xstate();
+        cpu_on.sse = cpu_on.sse2 = true;            /* every x86-64 CPU has them */
+        cpu_on.xsave = cpu_on.avx = xstate != 0;
+        cpu_on.avx2 = xstate != 0 && cpu_has.avx2;  /* the same registers */
         made = true;
     }
     if (xstate) {

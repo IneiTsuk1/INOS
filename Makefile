@@ -10,6 +10,7 @@ CFLAGS := --target=x86_64-unknown-linux-gnu -std=gnu11 -O2 -g -Iinclude \
           -mstack-protector-guard=tls -mstack-protector-guard-reg=gs \
           -mstack-protector-guard-offset=16 \
           -fno-stack-check -fstack-clash-protection -Wframe-larger-than=4096 \
+          -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer \
           -fPIE -fvisibility=hidden -mno-red-zone \
           -mno-80387 -mno-mmx -mno-sse -mno-sse2
 # The two deliberately buggy system calls of the exploit demo (step 39) are
@@ -36,7 +37,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES)) build/sha256.c.o
 
-.PHONY: run-hw all run debug test testdisks crashtest usbtest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
+.PHONY: run-hw all run debug test testdisks crashtest usbtest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -570,6 +571,10 @@ usbtest: myos.iso root.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 	for i in 1 2; do python3 tools/make_disk.py $(TESTDIR)/test-stick$$i.img 8 mbr build/part.img; done
 	python3 tests/usbtest.py $(TESTDIR) $(HWQEMUFLAGS)
+
+# Every way the kernel can panic, and whether its last report is right (docs/panics.md).
+panictest: myos.iso test.iso root.img
+	python3 tests/panictest.py $(TESTDIR) $(MKE2FS) "$(TESTCPU)"
 
 # Cuts the power at many moments and checks what is left (tests/crash.py).
 crashtest: test.iso root.img

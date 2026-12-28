@@ -2,6 +2,7 @@
 #include "smpcall.h"
 #include "memory.h"
 #include "cpu.h"
+#include "cpu_features.h"
 #include "thread.h"
 #include "vmm.h"
 #include "lock.h"
@@ -79,15 +80,14 @@ static uint64_t loads_kept, loads_flushed;
 static uint64_t user_flushes, user_pages, lazy_cpus, broadcast_ipis;
 
 void tlb_init_cpu(void) {
-    uint32_t eax, ebx, ecx, edx;
-    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
     uint64_t cr4;
     __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
     cr4 |= CR4_PGE;                                 /* every x86-64 CPU has it */
     /* CR4.PCIDE may only be set while CR3's PCID bits are 0: they are. */
-    if (ecx & (1u << 17)) cr4 |= CR4_PCIDE;
+    if (cpu_has.pcid) cr4 |= CR4_PCIDE;
     __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4) : "memory");
-    have_pcid = (cr4 & CR4_PCIDE) != 0;
+    have_pcid = cpu_on.pcid = cpu_has.pcid;
+    cpu_on.pge = true;
 }
 
 bool tlb_have_pcid(void) {

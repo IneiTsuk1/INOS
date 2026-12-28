@@ -8,6 +8,11 @@
    the machine off, as `shutdown` does. False if there is no SCI. */
 bool power_init(void);
 
+/* The verdict of a test, for the script that started QEMU: its
+   isa-debug-exit device ends it with exit code 1 (passed) or 3. Without that
+   device nothing happens. */
+void power_end_test(bool passed);
+
 /* Sync, then switch off through ACPI. Returns only if that failed. */
 void power_off(void);
 

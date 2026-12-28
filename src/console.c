@@ -267,6 +267,53 @@ void console_take_over(void) {
     console_pause(false);           /* draws all the text */
 }
 
+/* ---- A panic's screen ----------------------------------------------------- */
+
+#define PANIC_FOREGROUND 0x00EDF2FA
+#define PANIC_BACKGROUND 0x00101827     /* the desktop's Midnight */
+
+static uint64_t panic_x, panic_y, panic_rows;   /* the next character's cell; rows it may use */
+
+void console_panic_start(void) {
+    if (!ready) return;
+    gfx_stop();
+    for (uint64_t y = 0; y < screen.height; y++) {
+        uint32_t *line = pixel_row(y);
+        for (uint64_t x = 0; x < screen.width; x++) line[x] = PANIC_BACKGROUND;
+    }
+    panic_x = panic_y = 0;
+    panic_rows = rows > PANIC_LAST_ROWS ? rows - PANIC_LAST_ROWS : rows;
+}
+
+void console_panic_putc(char c) {
+    if (!ready) return;
+    if (c == '\n' || panic_x == columns) {
+        panic_x = 0;
+        panic_y++;
+    }
+    if (c == '\n' || panic_y >= panic_rows) return;
+    const uint8_t *glyph = font_glyph(c);
+    for (uint64_t gy = 0; gy < CHAR_H; gy++) {
+        uint32_t *p = pixel_row(panic_y * CHAR_H + gy) + panic_x * CHAR_W;
+        for (int gx = 0; gx < CHAR_W; gx++) {
+            p[gx] = (glyph[gy] << gx) & 0x80 ? PANIC_FOREGROUND : PANIC_BACKGROUND;
+        }
+    }
+    panic_x++;
+}
+
+void console_panic_end(void) {
+    if (panic_y < panic_rows) return;           /* there is room where it is */
+    panic_x = 0;
+    panic_y = panic_rows;
+    panic_rows = rows;
+}
+
+int console_panic_rows_left(void) {
+    if (!ready) return -1;
+    return panic_y < panic_rows ? (int)(panic_rows - panic_y) : 0;
+}
+
 void console_init(struct limine_framebuffer *fb, bool quiet) {
     /* We only know how to draw 32-bit pixels. */
     if (fb->bpp != 32) return;

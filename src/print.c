@@ -8,6 +8,7 @@
 #include "heap.h"
 #include "string.h"
 #include "thread.h"
+#include "klog.h"
 
 /* One kprintf at a time, so lines from different threads do not mix. */
 static struct lock print_lock;
@@ -58,6 +59,7 @@ static void put_char(char c) {
         if (printing_to == TO_OUTPUT) printed_into = p;
         return;
     }
+    klog_putc(c);
     serial_putc(c);
     console_putc(c);
 }
@@ -130,12 +132,12 @@ bool print_capturing(void) {
     return capturing;
 }
 
-static void put_string(const char *s) {
-    while (*s) put_char(*s++);
+static void put_string(void (*put)(char c), const char *s) {
+    while (*s) put(*s++);
 }
 
 /* Print a number in base 10 or 16, padded to `width` with `pad`. */
-static void put_number(uint64_t value, int base, bool negative, int width, char pad) {
+static void put_number(void (*put)(char c), uint64_t value, int base, bool negative, int width, char pad) {
     char digits[24];
     int count = 0;
     do {
@@ -144,10 +146,10 @@ static void put_number(uint64_t value, int base, bool negative, int width, char 
     } while (value != 0);
     if (negative) digits[count++] = '-';
     while (count < width) {
-        put_char(pad);
+        put(pad);
         width--;
     }
-    while (count > 0) put_char(digits[--count]);
+    while (count > 0) put(digits[--count]);
 }
 
 void kprintf(const char *format, ...) {
@@ -185,13 +187,10 @@ void print_bytes(const char *data, size_t length, bool error) {
     end_printing();
 }
 
-static void kvprint(enum stream stream, const char *format, va_list args) {
-    lock_acquire(&print_lock);
-    printing_to = stream;
-
+void print_format(void (*put)(char c), const char *format, va_list args) {
     for (const char *p = format; *p != '\0'; p++) {
         if (*p != '%') {
-            put_char(*p);
+            put(*p);
             continue;
         }
         p++;                                   /* skip the '%' */
@@ -206,41 +205,46 @@ static void kvprint(enum stream stream, const char *format, va_list args) {
         switch (*p) {
         case 's': {
             const char *s = va_arg(args, const char *);
-            put_string(s ? s : "(null)");
+            put_string(put, s ? s : "(null)");
             break;
         }
         case 'c':
-            put_char((char)va_arg(args, int));
+            put((char)va_arg(args, int));
             break;
         case 'd': {
             int64_t v = is_long ? va_arg(args, int64_t) : va_arg(args, int);
             uint64_t magnitude = v < 0 ? -(uint64_t)v : (uint64_t)v;
-            put_number(magnitude, 10, v < 0, width, pad);
+            put_number(put, magnitude, 10, v < 0, width, pad);
             break;
         }
         case 'u':
-            put_number(is_long ? va_arg(args, uint64_t) : va_arg(args, unsigned), 10, false, width, pad);
+            put_number(put, is_long ? va_arg(args, uint64_t) : va_arg(args, unsigned), 10, false, width, pad);
             break;
         case 'x':
-            put_number(is_long ? va_arg(args, uint64_t) : va_arg(args, unsigned), 16, false, width, pad);
+            put_number(put, is_long ? va_arg(args, uint64_t) : va_arg(args, unsigned), 16, false, width, pad);
             break;
         case 'p':
-            put_string("0x");
-            put_number((uint64_t)va_arg(args, void *), 16, false, 16, '0');
+            put_string(put, "0x");
+            put_number(put, (uint64_t)va_arg(args, void *), 16, false, 16, '0');
             break;
         case '%':
-            put_char('%');
+            put('%');
             break;
         case '\0':                             /* format ended after '%' */
             p--;
             break;
         default:                               /* unknown: print it as-is */
-            put_char('%');
-            put_char(*p);
+            put('%');
+            put(*p);
             break;
         }
     }
+}
 
+static void kvprint(enum stream stream, const char *format, va_list args) {
+    lock_acquire(&print_lock);
+    printing_to = stream;
+    print_format(put_char, format, args);
     end_printing();
 }
 
