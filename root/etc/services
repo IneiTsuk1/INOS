@@ -1,9 +1,16 @@
 # What init (user/init.c) runs in the background, one a line:
-#   NAME = WHEN PROGRAM [ARGUMENTS]
+#   NAME = WHEN [OPTIONS] PROGRAM [ARGUMENTS]
 # WHEN is boot (with the machine), desktop (the same, but not in
 # recovery mode) or manual (when `service start NAME` asks). One that
-# crashes is started again. `service` lists them.
+# crashes is started again. `service` lists them, and `service reload`
+# reads this file again. OPTIONS:
+#   needs=A,B       run only while A and B are ready, and start them first
+#   after=A,B       if A and B start too, let them go first
+#   ready=start     ready as soon as it runs (if nothing is said)
+#   ready=tell      ready when the program says so (service_ready)
+#   ready=end       a job: ready when it has ended without an error
+#   within=SECONDS  how long it may take to get ready (15)
 # apps finishes a change of the installed apps that a power cut interrupted.
-apps = boot /bin/app recover
-session = desktop /bin/session
-httpd = manual /bin/httpd
+apps = boot ready=end /bin/app recover
+session = desktop after=apps ready=tell /bin/session
+httpd = manual ready=tell /bin/httpd

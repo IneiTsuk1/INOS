@@ -111,7 +111,7 @@ not at all, also when the power fails. `user/app/change.c` does it, in `/apps/.c
 3. The old apps are renamed into `old/`, and the new ones into their places.
 4. `.change` is renamed to `.old-1`: done.
 
-If it is cut off after step 2, the next `app recover` does the renames that are left. The service `apps` runs it at each start,
+If it is cut off after step 2, the next `app recover` does the renames that are left. The service `apps` runs it at each start, before the desktop,
 `/etc/startup` runs it for a user's own apps, and so does any other change. If a rename fails, `plan` becomes `undo`, and the same steps lead back.
 
 **Apps that run** while they are replaced go on with their old files: a program is read from the disk as it runs, and

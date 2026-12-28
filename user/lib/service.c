@@ -20,6 +20,8 @@ int init_request(enum init_message_type type, const char *name, const char *text
             error = n < 0 ? errno : EPIPE;      /* it ended */
         } else if (m.type == INIT_DONE) {
             error = m.error;
+            m.text[sizeof(m.text) - 1] = '\0';
+            if (line && m.text[0]) line(m.text);
             break;
         } else if (line) {
             m.text[sizeof(m.text) - 1] = '\0';
@@ -29,4 +31,16 @@ int init_request(enum init_message_type type, const char *name, const char *text
     close(init);
     errno = error;
     return error ? -1 : 0;
+}
+
+/* A pipe from init, so that nobody else can say it, and it cannot get lost
+   among others that ask init for something. */
+void service_ready(void) {
+    const char *text = getenv(SERVICE_READY_FD);
+    if (text == NULL) return;
+    int fd = atoi(text);
+    unsetenv(SERVICE_READY_FD);                 /* what we start is not the service */
+    if (fd <= 2) return;
+    while (write(fd, "", 1) < 0 && errno == EINTR) { }
+    close(fd);
 }

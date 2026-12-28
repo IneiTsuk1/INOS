@@ -1607,6 +1607,9 @@ def test_app_manager(args):
         time.sleep(4)
         check("and then both are new", says("run app list", "testbase         1.10") and says("run app list", "testtool         2.0"), m)
         snapshot(m, "updated")
+        for command in ("run app remove testtool", "run app remove testbase", "rm /etc/app-keys/test.pub",
+                        "save /etc/app-sources inos = /packages", "sync"):         # the next tests have this disk too
+            m.command(command, "root:")
     finally:
         m.stop()
 

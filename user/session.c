@@ -245,6 +245,7 @@ int main(int argc, char **argv) {
     signal(SIGCHLD, on_signal);
     signal(SIGPIPE, SIG_IGN);
     if (!take_display()) return told_to_end ? 0 : 1;
+    service_ready();                            /* programs can connect to /display from now on */
     if (argc > 1) snprintf(name, sizeof(name), "%s", argv[1]);
     else if (!autologin(name, sizeof(name))) name[0] = '\0';
 
