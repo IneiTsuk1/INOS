@@ -1,10 +1,13 @@
-/* Applications: what is installed and what the catalogue (/packages) has,
-   what each may do, and installing and removing them. The work is done by
-   /bin/app, so that both follow the same rules. */
+/* Applications: what is installed, what the catalogues have (docs/packages.md),
+   what is newer there, what each may do, and installing, updating and
+   removing them. The work is done by /bin/app, so that both follow the same rules. */
 #include "libc.h"
+#include "admin.h"
 #include "apps.h"
+#include "catalogue.h"
 #include "dialog.h"
 #include "files.h"
+#include "install.h"
 #include "ui.h"
 
 #define PAD     10
@@ -12,22 +15,24 @@
 #define INFO_H  176
 #define LOW_H   46
 #define LOOK_MS 2000
+#define REFRESH_MS 100              /* the same, while the catalogues are being fetched */
 #define MOST    128
 
-enum { INSTALLED, CATALOGUE };
+enum { INSTALLED, CATALOGUE, UPDATES };
 
-/* What the list shows: an app, or a package and the app it would be. */
+/* What the list shows: an app that is installed, or one that can be. */
 struct entry {
-    char name[APP_NAME_MAX];                    /* the short name; "" for a package that is broken */
-    char title[64], version[24], from[PATH_MAX];        /* from: the package; "" for an installed one */
-    char text[900];                             /* as `app info` says it */
-    bool own;
+    char name[APP_NAME_MAX];                    /* the short name */
+    char title[24], version[16];
+    char text[900];                             /* what it is and may do */
+    bool own;                                   /* it is, or would be, only this user's */
 };
 
 static struct ui ui;
 static struct ui_widget side = UI_ICONS_INIT(UI_VIEW_SIDE), list = UI_ICONS_INIT(UI_VIEW_ROWS), info = UI_LABEL_INIT("");
 static struct ui_widget start = UI_BUTTON_INIT("Open"), change = UI_BUTTON_INIT("Remove"), other = UI_BUTTON_INIT("Install a file...");
-static const char *const places[] = { "Installed", "Catalogue" }, *const place_icons[] = { "place-computer", "place-downloads" };
+static const char *const places[] = { "Installed", "Catalogue", "Updates" };
+static const char *const place_icons[] = { "place-computer", "place-downloads", "place-updates" };
 
 static struct entry *entries;                   /* `count` of them */
 static int count;
@@ -36,6 +41,7 @@ static int installed_count;
 static const char *names[MOST], *icons[MOST], *notes[MOST];
 static char note_text[MOST][64];
 static uint64_t seen;                           /* what the folders looked like */
+static pid_t refreshing;                        /* `app refresh`, which may have to wait for a server */
 
 static const struct app_info *installed_one(const char *name) {
     for (int i = 0; i < installed_count; i++) if (strcmp(installed[i].name, name) == 0) return &installed[i];
@@ -48,29 +54,6 @@ static struct entry *chosen(void) {
 
 /* ---- What there is ------------------------------------------------------------------- */
 
-/* What `app info` says of a package. Its first line is "Title 1.0 (id)". */
-static void read_package(struct entry *e, const char *path) {
-    const char *file = strrchr(path, '/') + 1;
-    snprintf(e->from, sizeof(e->from), "%s", path);
-    snprintf(e->title, sizeof(e->title), "%.60s", file);
-    if (apps_ask("info", path, e->text, sizeof(e->text)) != 0) return;
-    char line[160], *id, *version;
-    snprintf(line, sizeof(line), "%.*s", (int)strcspn(e->text, "\n"), e->text);
-    if ((id = strrchr(line, '(')) == NULL || id == line) return;
-    id[-1] = '\0';
-    if ((version = strrchr(line, ' ')) == NULL) return;
-    *version++ = '\0';
-    snprintf(e->title, sizeof(e->title), "%.60s", line);
-    snprintf(e->version, sizeof(e->version), "%.20s", version);
-    /* The catalogue's packages have the name of the app they hold. */
-    size_t n = strlen(file) - strlen(APP_PACKAGE);
-    if (n < sizeof(e->name)) snprintf(e->name, sizeof(e->name), "%.*s", (int)n, file);
-}
-
-static int by_title(const void *a, const void *b) {
-    return strcasecmp(((const struct entry *)a)->title, ((const struct entry *)b)->title);
-}
-
 static struct entry *one_more(void) {
     struct entry *more = count < MOST ? realloc(entries, ((size_t)count + 1) * sizeof(*entries)) : NULL;
     if (more == NULL) return NULL;
@@ -79,18 +62,35 @@ static struct entry *one_more(void) {
     return &entries[count++];
 }
 
-static void read_catalogue(void) {
-    char path[PATH_MAX];
-    DIR *d = opendir(APPS_CATALOGUE);
-    if (d == NULL) return;
-    for (struct dirent *e; (e = readdir(d)) != NULL; ) {
-        size_t n = strlen(e->d_name), end = strlen(APP_PACKAGE);
-        if (n <= end || strcmp(e->d_name + n - end, APP_PACKAGE) != 0 || !files_join(path, APPS_CATALOGUE, e->d_name)) continue;
-        struct entry *new = one_more();
-        if (new) read_package(new, path);
+/* What the catalogues have: all of it, or only what is newer than here. */
+static void read_offers(bool updates) {
+    int offered;
+    struct catalogue_app *all = catalogue_all(&offered);
+    for (int i = 0; i < offered; i++) {
+        const struct app_info *have = installed_one(all[i].app.name);
+        if (updates && (have == NULL || catalogue_update(have, all, offered) != &all[i])) continue;
+        struct entry *e = one_more();
+        if (e == NULL) break;
+        strcpy(e->name, all[i].app.name);
+        strcpy(e->title, all[i].app.title);
+        strcpy(e->version, all[i].app.version);
+        e->own = have ? have->own : geteuid() != 0;
+        apps_describe(&all[i].app, e->text, sizeof(e->text));
+        size_t used = strlen(e->text);
+        snprintf(e->text + used, sizeof(e->text) - used, "Signed by %s\n", all[i].source.name);
     }
-    closedir(d);
-    if (count > 1) qsort(entries, (size_t)count, sizeof(*entries), by_title);
+    free(all);
+}
+
+/* Ask the sources again, without waiting for them. */
+static void begin_refresh(void) {
+    if (refreshing > 0) return;
+    refreshing = fork();
+    if (refreshing != 0) return;
+    int null = open("/dev/null", O_WRONLY);
+    if (null >= 0) dup2(null, STDERR_FILENO);       /* what a source has, is what it had the last time */
+    execv("/bin/app", (char *[]){ "app", "refresh", NULL });
+    _exit(127);
 }
 
 static void read_installed(void) {
@@ -98,8 +98,8 @@ static void read_installed(void) {
         struct entry *e = one_more();
         if (e == NULL) return;
         strcpy(e->name, installed[i].name);
-        snprintf(e->title, sizeof(e->title), "%s", installed[i].title);
-        snprintf(e->version, sizeof(e->version), "%s", installed[i].version);
+        strcpy(e->title, installed[i].title);
+        strcpy(e->version, installed[i].version);
         e->own = installed[i].own;
     }
 }
@@ -112,18 +112,23 @@ static bool may_remove(const struct entry *e) {
 
 /* What the buttons say for the chosen one, and its text. */
 static void show_chosen(void) {
+    static const char *const hints[] = {
+        "Choose an app.", "Choose an app to see what it is, and what it may do.", "Choose an app to see what is newer.",
+    };
     struct entry *e = chosen();
     const struct app_info *have = e ? installed_one(e->name) : NULL;
-    if (e && e->text[0] == '\0') apps_ask("info", e->name, e->text, sizeof(e->text));
-    info.label = e ? e->text : side.selected == CATALOGUE ? "Choose an app to see what it is, and what it may do." : "Choose an app.";
+    if (e && e->text[0] == '\0') apps_ask((const char *const[]){ "info", e->name, NULL }, e->text, sizeof(e->text));
+    info.label = e ? e->text : side.selected == UPDATES && count == 0 ? "Everything is up to date." : hints[side.selected];
     start.disabled = have == NULL;
+    other.label = side.selected == UPDATES ? "Update all" : "Install a file...";
+    other.disabled = side.selected == UPDATES && count == 0;
     if (side.selected == INSTALLED) {
         change.label = "Remove";
         change.disabled = e == NULL || !may_remove(e);
     } else {
-        bool newer = have && e && strcmp(have->version, e->version) != 0;
-        change.label = newer ? "Update" : "Install";
-        change.disabled = e == NULL || e->name[0] == '\0' || (have && !newer);
+        bool newer = have && apps_compare_versions(e->version, have->version) > 0;
+        change.label = newer || side.selected == UPDATES ? "Update" : "Install";
+        change.disabled = e == NULL || (have && !newer);
     }
 }
 
@@ -134,12 +139,13 @@ static void refresh(void) {
     free(installed);
     installed = apps_installed(&installed_count);
     count = 0;
-    if (side.selected == CATALOGUE) read_catalogue();
-    else read_installed();
+    if (side.selected == INSTALLED) read_installed();
+    else read_offers(side.selected == UPDATES);
     int now = -1;
     for (int i = 0; i < count; i++) {
         const struct app_info *have = installed_one(entries[i].name);
-        const char *what = side.selected == INSTALLED ? (entries[i].own ? "only yours" : "for everyone") : have ? "installed" : "";
+        const char *what = side.selected == INSTALLED ? (entries[i].own ? "only yours" : "for everyone") : have == NULL ? "" :
+                           apps_compare_versions(entries[i].version, have->version) > 0 ? "newer" : "installed";
         snprintf(note_text[i], sizeof(note_text[i]), "%s\t%s", entries[i].version, what);
         names[i] = entries[i].title;
         icons[i] = have ? entries[i].name : "file-app";
@@ -154,11 +160,11 @@ static void refresh(void) {
 /* Changes when an app comes or goes. */
 static uint64_t look(void) {
     char own[PATH_MAX];
-    const char *home = getenv("HOME"), *const folders[] = { APPS_DIR, APPS_CATALOGUE, own };
+    const char *home = getenv("HOME"), *const folders[] = { APPS_DIR, own };
     uint64_t sum = 0;
     struct stat st;
     if (home == NULL || !files_join(own, home, APPS_OWN_DIR)) own[0] = '\0';
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 2; i++) {
         int entries_there = 0;
         DIR *d = opendir(folders[i]);
         while (d && readdir(d)) entries_there++;
@@ -170,16 +176,46 @@ static uint64_t look(void) {
 
 /* ---- Doing something about it ------------------------------------------------------------- */
 
-static void install_from(const char *package) {
-    char text[1200], question[1400];
-    if (apps_ask("info", package, text, sizeof(text)) != 0) {
-        dialog_message(&ui, "Not a package", text);
+static void install_file_from(const char *package) {
+    char text[1200];
+    if (install_package(&ui, package, text, sizeof(text)) == INSTALL_FAILED) dialog_message(&ui, "Not installed", text);
+}
+
+/* `app install NAME`, or `app upgrade NAME` (NULL: all). For everyone's apps
+   it takes root's password. The names are short names: letters, digits, '-' and '_'. */
+static void change_apps(const char *what, const char *name, bool own) {
+    char text[1200], command[80];
+    bool failed;
+    if (own) {
+        failed = apps_ask((const char *const[]){ what, name, NULL }, text, sizeof(text)) != 0;
+    } else {
+        snprintf(command, sizeof(command), "/bin/app %s %s", what, name ? name : "");
+        failed = admin_run(&ui, "This changes the apps for everyone.", command, text, sizeof(text)) == ADMIN_FAILED;
+    }
+    if (failed) dialog_message(&ui, strcmp(what, "install") == 0 ? "Not installed" : "Not updated", text);
+}
+
+static void install_chosen(void) {
+    const struct entry *e = chosen();
+    char question[1100];
+    if (e == NULL) return;
+    if (installed_one(e->name)) {
+        change_apps("upgrade", e->name, e->own);
         return;
     }
-    snprintf(question, sizeof(question), "%s\nInstall it %s?", text, geteuid() == 0 ? "for everyone" : "for yourself");
-    if (!dialog_confirm(&ui, "Install an app", question, "Install")) return;
-    int result = apps_ask("install", package, text, sizeof(text));
-    if (result != 0) dialog_message(&ui, "Not installed", text);
+    snprintf(question, sizeof(question), "%s\nInstall it %s?", e->text, e->own ? "for yourself" : "for everyone");
+    if (dialog_confirm(&ui, "Install an app", question, "Install")) change_apps("install", e->name, true);
+}
+
+/* This user's own, and everyone's. */
+static void update_all(void) {
+    bool own = false, everyones = false;
+    for (int i = 0; i < count; i++) {
+        own |= entries[i].own;
+        everyones |= !entries[i].own;
+    }
+    if (own) change_apps("upgrade", NULL, true);
+    if (everyones) change_apps("upgrade", NULL, false);
 }
 
 static void remove_chosen(void) {
@@ -187,7 +223,7 @@ static void remove_chosen(void) {
     char text[600];
     if (e == NULL || !may_remove(e)) return;
     snprintf(text, sizeof(text), "Remove \"%s\"%s? Your files stay.", e->title, e->own ? "" : " for everyone");
-    if (dialog_confirm(&ui, "Remove an app", text, "Remove") && apps_ask("remove", e->name, text, sizeof(text)) != 0) {
+    if (dialog_confirm(&ui, "Remove an app", text, "Remove") && apps_ask((const char *const[]){ "remove", e->name, NULL }, text, sizeof(text)) != 0) {
         dialog_message(&ui, "Not removed", text);
     }
 }
@@ -208,13 +244,13 @@ static void install_file(void) {
     const char *home = getenv("HOME");
     snprintf(path, sizeof(path), "%s/Downloads", home ? home : "");
     if (access(path, R_OK) < 0) snprintf(path, sizeof(path), "%s", home ? home : "/");
-    if (dialog_open_file(&ui, "Install an app", path)) install_from(path);
+    if (dialog_open_file(&ui, "Install an app", path)) install_file_from(path);
 }
 
 static void dropped(void) {
     char *files = drag_take(ui.window, NULL);
     if (files) files[strcspn(files, "\n")] = '\0';
-    if (files && files[0]) install_from(files);
+    if (files && files[0]) install_file_from(files);
     free(files);
 }
 
@@ -243,13 +279,14 @@ int main(void) {
     }
     struct ui_widget *all[] = { &list, &side, &info, &other, &start, &change };
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) ui_add(&ui, all[i]);
-    ui_icons_set(&side, places, place_icons, NULL, NULL, 2);
+    ui_icons_set(&side, places, place_icons, NULL, NULL, 3);
     ui_choose(&side, INSTALLED);
     list.drops = DRAG_FILES;
     place();
     show_again();
+    begin_refresh();
     for (;;) {
-        struct ui_action a = ui_wait(&ui, LOOK_MS);
+        struct ui_action a = ui_wait(&ui, refreshing > 0 ? REFRESH_MS : LOOK_MS);
         bool again = false;
         if (a.kind == UI_CLOSED) break;
         if (a.kind == UI_RESIZED) {
@@ -258,6 +295,7 @@ int main(void) {
         }
         if (a.kind == UI_SELECTED && a.widget == &side) {
             list.selected = -1;
+            if (side.selected != INSTALLED) begin_refresh();
             again = true;
         }
         if (a.kind == UI_SELECTED && a.widget == &list) {
@@ -268,11 +306,12 @@ int main(void) {
         if (a.kind == UI_CLICKED && a.widget == &start) start_chosen();
         if (a.kind == UI_CLICKED && a.widget == &change) {
             if (side.selected == INSTALLED) remove_chosen();
-            else if (chosen()) install_from(chosen()->from);
+            else install_chosen();
             again = true;
         }
         if (a.kind == UI_CLICKED && a.widget == &other) {
-            install_file();
+            if (side.selected == UPDATES) update_all();
+            else install_file();
             again = true;
         }
         if (a.kind == UI_DROPPED) {
@@ -283,7 +322,11 @@ int main(void) {
             remove_chosen();
             again = true;
         }
-        while (waitpid(-1, NULL, WNOHANG) > 0) { }      /* apps we started, that have ended */
+        for (pid_t ended; (ended = waitpid(-1, NULL, WNOHANG)) > 0; ) {     /* apps we started, or the refresh */
+            if (ended != refreshing) continue;
+            refreshing = 0;
+            again |= side.selected != INSTALLED;
+        }
         if (again || (a.kind == UI_NOTHING && look() != seen)) show_again();
     }
     ui_close(&ui);

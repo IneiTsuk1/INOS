@@ -10,5 +10,7 @@
 #   ready=tell      ready when the program says so (service_ready)
 #   ready=end       a job: ready when it has ended without an error
 #   within=SECONDS  how long it may take to get ready (15)
-session = desktop ready=tell /bin/session
+# apps finishes a change of the installed apps that a power cut interrupted.
+apps = boot ready=end /bin/app recover
+session = desktop after=apps ready=tell /bin/session
 httpd = manual ready=tell /bin/httpd

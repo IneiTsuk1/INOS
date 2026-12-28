@@ -66,8 +66,49 @@ static bool file_in(char *out, size_t size, const char *dir, const char *file) {
     return snprintf(out, size, "%s/%s", dir, file) < (int)size;
 }
 
+const char *apps_take(struct app_info *app, const char *key, const char *value) {
+    const struct { const char *key; char *to; size_t size; } keys[] = {
+        { "name", app->title, sizeof(app->title) }, { "id", app->id, sizeof(app->id) },
+        { "version", app->version, sizeof(app->version) }, { "about", app->about, sizeof(app->about) },
+        { "permissions", app->permissions, sizeof(app->permissions) }, { "opens", app->opens, sizeof(app->opens) },
+        { "needs", app->needs, sizeof(app->needs) },
+    };
+    /* A key we do not know is for a newer system. */
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        if (strcmp(key, keys[i].key) == 0 && !put(keys[i].to, keys[i].size, value)) return "a line of the manifest is too long";
+    }
+    return NULL;
+}
+
+static bool is_id(const char *id) {
+    return only(id, "-_.") && strchr(id, '.') != NULL;
+}
+
+const char *apps_check(struct app_info *app) {
+    struct app_need need;
+    int more;
+    if (!only(app->name, "-_")) return "the folder's name is not a short name";
+    if (app->title[0] == '\0') return "the manifest has no name";
+    if (app->version[0] == '\0') return "the manifest has no version";
+    if (!is_id(app->id)) return "the manifest has no id such as org.example.app";
+    if (!read_permissions(app)) return "it asks for a permission that this system does not know";
+    for (const char *list = app->needs; (more = apps_next_need(&list, &need)) != 0; ) {
+        if (more < 0) return "its list of what it needs is not 'ID VERSION, ID VERSION'";
+    }
+    return NULL;
+}
+
+bool apps_split(char *line, char **key, char **value) {
+    char *start = trim(line), *equals = strchr(start, '=');
+    if (equals == NULL) return false;
+    *equals = '\0';
+    *key = trim(start);
+    *value = trim(equals + 1);
+    return true;
+}
+
 const char *apps_read(const char *dir, struct app_info *out) {
-    char line[256], path[192], program[128] = "", icon[128] = "";
+    char line[256], path[192], program[128] = "", icon[128] = "", *key, *value;
     const char *name = strrchr(dir, '/') ? strrchr(dir, '/') + 1 : dir, *problem = NULL;
     memset(out, 0, sizeof(*out));
     if (!only(name, "-_") || !put(out->name, sizeof(out->name), name)) return "the folder's name is not a short name";
@@ -81,41 +122,127 @@ const char *apps_read(const char *dir, struct app_info *out) {
         fclose(f);
         return "the manifest is too long";
     }
-    const struct { const char *key; char *to; size_t size; } keys[] = {
-        { "name", out->title, sizeof(out->title) }, { "id", out->id, sizeof(out->id) },
-        { "version", out->version, sizeof(out->version) }, { "about", out->about, sizeof(out->about) },
-        { "program", program, sizeof(program) }, { "icon", icon, sizeof(icon) },
-        { "permissions", out->permissions, sizeof(out->permissions) }, { "opens", out->opens, sizeof(out->opens) },
-    };
     while (problem == NULL && fgets(line, sizeof(line), f)) {
-        char *start = trim(line), *equals = strchr(start, '=');
+        const char *start = trim(line);
         if (*start == '\0' || *start == '#') continue;
-        if (equals == NULL) {
-            problem = "a line of the manifest has no '='";
-            break;
-        }
-        *equals = '\0';
-        /* A key we do not know is for a newer system. */
-        for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
-            if (strcmp(trim(start), keys[i].key) == 0 && !put(keys[i].to, keys[i].size, trim(equals + 1)))
-                problem = "a line of the manifest is too long";
-        }
+        if (!apps_split(line, &key, &value)) problem = "a line of the manifest has no '='";
+        else if ((strcmp(key, "program") == 0 && !put(program, sizeof(program), value)) ||
+                 (strcmp(key, "icon") == 0 && !put(icon, sizeof(icon), value))) problem = "a line of the manifest is too long";
+        else problem = apps_take(out, key, value);
     }
     fclose(f);
-    if (problem) return problem;
-    if (out->title[0] == '\0') return "the manifest has no name";
-    if (out->version[0] == '\0') return "the manifest has no version";
-    if (!only(out->id, "-_.") || strchr(out->id, '.') == NULL) return "the manifest has no id such as org.example.app";
-    if (!read_permissions(out)) return "it asks for a permission that this system does not know";
+    if (problem || (problem = apps_check(out)) != NULL) return problem;
     if (program[0] == '\0' || !file_in(out->program, sizeof(out->program), dir, program)) return "the manifest names no program in its folder";
     if (icon[0] && !file_in(out->icon, sizeof(out->icon), dir, icon)) return "its icon is not in its folder";
     if (access(out->program, X_OK) < 0) return "its program is not there, or cannot be run";
     return NULL;
 }
 
-int apps_ask(const char *what, const char *on, char *out, size_t size) {
+/* ---- Versions, and what an app needs --------------------------------------------------- */
+
+/* Numbers count as numbers, so 1.10 is newer than 1.9. What is not a number
+   counts as text, and of two that begin the same the longer one is newer. */
+int apps_compare_versions(const char *a, const char *b) {
+    while (*a && *b) {
+        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+            a += strspn(a, "0");
+            b += strspn(b, "0");
+            size_t n = strspn(a, "0123456789"), m = strspn(b, "0123456789");
+            int order = n != m ? (n > m ? 1 : -1) : strncmp(a, b, n);
+            if (order) return order;
+            a += n;
+            b += m;
+        } else {
+            if (*a != *b) return (unsigned char)*a > (unsigned char)*b ? 1 : -1;
+            a++;
+            b++;
+        }
+    }
+    return (*a != '\0') - (*b != '\0');
+}
+
+int apps_next_need(const char **list, struct app_need *out) {
+    char item[96], *version;
+    *list += strspn(*list, " \t");
+    size_t n = strcspn(*list, ",");
+    if (n == 0) return **list == '\0' ? 0 : -1;
+    if (n >= sizeof(item)) return -1;
+    snprintf(item, sizeof(item), "%.*s", (int)n, *list);
+    *list += n + ((*list)[n] == ',');
+    char *id = trim(item);
+    version = id + strcspn(id, " \t");
+    if (*version) *version++ = '\0';
+    version = trim(version);
+    if ((!is_id(id) && strcmp(id, APPS_SYSTEM) != 0) || strpbrk(version, " \t")) return -1;
+    return put(out->id, sizeof(out->id), id) && put(out->version, sizeof(out->version), version) ? 1 : -1;
+}
+
+bool apps_system_has(const struct app_need *need) {
+    char version[24];
+    unsigned have = abi_version();
+    snprintf(version, sizeof(version), "%u.%u", have >> 16, have & 0xFFFF);
+    return apps_compare_versions(version, need->version) >= 0;
+}
+
+/* ---- In words ---------------------------------------------------------------------------- */
+
+static void say(char *out, size_t size, const char *format, ...) {
+    size_t used = strlen(out);
+    va_list values;
+    va_start(values, format);
+    vsnprintf(out + used, size - used, format, values);
+    va_end(values);
+}
+
+void apps_describe(const struct app_info *app, char *out, size_t size) {
+    const char *name, *words;
+    bool any = false;
+    int allows;
+    out[0] = '\0';
+    say(out, size, "%s %s (%s)\n", app->title, app->version, app->id);
+    if (app->about[0]) say(out, size, "%s\n", app->about);
+    if (app->opens[0]) say(out, size, "Opens: %s\n", app->opens);
+    if (app->needs[0]) say(out, size, "Needs: %s\n", app->needs);
+    say(out, size, "It may:\n");
+    for (int i = 0; apps_permission(i, &name, &words, &allows); i++) {
+        /* `files` says it all: `files-read` goes without saying. `all` alone, too. */
+        bool has = (app->denied & allows) == 0, less = false;
+        if (allows == DENY_READ && !(app->denied & DENY_WRITE)) less = true;
+        if (allows != DENY_ALL && app->denied == 0) less = true;
+        if (has && !less) say(out, size, "  %s\n", words);
+        any |= has;
+    }
+    if (!any) say(out, size, "  Nothing special\n");
+}
+
+void apps_describe_signer(enum appsign result, const struct appsign_key *by, char *out, size_t size) {
+    if (result == APPSIGN_GOOD) snprintf(out, size, "Signed by %s\n", by->name);
+    else if (result == APPSIGN_STRANGER) snprintf(out, size, "Signed by somebody this machine does not know\n");
+    else if (result == APPSIGN_BAD) snprintf(out, size, "DAMAGED: it was changed after it was signed\n");
+    else snprintf(out, size, "Not signed: nobody says who made it\n");
+}
+
+/* ---- Who signed it ------------------------------------------------------------------------- */
+
+bool apps_signer(const struct app_info *app, uint8_t id[SHA256_SIZE]) {
+    char path[160];
+    if (snprintf(path, sizeof(path), "%s/" APPS_SIGNER, app->dir) >= (int)sizeof(path)) return false;
+    FILE *f = fopen(path, "re");
+    if (f == NULL) return false;
+    int n = 0;
+    unsigned byte;
+    while (n < SHA256_SIZE && fscanf(f, "%2x", &byte) == 1) id[n++] = (uint8_t)byte;
+    fclose(f);
+    return n == SHA256_SIZE;
+}
+
+/* ---- Asking /bin/app ------------------------------------------------------------------------ */
+
+int apps_ask(const char *const words[], char *out, size_t size) {
     int ends[2], status;
     size_t used = 0;
+    char *argv[8] = { "app" };
+    for (int i = 0; words[i] && i < 6; i++) argv[i + 1] = (char *)words[i];
     out[0] = '\0';
     if (pipe(ends) < 0) return -1;
     pid_t pid = fork();
@@ -124,11 +251,18 @@ int apps_ask(const char *what, const char *on, char *out, size_t size) {
         dup2(ends[1], STDERR_FILENO);
         close(ends[0]);
         close(ends[1]);
-        execv("/bin/app", (char *[]){ "app", (char *)what, (char *)on, NULL });
+        execv("/bin/app", argv);
         _exit(127);
     }
     close(ends[1]);
-    for (ssize_t n; pid > 0 && used + 1 < size && (n = read(ends[0], out + used, size - 1 - used)) > 0; ) used += (size_t)n;
+    while (pid > 0) {
+        char rest[128];                 /* read all it says, or it would wait for us */
+        bool room = used + 1 < size;
+        ssize_t n = read(ends[0], room ? out + used : rest, room ? size - 1 - used : sizeof(rest));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        if (room) used += (size_t)n;
+    }
     out[used] = '\0';
     close(ends[0]);
     if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return -1;
@@ -140,6 +274,13 @@ int apps_ask(const char *what, const char *on, char *out, size_t size) {
 static bool own_dir(char *out, size_t size) {
     const char *home = getenv("HOME");
     return home && home[0] == '/' && snprintf(out, size, "%s/" APPS_OWN_DIR, strcmp(home, "/") ? home : "") < (int)size;
+}
+
+bool apps_target(char *out, size_t size) {
+    if (geteuid() == 0) return put(out, size, APPS_DIR);
+    if (own_dir(out, size)) return true;
+    errno = ENOENT;
+    return false;
 }
 
 bool apps_find(const char *name, struct app_info *out) {

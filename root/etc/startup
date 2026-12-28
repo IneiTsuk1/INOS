@@ -2,5 +2,7 @@
 #   PROGRAM [ARGUMENTS]
 # A program without a '/' in its name is in /bin. If you have a file .startup
 # in your home directory, that is used instead.
+# `app recover` ends a change of your own apps that a power cut interrupted.
+app recover
 picture -b 1030 170 /pictures/badge.bmp
 clock -b
