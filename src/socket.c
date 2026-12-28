@@ -12,7 +12,7 @@
 #include <inos/errno.h>
 
 #define QUEUE_LENGTH 128            /* UDP datagrams kept until a program reads them */
-#define CONNECT_MS 3000
+#define CONNECT_MS 8000             /* our SYN goes out at 0, 1, 3 and 7 s: time for each to be answered */
 
 /* A TCP connection, and how many use it: the socket it belongs to, and each
    call under way. A failed connect takes it away from the socket while other

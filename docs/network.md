@@ -69,6 +69,7 @@ A program that looks a name up gets the IPv4 address if there is one.
 - First sequence numbers from a clock and a keyed hash (RFC 6528), so a port can be used
   again at once and nobody can guess them.
 - 256 connections. When all are taken, the oldest in TIME_WAIT makes room.
+- `connect` waits up to 8 s: its SYN goes out at 0, 1, 3 and 7 s, so a few lost packets do not make it fail.
 - A thread that waits is woken by what it waits for; so is `poll`.
 
 `badline 3 3` in the kernel's shell makes the loopback interface lose 3 % of
