@@ -407,8 +407,8 @@ def test_boot_to_desktop(args):
               and re.search(r"Picture: at", listing) is not None, m)
 
         # The launcher: 4 programs in a row (Applications, Calculator, Disks, Files,
-        # Image Viewer, Network, Settings, System Monitor, Terminal, Text Editor,
-        # Sketch, Bouncing balls, Widgets, Clock), and at the left how to end.
+        # Image Viewer, Log Viewer, Network, Settings, System Monitor, Terminal, Text
+        # Editor, Web Browser, Sketch, Bouncing balls, Widgets, Clock), and at the left how to end.
         def program(i):
             x, y, w, h = m.panel("launcher")
             return x + 192 + 118 * (i % 4) + 59, y + 64 + 104 * (i // 4) + 40
@@ -431,7 +431,9 @@ def test_boot_to_desktop(args):
         click(700, 600)
         check("clicking elsewhere closes it", not menu_shows(), m)
         click(30, 14)
-        click(*program(11))
+        m.keys("sket")                               # it is on the second page
+        time.sleep(0.3)
+        click(*program(0))
         check("choosing a program starts it", m.window("Sketch") is not None, m)
         check("choosing it closes the menu", not menu_shows(), m)
         m.key("meta_l")
@@ -443,6 +445,7 @@ def test_boot_to_desktop(args):
         m.key("down")
         m.key("down")
         m.key("down")
+        m.key("right")
         m.key("ret")
         check("the arrow keys and Enter start a program", m.window("Bounce") is not None, m)
         m.key("meta_l")
@@ -451,7 +454,7 @@ def test_boot_to_desktop(args):
         m.key("ret")
         check("typing searches, and Enter starts what is found", m.window("Widgets") is not None, m)
         click(30, 14)
-        click(*program(8))
+        click(*program(9))
         m.window("Terminal")                         # wait until it is there
         check("Terminal in the launcher opens a terminal", m.command("windows", "(focus)")
               and re.search(r"Terminal: at [^\n]*\(focus\)", m.out.decode(errors="replace")) is not None, m)
@@ -1203,16 +1206,16 @@ def test_small_apps(args):
         time.sleep(2.5)
         x, y = at[0] + 3, at[1] + TITLE
         picture = m.process("picture")
-        click(x + 500, y + 28 + 116 + 8 + 13)        # the drop-down,
+        click(x + 660, y + 28 + 116 + 8 + 13)        # the drop-down,
         time.sleep(0.5)
-        click(x + 500, y + 28 + 116 + 8 + 26 + 2 + 2 + 18 * 2 + 9)      # by name
+        click(x + 660, y + 28 + 116 + 8 + 26 + 2 + 2 + 18 * 2 + 9)      # by name
         time.sleep(1.5)
         # The page about memory: the list goes, and each kind has its line there.
         rows = m.screen_part(x + 20, y + 190, 120, 200)
         click(x + 322, y + 28 + 116 + 8 + 13)
         time.sleep(1.5)
         check("the Memory page shows what memory is used for",
-              m.screen_part(x + 20, y + 190, 120, 200) != rows and text_at(x + 480, y + 190, 100, 24), m)
+              m.screen_part(x + 20, y + 190, 120, 200) != rows and text_at(x + 620, y + 190, 100, 24), m)
         click(x + 54, y + 28 + 116 + 8 + 13)             # the programs again
         time.sleep(1.5)
         # Guest may end picture, which is after these by name.
@@ -1236,7 +1239,83 @@ def test_small_apps(args):
         time.sleep(1.5)
         cpus = int(args[args.index("-smp") + 1])
         row = lambda i: text_at(x + 40, y + 28 + 116 + 8 + 28 + 6 + 22 + 4 + 26 * i + 4, 500, 18)
-        check("its last tab has a line for each processor", row(cpus - 1) and not row(cpus), m)
+        check("the tab CPUs has a line for each processor", row(cpus - 1) and not row(cpus), m)
+    finally:
+        m.stop()
+
+
+def test_logs(args):
+    """The system log: the Log Viewer, System Monitor's page about messages, and the files."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (log test)", False, m)
+            return
+        check("guest can log in (log test)", m.log_in("guest"), m)
+        screen = (1280, 800)
+        m.command("start hello", "root:")
+        check("what a program prints is in the log", m.command("run logs -p hello", "Hello"), m)
+        check("a user sees the kernel's messages", m.command("run su -c logs guest", " acpi: "), m)
+        m.command("run logs write -l error -t test The first trouble", "root:")
+
+        def row(i, w=200):                           # a line of the Log Viewer: its dot and time
+            return m.screen_part(x + 12, y + 28 + 8 + 28 + 6 + 22 + 6 + 21 * i, w, 16)
+
+        def blank(part):
+            return len(set(line[i:i + 3] for line in part for i in range(0, len(line), 3))) <= 1
+
+        # The Log Viewer, only with errors that have a word in them.
+        m.launch("log v")
+        at = m.window("Log Viewer", 8)
+        check("the Log Viewer opens", at is not None, m)
+        if at is None:
+            return
+        time.sleep(1.5)
+        x, y = at[0] + 3, at[1] + TITLE
+        m.pointer(5, 700, screen)
+        check("it has a list full of messages", not blank(row(0)) and not blank(row(10)), m)
+        m.control("f")
+        m.keys("first trouble")
+        time.sleep(1)
+        check("a word finds the one that has it", not blank(row(0)) and blank(row(1)), m)
+        m.control("a")
+        m.keys("trouble")
+        m.command("run logs write -l warning -t test More trouble", "root:")
+        time.sleep(1.5)
+        check("and a new one comes by itself", not blank(row(1)) and blank(row(2)), m)
+
+        # System Monitor has only what went wrong, the newest first, and opens the rest.
+        m.combo("alt", "f4")
+        m.launch("system")
+        at = m.window("System Monitor", 8)
+        check("the system monitor opens (log test)", at is not None, m)
+        if at is None:
+            return
+        x, y = at[0] + 3, at[1] + TITLE
+        m.pointer(x + 470, y + 28 + 6 + 116 + 8 + 13, screen)
+        for down in (True, False):
+            m.qmp_command("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": "left"}}]})
+            time.sleep(0.05)
+        time.sleep(1.5)
+        part = lambda i: m.screen_part(x + 40, y + 28 + 6 + 116 + 8 + 28 + 6 + 22 + 4 + 26 * i + 4, 300, 18)
+        check("its page Messages has the warnings and errors", not blank(part(0)) and not blank(part(1)), m)
+        before = part(0)
+        m.command("run logs write -l error -t test One that is quite another", "root:")
+        time.sleep(2)
+        check("the newest comes first", part(0) != before and part(1) == before, m)
+        button = (x + 740 - 50, y + 554 - 20)
+        m.pointer(*button, screen)
+        for down in (True, False):
+            m.qmp_command("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": "left"}}]})
+            time.sleep(0.05)
+        check("Open log opens the Log Viewer", m.window("Log Viewer", 8) is not None, m)
+
+        # A crash is about the program, for its user; and all of it is on the disk.
+        m.command("run su -c crash guest", "root:")
+        check("a crash is logged as the program's", m.command("run su -c logs guest", " error   crash["), m)
+        time.sleep(2)
+        check("and is on the disk", m.command("cat /var/log/user-1000.log", " error crash "), m)
+        check("with the system's messages in another file", m.command("cat /var/log/system.log", "The first trouble"), m)
     finally:
         m.stop()
 
@@ -1577,8 +1656,8 @@ def test_app_manager(args):
             time.sleep(0.7)
         click(*installed)
         time.sleep(1)
-        # Applications, Calculator, Disks, Files, Image Viewer, and then Mines.
-        click(first[0], first[1] + 5 * 26)
+        # Applications, Calculator, Disks, Files, Image Viewer, Log Viewer, and then Mines.
+        click(first[0], first[1] + 6 * 26)
         m.key("delete")
         time.sleep(0.7)
         check("Delete asks before it removes", m.window("Remove an app") is not None, m)
@@ -1772,7 +1851,7 @@ def test_session(args):
         time.sleep(1)
         check("where another user's program gets no window", m.window("Sketch", 1) is None, m)
         check("root logs in", m.log_in("root"), m)
-        m.launch("log")
+        m.launch("log o")
         check("Log out goes back to the login screen", m.window("Log in", 10) is not None, m)
         check("and the programs have ended", m.process("clock") is None, m)
 
@@ -2128,6 +2207,7 @@ def main():
     test_drag(args)
     test_apps(args)
     test_small_apps(args)
+    test_logs(args)
     test_disks_and_network(args)
     test_icons(args)
     test_app_manager(args)

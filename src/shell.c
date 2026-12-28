@@ -1255,6 +1255,7 @@ static int run_script(const char *path, int *passed) {
 }
 
 void shell_selftest(bool have_disk, bool have_files) {
+    thread_current()->answers_person = true;    /* what the shell says is not for the log */
     shell_setup(have_disk, have_files);
     int passed = 0;
     int failed = files_ready ? run_script(SELFTEST_SCRIPT, &passed) : -1;
@@ -1277,6 +1278,7 @@ void shell_selftest(bool have_disk, bool have_files) {
 void shell_run(bool have_disk, bool have_files) {
     char line[LINE_MAX];
     char prompt[PATH_MAX + VAR_VALUE_MAX];
+    thread_current()->answers_person = true;
     shell_setup(have_disk, have_files);
     kprintf("\nType help and press Enter.\n");
     for (;;) {

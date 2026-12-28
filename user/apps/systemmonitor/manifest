@@ -5,4 +5,5 @@ version = 1.0
 about = What runs, and how busy the machine is
 program = app.elf
 icon = icon.bmp
-permissions = processes
+# files-read and programs: the Log Viewer that it opens may do no more than it does itself.
+permissions = processes programs files-read

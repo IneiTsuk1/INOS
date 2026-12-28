@@ -104,6 +104,8 @@ GitHub Actions, fails when it is out of date.
 | 135 | `SYS_SYSINFO` | `sysinfo` | 1 | `sys_sysinfo` | [src/sys_time.c](../src/sys_time.c) | yes |
 | 136 | `SYS_GETRANDOM` | `getrandom` | 3 | `sys_getrandom` | [src/sys_time.c](../src/sys_time.c) | yes |
 | 137 | `SYS_REBOOT` | `reboot` | 1 | `sys_reboot` | [src/sys_time.c](../src/sys_time.c) | yes |
+| 138 | `SYS_LOG_WRITE` | `log_write` | 1 | `sys_log_write` | [src/sys_log.c](../src/sys_log.c) | inos's own |
+| 139 | `SYS_LOG_READ` | `log_read` | 1 | `sys_log_read` | [src/sys_log.c](../src/sys_log.c) | inos's own |
 | 150 | `SYS_SOCKET` | `socket` | 1 | `sys_socket` | [src/sys_net.c](../src/sys_net.c) | partial |
 | 151 | `SYS_BIND` | `bind` | 2 | `sys_bind` | [src/sys_net.c](../src/sys_net.c) | partial |
 | 152 | `SYS_LISTEN` | `listen` | 1 | `sys_listen` | [src/sys_net.c](../src/sys_net.c) | partial |

@@ -7,6 +7,7 @@
 #include "kernel_stubs.h"
 
 static struct thread me;
+uint64_t tsc_per_ms = 1000000;
 char stub_printed[4096];
 static size_t printed;
 

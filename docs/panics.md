@@ -82,6 +82,8 @@ into its code the address is.
 Missing from a trace: a function whose last act was a call that the compiler made
 a jump, and the caller of one that was interrupted in its first two instructions.
 
+What programs and the kernel say while all is well is in the [system log](logging.md).
+
 ## Which one to use
 
 | Something is wrong | Do this |

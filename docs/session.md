@@ -90,6 +90,8 @@ stops or crashes. Everything else is `after`.
 
 To start one with less than root has, put `/bin/caps run` before it ([security.md](security.md#capabilities)).
 
+- **What a service prints** goes into the system log, and the service `log` keeps that on the disk
+  ([logging.md](logging.md)): `logs -p httpd`.
 - `service` lists them, and `service start|stop|restart NAME` manages one. Only
   root (`CAP_SERVICES`) may do that. `service start httpd` starts the web server.
   `start` comes back when the service is ready, or says why it cannot be.
