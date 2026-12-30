@@ -64,6 +64,12 @@ void pmm_set_owner(uint64_t phys, uint64_t count, enum page_owner owner);
 /* What a frame is for now. PAGE_RESERVED for anything that is not RAM of ours. */
 enum page_owner pmm_owner(uint64_t phys);
 
+/* Memory that the boot loader had something in, from `start` up to `end`, both on
+   a page: from now on it is free memory like any other. Returns how many frames
+   that gave. What lies above the end of ordinary memory has no place in the
+   tables, and stays reserved. */
+uint64_t pmm_release_reserved(uint64_t start, uint64_t end);
+
 uint64_t pmm_free_frames(void);
 
 /* Pages that more than one address space maps (fork's copy-on-write).

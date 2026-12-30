@@ -10,7 +10,8 @@ struct crypt_setup;
    storage_init finds the disks (IDE, virtio-blk, AHCI, NVMe) and their
    partitions; storage_mount_boot mounts what it finds:
      /       the ext2 or ext3 file system marked as inos's root (fsprobe.h),
-             or the disk that root=NAME on the kernel's command line says
+             or the disk that root=NAME on the kernel's command line says;
+             if there is none, the copy in memory (ramdisk.h), if there is one
      /fat    the first FAT32 file system marked as inos's
      /mnt/X  any other file system, on device X
      /tmp    a tmpfs, /proc the kernel's state
@@ -19,7 +20,11 @@ struct crypt_setup;
    Disks that are not marked belong to somebody else. They are opened to read
    only, and nothing on them changes, until mount is asked for MOUNT_WRITE. */
 bool storage_init(void);             /* false: there is no disk */
-bool storage_mount_boot(void);       /* false if nothing could be mounted */
+bool storage_mount_boot(bool (*look_again)(void));      /* false if nothing could be mounted */
+
+/* `look_again` looks for disks that were not ready yet, such as a USB stick that
+   takes its time. While there is no root it is called for up to 5 seconds, unless
+   it returns false: no more will come. */
 
 /* mount SOURCE PATH [TYPE]: SOURCE is a block device name ("vda1"),
    "tmpfs" or "proc"; TYPE is what fs_identify calls it, tmpfs, proc or auto (the

@@ -18,6 +18,7 @@
 #define LINE_CONTROL  (COM1 + 3)  /* data bits, parity, stop bits        */
 #define MODEM_CONTROL (COM1 + 4)
 #define LINE_STATUS   (COM1 + 5)  /* "can I send yet?"                   */
+#define SCRATCH       (COM1 + 7)  /* for nothing                         */
 
 #define IER_RECEIVED  0x01        /* interrupt when a byte has arrived   */
 #define LSR_DATA      0x01        /* a byte is waiting in DATA           */
@@ -27,7 +28,30 @@
 #define MCR_LOOPBACK  0x10        /* what we send comes back to us       */
 #define IRQ_COM1      4
 
+/* Many PCs have no serial port. Then nothing answers at its addresses, and
+   reads give all ones, or on some chipsets all zeros: "never ready". */
+static bool present;
+
+/* The chip has a register that keeps what is written to it and does nothing. */
+static bool answers(void) {
+    outb(SCRATCH, 0x5A);
+    if (inb(SCRATCH) != 0x5A) return false;
+    outb(SCRATCH, 0xA5);
+    return inb(SCRATCH) == 0xA5;
+}
+
+/* Wait until there is room for a byte. One takes 0.3 ms. If there is none
+   after about a second, the port is broken: do without it from then on. */
+static bool can_send(void) {
+    for (int tries = 1000000; present && (inb(LINE_STATUS) & LSR_EMPTY) == 0; ) {
+        if (--tries == 0) present = false;
+    }
+    return present;
+}
+
 void serial_init(void) {
+    present = answers();
+    if (!present) return;
     outb(INT_ENABLE, 0x00);     /* no interrupts yet (serial_input_init) */
     outb(LINE_CONTROL, 0x80);   /* unlock the speed (divisor) registers   */
     outb(DATA, 0x03);           /* divisor low byte: 115200 / 3 = 38400   */
@@ -41,24 +65,12 @@ void serial_putc(char c) {
     if (c == '\n') {
         serial_putc('\r');      /* terminals expect "\r\n" for a new line */
     }
-    while ((inb(LINE_STATUS) & LSR_EMPTY) == 0) {
-        /* wait until the chip is ready for another byte */
-    }
-    outb(DATA, (uint8_t)c);
+    if (can_send()) outb(DATA, (uint8_t)c);
 }
 
 void serial_panic_putc(char c) {
-    static bool dead;                   /* it did not answer: lose no more time */
-    if (dead) return;
     if (c == '\n') serial_panic_putc('\r');
-    int tries = 1000000;                /* a second or so: a byte takes 0.3 ms */
-    while ((inb(LINE_STATUS) & LSR_EMPTY) == 0) {
-        if (--tries == 0) {
-            dead = true;
-            return;
-        }
-    }
-    outb(DATA, (uint8_t)c);
+    if (can_send()) outb(DATA, (uint8_t)c);
 }
 
 /* ---- Input (item 51) ------------------------------------------------------ */
@@ -139,6 +151,7 @@ static void serial_irq(void) {
 }
 
 void serial_input_init(void) {
+    if (!present) return;
     while (inb(LINE_STATUS) & LSR_DATA) inb(DATA);  /* throw away anything old */
     irq_register(IRQ_COM1, serial_irq);
     outb(MODEM_CONTROL, MCR_READY | MCR_OUT2);
@@ -151,12 +164,12 @@ bool serial_input_seen(void) {
 
 int serial_loopback_test(void) {
     static const char line[] = "inos loopback 51";   /* 16 bytes */
+    if (!present) return 0;
     test_count = 0;
     testing = true;
     outb(MODEM_CONTROL, MCR_READY | MCR_OUT2 | MCR_LOOPBACK);
     for (const char *p = line; *p; p++) {
-        while ((inb(LINE_STATUS) & LSR_EMPTY) == 0) { }
-        outb(DATA, (uint8_t)*p);
+        if (can_send()) outb(DATA, (uint8_t)*p);
     }
     /* The interrupt takes them; give it up to 100 ms. */
     uint64_t until = timer_ticks() + 10;
@@ -171,6 +184,10 @@ int serial_loopback_test(void) {
 }
 
 void serial_list(void) {
+    if (!present) {
+        kprintf("Serial COM1: none\n");
+        return;
+    }
     kprintf("Serial COM1: %lu bytes received; console input %s\n", received,
             seen ? "in use" : "waiting for the first key");
 }

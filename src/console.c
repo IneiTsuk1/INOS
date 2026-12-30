@@ -110,13 +110,23 @@ static void draw_cursor(void) {
     }
 }
 
+static bool same_cell(uint16_t a, uint16_t b) {
+    if ((a & 0xFF) == 0) a |= ' ';
+    if ((b & 0xFF) == 0) b |= ' ';
+    return a == b;
+}
+
 /* Move every line of text up by one and clear the bottom line. The top
-   line is not lost: it stays in text[] until SCROLLBACK lines later. */
+   line is not lost: it stays in text[] until SCROLLBACK lines later. The
+   pixels are drawn again, only where they change, and not copied: reading the
+   screen's memory is very slow on a real graphics card. */
 static void scroll(void) {
-    uint64_t line_bytes = CHAR_H * screen.pitch;
-    if (!paused) {
-        memmove(pixel_row(0), pixel_row(CHAR_H), (rows - 1) * line_bytes);
+    for (uint64_t y = 0; y + 1 < rows && !paused; y++) {
+        const uint16_t *here = text_line(top + y), *below = text_line(top + y + 1);
+        for (uint64_t x = 0; x < columns; x++) {
+            if (!same_cell(here[x], below[x])) draw_cell(below[x], x, y);
         }
+    }
     fill_rect(0, (rows - 1) * CHAR_H, columns * CHAR_W, CHAR_H, BACKGROUND);
     top++;
     memset(text_line(top + rows - 1), 0, sizeof(text[0]));

@@ -114,6 +114,36 @@ void pci_list(void) {
     }
 }
 
+static void show_details(const struct pci_device *d) {
+    uint32_t status = pci_read32(d->bus, d->device, d->function, 0x04);
+    uint32_t revision = pci_read32(d->bus, d->device, d->function, 0x08) & 0xFF;
+    uint32_t header = (pci_read32(d->bus, d->device, d->function, 0x0C) >> 16) & 0x7F;
+    kprintf("%02x:%02x.%u  %04x:%04x  %s, revision %02x, command %04x, status %04x\n", d->bus, d->device,
+            d->function, d->vendor_id, d->device_id, class_name(d->class_code, d->subclass), revision,
+            status & 0xFFFF, status >> 16);
+    if (header == 0) {
+        uint32_t subsystem = pci_read32(d->bus, d->device, d->function, 0x2C);
+        kprintf("    made by %04x:%04x\n", subsystem & 0xFFFF, subsystem >> 16);
+    }
+    for (int n = 0; n < (header == 0 ? 6 : header == 1 ? 2 : 0); n++) {
+        uint32_t bar = pci_read32(d->bus, d->device, d->function, (uint8_t)(0x10 + 4 * n));
+        if (bar) kprintf("    BAR %d: %08x\n", n, bar);
+    }
+    bool screen = d->class_code == 0x03, usb = d->class_code == 0x0C && d->subclass == 0x03;
+    if (!screen && !usb) return;
+    for (int at = 0; at < 256; at += 16) {
+        kprintf("    %02x:", at);
+        for (int i = 0; i < 16; i += 4) {
+            kprintf(" %08x", pci_read32(d->bus, d->device, d->function, (uint8_t)(at + i)));
+        }
+        kprintf("\n");
+    }
+}
+
+void pci_list_details(void) {
+    for (int i = 0; i < device_count; i++) show_details(&devices[i]);
+}
+
 bool pci_nth(int index, struct pci_device *out) {
     if (index < 0 || index >= device_count) return false;
     *out = devices[index];

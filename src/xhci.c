@@ -601,6 +601,27 @@ struct usb_endpoint *usb_open_endpoint(struct usb_device *d, const struct usb_en
     return ep;
 }
 
+bool usb_restart_endpoint(struct usb_endpoint *ep) {
+    struct usb_device *d = ep->device;
+    mutex_lock(&usb_lock);
+    uint8_t code = 0;
+    if (!d->gone && !ep->busy) {
+        slot_command(TRB_STOP_EP, 0, d->slot, ep->dci);          /* (it may have stopped) */
+        clear_input(d);
+        input_ctx(d, 0)[0] = 1u << ep->dci;                      /* drop it, */
+        input_ctx(d, 0)[1] = 1u << 0 | 1u << ep->dci;            /* and add it again */
+        fill_slot(d, ep->dci);
+        uint32_t *c = input_ctx(d, 1 + ep->dci);
+        fill_endpoint(c, ep, 0);
+        uint64_t next = ep->ring.phys + ep->ring.index * sizeof(struct trb);
+        c[2] = (uint32_t)next | ep->ring.cycle;
+        c[3] = (uint32_t)(next >> 32);
+        code = slot_command(TRB_CONFIGURE, d->input_phys, d->slot, 0);
+    }
+    mutex_unlock(&usb_lock);
+    return code == CODE_SUCCESS;
+}
+
 const struct usb_endpoint_descriptor *usb_find_endpoint(const struct usb_interface_descriptor *interface,
                                                         const uint8_t *config, uint16_t config_length,
                                                         int kind, bool in) {
@@ -893,6 +914,46 @@ static bool have_registers(uint64_t offset, uint64_t length) {
     return offset % 4 == 0 && offset <= registers && length <= registers - offset;
 }
 
+/* Older USB controllers, for which there is no driver here. */
+#define USB_CLASS     0x0C
+#define USB_SUBCLASS  0x03
+#define INTERFACE_UHCI 0x00
+#define INTERFACE_OHCI 0x10
+#define INTERFACE_EHCI 0x20
+
+#define VENDOR_INTEL  0x8086
+
+/* In the configuration space of Intel's xHCI controllers up to 2015, beside an
+   EHCI controller: which of the two has each port. The masks say which ports
+   can be given to either. */
+#define INTEL_PORTS_USB2      0xD0      /* a bit for each USB 2 port: 1: xHCI has it */
+#define INTEL_PORTS_USB2_MASK 0xD4
+#define INTEL_PORTS_USB3      0xD8      /* 1: the port speaks USB 3 */
+#define INTEL_PORTS_USB3_MASK 0xDC
+
+static bool find_usb(uint8_t interface, uint16_t vendor, struct pci_device *out) {
+    for (int i = 0; pci_nth(i, out); i++) {
+        if (out->class_code == USB_CLASS && out->subclass == USB_SUBCLASS && out->prog_if == interface &&
+            (vendor == MATCH_ANY || out->vendor_id == vendor)) return true;
+    }
+    return false;
+}
+
+/* The firmware often leaves all ports with the EHCI controller, and an operating
+   system without a driver for xHCI would find them there. We have only that
+   one, so take them all. As Linux does it (usb_enable_intel_xhci_ports). */
+static void take_ports(void) {
+    struct pci_device ehci;
+    if (pci.vendor_id != VENDOR_INTEL || !find_usb(INTERFACE_EHCI, VENDOR_INTEL, &ehci)) return;
+    uint32_t usb3 = pci_read32(pci.bus, pci.device, pci.function, INTEL_PORTS_USB3_MASK);
+    pci_write32(pci.bus, pci.device, pci.function, INTEL_PORTS_USB3, usb3);
+    uint32_t usb2 = pci_read32(pci.bus, pci.device, pci.function, INTEL_PORTS_USB2_MASK);
+    pci_write32(pci.bus, pci.device, pci.function, INTEL_PORTS_USB2, usb2);
+    kprintf("xHCI: took the ports from the EHCI controller (USB 2: %x of %x, USB 3: %x of %x)\n",
+            pci_read32(pci.bus, pci.device, pci.function, INTEL_PORTS_USB2), usb2,
+            pci_read32(pci.bus, pci.device, pci.function, INTEL_PORTS_USB3), usb3);
+}
+
 /* Hand the controller over from the firmware (USB legacy support). */
 static void take_ownership(uint32_t hccparams1) {
     uint32_t offset = (hccparams1 >> 16) * 4;
@@ -901,6 +962,10 @@ static void take_ownership(uint32_t hccparams1) {
         if ((*c & 0xFF) == 1) {                          /* USB legacy support */
             *c |= 1u << 24;                              /* "the OS wants it" */
             for (int i = 0; i < 100 && (*c & (1u << 16)); i++) timer_sleep(10);   /* BIOS lets go */
+            if (*c & (1u << 16)) {
+                kprintf("xHCI: the firmware does not let go; taking it anyway\n");
+                *c &= ~(1u << 16);
+            }
             c[1] = c[1] & 0xE0000000u;                   /* no more SMIs; clear their status */
             return;
         }
@@ -912,9 +977,11 @@ static void take_ownership(uint32_t hccparams1) {
 static bool controller_init(void) {
     uint32_t hccparams1 = cap32(HCCPARAMS1);
     take_ownership(hccparams1);
+    take_ports();
     op_write32(USBCMD, op32(USBCMD) & ~CMD_RUN);
     if (!wait_op(USBSTS, STS_HALTED, STS_HALTED, 100)) return false;
     op_write32(USBCMD, CMD_RESET);
+    timer_sleep(1);                             /* Intel's can hang the PC if they are read sooner */
     if (!wait_op(USBCMD, CMD_RESET, 0, 1000) || !wait_op(USBSTS, STS_NOT_READY, 0, 1000)) return false;
     if (!(op32(PAGESIZE) & 1)) return false;
     ctx_size = (hccparams1 & (1u << 2)) ? 64 : 32;
@@ -1024,6 +1091,26 @@ const struct driver xhci_driver = {
 
 void usb_watch(void) {
     if (max_ports > 0) usb_hub_start();
+}
+
+bool usb_look_again(void) {
+    if (max_ports == 0) return false;
+    usb_hub_scan_changes();
+    return true;
+}
+
+void usb_say_missing(void) {
+    static const struct { uint8_t interface; const char *name; } older[] = {
+        { INTERFACE_EHCI, "EHCI" }, { INTERFACE_OHCI, "OHCI" }, { INTERFACE_UHCI, "UHCI" },
+    };
+    struct pci_device d;
+    for (size_t i = 0; i < sizeof(older) / sizeof(older[0]); i++) {
+        if (!find_usb(older[i].interface, MATCH_ANY, &d)) continue;
+        kprintf_error("USB: this PC shows only an older USB controller (%s), for which there is no driver.\n"
+                      "USB: If the firmware's setup screen has a setting for xHCI or USB 3.0, switch it on.\n",
+                      older[i].name);
+        return;
+    }
 }
 
 void usb_list(void) {

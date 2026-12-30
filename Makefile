@@ -37,7 +37,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES)) build/sha256.c.o
 
-.PHONY: run-hw all run debug test testdisks crashtest upgradecrashtest usbtest disktest fstest faultytest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs abi unit analyze clean
+.PHONY: run-hw all run debug test testdisks crashtest upgradecrashtest usbtest usbboottest disktest fstest faultytest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs abi unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -593,9 +593,9 @@ build/wallpapers/%.bmp: tools/make_wallpaper.py
 	@mkdir -p build/wallpapers
 	python3 tools/make_wallpaper.py $* $@
 
-# $(call make_root,FOLDER): the folder as the ext2 image that the rule makes.
+# $(call make_root,FOLDER[,SIZE]): the folder as the ext2 image that the rule makes.
 define make_root
-$(MKE2FS) -q -t ext2 -b 4096 -J size=4 -O ^dir_index -L inos-root -d $(1) $@ 64M
+$(MKE2FS) -q -t ext2 -b 4096 -J size=4 -O ^dir_index -L inos-root -d $(1) $@ $(or $(2),64M)
 	python3 tools/disk_owners.py $(1) > $(1).debugfs
 	$(DEBUGFS) -w -f $(1).debugfs $@ > $(1).log 2>&1
 	@if grep -q -i "error\|not found\|usage" $(1).log; then cat $(1).log; rm -f $@; exit 1; fi
@@ -631,6 +631,22 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/in
 	python3 tools/make_wav.py build/root/sounds/tone.wav 440 0.5 44100 2
 	python3 tools/make_wav.py build/root/sounds/mono.wav 660 0.3 22050 1
 	$(call make_root,build/root)
+
+# A USB stick that starts inos on a PC: write usb.img to it (docs/real-pc.md). It is
+# all in one, with more room than root.img, and has root.img as well, to run
+# from memory where inos cannot read the stick.
+USB_ROOT_SIZE ?= 256M
+build/usb-root.img: root.img
+	rm -f $@
+	$(call make_root,build/root,$(USB_ROOT_SIZE))
+
+usb.img: build/kernel root.img build/usb-root.img usb/limine.conf usb/READ-ME.txt tools/make_usb_image.py tools/make_disk.py
+	python3 tools/make_usb_image.py $@ build/kernel root.img build/usb-root.img limine-binary
+
+# The same, small, to send to somebody. Programs that write sticks open it as it is.
+usb.zip: usb.img
+	rm -f $@
+	python3 -c "import zipfile; zipfile.ZipFile('$@', 'w', zipfile.ZIP_DEFLATED).write('usb.img', 'inos-usb.img')"
 
 # The same with the tests: root/tests as /tests, and user/tests in /bin.
 testroot.img: root.img $(TEST_ROOT_FILES) $(TEST_ELFS) $(TEST_MODULES) $(TEST_LIBRARIES) build/test-packages/done
@@ -844,6 +860,11 @@ disktest: myos.iso build/root-name.iso testroot.img build/unit/lukstool
 	python3 tests/disktest.py $(TESTDIR) -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -m 256M \
 	    -no-reboot -boot d -device piix3-ide,id=piix -device qemu-xhci,id=xhci
 
+# usb.img, started as a PC would start it. Needs OVMF (the packages ovmf and ovmf-ia32).
+usbboottest: usb.img myos.iso
+	@mkdir -p $(TESTDIR)
+	python3 tests/usbboottest.py $(TESTDIR)
+
 # Devices that lie: USB devices and disks played by a script (tests/faultytest.py).
 faultytest: myos.iso testroot.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
@@ -962,4 +983,4 @@ fstest: build/unit/fstool build/unit/lukstool
 analyze: src/font8x16.h src/font8x16_more.h src/module_key.h src/module_abi.h $(MBEDTLS)/.fetched third_party/lua/.fetched
 	ANALYZE_CFLAGS="$(CFLAGS) -Isrc" ANALYZE_USER_CFLAGS="$(USER_CFLAGS) -Ithird_party/lua" ANALYZE_TLS_CFLAGS='$(subst ',,$(TLS_CFLAGS))' tests/analyze.sh $(ANALYZE_FILES)
 clean:
-	rm -rf build myos.iso test.iso secure.iso user/build src/module_key.h src/module_abi.h
+	rm -rf build myos.iso test.iso secure.iso usb.img usb.zip user/build src/module_key.h src/module_abi.h

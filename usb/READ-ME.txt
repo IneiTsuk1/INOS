@@ -1,0 +1,7 @@
+This USB stick starts INOS.
+
+inos-report.txt appears here once INOS has started from the stick: what it
+found in the PC, and its messages. It is replaced at every start.
+
+INOS changes nothing on the PC's own disks. If Windows offers to format the
+other part of this stick, say no: INOS is on it.

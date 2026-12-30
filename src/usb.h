@@ -91,6 +91,10 @@ bool usb_control(struct usb_device *d, uint8_t request_type, uint8_t request, ui
    descriptors) for transfers. NULL if the controller refused. */
 struct usb_endpoint *usb_open_endpoint(struct usb_device *d, const struct usb_endpoint_descriptor *e);
 
+/* A bulk endpoint starts as new, with nothing under way: after the device was told
+   to do the same (USB_CLEAR_FEATURE, USB_FEATURE_HALT) without an error before it. */
+bool usb_restart_endpoint(struct usb_endpoint *ep);
+
 /* One transfer on a bulk or interrupt endpoint, waited for: `length`
    bytes to or from `data` (at most 64 KiB, any kernel memory: it is
    copied through a buffer the controller can reach). `*done` gets the
@@ -147,6 +151,13 @@ extern const struct driver xhci_driver;
    (storage_mount_boot): what a stick holds then is mounted as it comes. */
 void usb_watch(void);
 
+/* Before that: look once for what was plugged in, or got ready, since the driver
+   started. False if there is no controller to look at. */
+bool usb_look_again(void);
+
+/* No driver found a controller: say so if there is one of another kind. */
+void usb_say_missing(void);
+
 /* List the controller, the devices and their drivers (`usb`). */
 void usb_list(void);
 
@@ -196,4 +207,5 @@ void usb_detach(struct usb_device *d);
 
 /* Find the devices on every port (at boot), and start the port thread. */
 void usb_hub_scan(void);
+void usb_hub_scan_changes(void);        /* the same again, where something changed */
 void usb_hub_start(void);

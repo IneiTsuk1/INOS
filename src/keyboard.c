@@ -226,9 +226,56 @@ bool keyboard_present(void) {
     return present;
 }
 
+/* The controller's commands, and bits of its configuration (mouse.c has more). */
+#define KEYBOARD_COMMAND   0x64
+#define CMD_READ_CONFIG    0x20
+#define CMD_WRITE_CONFIG   0x60
+#define CMD_ENABLE_PORT    0xAE
+#define CONFIG_IRQ         0x01     /* raise IRQ 1 for a byte                      */
+#define CONFIG_CLOCK_OFF   0x10
+#define CONFIG_TRANSLATE   0x40     /* scan code set 2, which keyboards send, to 1 */
+#define KEYBOARD_ENABLE    0xF4     /* to the keyboard: send keys                  */
+
+/* Wait, not for ever, until a bit of the status register is as wanted. */
+static bool wait_status(uint8_t bit, bool set) {
+    for (int i = 0; i < 100000; i++) {
+        if (!!(inb(KEYBOARD_COMMAND) & bit) == set) return true;
+    }
+    return false;
+}
+
+static void drain(void) {
+    for (int i = 0; i < 64 && (inb(KEYBOARD_COMMAND) & 1); i++) inb(KEYBOARD_DATA);
+}
+
+/* A BIOS leaves the keyboard ready for use with IRQ 1. UEFI firmware asks it
+   itself, and may leave the interrupt and the translation off. Interrupts are
+   off, so the answers are not taken by keyboard_irq or mouse_irq. */
+static void controller_setup(void) {
+    drain();
+    wait_status(2, false);
+    outb(KEYBOARD_COMMAND, CMD_READ_CONFIG);
+    if (!wait_status(1, true)) return;
+    uint8_t config = inb(KEYBOARD_DATA);
+    config = (config | CONFIG_IRQ | CONFIG_TRANSLATE) & ~CONFIG_CLOCK_OFF;
+    wait_status(2, false);
+    outb(KEYBOARD_COMMAND, CMD_WRITE_CONFIG);
+    wait_status(2, false);
+    outb(KEYBOARD_DATA, config);
+    wait_status(2, false);
+    outb(KEYBOARD_COMMAND, CMD_ENABLE_PORT);
+    wait_status(2, false);
+    outb(KEYBOARD_DATA, KEYBOARD_ENABLE);
+    wait_status(1, true);                       /* its "got it" */
+    drain();
+}
+
 void keyboard_init(void) {
-    present = inb(0x64) != 0xFF;                /* what nothing answers */
-    while (inb(0x64) & 1) inb(KEYBOARD_DATA);   /* throw away any old bytes */
+    present = inb(KEYBOARD_COMMAND) != 0xFF;    /* what nothing answers */
+    if (!present) return;
+    uint64_t flags = interrupts_off();
+    controller_setup();
+    interrupts_restore(flags);
     irq_register(1, keyboard_irq);              /* IRQ 1 is the keyboard */
 }
 

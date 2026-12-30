@@ -272,12 +272,21 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: make MKE2FS=$MKE2FS disktest
 
+      - name: A USB stick that starts inos
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          sudo apt-get install -y --no-install-recommends ovmf ovmf-ia32
+          make MKE2FS=$MKE2FS usbboottest
+
       - name: Keep the serial logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: disks-logs
-          path: build/*.log
+          path: |
+            build/*.log
+            build/usbboot/*.log
+            build/usbboot/*.report
           if-no-files-found: ignore
 
   # The table is on the run's summary page. Slower than before is a warning.

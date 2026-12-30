@@ -12,9 +12,11 @@
 #include "ntfs.h"
 #include "print.h"
 #include "procfs.h"
+#include "ramdisk.h"
 #include "devfs.h"
 #include "driver.h"
 #include "string.h"
+#include "thread.h"
 #include "tmpfs.h"
 #include "vfs.h"
 #include "inos/abi.h"
@@ -306,21 +308,48 @@ static bool mount_root(struct blockdev *d, const char *asked) {
     return mount_device(d, "/", MOUNT_WRITE);
 }
 
-bool storage_mount_boot(void) {
-    /* The root: the disk marked inos-root, on ata0 if there are several, or the
-       one that root=NAME on the kernel's command line says. Any other ext2 disk
-       belongs to some other system. */
-    char asked[sizeof(((struct blockdev *)0)->name)];
-    cmdline_value("root", asked, sizeof(asked));
-    struct blockdev *root = NULL;
-    for (int pass = 0; pass < 2 && root == NULL; pass++) {
-        for (int i = 0; i < blockdev_count() && root == NULL; i++) {
+/* The root: the disk marked inos-root, on ata0 if there are several, or the one
+   that root=NAME on the kernel's command line says. Any other ext2 disk
+   belongs to some other system. */
+static struct blockdev *find_root(const char *asked) {
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < blockdev_count(); i++) {
             struct blockdev *d = blockdev_get(i);
             uint64_t offset;
             if (d == NULL || (pass == 0 && strcmp(blockdev_disk(d, &offset)->name, "ata0") != 0)) continue;
-            if (mount_root(d, asked)) root = d;
+            if (mount_root(d, asked)) return d;
         }
     }
+    return NULL;
+}
+
+#define ROOT_WAIT_MS 5000
+#define ROOT_LOOK_MS 100
+
+/* The same, for a disk that needs some time, and then the copy in memory. */
+static struct blockdev *wait_for_root(const char *asked, bool (*look_again)(void)) {
+    bool from_memory = strcmp(asked, "ram0") == 0;
+    struct blockdev *root = from_memory ? NULL : find_root(asked);
+    int seen = blockdev_count();
+    for (int ms = 0; root == NULL && !from_memory && ms < ROOT_WAIT_MS && look_again(); ms += ROOT_LOOK_MS) {
+        if (ms == 0) kprintf("VFS: waiting for the disk to start from\n");
+        thread_sleep(ROOT_LOOK_MS);
+        if (blockdev_count() != seen) root = find_root(asked);
+        seen = blockdev_count();
+    }
+    if (root) {
+        ramdisk_discard();
+    } else if (ramdisk_add() && (root = find_root("ram0")) != NULL) {
+        if (!from_memory) kprintf_error("VFS: no disk to start from: starting from the copy in memory\n");
+        kprintf("VFS: what is changed in / is lost when the machine is switched off\n");
+    }
+    return root;
+}
+
+bool storage_mount_boot(bool (*look_again)(void)) {
+    char asked[sizeof(((struct blockdev *)0)->name)];
+    cmdline_value("root", asked, sizeof(asked));
+    struct blockdev *root = wait_for_root(asked, look_again);
     bool have_files = root != NULL;
     if (root == NULL && asked[0]) {
         kprintf_error("VFS: cannot start from %s, which root= names: it is no ext2 or ext3 disk\n", asked);

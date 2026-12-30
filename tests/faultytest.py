@@ -194,6 +194,23 @@ class Stick(UsbDevice):
         return self.queue.pop(0)[:length] if self.queue else None
 
 
+class NoFlush(Stick):
+    """An honest stick, of a common kind: it has no cache, and does not know the
+    command that empties one."""
+    sense = bytes(18)
+    refused = 0
+
+    def bulk_out(self, data):
+        super().bulk_out(data)
+        op = data[15] if data[:4] == b"USBC" else None
+        if op == 0x35:
+            self.refused += 1
+            self.queue[-1] = self.queue[-1][:-1] + b"\x01"
+            self.sense = bytes([0x70, 0, 5]) + bytes(9) + b"\x20" + bytes(5)
+        elif op == 0x03:
+            self.queue[0], self.sense = self.sense, bytes(18)
+
+
 class Random(UsbDevice):
     """Right descriptors with some bytes changed, and answers that are now and
     then short, wrong or none."""
@@ -327,6 +344,17 @@ def test_usb(folder, args):
                 ok = usb_case(m, "h%d" % number, made(base, **changes), say)
                 check("usb: %s" % what, ok and alive(m), m)
         check("usb: a hub with 255 ports that never sit still", usb_case(m, "hub", Hub(), "hub, 15 ports", 4) and alive(m), m)
+        stick = NoFlush()
+        stick.start()
+        m.qmp_command("chardev-add", {"id": "cnf", "backend": {"type": "socket", "data": {
+            "addr": {"type": "unix", "data": {"path": stick.path}}, "server": False}}})
+        ok = m.plug("usb-redir", "dnf", chardev="cnf", port="5") and m.said("MiB", 25)
+        for _ in range(3):
+            ok = ok and m.command("sync", "root:")
+        check("usb: a stick without the flush command is asked once, not again", ok and stick.refused == 1, m)
+        m.pull("dnf")
+        m.said("was pulled out", 15)
+        m.qmp_command("chardev-remove", {"id": "cnf"})
         print("faultytest: random devices from SEED=%d" % SEED)
         fine = 0
         for i in range(RANDOM_DEVICES):

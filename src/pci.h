@@ -19,6 +19,10 @@ int pci_scan(void);
 /* Print one line per function found by pci_scan. */
 void pci_list(void);
 
+/* The same with what the firmware gave each one: its addresses, and for the
+   screen and USB all 256 bytes of its configuration space. */
+void pci_list_details(void);
+
 /* The `index`-th function that pci_scan found. False after the last. */
 bool pci_nth(int index, struct pci_device *out);
 

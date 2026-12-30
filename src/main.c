@@ -35,6 +35,8 @@
 #include "syscall.h"
 #include "pci.h"
 #include "storage.h"
+#include "blockdev.h"
+#include "report.h"
 #include "vfs.h"
 #include "thread.h"
 #include "cpu.h"
@@ -174,10 +176,13 @@ __attribute__((no_stack_protector)) void kmain(void) {
     bool selftest = cmdline_has("selftest");
     bool recovery = cmdline_has("recovery") || cmdline_has("text");
     bool to_desktop = !selftest && !recovery;
-    console_init(fb, to_desktop);           /* to the desktop: keep the messages, show a picture */
+    /* "verbose": show the messages until the desktop is there. On a PC that
+       never ran inos, they say how far it got. */
+    bool quiet = to_desktop && !cmdline_has("verbose");
+    console_init(fb, quiet);                /* keep the messages, and show a picture */
     gfx_init(fb);                           /* graphics can take the screen over (step 52) */
 
-    if (to_desktop) gfx_boot_splash();
+    if (quiet) gfx_boot_splash();
 
     kprintf("Welcome to My OS!\n\n");
     kprintf("Screen: %lu x %lu pixels\n", fb->width, fb->height);
@@ -255,6 +260,7 @@ __attribute__((noreturn, no_stack_protector)) static void kmain_continue(void) {
     refclock_init();                        /* the HPET or the ACPI PM timer, to measure against */
     random_gather();                        /* strong random numbers, also without RDRAND */
     lapic_timer_init();                     /* this CPU's own timer, measured against that */
+    timer_check();                          /* does the PIT tick? */
     vdata_init();                           /* the time page programs read the clocks from */
     if (!mouse_init((int)fb->width, (int)fb->height)) kprintf("No PS/2 mouse answered.\n");   /* step 53 */
     else if (mouse_absolute()) kprintf("Mouse ready (QEMU's absolute pointer).\n");
@@ -288,8 +294,9 @@ __attribute__((noreturn, no_stack_protector)) static void kmain_continue(void) {
 
     /* Disks, their partitions, and the file systems on them (storage.c). */
     bool have_disk = storage_init();
-    driver_start(DRIVER_USB);               /* USB keyboards, mice and sticks (item 52) */
-    bool have_files = storage_mount_boot();
+    if (driver_start(DRIVER_USB) == 0) usb_say_missing();   /* USB keyboards, mice and sticks (item 52) */
+    bool have_files = storage_mount_boot(usb_look_again);
+    if (blockdev_count() > 0) have_disk = true;     /* a stick, or the copy in memory */
     devices_init();
     usb_watch();                            /* and those that are plugged in later */
     if (!power_init()) kprintf("ACPI: no power button events\n");   /* after storage: a press syncs */
@@ -300,6 +307,11 @@ __attribute__((noreturn, no_stack_protector)) static void kmain_continue(void) {
     if (have_files && dns_save_config()) kprintf("dns: wrote /etc/resolv.conf\n");
 
     if (have_files && !recovery) module_load_boot();    /* what /etc/modules names, if it is signed */
+
+    /* For somebody who looks at why it does not work on this PC. Once now, in case
+       that what follows never ends, and once with what the programs said. */
+    bool report = have_files && cmdline_has("report");
+    if (report) report_save(REPORT_FILE);
 
     /* From here on programs run the machine, starting with init. This
        shell stays on the serial port, and on the screen in recovery mode. */
@@ -320,6 +332,7 @@ __attribute__((noreturn, no_stack_protector)) static void kmain_continue(void) {
     } else if (recovery) {
         shell_recovery_help();
     }
+    if (report && report_save(REPORT_FILE)) kprintf("report: this PC and its messages are in %s\n", REPORT_FILE);
     shell_run(have_disk, have_files);
 
     halt();
