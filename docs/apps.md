@@ -209,9 +209,13 @@ the four trusts what it reads. A page may have 4 MiB, and its pictures 8 million
 
 `user/apps/disks`: every disk and partition, how full it is and where it is mounted. Open shows one in Files; Mount and
 Unmount ask for root's password (below), and are the way to take a USB stick out safely. A stick that is plugged in is mounted by itself, and shows here and in Files. The disk that INOS runs from cannot be
-unmounted. It reads `/proc/volumes`, made for programs, and `statvfs`:
+unmounted. Disks of other systems can only be read ([storage.md](storage.md#whose-disk-it-is)), until **Allow changes**, which asks first
+and then wants root's password. An encrypted disk has **Unlock** in place of Mount: it asks for the passphrase, and
+**Lock** closes it again. The app reads `/proc/volumes`, made for programs, and `statvfs`:
 
 - `disk NAME PARENT KB rw|ro FAILED MODEL`: a disk or partition; the parent is `-` for a whole disk; how many transfers failed.
+- `holds NAME TYPE inos|other`: which file system is on it (`luks`: it is encrypted), and whether it is marked as inos's.
+- `opened NAME DISK`: an unlocked disk, and the encrypted one that it is in.
 - `mount SOURCE TYPE USERS PATH`: what is mounted, and how many files are open there.
 
 ## Network
@@ -228,7 +232,8 @@ A thread asks the questions, so the window never waits. It reads `/proc/net` and
 ## What only root may do, from a window
 
 `user/lib/admin.h`: `admin_run` asks for root's password in a dialog and gives it to `/bin/su`, which checks it and runs one
-command. The app itself never becomes root. As root there is no question. It needs the permission `all`, because a
+command. `admin_run_with` also gives that command a line to read, such as a passphrase, which would show in the
+list of programs if it were an argument. The app itself never becomes root. As root there is no question. It needs the permission `all`, because a
 program that gave up rights gets none back from `su`.
 
 ## Mines
@@ -247,4 +252,5 @@ N starts again.
   pictures and links from a web server in the test itself.
 - `run packagetest`, `make upgradecrashtest`: [packages.md](packages.md#tests).
 - `run captest` (self-test): that an app has its limits however it is started.
+- `make disktest`, its part `window`: Allow changes, Unlock and Lock in Disks.
 - `run admintest` (self-test): the system calls behind Disks and Network, and who may use them.

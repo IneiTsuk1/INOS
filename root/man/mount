@@ -3,27 +3,36 @@ NAME
 
 USAGE
     mount                       list what is mounted
-    mount SOURCE PATH [TYPE]
+    mount [-w|-r] SOURCE PATH [TYPE]
     umount PATH
 
 DESCRIPTION
     SOURCE is a disk or partition that disk lists, or tmpfs (a file system in
     memory). PATH is a directory. The type of a disk is found out if not given:
-    ext2 or fat32.
+    ext2, ext4, fat32, exfat or ntfs.
+
+    Disks that belong to another system can only be read: nothing on them
+    changes. A disk is INOS's own if its label is inos-root (INOS starts from
+    it) or inos-data. ext4 and ntfs can always only be read.
+      -w   it may be changed all the same, until it is unmounted
+      -r   it may not be changed, whoever's it is
+    -w and -r are for the program: run mount -w vda1 /mnt/x
 
     Disks with a file system that are there at boot are mounted by themselves:
-    the first IDE disk at /, the first FAT one at /fat, the others at
-    /mnt/NAME. So are USB sticks that are plugged in later. Only root may mount
-    and unmount.
+    the one marked inos-root at /, the first FAT32 one marked inos-data at /fat,
+    the others at /mnt/NAME. So are USB sticks that are plugged in later. Only
+    root may mount and unmount.
 
     Unmount a stick before you pull it out, or its last changes can be lost.
-    Set-user-id programs on a stick run as whoever starts them.
+    Set-user-id programs on a stick, or on another system's disk, run as
+    whoever starts them.
 
     umount fails while a file on it is open, a program runs from it, or
     something is mounted inside it.
 
 EXAMPLES
     umount /mnt/vda1; mount vda1 /home/disk
+    umount /mnt/vda1; run mount -w vda1 /mnt/vda1
 
 SEE ALSO
-    disk, sync
+    disk, mkfs, cryptdisk, sync

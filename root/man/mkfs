@@ -1,0 +1,20 @@
+NAME
+    mkfs - make a new, empty file system on a disk
+
+USAGE
+    run mkfs [-y] [-L LABEL] DISK
+
+DESCRIPTION
+    Everything that was on DISK is lost. mkfs asks for the disk's name again
+    before it starts, unless -y is given. DISK is a disk or partition that disk
+    lists. It must not be mounted. Only root may do this.
+
+    The new file system is ext3, which Linux knows too, or ext2 if the disk has
+    less than 32 MiB. Its label is inos-data, which marks it as INOS's own, so
+    that files on it can be changed. -L gives it another one.
+
+EXAMPLES
+    umount /mnt/vda1; run mkfs vda1; mount vda1 /mnt/vda1
+
+SEE ALSO
+    disk, mount, cryptdisk

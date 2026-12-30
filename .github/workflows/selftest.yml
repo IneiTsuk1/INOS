@@ -251,6 +251,35 @@ jobs:
           path: build/*.log
           if-no-files-found: ignore
 
+  # The drivers for other systems' disks and for encrypted ones, against Linux's own
+  # tools; and inos beside such disks, of which it may not change a byte.
+  disks:
+    name: other systems' disks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        id: setup
+
+      - name: Install those systems' tools
+        run: sudo apt-get install -y --no-install-recommends ntfs-3g exfatprogs exfat-fuse cryptsetup-bin libclang-rt-18-dev
+
+      - name: The drivers on this computer
+        run: make MKE2FS=$MKE2FS fstest
+
+      - name: inos beside other systems' disks
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: make MKE2FS=$MKE2FS disktest
+
+      - name: Keep the serial logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: disks-logs
+          path: build/*.log
+          if-no-files-found: ignore
+
   # The table is on the run's summary page. Slower than before is a warning.
   # Not on a branch's own pushes: its pull request has the same run.
   benchmarks:
