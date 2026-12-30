@@ -14,7 +14,7 @@ const char *unpack(const char *package, const char *into, char *name, size_t nam
 int pack(const char *folder, const char *package);
 
 /* ---- fetch.c ---- */
-/* Copy `file` in `place` (a folder, or http://HOST[:PORT]/PATH) to the new
+/* Copy `file` in `place` (a folder, or https:// or http://HOST[:PORT]/PATH) to the new
    file `to`: at most `most` bytes. */
 const char *fetch(const char *place, const char *file, const char *to, uint64_t most);
 

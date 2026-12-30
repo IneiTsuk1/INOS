@@ -1,4 +1,4 @@
-/* Addresses of pages: http://HOST[:PORT]/PATH, file:///PATH and about:NAME. */
+/* Addresses of pages: https://HOST[:PORT]/PATH, http://HOST[:PORT]/PATH, file:///PATH and about:NAME. */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -21,5 +21,12 @@ bool url_parse(const char *address, struct url *out);
    line ends, are written as %XX. False if it is too long, or not an address. */
 bool url_join(const char *base, const char *link, char out[URL_MAX]);
 
-/* What a person typed: "example.com/page" is http, "/www/x.html" a file. */
-bool url_typed(const char *text, char out[URL_MAX]);
+/* What a person typed: "/www/x.html" is a file, "example.com/page" is https.
+   With a port, a number for a name, or this computer's own name it is http.
+   *guessed: https was our idea. */
+bool url_typed(const char *text, char out[URL_MAX], bool *guessed);
+
+/* The same address with another scheme, and no port. False if it is too long. */
+bool url_with_scheme(const char *address, const char *scheme, char out[URL_MAX]);
+
+int url_usual_port(const char *scheme);

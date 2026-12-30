@@ -288,13 +288,15 @@ def alive(m):
 
 
 def switched_off(m):
-    """Whether the machine closed everything and ended, as it was asked to."""
+    """Whether the machine closed everything and ended, as it was asked to: off,
+    or a restart, at which QEMU ends too (-no-reboot)."""
     try:
         ended = m.proc.wait(10) == 0
     except subprocess.TimeoutExpired:
         return False
     m.read_until("\0never\0", 0.2)
-    return ended and b"init: ending every service" in m.out and b"Switching off." in m.out
+    return ended and b"init: ending every service" in m.out and \
+        (b"Switching off." in m.out or b"Resetting through the " in m.out)
 
 
 def usb_case(m, name, evil, say, settle=1.0):
@@ -334,8 +336,8 @@ def test_usb(folder, args):
             except (OSError, ValueError):               # QEMU is gone
                 well = False
             if not well and switched_off(m):
-                # A keyboard may press Shut down on the login screen, and one has.
-                print("faultytest: device %d of SEED=%d switched the machine off" % (i, SEED))
+                # A keyboard may press Shut down or Restart on the login screen, and some have.
+                print("faultytest: device %d of SEED=%d switched the machine off, or restarted it" % (i, SEED))
                 well = b"(xhci)" not in m.out            # no strikes until then
                 m.stop()
                 m = UsbMachine(folder, args)

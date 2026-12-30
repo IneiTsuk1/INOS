@@ -12,7 +12,7 @@ Each test boots QEMU with the given arguments (myos.iso, not the
 self-test image), plus a serial port on our stdin/stdout and a QMP
 socket for "pressing buttons", then talks to the shell over the serial
 port. Python's standard library only."""
-import http.client, http.server, json, os, re, select, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import http.client, http.server, json, os, re, select, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zlib
 
 SUITE = os.path.splitext(os.path.basename(sys.argv[0]))[0]      # hwtest, or storagetest, which uses this too
 BOOT_TIMEOUT = 90
@@ -1452,6 +1452,231 @@ def test_browser(args):
         server.shutdown()
 
 
+class Certificates:
+    """A certificate authority of our own, and what it signs, made with openssl."""
+    CONFIG = """
+[ca]
+default_ca = ours
+[ours]
+new_certs_dir = .
+database = index
+rand_serial = yes
+default_md = sha256
+policy = any
+unique_subject = no
+copy_extensions = none
+[any]
+commonName = supplied
+[req]
+distinguished_name = name
+[name]
+"""
+
+    def __init__(self):
+        self.dir = tempfile.mkdtemp(prefix="inos-ca.")
+        with open(self.path("config"), "w") as f:
+            f.write(self.CONFIG)
+        open(self.path("index"), "w").close()
+        self.make("root", None, "CA:TRUE")
+        self.make("middle", "root", "CA:TRUE,pathlen:0")
+        self.make("stranger", None, "CA:TRUE")
+
+    def path(self, name):
+        return os.path.join(self.dir, name)
+
+    def openssl(self, *words):
+        subprocess.run(["openssl"] + list(words), cwd=self.dir, check=True, capture_output=True)
+
+    def make(self, name, signer, constraints="CA:FALSE", names="IP:10.0.2.2,DNS:localhost", key="ec", start=-5, end=30):
+        """NAME.key and NAME.pem; the days it is good are counted from today."""
+        kind = ["ec", "-pkeyopt", "ec_paramgen_curve:P-256"] if key == "ec" else ["rsa", "-pkeyopt", "rsa_keygen_bits:%s" % key]
+        self.openssl("genpkey", "-quiet", "-algorithm", *kind, "-out", name + ".key")
+        self.openssl("req", "-new", "-config", "config", "-key", name + ".key", "-subj", "/CN=inos test " + name, "-out", name + ".csr")
+        with open(self.path("extensions"), "w") as f:
+            f.write("basicConstraints=critical,%s\n" % constraints)
+            f.write("keyUsage=keyCertSign\n" if "TRUE" in constraints else "subjectAltName=%s\n" % names)
+        day = [time.strftime("%Y%m%d%H%M%SZ", time.gmtime(time.time() + 86400 * d)) for d in (start, end)]
+        by = ["-selfsign", "-keyfile", name + ".key"] if signer is None else ["-cert", signer + ".pem", "-keyfile", signer + ".key"]
+        self.openssl("ca", "-batch", "-notext", "-config", "config", "-extfile", "extensions", "-startdate", day[0], "-enddate", day[1],
+                     *by, "-in", name + ".csr", "-out", name + ".pem")
+
+    def context(self, name, chain=()):
+        """What a server with this certificate needs. `chain`: those it sends along."""
+        with open(self.path(name + ".chain"), "w") as out:
+            for part in (name,) + tuple(chain):
+                with open(self.path(part + ".pem")) as f:
+                    out.write(f.read())
+        c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        c.set_ciphers("DEFAULT:@SECLEVEL=0")            # so that it also does what inos must refuse
+        c.load_cert_chain(self.path(name + ".chain"), self.path(name + ".key"))
+        return c
+
+
+class SafeSite(Site):
+    """The same pages, and some of their own."""
+    asked = []
+    PAGES = dict({path: page + "\n" for path, page in Site.PAGES.items()}, **{"/long": "<title>Long</title>" + "0123456789" * 30000 + "\n",
+                                "/cut": "<title>Cut</title>only the start of it"})
+
+    def do_GET(self):
+        if self.path.startswith("/packages/"):          # a catalogue of apps
+            with open(os.path.join("build/catalogue", os.path.basename(self.path)), "rb") as f:
+                body = f.read()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        super().do_GET()
+        if self.path == "/cut":                         # with no length, and no goodbye: somebody cut the line
+            self.wfile.flush()
+            self.connection = self.connection.detach()
+            socket.socket(fileno=self.connection).close()
+
+
+class QuietServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def shutdown_request(self, request):
+        """Python closes a TLS connection without the goodbye that says "that was all"."""
+        try:
+            request.settimeout(5)
+            request.unwrap()
+        except (AttributeError, OSError, ValueError):   # plain http, or it is gone
+            pass
+        super().shutdown_request(request)
+
+    def handle_error(self, *_):
+        pass
+
+
+def serve(site, context=None):
+    """Start a web server; with `context`, one that speaks TLS. Returns its port."""
+    server = QuietServer(("127.0.0.1", 0), site)
+    if context:
+        server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server.server_port
+
+
+def spoiler(port):
+    """Between inos and a server: it changes one byte of a long answer."""
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def pass_on(source, to, spoil):
+        passed = 0
+        try:
+            while data := bytearray(source.recv(4096)):
+                if spoil and passed < 100000 <= passed + len(data):
+                    data[100000 - passed] ^= 1
+                passed += len(data)
+                to.sendall(data)
+            to.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    def work():
+        while True:
+            client, _ = listener.accept()
+            server = socket.create_connection(("127.0.0.1", port))
+            threading.Thread(target=pass_on, args=(client, server, False), daemon=True).start()
+            threading.Thread(target=pass_on, args=(server, client, True), daemon=True).start()
+
+    threading.Thread(target=work, daemon=True).start()
+    return listener.getsockname()[1]
+
+
+def test_https(args):
+    """https with real servers: good ones, and all kinds that must be refused."""
+    ca = Certificates()
+    ca.make("good", "root")
+    ca.make("rsa", "middle", key="2048")
+    ca.make("othername", "root", names="DNS:example.org,DNS:*.localhost")
+    ca.make("expired", "root", start=-30, end=-1)
+    ca.make("early", "root", start=2, end=30)
+    ca.make("forged", "stranger")
+    ca.make("alone", None)
+    ca.make("notca", "good")                            # signed by one that may not sign
+    ca.make("weak", "root", key="1024")
+    new, old, ancient = ca.context("good"), ca.context("rsa", ["middle"]), ca.context("good")
+    new.minimum_version = ssl.TLSVersion.TLSv1_3
+    old.maximum_version = ssl.TLSVersion.TLSv1_2
+    ancient.minimum_version = ssl.TLSVersion.TLSv1
+    ancient.maximum_version = ssl.TLSVersion.TLSv1_1
+    plain = serve(SafeSite)
+    port = serve(SafeSite, new)
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (https test)", False, m)
+            return
+        check("random numbers are strong", m.command("random", "Random numbers: strong"), m)
+
+        def get(at, path="/files", host="10.0.2.2", rest=""):
+            start = len(m.out)
+            m.command("run get https://%s:%d%s%s; echo get ended" % (host, at, path, rest), "\nget ended", 40)
+            return m.out[start:].decode(errors="replace")
+
+        for name in ("root", "stranger"):
+            with open(ca.path(name + ".pem")) as f:
+                SafeSite.PAGES["/%s.pem" % name] = f.read()
+        check("an authority that is not known is refused", "nobody that this computer trusts" in get(port), m)
+        m.command("run get http://10.0.2.2:%d/root.pem /etc/certificates/test.pem" % plain, "saved", 20)
+        check("one in /etc/certificates is trusted (TLS 1.3)", "<title>Files</title>" in get(port), m)
+        check("TLS 1.2, RSA, and an authority in between", "<title>Files</title>" in get(serve(SafeSite, old)), m)
+        ciphers = []
+        for cipher in ("ECDHE-ECDSA-CHACHA20-POLY1305", "ECDHE-ECDSA-AES128-GCM-SHA256", "ECDHE-ECDSA-AES256-GCM-SHA384"):
+            c = ca.context("good")
+            c.maximum_version = ssl.TLSVersion.TLSv1_2
+            c.set_ciphers(cipher)
+            ciphers.append("<title>Files</title>" in get(serve(SafeSite, c)))
+        check("ChaCha20, AES-128 and AES-256", ciphers == [True] * 3, m)
+        check("a long page, whole", get(port, "/long", rest=" /tmp/long").find("saved 300020 bytes") > 0, m)
+        for name, why in (("othername", "for another name"), ("expired", "has expired"), ("early", "not good yet"),
+                          ("forged", "nobody that this computer trusts"), ("alone", "nobody that this computer trusts"),
+                          ("weak", "too easy to forge")):
+            check("refused: %s" % name, why in (said := get(serve(SafeSite, ca.context(name)))) and "<title>" not in said, m)
+        said = get(serve(SafeSite, ca.context("notca", ["good"])))
+        check("refused: signed by one that may not sign", "This may not be" in said and "<title>" not in said, m)
+        said = get(serve(SafeSite, ancient))
+        check("refused: TLS 1.1", "No secure connection" in said and "<title>" not in said, m)
+        check("refused: a server without TLS", "No secure connection" in get(plain), m)
+        check("a page that somebody changes on the way does not arrive",
+              "did not arrive in full" in get(spoiler(port), "/long", rest=" /tmp/long"), m)
+        check("nor one that is cut off", "did not arrive in full" in get(port, "/cut", rest=" /tmp/cut"), m)
+        m.command("start tlstest relay 10.0.2.2 %d" % port, "relay on port 443")
+        check("a server by its name", "<title>Files</title>" in get(443, host="localhost"), m)
+        m.command("echo inos = https://10.0.2.2:%d/packages > /etc/app-sources" % port, "root:")
+        check("apps come over https", m.command("run app install mines", "Mines", 40) and
+              m.command("ls /apps/mines", "manifest"), m)
+
+        # The browser, with the same servers.
+        check("guest can log in (https test)", m.log_in("guest"), m)
+        m.launch("web")
+        at = m.window("Web Browser", 8)
+        check("the browser opens (https test)", at is not None, m)
+        if at is None:
+            return
+        time.sleep(0.5)
+
+        def go(address):
+            m.control("l")
+            m.keys(address + "\n")
+
+        SafeSite.asked.clear()
+        go("https://10.0.2.2:%d" % port)
+        check("the browser shows an https page", m.window("First", 20) is not None, m)
+        for _ in range(50):
+            if len(SafeSite.asked) >= 3:
+                break
+            time.sleep(0.2)
+        check("and fetches its pictures", [p for p, _ in SafeSite.asked][:3] == ["/", "/red.png", "/green.png"], m)
+        go("https://10.0.2.2:%d/files" % serve(SafeSite, ca.context("forged")))
+        check("but not a page from somebody else", m.window("Not shown", 20) is not None, m)
+    finally:
+        m.stop()
+
+
 def test_web_server(args):
     """httpd, asked from outside: QEMU sends a port of this machine to its port 80."""
     with socket.socket() as s:                       # one that is free now
@@ -2235,6 +2460,7 @@ def main():
     test_icons(args)
     test_app_manager(args)
     test_browser(args)
+    test_https(args)
     test_web_server(args)
     test_settings(args)
     test_session(args)

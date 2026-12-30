@@ -1,11 +1,10 @@
 #include "libc.h"
 #include "fetch.h"
-#include "net.h"
+#include "stream.h"
 
 #define MAX_HEAD   16384                /* the lines before the page */
 #define MAX_SENT_ON 6                   /* times that a server may send us elsewhere */
 #define QUIET_MS   15000                /* a server that says nothing for so long: give up */
-#define LOOK_MS    200                  /* how often we look whether we should stop */
 #define CLOSE_MS   1000                 /* how long the server gets to close, once all is there */
 
 static bool say(struct fetch *f, const char *problem) {
@@ -70,21 +69,18 @@ static bool read_file(struct fetch *f, const struct url *url) {
 
 /* Read some more behind what is there. 1: some came; 0: the server closed;
    -1: it did not, for `quiet` ms, or we should stop. */
-static int read_some(struct fetch *f, int s, int quiet) {
+static int read_some(struct fetch *f, struct stream *s, int quiet) {
     if (!room_for(f, 16384)) return -1;
-    for (int waited = 0; !f->stop && waited < quiet; waited += LOOK_MS) {
-        struct pollfd p = { .fd = s, .events = POLLIN };
-        if (poll(&p, 1, LOOK_MS) <= 0) continue;
-        ssize_t n = read(s, f->data + f->length, 16384);
-        if (n < 0) {
-            say(f, "The connection was broken.");
-            return -1;
-        }
+    ssize_t n = stream_read(s, f->data + f->length, 16384, quiet);
+    if (n > 0) {
         f->length += (size_t)n;
         f->got = f->length;
-        return n > 0;
+        return 1;
     }
-    if (!f->stop) say(f, "The server does not answer.");
+    if (n == STREAM_END) return 0;
+    if (n == STREAM_QUIET) say(f, "The server does not answer.");
+    else if (n == STREAM_CUT) say(f, "It did not arrive in full: the connection was cut off.");
+    else if (n != STREAM_STOPPED) say(f, "The connection was broken.");
     return -1;
 }
 
@@ -128,17 +124,17 @@ static bool join_parts(struct fetch *f) {
     return true;
 }
 
-static bool send_request(int s, const struct url *url) {
+static bool send_request(struct stream *s, const struct url *url) {
     char request[URL_MAX + 512], port[8] = "";
-    if (url->port != 80) snprintf(port, sizeof(port), ":%d", url->port);
+    if (url->port != url_usual_port(url->scheme)) snprintf(port, sizeof(port), ":%d", url->port);
     int n = snprintf(request, sizeof(request), "GET %.*s HTTP/1.1\r\nHost: %s%s\r\nUser-Agent: inos\r\n"
                      "Accept: text/html, text/*, image/png, image/bmp, */*;q=0.1\r\nConnection: close\r\n\r\n",
                      (int)strcspn(url->path, "#"), url->path, url->host, port);
-    return n < (int)sizeof(request) && write(s, request, (size_t)n) == n;
+    return n < (int)sizeof(request) && stream_write(s, request, (size_t)n);
 }
 
 /* Read the answer. `to`: "", or the address where the server sends us. */
-static bool read_answer(struct fetch *f, int s, char to[URL_MAX]) {
+static bool read_answer(struct fetch *f, struct stream *s, char to[URL_MAX]) {
     char value[URL_MAX], *head = NULL;
     size_t end = 0, wanted = SIZE_MAX;
     int got = 1;
@@ -188,22 +184,28 @@ static bool read_answer(struct fetch *f, int s, char to[URL_MAX]) {
 }
 
 static bool get(struct fetch *f, const struct url *url, char to[URL_MAX]) {
-    struct net_address address;
-    const char *wrong = resolve_address(url->host, &address);
-    if (wrong) {
-        snprintf(f->problem, sizeof(f->problem), "%.100s was not found: %s.", url->host, wrong);
+    bool refused;
+    struct stream *s = stream_open(url->host, url->port, strcmp(url->scheme, "https") == 0, &f->stop,
+                                   f->problem, sizeof(f->problem), &refused);
+    if (s == NULL) {
+        /* Nobody said "https", and nobody answers there: then it is http. But
+           not when somebody answers and cannot show who they are. */
+        if (refused && f->guessed && url_with_scheme(f->url, "http", to)) f->problem[0] = '\0';
+        f->guessed = false;
         return false;
     }
-    address.port = (uint16_t)url->port;
-    int s = socket(SOCKET_TCP);
-    if (s < 0) return say(f, "This program may not use the network.");
     bool ok = false;
-    if (f->stop) say(f, "Stopped.");
-    else if (connect(s, &address) < 0) snprintf(f->problem, sizeof(f->problem), "%.100s does not answer.", url->host);
-    else if (!send_request(s, url)) say(f, "The connection was broken.");
+    if (!send_request(s, url)) say(f, "The connection was broken.");
     else ok = read_answer(f, s, to);
-    close(s);
+    stream_close(s);
     return ok;
+}
+
+/* May a server that we asked safely send us on to `to`? A page: the address
+   shows where it went. A picture: not to where others can change it. */
+static bool may_go(const struct fetch *f, const struct url *from, const char *to) {
+    struct url next;
+    return !f->part || strcmp(from->scheme, "https") != 0 || (url_parse(to, &next) && strcmp(next.scheme, "https") == 0);
 }
 
 static void *work(void *arg) {
@@ -214,12 +216,15 @@ static void *work(void *arg) {
         to[0] = '\0';
         f->length = 0;
         if (!url_parse(f->url, &url)) say(f, "That is not an address.");
-        else if (strcmp(url.scheme, "http") == 0) get(f, &url, to);
-        else if (strcmp(url.scheme, "https") == 0) say(f, "This browser cannot open https pages yet, only http.");
+        else if (strcmp(url.scheme, "http") == 0 || strcmp(url.scheme, "https") == 0) get(f, &url, to);
         else if (strcmp(url.scheme, "file") != 0) snprintf(f->problem, sizeof(f->problem), "This browser cannot open %s: addresses.", url.scheme);
         else if (f->web || url.host[0]) say(f, "A page on the web may not open files on this computer.");
         else read_file(f, &url);
         if (f->problem[0] || to[0] == '\0' || f->stop) break;
+        if (!may_go(f, &url, to)) {
+            say(f, "The server sends us to an address that is not safe.");
+            break;
+        }
         if (times == MAX_SENT_ON) {
             say(f, "The server sends us from one address to the next, without end.");
             break;
@@ -258,13 +263,15 @@ static void end_dropped(void) {
     }
 }
 
-struct fetch *fetch_start(const char *url, size_t limit, bool web) {
+struct fetch *fetch_start(const char *url, size_t limit, int how) {
     end_dropped();
     struct fetch *f = calloc(1, sizeof(*f));
     if (f == NULL) return NULL;
     snprintf(f->url, sizeof(f->url), "%s", url);
     f->limit = limit;
-    f->web = web;
+    f->web = how & FETCH_WEB;
+    f->guessed = how & FETCH_GUESSED;
+    f->part = how & FETCH_PART;
     if (pthread_create(&f->thread, NULL, work, f) != 0) {
         free(f);
         return NULL;

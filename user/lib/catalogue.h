@@ -1,7 +1,7 @@
 /* Catalogues: the apps that can be installed (docs/packages.md).
 
    /etc/app-sources names them, one a line: NAME = PLACE. The place is a
-   folder, or an address (http://HOST/PATH), with packages and a file `index`
+   folder, or an address (https:// or http://HOST/PATH), with packages and a file `index`
    that says what they are. The index and the packages are signed with the
    key NAME, so it does not matter who carries them here.
 

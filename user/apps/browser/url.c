@@ -9,12 +9,16 @@ static size_t scheme_of(const char *text) {
     return text[n] == ':' ? n : 0;
 }
 
+int url_usual_port(const char *scheme) {
+    return strcmp(scheme, "https") == 0 ? 443 : 80;
+}
+
 bool url_parse(const char *address, struct url *out) {
     size_t n = scheme_of(address);
-    *out = (struct url){ .port = 80 };
+    *out = (struct url){ .port = 0 };
     if (n == 0 || n >= sizeof(out->scheme)) return false;
     for (size_t i = 0; i < n; i++) out->scheme[i] = (char)tolower((unsigned char)address[i]);
-    if (strcmp(out->scheme, "https") == 0) out->port = 443;
+    out->port = url_usual_port(out->scheme);
     const char *at = address + n + 1;
     if (at[0] == '/' && at[1] == '/') {
         at += 2;
@@ -109,13 +113,27 @@ bool url_join(const char *base, const char *link, char out[URL_MAX]) {
     return true;
 }
 
-bool url_typed(const char *text, char out[URL_MAX]) {
+bool url_with_scheme(const char *address, const char *scheme, char out[URL_MAX]) {
+    struct url url;
+    return url_parse(address, &url) && snprintf(out, URL_MAX, "%s://%s%s", scheme, url.host, url.path) < URL_MAX;
+}
+
+/* Is "HOST/PATH" somewhere that has a certificate? Not with a port of its
+   own, nor by number, nor on this computer. */
+static bool may_be_safe(const char *text) {
+    size_t n = strcspn(text, "/?#"), digits = strspn(text, "0123456789.");
+    if (memchr(text, ':', n) || digits >= n) return false;
+    return n != 9 || strncasecmp(text, "localhost", 9) != 0;
+}
+
+bool url_typed(const char *text, char out[URL_MAX], bool *guessed) {
     char whole[URL_MAX];
     while (*text == ' ') text++;
     size_t scheme = scheme_of(text);
     /* "localhost:8080" is a host and a port, not a scheme. */
     if (scheme && isdigit((unsigned char)text[scheme + 1])) scheme = 0;
     if (*text == '\0') return false;
-    if (snprintf(whole, sizeof(whole), "%s%s", scheme ? "" : text[0] == '/' ? "file://" : "http://", text) >= (int)sizeof(whole)) return false;
+    *guessed = !scheme && text[0] != '/' && may_be_safe(text);
+    if (snprintf(whole, sizeof(whole), "%s%s", scheme ? "" : text[0] == '/' ? "file://" : *guessed ? "https://" : "http://", text) >= (int)sizeof(whole)) return false;
     return url_join(whole, whole, out);
 }

@@ -151,11 +151,14 @@ cache on
 run diskbench /tmp 1
 run diskbench /fat 1
 
-# Write-back: changes wait in the cache, and sync puts them on the disk
+# Write-back: changes wait in the cache, and sync puts them on the disk. The log
+# service stops for it: it writes each second, also just after the sync.
+service stop log
 save /wb-test.txt written back later
 cache | grep "write-back"
 sync
 cache | grep "0 blocks waiting"
+service start log
 cache drop
 cat /wb-test.txt | grep "written back later"
 cache writeback off
@@ -513,6 +516,9 @@ ping ::1 1
 ping fec0::2 1
 cat /proc/neighbours | grep "10.0.2.2"
 run nettest
+# Random numbers good enough for keys, and https with servers that do not speak it
+random | grep "Random numbers: strong"
+run tlstest
 # TCP on a line that loses and reorders packets: every byte still arrives
 badline 3 3
 run nettest bulk 1

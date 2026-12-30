@@ -17,6 +17,7 @@
 #include "blockdev.h"
 #include "storage.h"
 #include "power.h"
+#include "random.h"
 #include "serial.h"
 #include "sound.h"
 #include "usb.h"
@@ -1154,6 +1155,11 @@ static void cmd_shutdown(int argc, char **argv) {
     shell_error("shutdown: ACPI did not switch the machine off\n");
 }
 
+static void cmd_random(int argc, char **argv) {
+    (void)argc; (void)argv;
+    random_list();
+}
+
 const struct command system_commands[] = {
     { "echo",   "echo TEXT...",      "print TEXT (echo TEXT > FILE saves it)", NEEDS_NOTHING, cmd_echo },
     { "date",   "date",              "show the date and time (from the CMOS clock)", NEEDS_NOTHING, cmd_date },
@@ -1163,6 +1169,7 @@ const struct command system_commands[] = {
     { "lspci",  "lspci",             "list the PCI devices",                     NEEDS_NOTHING, cmd_lspci },
     { "drivers", "drivers [cut BB:DD.F]", "the devices that drivers use, and what they did wrong", NEEDS_NOTHING, cmd_drivers },
     { "iommu",  "iommu [test]",      "how much memory each device can reach, or try to break out", NEEDS_NOTHING, cmd_iommu },
+    { "random", "random",            "where the random numbers come from",       NEEDS_NOTHING, cmd_random },
     { "serial", "serial [test]",     "bytes typed on the serial port, or test its receive interrupt", NEEDS_NOTHING, cmd_serial },
     { "usb",    "usb",               "the USB controller, its devices, and their drivers", NEEDS_NOTHING, cmd_usb },
     { "sound",  "sound",             "the sound card, and what it has played (write a WAV file to /dev/audio)", NEEDS_NOTHING, cmd_sound },

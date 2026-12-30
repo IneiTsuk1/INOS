@@ -7,6 +7,7 @@
 #include "gdt.h"
 #include "print.h"
 #include "panic.h"
+#include "random.h"
 #include "backtrace.h"
 #include "irq.h"
 #include "thread.h"
@@ -161,6 +162,7 @@ static void dispatch(struct interrupt_frame *frame) {
        code gets its own AC back from the frame when iretq returns. */
     user_access_end();
     cpu_current()->interrupts++;    /* only this CPU writes its own counter */
+    if (frame->vector >= 32 && frame->vector != 0x80) random_interrupt(frame->vector);
     /* Vectors 32-47 are hardware interrupts, not errors. */
     if (frame->vector >= 32 && frame->vector < 48) {
         irq_dispatch(frame->vector - 32);

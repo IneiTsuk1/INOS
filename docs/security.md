@@ -287,6 +287,24 @@ What had to change:
 The boot log and `aslr` (the kernel shell is root's) say where the kernel
 is. Programs cannot learn it.
 
+## Random numbers
+
+`src/random.c` makes every random number of the kernel and of programs (`getrandom`): addresses, stack canaries,
+port numbers, password salts, and the keys of `https` ([tls.md](tls.md)).
+
+- **How:** ChaCha20 with a secret key of 32 bytes. Each request also replaces the key, so that who reads
+  the kernel's memory cannot work out earlier numbers.
+- **Where the key comes from:** SHA-256 over all of these. One that is bad or known does no harm to the others.
+  - The CPU's own numbers (RDSEED, or RDRAND), at boot and about once a minute.
+  - At boot, 3072 readings of the TSC against the HPET or the ACPI PM timer. How long one takes varies in the last
+    digits. Eight that differ count as one bit, which is meant to be careful; it was not measured on real hardware.
+  - The moments when interrupts come. These are not counted.
+- **Strong** means 256 bits were counted. Before `random_gather`, early in the boot and long before the first program,
+  a CPU without RDRAND has only weak ones: the first CPUs' stack canaries and the heap's secret. If there is no good source at
+  all, the kernel says so in the log.
+
+`random` in the kernel's shell shows the sources.
+
 ## Devices
 
 What a device says is checked like what a program says, and with an IOMMU a device reaches
