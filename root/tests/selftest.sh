@@ -151,11 +151,14 @@ cache on
 run diskbench /tmp 1
 run diskbench /fat 1
 
-# Write-back: changes wait in the cache, and sync puts them on the disk
+# Write-back: changes wait in the cache, and sync puts them on the disk. The log
+# service stops for it: it writes each second, also just after the sync.
+service stop log
 save /wb-test.txt written back later
 cache | grep "write-back"
 sync
 cache | grep "0 blocks waiting"
+service start log
 cache drop
 cat /wb-test.txt | grep "written back later"
 cache writeback off
