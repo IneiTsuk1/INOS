@@ -91,6 +91,10 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL_WAITS(SYS_POLL, sys_poll, "poll"),
     CALL(SYS_STATVFS, sys_statvfs, "statvfs"),
     CALL(SYS_MOUNT, sys_mount, "mount"),
+    CALL(SYS_MOUNT_FLAGS, sys_mount_flags, "mount_flags"),
+    CALL(SYS_DISK_READ, sys_disk_read, "disk_read"),
+    CALL(SYS_DISK_WRITE, sys_disk_write, "disk_write"),
+    CALL(SYS_DISK_CRYPT, sys_disk_crypt, "disk_crypt"),
     CALL(SYS_UMOUNT, sys_umount, "umount"),
     /* Processes */
     CALL(SYS_EXIT, sys_exit, "exit"),

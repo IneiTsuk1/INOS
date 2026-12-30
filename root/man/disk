@@ -15,4 +15,4 @@ DESCRIPTION
     is read-only, until the next boot.
 
 SEE ALSO
-    mount, cache
+    mount, mkfs, cryptdisk, cache

@@ -145,7 +145,10 @@ entry, so it returns `ENOSYS`.
 | 31 | `poll(fds, n, timeout)` | yes | Up to 64 descriptors. `POLLIN`, `POLLOUT`, and `POLLERR`, `POLLHUP`, `POLLNVAL` always. Timeout in ms: 0 just looks, -1 waits for ever. A signal gives `EINTR`. Pipes, channels (and so windows) and sockets wake a poll at once; the keyboard is looked at every 10 ms. A pipe has `POLLOUT` with room for `PIPE_BUF` bytes. Files are always ready |
 | 32 | `ioctl(fd, request, arg)` | partial | For terminals; anything else gives `ENOTTY`. `TCGETS` and `TCSETS` (`tcgetattr`, `tcsetattr`): on the text console only `ECHO` counts; a pseudo-terminal has `ICANON`, `ECHO`, `ECHONL`, `ISIG`, `ICRNL`, `OPOST` and `ONLCR`. `TIOCGWINSZ`: its size in characters. For pseudo-terminals also `TIOCSWINSZ` (sends `SIGWINCH`) and `TIOCSCTTY` (a session leader's group gets its signals), `TIOCGPGRP` and `TIOCSPGRP` (`tcgetpgrp`, `tcsetpgrp`: the group in the foreground). A program of another group gets `SIGTTIN` when it reads, and `SIGTTOU` when it changes the terminal, or writes with `TOSTOP` |
 | 33 | `statvfs(path, st)` | yes | How full a file system is. `f_bavail` is `f_bfree`; `f_blocks` is 0 for one that does not count, such as `/proc`. FAT counts its free clusters the first time |
-| 34, 35 | `mount(source, path, type)`, `umount(path)` | inos's own | Needs `CAP_MOUNT`, as root has (`EPERM`). `source` is a disk's name (`vda1`) or `tmpfs`; `type` may be `NULL`. `EBUSY` for a disk that is mounted, a place that is taken, or an unmount while files are open; `ENODEV`, `EINVAL` for no known file system |
+| 34, 35 | `mount(source, path, type)`, `umount(path)` | inos's own | Needs `CAP_MOUNT`, as root has (`EPERM`). `source` is a disk's name (`vda1`) or `tmpfs`; `type` may be `NULL`. `EBUSY` for a disk that is mounted, a place that is taken, or an unmount while files are open; `ENODEV`, `EINVAL` for no known file system. A disk that is not marked as inos's is mounted to read only ([storage.md](storage.md#whose-disk-it-is)) |
+| 36 | `mount_flags(source, path, type, flags)` | inos's own | `mount` with a wish: `MOUNT_WRITE` (whoever's disk it is), `MOUNT_READ_ONLY`, or 0 for what `mount` does. `EROFS` for `MOUNT_WRITE` where inos can only read |
+| 37, 38 | `disk_read(disk, sector, count, buffer)`, `disk_write(...)` | inos's own | The sectors (512 bytes) of a disk or partition themselves, at most `DISK_SECTORS_MAX` (128) at once; gives how many. Needs `CAP_MOUNT`. `EBUSY` for writing to a disk that is mounted, unlocked, or has a partition that is; `EINVAL` past its end; `EROFS`; `EIO` |
+| 39 | `disk_crypt(request)` | inos's own | Open or close an encrypted disk whose key the caller has ([storage.md](storage.md#encrypted-disks)). `request` is a `struct disk_crypt`, which starts with its `size`; the kernel fills in `name`. Needs `CAP_MOUNT`. `EBUSY` if it is in use, `EINVAL` for a key or a place that cannot be |
 
 A process can have 64 descriptors open (`RLIMIT_NOFILE`). Its threads share
 them: a call that uses a descriptor holds a reference to its open file
@@ -430,6 +433,7 @@ They give `ENOSYS`, and will not be used again.
   shared memory at once, and checks that nothing is lost, mixed up, or left behind.
 - `run ipctest` covers calls that start again after a signal, `eventfd`, semaphores and Unix sockets.
 - `run threadtest swap` (after `swapon`) checks swap with threads.
+- `run calltest disks` covers `disk_read`, `disk_write` and `disk_crypt`.
 - `run admintest` covers `statvfs`, `mount`, `umount`, `ping`, `net_renew` and `net_configure`.
 - `run nettest` covers the sockets.
 - `run logtest` covers the system log.

@@ -454,7 +454,7 @@ static bool check(struct fat_fs *fs) {
 
 /* ---- Mounting ------------------------------------------------------------- */
 
-void *fat_open(struct blockdev *disk) {
+void *fat_open(struct blockdev *disk, bool writable) {
     uint8_t boot[SECTOR_SIZE];
     if (!blockdev_read(disk, 0, 1, boot)) return NULL;
 
@@ -489,6 +489,7 @@ void *fat_open(struct blockdev *disk) {
     if (fs == NULL) return NULL;
     memset(fs, 0, sizeof(*fs));
     fs->disk = disk;
+    fs->read_only = !writable;
     fs->sectors_per_cluster = sectors_per_cluster;
     fs->fat_count     = fat_count;
     fs->fat_size      = (uint32_t)fat_size;

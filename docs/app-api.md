@@ -110,7 +110,7 @@ up through the interface that it registers with.
 ## Disks and the network
 
 `volumes_list` (`storage.h`) gives each disk and partition with its size, where it is
-mounted, how full it is, and whether it failed. `network_look` (`netinfo.h`) gives the card, the cable, the addresses and the traffic.
+mounted, how full it is, whether it failed, what it holds and whether that is inos's own. `network_look` (`netinfo.h`) gives the card, the cable, the addresses and the traffic.
 Both are looks at one moment: look again after `devices_watch` says so, or every few seconds for what is
 counted.
 

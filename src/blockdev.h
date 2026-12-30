@@ -125,6 +125,11 @@ struct blockdev {
     uint64_t retries, failures;
     uint64_t last_bad_sector;
     bool read_only;
+    /* What storage.c decided. Until it lets a disk or partition be written,
+       every blockdev_write to it fails: other systems' disks stay as they are. */
+    bool may_write;
+    char holds[8];                  /* "ext4", "ntfs", "luks" (fsprobe.h); "": nothing we know */
+    bool ours;                      /* and it is marked as inos's */
     uint32_t fail_next;             /* test: make the next N driver calls fail */
 };
 
@@ -160,9 +165,14 @@ struct blockdev *blockdev_find(const char *name);
 
 /* Read or write `count` sectors from sector `lba` of the device, through
    the block cache. False on error (after retries), if the range is
-   outside the device, or for a write to a read-only one. */
+   outside the device, or for a write to a read-only one or one that storage.c
+   has not opened for writing (may_write). */
 bool blockdev_read(struct blockdev *d, uint64_t lba, uint32_t count, void *buffer);
 bool blockdev_write(struct blockdev *d, uint64_t lba, uint32_t count, const void *buffer);
+
+/* The same on a disk that nobody opened for writing: only for somebody who asked
+   to change these very sectors (the write command, disk_write). */
+bool blockdev_write_raw(struct blockdev *d, uint64_t lba, uint32_t count, const void *buffer);
 
 /* Make every write so far durable. */
 bool blockdev_flush(struct blockdev *d);

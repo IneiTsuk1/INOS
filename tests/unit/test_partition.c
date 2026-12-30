@@ -71,6 +71,12 @@ TEST(mbr_damaged) {
     data[0][446 + 16] = 0;
     memcpy(data[0] + 82, "FAT32", 5);           /* a FAT disk's own boot sector */
     CHECK_INT(scan("vda"), 0);
+    memset(data[0] + 82, 0, 5);
+    CHECK_INT(scan("vda"), 1);
+    memcpy(data[0] + 3, "NTFS    ", 8);         /* and those of NTFS and exFAT */
+    CHECK_INT(scan("vda"), 0);
+    memcpy(data[0] + 3, "EXFAT   ", 8);
+    CHECK_INT(scan("vda"), 0);
 }
 
 static void gpt_header(uint64_t entries, uint32_t number, uint32_t size) {

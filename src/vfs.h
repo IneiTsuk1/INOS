@@ -163,8 +163,10 @@ static inline bool vfs_is_link(const struct vfs_node *node) {
    list. The path need not exist below: a mount point shows up in its
    parent's listing anyway. 0, or -EBUSY if something is mounted there
    already, -ENOSPC if the table is full, -EINVAL for a bad path.
-   VFS_NO_SET_IDS: programs on it do not become their file's owner. */
+   VFS_NO_SET_IDS: programs on it do not become their file's owner.
+   VFS_READ_ONLY: nothing on it can be changed, whatever the driver could do. */
 #define VFS_NO_SET_IDS 1
+#define VFS_READ_ONLY  2
 int vfs_mount(const char *path, const struct vfs_ops *ops, void *fs, const char *source, int flags);
 
 /* Take the file system at `path` away (it is synced first). -EBUSY while
@@ -176,6 +178,9 @@ int vfs_unmount(const char *path);
    not. Open files and mappings of it stay, but every later call for one fails.
    -EINVAL if it is not mounted, -EBUSY if it is "/", which stays. */
 int vfs_unmount_lost(const char *source);
+
+/* Was the file system this node is on mounted with VFS_READ_ONLY? */
+bool vfs_read_only(const struct vfs_node *node);
 
 /* May a program in this file run as the file's owner or group? */
 bool vfs_may_set_ids(const struct vfs_node *file);
@@ -193,10 +198,11 @@ void vfs_list_mounts(void);
    (/proc) has 0 blocks. False if there is no such path, or on a disk error. */
 bool vfs_usage(const char *path, struct vfs_usage *out);
 
-/* Call `fn` for each mount: its path, driver type, source and users. `fn`
+/* Call `fn` for each mount: its path, driver type, source and users, and whether
+   it was mounted read-only. `fn`
    may not mount or unmount; it may be called while the VFS reads a file. */
 void vfs_each_mount(void (*fn)(const char *path, const char *type, const char *source,
-                               int users, void *context), void *context);
+                               int users, bool read_only, void *context), void *context);
 
 /* A node kept beyond one call (an open file, a mapped program, the swap
    file) holds its file system: it cannot be unmounted until released.

@@ -39,9 +39,9 @@ Each part has a page of its own with the details:
  objects      process, signal     vfs, pipe, pty       channel, unixsock   socket
               futex, mmap, shm    poll, eventfd        display             tcp, udp
                     |                  |                                     |
- services     thread, vmm, swap   ext2, fat, tmpfs,                       ip, ipv6
-              heap, pmm, tlb      procfs, devfs                              |
-                    |             bcache, blockdev                        net, packet
+ services     thread, vmm, swap   ext2, ext4, fat, exfat, ntfs            ip, ipv6
+              heap, pmm, tlb      tmpfs, procfs, devfs                       |
+                    |             bcache, crypt, blockdev                 net, packet
                     |                  |                                     |
  drivers      lapic, ioapic,      ata, ahci, nvme,     xhci, hda,         e1000e,
               timer, refclock     virtio_blk           keyboard, mouse    loopback

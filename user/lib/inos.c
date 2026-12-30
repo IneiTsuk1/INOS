@@ -56,6 +56,22 @@ int mount(const char *source, const char *path, const char *type) {
     return (int)__syscall_ret(__syscall3(SYS_MOUNT, (long)source, (long)path, (long)type));
 }
 
+int mount_flags(const char *source, const char *path, const char *type, int flags) {
+    return (int)__syscall_ret(__syscall4(SYS_MOUNT_FLAGS, (long)source, (long)path, (long)type, flags));
+}
+
+ssize_t disk_read(const char *disk, uint64_t sector, unsigned count, void *buffer) {
+    return __syscall_ret(__syscall4(SYS_DISK_READ, (long)disk, (long)sector, count, (long)buffer));
+}
+
+ssize_t disk_write(const char *disk, uint64_t sector, unsigned count, const void *buffer) {
+    return __syscall_ret(__syscall4(SYS_DISK_WRITE, (long)disk, (long)sector, count, (long)buffer));
+}
+
+int disk_crypt(struct disk_crypt *request) {
+    return (int)__syscall_ret(__syscall1(SYS_DISK_CRYPT, request));
+}
+
 int umount(const char *path) {
     return (int)__syscall_ret(__syscall1(SYS_UMOUNT, path));
 }

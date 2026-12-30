@@ -147,6 +147,10 @@ int64_t sys_umask(struct interrupt_frame *f);
 int64_t sys_sync(struct interrupt_frame *f);
 int64_t sys_statvfs(struct interrupt_frame *f);
 int64_t sys_mount(struct interrupt_frame *f);
+int64_t sys_mount_flags(struct interrupt_frame *f);
+int64_t sys_disk_read(struct interrupt_frame *f);
+int64_t sys_disk_write(struct interrupt_frame *f);
+int64_t sys_disk_crypt(struct interrupt_frame *f);
 int64_t sys_umount(struct interrupt_frame *f);
 
 /* Pipes, shared memory, channels, eventfd and Unix sockets (sys_ipc.c). */

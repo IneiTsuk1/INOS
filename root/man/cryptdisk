@@ -1,0 +1,33 @@
+NAME
+    cryptdisk - encrypted disks
+
+USAGE
+    run cryptdisk open [-r] DISK
+    run cryptdisk close NAME
+    run cryptdisk format [-y] DISK
+
+DESCRIPTION
+    open asks for the passphrase and mounts what is on the disk. The open disk
+    has a name of its own, such as crypt0, and is at /mnt/crypt0. With -r
+    nothing on it can be changed.
+
+    close unmounts it and locks it again. NAME is crypt0, not the disk's own
+    name. After a shutdown it is locked too.
+
+    format makes DISK an encrypted one. Everything that was on it is lost. It
+    asks for the disk's name again, unless -y is given, and twice for a new
+    passphrase. Without the passphrase nobody can read the disk, and there is
+    no way round it if you forget it.
+
+    The format is LUKS, so Linux opens these disks (cryptsetup), and INOS opens
+    Linux's if they use AES-XTS. Finding the key takes a few seconds: that is
+    what makes guessing slow. Only root may do this. The Disks app has Unlock
+    and Lock.
+
+EXAMPLES
+    umount /mnt/usb0p1; run cryptdisk format usb0p1
+    run cryptdisk open usb0p1
+    run cryptdisk close crypt0
+
+SEE ALSO
+    disk, mount, mkfs

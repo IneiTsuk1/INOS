@@ -9,14 +9,50 @@ From the bottom up:
                                          |
  block cache                          bcache.c   (read-ahead, write-back, flusher, mapped pages)
                                          |
- file systems   ext2.c + journal.c   fat.c     tmpfs.c     procfs.c
+ file systems   ext2.c + journal.c   fat.c   exfat.c   ext4.c, ntfs.c (read only)   tmpfs.c   procfs.c
                           \        |         |          /
  VFS                               vfs.c   (mount table, a lock per mount and per file)
                                          |
  callers              system calls, the shell, ELF loading, swap, mmap
 ```
 
-`storage.c` ties them together at boot and for the `mount` command.
+`storage.c` ties them together at boot and for the `mount` command. `fsprobe.c`
+says what a disk holds and whose it is. An unlocked encrypted disk (`crypt.c`) is a
+block device on top of another one.
+
+## Whose disk it is
+
+A computer that inos starts on may have other systems on its disks. inos writes by
+itself only to what is **marked** as its own. The mark is the file system's label,
+which every system shows and can set:
+
+| Label | On | What inos does |
+| --- | --- | --- |
+| `inos-root` | ext2, ext3 | Starts from it (`/`) |
+| `inos-data` | ext2, ext3, FAT32, exFAT | Mounts it to read and write: the first FAT32 at `/fat`, others at `/mnt/NAME` |
+| anything else, or none | whatever inos knows | Mounts it at `/mnt/NAME` to **read only** |
+
+Capitals make no difference, since FAT has only those. To mark a disk from Linux:
+`e2label /dev/sdX1 inos-data`, `fatlabel /dev/sdX1 INOS-DATA` or
+`exfatlabel /dev/sdX1 inos-data`. `/bin/mkfs` makes a new disk that is marked.
+
+- **Without a root disk** inos says so, and says how to mark one. It does not try the
+  others. `root=vda1` on the kernel's command line (`limine.conf`) starts from that disk,
+  marked or not.
+- **When asked**, by root, another system's disk can be changed until it is unmounted:
+  `mount -w vda1 /mnt/x`, or **Allow changes** in the Disks app. `mount -r` is the
+  other way round. NTFS and ext4 stay read-only: there is no code that writes them.
+- **Set-user-id programs** on a disk that is not marked run as whoever starts them.
+- A stick with an old label is somebody else's too, also one that an older inos used.
+
+Read-only is kept at two levels. The VFS refuses changes with `EROFS`. Below
+it `blockdev_write` refuses any device that has not been opened to write
+(`blockdev.may_write`), so a mistake in a file system driver cannot get
+through either. "Read-only" also means no small changes: no mount count, no dirty mark, no
+replay of a journal. `make disktest` boots inos beside a disk with FAT32, ext4, ext3
+and NTFS, uses all four, and compares every byte afterwards.
+
+`/proc/volumes` has a line `holds NAME TYPE inos|other` for each of them.
 
 ## Block devices (`blockdev.h`)
 
@@ -78,8 +114,8 @@ disk is idle and keeps others out meanwhile (`flush_alone`).
 ## Partitions (`partition.c`, item 45)
 
 When a whole disk is added, sector 0 is read. 55 AA at its end and valid
-boot flags mean an MBR (a FAT boot sector also ends with 55 AA, so one
-whose type text says FAT is left alone). Type 0xEE means GPT: the header in
+boot flags mean an MBR (the boot sectors of FAT, NTFS and exFAT also end with
+55 AA, so one that names such a file system is left alone). Type 0xEE means GPT: the header in
 sector 1 says where its table is. Each partition becomes a block device
 named after the disk (`ata0p1`, `vda1`). Extended MBR partitions are not
 followed. The CRCs in a GPT are not checked.
@@ -205,6 +241,47 @@ again and ignores one without its commit block. `sync`, `umount` and
 - **Big sectors** (item 88): the boot sector's numbers may count sectors of
   512 to 4096 bytes.
 
+### ext4, and other systems' ext2 and ext3 (`ext4.c`)
+
+A reader: it has no code that writes. `ext2.c` keeps the disks that inos may
+change; everything else of that family comes here, because `ext2.c` replays the journal and
+marks the disk when it mounts it.
+
+- It knows extents, 64-bit block numbers, inline data, big directories (read in
+  order, without the index), `meta_bg`, `flex_bg`, checksums (not checked), and
+  symbolic links as `ext2.c` does.
+- **After a crash** the newest changes are only in the journal. They are not put in
+  their places. The driver remembers which blocks the journal has newer copies of
+  and reads those from there, so the files are right and the disk stays as it was.
+- A disk with a feature that changes how files are read and that we do not know is
+  refused, by name. Encrypted directories and files give an error.
+
+### NTFS (`ntfs.c`)
+
+A reader too. Files of any size, sparse and compressed ones, names in any
+language. The file system's own files (`$MFT` and so on) are left out. Records are checked with their update
+sequence, so a half-written one is an error, not wrong data. Not read: encrypted
+files, and those that Windows keeps elsewhere (files that are only in OneDrive, or
+packed by "CompactOS"): opening one gives an error. The owner and rights are not
+Windows' own: all of it is root's, and everyone can read it.
+
+A Windows that went to sleep instead of shutting down ("fast startup") may have
+newer changes in its memory image. inos shows what is on the disk.
+
+### exFAT (`exfat.c`)
+
+Reads and writes, since big sticks and memory cards come with it. Clusters up to
+32 MiB, names in any language with the disk's own table of capitals, files
+without a chain (contiguous) as well as with one. The dirty mark is set before the
+first change and cleared by a sync, as Windows and Linux do. There is no journal: after
+a power cut in the middle of a change, `fsck.exfat` may have to find lost clusters.
+
+### Names
+
+A name in inos has at most 63 bytes. Of a longer one on ext4, NTFS or exFAT the
+start is shown, as many whole characters as fit, and the file can be opened by that. If
+two begin alike, that is the first of them.
+
 ### tmpfs (item 46)
 
 Files in kernel memory (at most 16 MiB in all), mounted at `/tmp`. Nodes
@@ -248,6 +325,42 @@ memory (`print_into_start`).
   `sync` (the command and the system call), `shutdown`, `reboot` and the end of the self-test call
   `storage_sync`, which also flushes the cache and the disks' own caches.
 
+## Encrypted disks
+
+inos opens and makes disks in **LUKS**, Linux's format, so `cryptsetup` opens what
+inos made and the other way round. `/bin/cryptdisk` and the Disks app do it:
+
+```
+cryptdisk format vdb        make vdb an encrypted disk: what was on it is lost
+cryptdisk open vdb          ask for the passphrase; it is then mounted at /mnt/crypt0
+cryptdisk close crypt0      unmount it and lock it again
+```
+
+The work is split so that the kernel has little of it:
+
+- **`cryptdisk`** (`user/cryptdisk`) reads the header, LUKS1 or LUKS2, and makes the key
+  from the passphrase: Argon2id, Argon2i or PBKDF2. A new disk gets LUKS2 with
+  Argon2id and an eighth of the computer's memory (32 to 256 MiB), and an ext3
+  file system in it, marked `inos-data`. The passphrase never reaches the kernel.
+- **The kernel** (`crypt.c`, `aes.c`) gets the key and where the data is (`disk_crypt`,
+  system call 39), and shows a new disk, `crypt0`. Each sector is AES-XTS with its own
+  number (`aes-xts-plain64`, with 128 or 256 bits), Linux's default. `aes.c` has no tables and no
+  branches that depend on the key, so its timing says nothing about it. It does not
+  use the CPU's AES instructions, because they need registers that belong to the programs.
+
+What is in it follows the same rule about marks. While it is open, nobody can write to
+the disk under it. Closing it wipes the key, and has the block cache forget what was
+decrypted. If the stick is pulled out while it is open, the key goes too.
+
+What encryption is for: a disk that is lost or stolen while locked. While it is open,
+its files are protected by their permissions only. And:
+
+- Other ciphers than AES-XTS are refused, by name.
+- Changing or adding a passphrase needs `cryptsetup` on Linux.
+- `/`, the swap file and what a program copied elsewhere are not encrypted.
+- XTS hides contents, but does not notice when somebody changed them.
+- A forgotten passphrase cannot be got round. Nor can a damaged header, without a copy of it.
+
 ## Disks that are pulled out
 
 A USB stick can go at any moment (item 52). `usb_storage.c` then calls
@@ -278,7 +391,7 @@ is pulled out, `/` stays, and every call for it fails.
 | `disk` | every block device: size, KiB read and written, retries, failures, requests at once (and the most there were), interrupts or polled |
 | `disk fail DEV N` | make DEV's next N transfers fail (to test error handling) |
 | `mount` | the mounts |
-| `mount SRC PATH [TYPE]` | mount a device (`vda1`), `tmpfs` or `proc` at PATH; TYPE is ext2, fat32, tmpfs, proc or auto |
+| `mount SRC PATH [TYPE]` | mount a device (`vda1`), `tmpfs` or `proc` at PATH; TYPE is ext2, ext4, fat32, exfat, ntfs, tmpfs, proc or auto. Another system's disk can then only be read |
 | `umount PATH` | unmount (synced first) |
 | `sync` | put every change on the disks now |
 | `cache [writeback on\|off]` | cache figures; write-back or write-through |
@@ -290,7 +403,8 @@ is pulled out, `/` stays, and every call for it fails.
 
 `diskbench`, `filestress` and `mmaptest` are only on the test disk (`make run TESTS=1`).
 
-Programs have `/bin/mount` and `/bin/umount` (system calls 34 and 35), and people the Disks app ([apps.md](apps.md#disks)).
+Programs have `/bin/mount` (with `-w` and `-r`), `/bin/umount`, `/bin/mkfs` and `/bin/cryptdisk` (system calls 34 to 39),
+and people the Disks app ([apps.md](apps.md#disks)).
 
 ## Testing in QEMU
 
@@ -311,6 +425,18 @@ then `disk`, `mount`, and `ls /mnt`. For a disk with 4 KiB sectors add
 `,logical_block_size=4096,physical_block_size=4096` to the `nvme` or
 `virtio-blk-pci` device, and `4096` to `make_disk.py`'s arguments if it has
 a partition table.
+
+The new drivers have two tests of their own ([testing.md](testing.md#storage)):
+`make fstest` for the drivers on this computer, and `make disktest` for inos beside
+another system's disks. To see that by hand, give QEMU a disk of your own making:
+
+```bash
+truncate -s 64M other.img && mke2fs -t ext4 -L other other.img
+# add to QEMU: -drive id=o,file=other.img,format=raw,if=none -device virtio-blk-pci,drive=o
+```
+
+It shows as `vda`, `mount` says that it is read-only, `save /mnt/vda/x.txt hello` is refused, and `sha256sum
+other.img` gives the same before and after. Never try it with a real disk that has the only copy of something.
 
 `make crashtest` tries the journal ([`tests/crash.py`](../tests/crash.py)).
 QEMU logs every write and flush of two ext3 disks while `filestress` works

@@ -6,7 +6,7 @@
 #include <inos/errno.h>
 #include <inos/syscalls.h>
 
-/* Version 1.7 */
+/* Version 1.8 */
 _Static_assert(SYS_READ == 0, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_WRITE == 1, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_OPEN == 2, "the ABI changed (docs/abi.md)");
@@ -888,3 +888,38 @@ _Static_assert(AT_PAGESZ == 6, "the ABI changed (docs/abi.md)");
 _Static_assert(AT_BASE == 7, "the ABI changed (docs/abi.md)");
 _Static_assert(AT_ENTRY == 9, "the ABI changed (docs/abi.md)");
 _Static_assert(AT_SECURE == 23, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_MOUNT_FLAGS == 36, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_DISK_READ == 37, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_DISK_WRITE == 38, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_DISK_CRYPT == 39, "the ABI changed (docs/abi.md)");
+_Static_assert(MOUNT_WRITE == 1, "the ABI changed (docs/abi.md)");
+_Static_assert(MOUNT_READ_ONLY == 2, "the ABI changed (docs/abi.md)");
+_Static_assert(DISK_SECTORS_MAX == 128, "the ABI changed (docs/abi.md)");
+_Static_assert(DISK_CRYPT_OPEN == 1, "the ABI changed (docs/abi.md)");
+_Static_assert(DISK_CRYPT_CLOSE == 2, "the ABI changed (docs/abi.md)");
+_Static_assert(DISK_CRYPT_READ_ONLY == 1, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(struct disk_crypt) >= 144, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct disk_crypt, size) == 0, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct disk_crypt *)0)->size) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct disk_crypt, action) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct disk_crypt *)0)->action) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct disk_crypt, disk) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct disk_crypt *)0)->disk) == 16, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct disk_crypt, name) == 24, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct disk_crypt *)0)->name) == 16, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct disk_crypt, start) == 40, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct disk_crypt *)0)->start) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct disk_crypt, sectors) == 48, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct disk_crypt *)0)->sectors) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct disk_crypt, first) == 56, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct disk_crypt *)0)->first) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct disk_crypt, sector_size) == 64, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct disk_crypt *)0)->sector_size) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct disk_crypt, flags) == 68, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct disk_crypt *)0)->flags) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct disk_crypt, key_bytes) == 72, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct disk_crypt *)0)->key_bytes) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct disk_crypt, reserved) == 76, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct disk_crypt *)0)->reserved) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct disk_crypt, key) == 80, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct disk_crypt *)0)->key) == 64, "the ABI changed (docs/abi.md)");

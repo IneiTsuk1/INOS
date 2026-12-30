@@ -17,6 +17,8 @@ request.
 | `make HEAPDEBUG=1 selftest` | 4 min | Misuse of kernel memory: overruns, use after free, double frees |
 | `make stress` | 1.5 min | Races, and memory that is not given back |
 | `make storagetest` | 1.5 min | Files that change under load, after a crash or on a damaged disk |
+| `make fstest` | 1 min | Files of other systems that are read wrong, exFAT disks that others would find broken, encrypted disks that `cryptsetup` does not open, and damaged disks that crash a driver |
+| `make disktest` | 2 min | A byte that inos changes on another system's disk without being asked |
 | `make secureboottest` | 15 s | A link in the Secure Boot chain that lets something through ([secure-boot.md](secure-boot.md)) |
 | `make usbtest` | 2 min | What goes wrong when USB devices are plugged in and pulled out, and behind hubs |
 | `make faultytest` | 5 min | What a device can do to the kernel by saying what is not true |
@@ -169,6 +171,17 @@ makes the same random devices again.
 `tests/crash.py` (`make crashtest`) goes further for the journal: it notes every
 write to a disk, builds what the disk would hold after a power cut at many
 moments, and checks each with `e2fsck` and with inos ([storage.md](storage.md)).
+
+`tests/fstest.py` (`make fstest`) runs the kernel's drivers for ext4, NTFS and exFAT, and
+`cryptdisk`'s part of encrypted disks, as programs on this computer (`tests/fs/`), with sanitizers. It makes
+disks with Linux's tools, fills them through Linux, and compares every name, size
+and byte. Then it damages them at random. It mounts disk images, so it needs root's rights (it uses `sudo`), and
+`ntfs-3g exfatprogs exfat-fuse cryptsetup-bin`.
+
+`tests/disktest.py` (`make disktest`) boots inos beside a disk with FAT32, ext4, ext3 and NTFS.
+`ONLY="beside alone asked crypt window"` chooses parts: all files read right and not a byte of the disk
+changed; no root disk marked; `mount -w` and `root=`; encrypted disks; and the Disks app.
+Needs `ntfs-3g exfatprogs cryptsetup-bin`.
 
 `SEED=N` chooses the moments of `storagetest.py`'s crashes, and of `usbtest.py`'s pulls, again.
 

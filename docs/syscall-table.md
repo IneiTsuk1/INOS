@@ -41,8 +41,12 @@ GitHub Actions, fails when it is out of date.
 | 31 | `SYS_POLL` | `poll` | 3 | `sys_poll` | [src/sys_file.c](../src/sys_file.c) | yes |
 | 32 | `SYS_IOCTL` | `ioctl` | 3 | `sys_ioctl` | [src/sys_device.c](../src/sys_device.c) | partial |
 | 33 | `SYS_STATVFS` | `statvfs` | 2 | `sys_statvfs` | [src/sys_fs.c](../src/sys_fs.c) | yes |
-| 34 | `SYS_MOUNT` | `mount` | 3 | `sys_mount` | [src/sys_fs.c](../src/sys_fs.c) | inos's own |
+| 34 | `SYS_MOUNT` | `mount` | 0 | `sys_mount` | [src/sys_fs.c](../src/sys_fs.c) | inos's own |
 | 35 | `SYS_UMOUNT` | `umount` | 1 | `sys_umount` | [src/sys_fs.c](../src/sys_fs.c) | inos's own |
+| 36 | `SYS_MOUNT_FLAGS` | `mount_flags` | 4 | `sys_mount_flags` | [src/sys_fs.c](../src/sys_fs.c) | inos's own |
+| 37 | `SYS_DISK_READ` | `disk_read` | 0 | `sys_disk_read` | [src/sys_fs.c](../src/sys_fs.c) | inos's own |
+| 38 | `SYS_DISK_WRITE` | `disk_write` | 0 | `sys_disk_write` | [src/sys_fs.c](../src/sys_fs.c) | inos's own |
+| 39 | `SYS_DISK_CRYPT` | `disk_crypt` | 1 | `sys_disk_crypt` | [src/sys_fs.c](../src/sys_fs.c) | inos's own |
 | 40 | `SYS_EXIT` | `exit` | 1 | `sys_exit` | [src/sys_proc.c](../src/sys_proc.c) | yes |
 | 41 | `SYS_FORK` | `fork` | 0 | `sys_fork` | [src/sys_proc.c](../src/sys_proc.c) | yes |
 | 42 | `SYS_EXECVE` | `execve` | 3 | `sys_execve` | [src/sys_proc.c](../src/sys_proc.c) | yes |

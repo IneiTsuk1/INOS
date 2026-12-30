@@ -27,6 +27,7 @@ again, or it does not count. A program can always skip the library and make the
 | A mapped file or shared memory | The bytes, at any time | The kernel copies before it looks, and never puts anything of its own in such pages |
 | A descriptor from another program (channels, Unix sockets) | Which open file | It keeps the rights it was opened with. Channels and sockets cannot be passed on, so no two can keep each other alive |
 | `futex` | The address | The word is read through `copy_from_user`; the queue is found by address space or physical page, so no program can wake another that it shares no memory with |
+| `disk_crypt` | A key, and where the data is | `CAP_MOUNT`. The structure is copied once; the start and length must be inside the disk, and the sizes ones that exist. The kernel's copies of the key are wiped |
 | The network card, USB, disks | What the other side sends | Not from programs: [network.md](network.md), [hardware.md](hardware.md), [storage.md](storage.md) |
 
 | A kernel module (`module_load`) | The file, and when | `CAP_MODULES`; then the signature over the whole file, checked on the kernel's own copy, before a byte of it is believed ([modules.md](modules.md)). It becomes part of the kernel, so whoever has the key is trusted with everything |
@@ -61,7 +62,7 @@ counts in `kernel_faults` in `/proc/stat`.
 | `kill`, `setpriority`, `sched_setaffinity` | The same user, or `CAP_PROCESSES` |
 | `setpgid` | Oneself or a child, in the same session, into a group of that session |
 | `setuid` and its kind | Back to one's real id, or `CAP_USERS` |
-| `mount`, `umount`, `net_configure`, `net_renew`, `reboot`, `display_open`, `module_load`, `module_unload` | One capability each |
+| `mount`, `umount`, `disk_read`, `disk_write`, `disk_crypt`, `net_configure`, `net_renew`, `reboot`, `display_open`, `module_load`, `module_unload` | One capability each |
 | Memory calls | Only one's own memory |
 | `ptrace` | Who has all the rights of the other program already: the same user, or root with every capability; no app on another app ([debugger.md](debugger.md#who-may)) |
 | Shared memory, channels and Unix sockets by name | The object's mode; for a channel anyone, and the server asks `channel_peer` who it is, and `channel_app` which app |

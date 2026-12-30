@@ -101,6 +101,11 @@ static const struct pointer {
     { SYS_IOCTL, "ioctl TIOCSWINSZ", 2, IN, sizeof(struct winsize), { A_PTY, TIOCSWINSZ, 0 } },
     { SYS_STATVFS, "statvfs", 1, OUT, 56, { A_PATH, 0 } },
     { SYS_MOUNT, "mount's source", 0, IN, 0, { 0, A_PATH, 0 } },
+    { SYS_MOUNT_FLAGS, "mount_flags's source", 0, IN, 0, { 0, A_PATH, 0, 0 } },
+    { SYS_DISK_READ, "disk_read's name", 0, IN, 0, { 0, 0, 1, A_BUFFER } },
+    { SYS_DISK_WRITE, "disk_write's name", 0, IN, 0, { 0, 0, 1, A_BUFFER } },
+    { SYS_DISK_WRITE, "disk_write", 3, IN, 512, { A_PATH, 0, 1, 0 } },
+    { SYS_DISK_CRYPT, "disk_crypt", 0, IN | SIZED, sizeof(struct disk_crypt), { 0 } },
     { SYS_UMOUNT, "umount", 0, IN, 0, { 0 } },
     { SYS_MODULE_LOAD, "module_load", 0, IN, 0, { 0 } },
     { SYS_MODULE_UNLOAD, "module_unload", 0, IN, 0, { 0 } },
@@ -491,6 +496,39 @@ static void group_processes(void) {
 static volatile int go, shared_fd;
 static int results[4];
 
+/* ---- Disks themselves -------------------------------------------------------- */
+
+/* ata0 is the disk that INOS runs from. */
+static void group_disks(void) {
+    static uint8_t sector[512];
+    check(disk_read("ata0", 1, 1, sector) == 1, "disk_read of a sector");
+    check(CALL(SYS_DISK_READ, "ata0", 1, 1, 0xFFFFFFFF80000000ull, 0) == -EFAULT, "disk_read into the kernel: EFAULT");
+    check(CALL(SYS_DISK_READ, "ata0", 1, DISK_SECTORS_MAX + 1, sector, 0) == -EINVAL, "disk_read of too much: EINVAL");
+    check(CALL(SYS_DISK_READ, "ata0", 1, (1ll << 32) + 1, sector, 0) == -EINVAL, "disk_read of a count past 32 bits: EINVAL");
+    check(CALL(SYS_DISK_READ, "ata0", UINT64_MAX, 1, sector, 0) == -EINVAL, "disk_read past the end: EINVAL");
+    check(CALL(SYS_DISK_READ, "ata0", UINT64_MAX, 2, sector, 0) == -EINVAL, "disk_read around the end of all numbers: EINVAL");
+    check(disk_read("nosuch", 0, 1, sector) < 0 && errno == ENODEV, "disk_read of no disk: ENODEV");
+    check(disk_write("ata0", 1, 1, sector) < 0 && errno == EBUSY, "disk_write to a mounted disk: EBUSY");
+    struct disk_crypt a = { .size = sizeof(a), .action = DISK_CRYPT_OPEN, .disk = "ata0", .sectors = 8, .sector_size = 512, .key_bytes = 64 };
+    check(disk_crypt(&a) < 0 && errno == EBUSY, "disk_crypt of a mounted disk: EBUSY");
+    a.key_bytes = UINT32_MAX;
+    check(disk_crypt(&a) < 0 && errno == EINVAL, "disk_crypt with a key that is too long: EINVAL");
+    a.action = 77;
+    check(disk_crypt(&a) < 0 && errno == EINVAL, "disk_crypt that does nothing known: EINVAL");
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (setgid(NOBODY) != 0 || setuid(NOBODY) != 0) _exit(5);
+        if (disk_read("ata0", 1, 1, sector) >= 0 || errno != EPERM) _exit(1);
+        if (disk_write("ata0", 1, 1, sector) >= 0 || errno != EPERM) _exit(2);
+        if (disk_crypt(&a) >= 0 || errno != EPERM) _exit(3);
+        if (mount_flags("ata0", "/tmp/m", NULL, MOUNT_WRITE) >= 0 || errno != EPERM) _exit(4);
+        _exit(0);
+    }
+    int status;
+    waitpid(pid, &status, 0);
+    check(status == 0, "all of them for a user without rights: EPERM");
+}
+
 static void *bind_one(void *arg) {
     long i = (long)arg;
     while (!go) { }
@@ -583,7 +621,7 @@ static int read_stdin(long size) {
 
 static const struct { const char *name; void (*run)(void); bool nobody; } groups[] = {
     { "pointers", group_pointers, false }, { "paths", group_paths, true }, { "offsets", group_offsets, false },
-    { "ranges", group_ranges, true }, { "shared", group_shared, false }, { "processes", group_processes, false },
+    { "ranges", group_ranges, true }, { "shared", group_shared, false }, { "processes", group_processes, false }, { "disks", group_disks, false },
     { "threads", group_threads, true },
 };
 

@@ -560,6 +560,17 @@ cat /proc/volumes | grep "mount ata0 ext2"
 run mount > /tmp/p.txt; grep "/tmp  (tmpfs on tmpfs)" /tmp/p.txt
 cat /proc/cmdline | grep selftest
 run umount /nosuch 2> /tmp/e.txt; grep "nothing is mounted there" /tmp/e.txt
+# Whose the disks are, and that nobody writes on one in use (docs/storage.md)
+cat /proc/volumes | grep "holds ata0 ext3 inos"
+run mount -r nvme0 /mnt/again
+cat /mnt/again/new.txt | grep "to NVMe"
+save /mnt/again/no.txt no 2> /tmp/e.txt; grep "Could not create" /tmp/e.txt
+umount /mnt/again
+run mount nvme0 /mnt/nvme0
+save /mnt/nvme0/yes.txt it can be changed; cat /mnt/nvme0/yes.txt | grep "can be changed"
+run mkfs -y ata0 2> /tmp/e.txt; grep "in use" /tmp/e.txt
+run cryptdisk format -y ata0 2> /tmp/e.txt; grep "in use" /tmp/e.txt
+run cryptdisk open nvme0 2> /tmp/e.txt; grep "nvme0: it is in use" /tmp/e.txt
 run admintest
 # Kernel modules: /etc/modules loaded one, and only signed ones load
 cat /proc/modules | grep "uuid "

@@ -136,7 +136,7 @@ the one capability (`CAP_` in `include/inos/abi.h`) that the action needs.
 | `CAP_USERS` | `users` | `setuid`, `setgid` and the like, to anyone |
 | `CAP_PROCESSES` | `processes` | Signals to, and the priority and CPUs of, other users' programs |
 | `CAP_RESOURCES` | `resources` | A priority above normal, a CPU reservation, and a higher hard or CPU limit |
-| `CAP_MOUNT` | `mount` | `mount`, `umount` |
+| `CAP_MOUNT` | `mount` | `mount`, `umount`; `disk_read`, `disk_write` and `disk_crypt`: the disks themselves, and so every file on them ([storage.md](storage.md#encrypted-disks)) |
 | `CAP_NETWORK` | `network` | `net_configure`, `net_renew` |
 | `CAP_POWER` | `power` | `reboot` |
 | `CAP_DISPLAY` | `display` | `display_open`; and the desktop lets it manage another user's windows |

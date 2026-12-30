@@ -22,7 +22,7 @@ part of it is explained step by step there.
 | Interrupts and time | Local APIC timer on each CPU, calibrated against the HPET or the ACPI PM timer, I/O APIC routing, MSI and MSI-X, interrupt balancing, RTC clock |
 | Tasks | Kernel threads, preemptive scheduling with a run queue per CPU, sleep, spinlocks and mutexes |
 | Programs | User mode, ELF programs loaded from disk, each with its own address space; a table-driven system call layer with POSIX-style calls and error numbers ([docs/syscalls.md](docs/syscalls.md)): `fork` with copy-on-write, `execve` with `argv` and `envp`, `waitpid`, `mmap`/`mprotect`/`brk`, pipes, `poll`, `sigaction` with masks, stop and continue, job control in terminal windows, `/bin/debug` with breakpoints and line-by-line steps ([docs/debugger.md](docs/debugger.md)), threads with futexes, floating point (each thread's x87, SSE and AVX state is saved); a C library with the standard and POSIX headers, buffered `FILE`s, exact floating-point `printf`, `strtod`, `scanf` and maths; a POSIX-style `/bin/sh` whose pipelines really run at once; the usual tools (`ls`, `grep`, `sort`, `cp` ...) as programs; Lua 5.4 ([docs/userland.md](docs/userland.md)); and shared libraries with `dlopen` for programs that want them ([docs/shared-libraries.md](docs/shared-libraries.md)) |
-| Storage | Block devices for IDE (DMA), virtio-blk, AHCI (NCQ) and NVMe (a queue per CPU) disks with queued requests and MSI-X, sectors of 512 bytes to 4 KiB, MBR and GPT partitions, retries and read-only after disk errors; a block cache with read-ahead and write-back, whose pages mapped files share; read/write ext2 (with ext3's journal) and FAT32 (long names), tmpfs at `/tmp`, `/proc`; a virtual file system with a lock per mount and per file, `mount`/`umount`, clean/dirty marks checked at boot ([docs/storage.md](docs/storage.md)); file descriptors, tar |
+| Storage | Block devices for IDE (DMA), virtio-blk, AHCI (NCQ) and NVMe (a queue per CPU) disks with queued requests and MSI-X, sectors of 512 bytes to 4 KiB, MBR and GPT partitions, retries and read-only after disk errors; a block cache with read-ahead and write-back, whose pages mapped files share; read/write ext2 (with ext3's journal), FAT32 (long names) and exFAT, read-only ext4 and NTFS; other systems' disks are left as they are unless you allow changes; encrypted disks (LUKS); tmpfs at `/tmp`, `/proc`; a virtual file system with a lock per mount and per file, `mount`/`umount`, clean/dirty marks checked at boot ([docs/storage.md](docs/storage.md)); file descriptors, tar |
 | Shell | Line editing and history, pipes whose commands run at once, redirection, variables, `man`, a full-screen text editor |
 | Security | Users and groups with ext2 permissions checked on every path, `login`, `su` and `passwd` with SHA-256-crypt hashes in `/etc/shadow`, set-user-id programs, capabilities that split root's power into parts, a versioned system call ABI ([docs/abi.md](docs/abi.md)), an audit of every way into the kernel ([docs/syscall-audit.md](docs/syscall-audit.md)) and a system call fuzzer in the self-test, stack canaries in the kernel and in programs, SMEP/SMAP, ASLR for programs and for the kernel itself (KASLR) ([docs/security.md](docs/security.md)); kernel modules that load only if they are signed ([docs/modules.md](docs/modules.md)), and an image for UEFI Secure Boot ([docs/secure-boot.md](docs/secure-boot.md)); no page both writable and executable, an owner for every page, a guard page under every kernel stack ([docs/memory.md](docs/memory.md)) |
 | Apps | A file manager, a text editor, an image viewer, a calculator, a system monitor, a log viewer, a web browser (`https` and `http`) and an application manager; apps are packages with a manifest, icon and permissions that the kernel enforces, installed with `app` or by a double click ([docs/apps.md](docs/apps.md)); signed packages, catalogues, dependencies and upgrades that happen completely or not at all ([docs/packages.md](docs/packages.md)) |
@@ -104,7 +104,8 @@ that you started QEMU from. At its `root:/home>` prompt:
   disks at `/mnt/NAME`. `cat /proc/meminfo` and `ls /proc` show the
   kernel's state. `disk` lists the disks and partitions, `mount` the file
   systems; `mount vda1 /mnt/x` and `umount /mnt/x` add and take them
-  away, and `sync` puts every change on the disks now.
+  away, and `sync` puts every change on the disks now. Disks that are not
+  marked as inos's can only be read, unless you ask for more ([docs/storage.md](docs/storage.md#whose-disk-it-is)).
 - Tests and benchmarks (`run sysbench`, `run mmaptest` and other programs of `user/tests`) are on a disk of
   their own: `make run TESTS=1` starts inos with it.
 - With that disk, `run spin` and Ctrl+C: Ctrl+C sends SIGINT to the program and everything
@@ -209,6 +210,8 @@ Actions runs too:
 | `make usbtest` | USB devices that are plugged in and pulled out, and hubs |
 | `make faultytest` | USB devices and disks that lie to the kernel |
 | `make storagetest` | Disks under load, crashes, and damaged disks |
+| `make fstest` | ext4, NTFS, exFAT and encrypted disks, against Linux's own tools |
+| `make disktest` | That inos changes nothing on other systems' disks |
 | `make panictest` | Every way the kernel can panic, and what it says then |
 | `make crashtest` | The ext2 journal after a power cut at many moments |
 | `make upgradecrashtest` | Apps after a power cut in the middle of their upgrade |
