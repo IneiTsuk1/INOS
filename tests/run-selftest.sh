@@ -5,9 +5,10 @@
 # QEMU's isa-debug-exit device turns the kernel's verdict into QEMU's exit
 # code: 1 means every line passed, 3 means one failed. Anything else
 # (124 from timeout, 0 from a crash or reboot) is a failure too.
+# A run takes 220 to 290 s on GitHub's machines (2026-12-30), more with KVM than without.
 log=$1
 shift
-timeout "${SELFTEST_TIMEOUT:-300}" qemu-system-x86_64 "$@" > "$log" 2>&1
+timeout "${SELFTEST_TIMEOUT:-420}" qemu-system-x86_64 "$@" > "$log" 2>&1
 code=$?
 cat "$log"
 echo
@@ -23,7 +24,7 @@ case $code in
          fi
          echo "Self-test FAILED: these lines did not succeed:"
          grep "selftest: FAILED" "$log" ;;
-    124) echo "Self-test FAILED: QEMU did not finish in ${SELFTEST_TIMEOUT:-300} s (hang?)" ;;
+    124) echo "Self-test FAILED: QEMU did not finish in ${SELFTEST_TIMEOUT:-420} s (hang?)" ;;
     *)   echo "Self-test FAILED: QEMU exited with code $code (crash or reboot?)" ;;
 esac
 exit 1
