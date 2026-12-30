@@ -240,7 +240,8 @@ swap file when free memory falls below 2 MiB: private 4 KiB pages (heap,
 stack, private mappings), recently used ones last; never shared, locked or
 2 MiB pages. Programs with threads too: whoever needs memory holds the
 other program's `vm_mutex` while it takes the pages, and only if it is free
-(waiting for it could deadlock). A page in swap is a non-present entry with `PTE_SWAP` (bit 11)
+(waiting for it could deadlock). A program with one thread must be out of its system
+calls and page faults (`in_syscall`, `in_fault`), as one that computes is. A page in swap is a non-present entry with `PTE_SWAP` (bit 11)
 and its slot number. `fork` shares slots; whichever process touches the page
 first reads its own copy back.
 
@@ -322,7 +323,7 @@ accounts.
 | 134 | `clock_nanosleep` | partial | As `nanosleep`. Also takes `TIMER_ABSTIME` |
 | 135 | `sysinfo(info)` | yes | Uptime, RAM, threads and CPUs |
 | 136 | `getrandom(buf, n, flags)` | yes | The kernel's generator, good enough for keys ([security.md](security.md#random-numbers)). At most 256 bytes per call |
-| 137 | `reboot(cmd)` | yes | `RB_AUTOBOOT` or `RB_POWER_OFF`, with `CAP_POWER`, as root has. inos adds `RB_SOON_OFF` and `RB_SOON_RESTART`: only announce it, so that the screen shows a picture when the desktop goes |
+| 137 | `reboot(cmd)` | yes | `RB_AUTOBOOT` or `RB_POWER_OFF`, with `CAP_POWER`, as root has. inos adds `RB_SOON_OFF` and `RB_SOON_RESTART`: only announce it, so that the screen shows a picture when the desktop goes. `RB_SLEEP`: sleep until somebody wakes the machine ([power.md](power.md)), then 0; `EBUSY` if it sleeps already or a program could not be stopped |
 | 138 | `log_write(message)` | inos's own | One message for the system log ([logging.md](logging.md)): a `struct log_message`. The kernel adds who and when. `EINVAL` for an empty text, one over `LOG_TEXT_MAX`, or a level or flag that does not exist; `EAGAIN` after too many in a short time |
 | 139 | `log_read(query)` | inos's own | The messages from number `from` on that the caller may see, as many `struct log_record`s as fit in `room` (at least `LOG_RECORD_MAX`). Returns the bytes, 0 if there are no more, and sets `from` to where to go on. Never waits |
 

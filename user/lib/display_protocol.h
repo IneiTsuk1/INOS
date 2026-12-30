@@ -98,7 +98,7 @@ enum display_message_type {
     DISPLAY_NOTICES    = 114,   /* gives a DISPLAY_LINE for each notification, newest
                                    first: id; x: how many seconds ago; text as in
                                    DISPLAY_NOTIFY                                 */
-    DISPLAY_SESSION    = 115,   /* key: how to end, from session.h                */
+    DISPLAY_SESSION    = 115,   /* key: how to end, or sleep, from session.h      */
     DISPLAY_PANELS     = 116,   /* gives a DISPLAY_LINE for each, for tests       */
     DISPLAY_DISMISS    = 117,   /* id: forget this notification, or 0: all; key 1: and
                                    show the window of who sent it                 */

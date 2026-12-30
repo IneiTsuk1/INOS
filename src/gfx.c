@@ -12,6 +12,7 @@ static struct canvas back;          /* the back buffer: in RAM, same size     */
 static bool have_screen;
 static const char *going_down;      /* what gfx_end shows, or NULL           */
 static bool in_use;                 /* someone has taken over the screen     */
+static volatile bool dark;          /* gfx_dark: the machine sleeps             */
 static volatile bool stopped;       /* gfx_stop: the kernel is halting       */
 
 /* The mouse pointer (step 53): an arrow, X for black, . for white, and
@@ -236,12 +237,25 @@ void gfx_boot_splash(void) {
 void gfx_going_down(const char *note) {
     const char *before = __atomic_exchange_n(&going_down, note, __ATOMIC_ACQ_REL);
     /* Not going down after all: the text console was waiting for this. */
-    if (before && note == NULL && !__atomic_load_n(&in_use, __ATOMIC_ACQUIRE)) console_pause(false);
+    if (before && note == NULL && !__atomic_load_n(&in_use, __ATOMIC_ACQUIRE) && !dark) console_pause(false);
 }
 
 void gfx_wait_gone(void) {
     if (__atomic_load_n(&going_down, __ATOMIC_ACQUIRE) == NULL) return;
     for (int i = 0; i < 100 && __atomic_load_n(&in_use, __ATOMIC_ACQUIRE); i++) thread_sleep(10);
+}
+
+void gfx_dark(bool on) {
+    if (!have_screen || stopped) return;
+    if (on) {
+        console_pause(true);
+        dark = true;
+        gfx_fill(&screen, 0, 0, screen.width, screen.height, 0);
+        return;
+    }
+    dark = false;
+    if (__atomic_load_n(&in_use, __ATOMIC_ACQUIRE)) gfx_present_all();
+    else console_pause(false);
 }
 
 void gfx_stop(void) {
@@ -297,7 +311,7 @@ struct canvas *gfx_begin(void) {
 
 /* Draw the part of the arrow that lies inside the rectangle, on the screen. */
 static void draw_cursor_in(int x, int y, int w, int h) {
-    if (!cursor_visible || stopped) return;
+    if (!cursor_visible || stopped || dark) return;
     for (int row = 0; row < CURSOR_H; row++) {
         int sy = cursor_y + row;
         if (sy < y || sy >= y + h || sy >= screen.height) continue;
@@ -311,7 +325,7 @@ static void draw_cursor_in(int x, int y, int w, int h) {
 }
 
 void gfx_present(int x, int y, int w, int h) {
-    if (stopped || !clip(&back, &x, &y, &w, &h)) return;
+    if (stopped || dark || !clip(&back, &x, &y, &w, &h)) return;
     for (int row = y; row < y + h; row++) {
         copy_pixels(screen.pixels + (size_t)row * screen.pitch + x,
                     back.pixels + (size_t)row * back.pitch + x, (size_t)w);
@@ -337,7 +351,8 @@ void gfx_present_all(void) {
 void gfx_end(void) {
     const char *note = __atomic_load_n(&going_down, __ATOMIC_ACQUIRE);
     cursor_visible = false;
-    if (note == NULL) console_pause(false);     /* it draws all its text again */
+    if (dark) { }                               /* gfx_dark does it later */
+    else if (note == NULL) console_pause(false);     /* it draws all its text again */
     else if (!stopped) draw_splash(note);
     __atomic_store_n(&in_use, false, __ATOMIC_RELEASE);
 }

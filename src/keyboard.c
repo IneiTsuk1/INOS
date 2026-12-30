@@ -6,6 +6,7 @@
 #include "irq.h"
 #include "thread.h"
 #include "lock.h"
+#include "suspend.h"
 #include "inos/abi.h"
 
 #define KEYBOARD_DATA 0x60
@@ -131,7 +132,24 @@ void keyboard_set_event_sink(keyboard_event_sink new_sink) {
     __atomic_store_n(&event_sink, new_sink, __ATOMIC_RELEASE);
 }
 
+/* The key that woke the machine is for nobody else, and neither are its repeats
+   and its release. */
+static bool wakes_machine(const struct key_event *e) {
+    static volatile uint8_t waking;             /* its usage, while it is held */
+    if (e->state == INPUT_PRESSED) {
+        bool woke = suspend_input("a key was pressed");
+        if (woke) waking = e->code;
+        else if (e->code == waking) waking = 0;
+        return woke;
+    }
+    if (e->state == INPUT_REPEATED && suspend_active()) return true;    /* held since before */
+    if (e->code != waking || waking == 0) return false;
+    if (e->state == INPUT_RELEASED) waking = 0;
+    return true;
+}
+
 void keyboard_event(const struct key_event *e) {
+    if (wakes_machine(e)) return;
     keyboard_event_sink to = __atomic_load_n(&event_sink, __ATOMIC_ACQUIRE);
     if (to) {
         to(e);

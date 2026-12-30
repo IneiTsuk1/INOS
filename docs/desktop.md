@@ -81,7 +81,7 @@ windows and shortcuts work without it.
 - **The launcher** (`user/launcher.c`): the INOS button, the first button in the
   dock or the Windows key (PS/2 or USB) opens it. Type to search, choose with the
   arrows or the mouse, Enter starts, Esc clears the search and then closes. At the
-  left are Log out, Restart, Shut down, and for root in recovery mode Text console; the search
+  left are Log out, Sleep, Restart, Shut down, and for root in recovery mode Text console; the search
   finds those too.
 
 The launcher has the installed apps ([apps.md](apps.md)), looked up each time it opens, and the

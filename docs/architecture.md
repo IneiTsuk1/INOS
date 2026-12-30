@@ -123,6 +123,8 @@ instead, and ends QEMU with the verdict.
   (`kill_pending`), sleepers in an interruptible wait are woken, and the
   thread ends itself on its way out, holding nothing. Only one that is in user
   mode and waits for its turn, or that just sleeps, ends on the spot.
+- When the machine sleeps, programs stop at the same place, on their way back to
+  user mode, where they hold nothing ([power.md](power.md)).
 
 ### Who runs first
 

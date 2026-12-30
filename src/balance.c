@@ -3,6 +3,7 @@
 #include "edu.h"
 #include "msix.h"
 #include "cpu.h"
+#include "suspend.h"
 #include "thread.h"
 #include "print.h"
 #include "tsc.h"
@@ -120,6 +121,7 @@ static void balance_thread(void *arg) {
     (void)arg;
     for (int round = 1;; round++) {
         thread_sleep(250);
+        if (suspend_active()) continue;         /* there is nothing to share out */
         thread_balance();
         if (round % 4) continue;
         measure();

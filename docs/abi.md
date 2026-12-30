@@ -118,3 +118,4 @@ build, on the compiler's own word.
 | 1.1 | `sched_setattr`, `sched_getattr` and `cpu_limit`, with `struct sched_attr`, the first structure that can grow; `SIGXCPU` |
 | 1.2 | `log_write` and `log_read`, with `struct log_message`, `struct log_query` and `struct log_record` |
 | 1.3 | `device_watch`, `audio_open` with `struct audio_format`, `audio_control` and `channel_app`; `DENY_MICROPHONE` |
+| 1.4 | `RB_SLEEP` for `reboot` |

@@ -60,6 +60,7 @@ static struct client {
 } clients[MAX_CLIENTS];
 static int wake[2];                 /* a pipe: signal handlers end poll with it */
 static volatile sig_atomic_t power; /* 0, SIGUSR1 (restart) or SIGUSR2 (off) */
+static bool sleep_asked;
 
 static void on_signal(int sig) {
     int error = errno;
@@ -437,6 +438,19 @@ static void power_down(bool restart) {
     fprintf(stderr, "init: the machine did not %s: %s\n", restart ? "restart" : "switch off", strerror(errno));
 }
 
+/* The machine sleeps until somebody wakes it. The clocks go on, but no program
+   ran: that time does not count for how long one may take. */
+static void sleep_now(void) {
+    int64_t before = now_ms();
+    if (reboot(RB_SLEEP) < 0) fprintf(stderr, "init: the machine did not sleep: %s\n", strerror(errno));
+    int64_t slept = now_ms() - before;
+    for (int i = 0; i < list.count; i++) {
+        services[i].started += slept;
+        services[i].next += slept;
+    }
+    for (int i = 0; i < MAX_CLIENTS; i++) clients[i].since += slept;
+}
+
 /* ---- Requests ---------------------------------------------------------------------------- */
 
 static const char *const state_names[] = {
@@ -511,6 +525,11 @@ static bool handle_request(struct client *c) {
     }
     if (m.type == INIT_RESTART_MACHINE || m.type == INIT_POWER_OFF) {
         power = m.type == INIT_RESTART_MACHINE ? SIGUSR1 : SIGUSR2;
+        answer(client, 0, "");
+        return true;
+    }
+    if (m.type == INIT_SLEEP) {
+        sleep_asked = true;
         answer(client, 0, "");
         return true;
     }
@@ -616,6 +635,10 @@ int main(int argc, char **argv) {
         if (power) {
             power_down(power == SIGUSR1);
             power = 0;                          /* still here: go on, so that `service` works */
+        }
+        if (sleep_asked) {
+            sleep_asked = false;
+            sleep_now();
         }
         while (step()) { }
         int wait = next_step();

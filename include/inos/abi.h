@@ -11,7 +11,7 @@
    when something that programs use changes or goes: then those built for the
    old one do not start. */
 #define INOS_ABI_MAJOR 1
-#define INOS_ABI_MINOR 3
+#define INOS_ABI_MINOR 4
 #define INOS_ABI_VERSION ((INOS_ABI_MAJOR << 16) | INOS_ABI_MINOR)
 
 /* ---- open, fcntl, access, lseek -------------------------------------------- */
@@ -300,6 +300,8 @@ struct sysinfo {
    a picture that says so when the desktop goes, instead of the text console. */
 #define RB_SOON_OFF     0x1A05000F
 #define RB_SOON_RESTART 0x1A050001
+/* Sleep: every program stands still. It returns when someone has pressed a key. */
+#define RB_SLEEP        0x1A050003
 
 /* ---- inos's own calls ------------------------------------------------------ */
 

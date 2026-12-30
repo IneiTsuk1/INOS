@@ -208,6 +208,7 @@ static int panel_request(struct client *c, struct display_message *m, struct dis
         for (int i = 0; panel_line(i, line.text, sizeof(line.text)); i++) if (!reply(c, &line)) return EPIPE;
         return 0;
     case DISPLAY_SESSION:
+        if (m->key == SESSION_SLEEP) return desktop_sleep();
         if (m->key != SESSION_DONE && m->key != SESSION_RESTART && m->key != SESSION_SHUT_DOWN &&
             m->key != SESSION_TEXT_CONSOLE) return EINVAL;
         if (m->key == SESSION_TEXT_CONSOLE && geteuid() != 0) return EPERM;     /* it is a root shell */

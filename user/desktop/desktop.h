@@ -319,5 +319,6 @@ bool part_runs(int which);          /* does the program of this panel run? */
 int64_t now_us(void);
 bool quitting(void);
 void desktop_quit(int code);        /* close every window, then end with this exit code */
+int desktop_sleep(void);            /* the machine sleeps, and then all goes on */
 void settings_reload(void);         /* the user changed them */
 extern bool login_screen;           /* only the login window: no panels, no boxes */

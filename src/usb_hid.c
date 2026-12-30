@@ -8,6 +8,7 @@
 #include "mutex.h"
 #include "print.h"
 #include "string.h"
+#include "suspend.h"
 #include "thread.h"
 #include "tsc.h"
 
@@ -35,6 +36,7 @@
 #define HID_SET_PROTOCOL 0x0B
 #define MAX_HID          8
 #define POLL_MS          4
+#define ASLEEP_POLL_MS   50             /* while the machine sleeps: it only has to notice a key */
 #define EMPTY_POLL_MS    100            /* while there is none */
 #define MOST_EMPTY       250            /* reports in a row with nothing in them, or that failed */
 #define REPEAT_DELAY_MS  500
@@ -190,7 +192,7 @@ static void hid_thread(void *arg) {
             }
         }
         mutex_unlock(&hids_lock);
-        thread_sleep(any ? POLL_MS : EMPTY_POLL_MS);
+        thread_sleep(!any ? EMPTY_POLL_MS : suspend_active() ? ASLEEP_POLL_MS : POLL_MS);
     }
 }
 

@@ -392,6 +392,19 @@ clocks | grep "Measured against: HPET"
 clocks test
 serial test
 acpi | grep "power button"
+# How fast the CPUs run is the host's business in a virtual machine; and
+# registers that no CPU has, which must not take the kernel down
+cat /proc/cpupower | grep "a virtual machine"
+cpupower fastest 2> /tmp/e.txt; grep "Usage: cpupower" /tmp/e.txt
+cpupower test
+# The machine sleeps for 2 seconds, and a program's two threads with it
+start suspendtest 4 /tmp/suspended
+sleep 1
+suspend 2
+sleep 3
+grep "slept once" /tmp/suspended
+suspend never 2> /tmp/e.txt; grep "Usage: suspend" /tmp/e.txt
+run logs -t power -n 1 | grep "Slept for 2 seconds, until the time was up"
 # What drivers count about their devices: these do nothing wrong
 drivers | grep "virtio-blk: 0 strikes"
 drivers | grep "xhci: 0 strikes"
