@@ -5,6 +5,7 @@
 #include "string.h"
 #include "syscall.h"
 #include "thread.h"
+#include "trace.h"
 #include "usercopy.h"
 #include "user.h"
 #include "inos/abi.h"
@@ -187,6 +188,22 @@ void signal_deliver_interrupted(struct interrupt_frame *frame, uint64_t number, 
         if (ready == 0) break;
         int sig = __builtin_ctz(ready) + 1;
         uint64_t handler = thread_process(t)->signal_actions[sig].handler;
+        bool passed = t->trace_passed & SIG_BIT(sig);           /* a debugger knows of it */
+        t->trace_passed &= ~SIG_BIT(sig);
+        bool ignored = handler == SIG_IGN || (handler == SIG_DFL && default_ignores(sig));
+        if (trace_active(thread_process(t)) && sig != SIGKILL && !(ignored && sig != SIGSTOP)) {
+            if (!passed) {
+                __atomic_and_fetch(&t->signals_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
+                trace_signal_self(sig);         /* it may come back, or another */
+                if (thread_killed_by(t)) exit_program_signal(thread_killed_by(t));
+                continue;
+            }
+            /* A stop is only for the debugger: it stops the program itself. */
+            if (default_stops(sig) && (handler == SIG_DFL || sig == SIGSTOP)) {
+                __atomic_and_fetch(&t->signals_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
+                continue;
+            }
+        }
         if (default_stops(sig) && (handler == SIG_DFL || sig == SIGSTOP)) {
             thread_stop_self(sig);              /* back here after SIGCONT */
             if (thread_killed_by(t)) exit_program_signal(thread_killed_by(t));
@@ -200,13 +217,15 @@ void signal_deliver_interrupted(struct interrupt_frame *frame, uint64_t number, 
             exit_program_signal(sig);
         }
         /* The handler's sigreturn goes to where the frame says now. */
+        if (t->frame_changed) restart = RESTART_NEVER;          /* by a debugger: it says where to go on */
         if (restart == RESTART_CALL && (thread_process(t)->signal_actions[sig].flags & SA_RESTART)) {
             call_again(frame, number);
         }
         if (!enter_handler(t, frame, sig)) exit_program_signal(SIGSEGV);   /* no stack left */
+        if (t->trace_step) trace_stepped(frame);    /* a step ends at the handler's start */
         return;                                 /* one handler at a time */
     }
-    if (restart != RESTART_NEVER) call_again(frame, number);
+    if (restart != RESTART_NEVER && !t->frame_changed) call_again(frame, number);
 }
 
 void signal_return(struct interrupt_frame *frame) {

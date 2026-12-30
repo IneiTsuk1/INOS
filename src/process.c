@@ -14,6 +14,7 @@
 #include "syscall_internal.h"
 #include "thread.h"
 #include "tlb.h"
+#include "trace.h"
 #include "user.h"
 #include "vfs.h"
 #include "vmm.h"
@@ -94,7 +95,9 @@ static void drop_child_record(struct thread *me, struct child_status *st) {
 bool process_is_child(struct thread *parent, int id) {
     bool found = false;
     lock_acquire(&process_lock);
-    for (const struct child_status *st = parent->children; st && !found; st = st->next) found = st->id == id;
+    for (const struct child_status *st = parent->children; st && !found; st = st->next) {
+        found = st->id == id && !st->attached;
+    }
     lock_release(&process_lock);
     return found;
 }
@@ -165,6 +168,9 @@ static void fork_child_entry(void *arg) {
     thread_current()->start_frame = NULL;
     kfree(arg);
     __asm__ volatile ("cli");
+    thread_current()->user_frame = &frame;
+    thread_check_limits();                      /* a debugger may have stopped it already */
+    trace_leave(&frame, false);
     enter_user_frame(&frame);
 }
 
@@ -192,6 +198,7 @@ int64_t process_fork(const struct interrupt_frame *frame) {
     }
     *start = *frame;
     start->rax = 0;                             /* the child's fork() returns 0 */
+    if (caller->trace_step) start->rflags &= ~0x100ull;     /* the debugger steps the parent only */
 
     struct thread *child = thread_create_paused(me->name, fork_child_entry, start);
     if (child == NULL) {
@@ -210,7 +217,7 @@ int64_t process_fork(const struct interrupt_frame *frame) {
     int pcid = 0;
     ok = child->address_space != 0 && (!tlb_have_pcid() || (pcid = pcid_alloc()) > 0);
     child->pcid = pcid > 0 ? pcid : 0;
-    ok = ok && vm_copy_areas(me, child);
+    ok = ok && vm_copy_areas(me, child) && trace_fork(me, child);
     vm_leave(me, locked);
     ok = ok && syscall_fork_files(me, child);
     if (ok && me->input) {                      /* piped input not read yet: a copy */
@@ -285,7 +292,7 @@ int64_t process_waitpid(int64_t id, int *status, int options) {
                 status_put(st);
                 return found;
             }
-            if (st->event == CHILD_STOPPED && (options & WUNTRACED)) {
+            if ((st->event == CHILD_STOPPED && (options & WUNTRACED)) || st->event == CHILD_TRACED) {
                 st->event = 0;
                 *status = (st->stop_signal << 8) | 0x7f;
                 lock_release(&process_lock);
@@ -349,7 +356,18 @@ void process_ended(struct child_status *st) {
     if (st == NULL) return;
     lock_acquire(&process_lock);
     st->done = true;
+    struct child_status *d = st->debugger;
+    if (d) {                                    /* its debugger waits for it too */
+        st->debugger = NULL;
+        d->program = NULL;
+        d->code = st->code;
+        d->signal = st->signal;
+        d->pgid = st->pgid;
+        d->done = true;
+        thread_signal(d->parent_id, SIGCHLD);
+    }
     tell_parent(st, false);
+    status_put(d);
     status_put(st);
 }
 
@@ -365,6 +383,120 @@ void process_continued(struct child_status *st) {
     st->event = CHILD_CONTINUED;
     tell_parent(st, true);
     status_put(st);                             /* the reference thread_signal took */
+}
+
+/* ---- For debuggers ----------------------------------------------------------- */
+
+static int64_t get_status(struct thread *t, void *arg) {
+    if (t->owner) return -EPERM;                /* a debugger names the program */
+    *(struct child_status **)arg = t->status;
+    return t->status ? 0 : -EPERM;
+}
+
+/* Program `id`'s own record. With process_lock held, until which it stays:
+   whoever ends the program takes the record from the thread first, and frees it
+   in process_ended. */
+static int64_t status_of(int id, struct child_status **st) {
+    *st = NULL;
+    return thread_with(id, get_status, st);
+}
+
+int64_t process_watch(struct thread *debugger, int id) {
+    struct child_status *own, *extra = kmalloc(sizeof(*extra));
+    if (extra == NULL) return -ENOMEM;
+    memset(extra, 0, sizeof(*extra));
+    lock_acquire(&process_lock);
+    int64_t error = status_of(id, &own);
+    if (!error && (own->watched || own->debugger)) error = -EPERM;
+    if (!error && own->parent_id == debugger->id) {
+        own->watched = true;
+    } else if (!error) {
+        *extra = (struct child_status){ .id = id, .parent_id = debugger->id, .refs = 2, .watched = true,
+                                        .attached = true, .program = own };
+        own->debugger = extra;
+        struct child_status **end = &debugger->children;
+        while (*end) end = &(*end)->next;
+        *end = extra;
+        extra = NULL;
+    }
+    lock_release(&process_lock);
+    kfree(extra);
+    return error;
+}
+
+int64_t process_watch_me(struct thread *me) {
+    lock_acquire(&process_lock);
+    struct child_status *st = me->status;
+    int64_t error = st == NULL || st->watched || st->debugger ? -EPERM : 0;
+    if (!error) st->watched = st->started = true;
+    lock_release(&process_lock);
+    return error;
+}
+
+void process_unwatch_me(struct thread *me) {
+    lock_acquire(&process_lock);
+    if (me->status) me->status->watched = me->status->started = false;
+    lock_release(&process_lock);
+}
+
+/* The record of program `id` that `debugger` waits for it with. */
+static struct child_status *watched_record(struct thread *debugger, int id) {
+    struct child_status *st = debugger->children;
+    while (st && !(st->id == id && st->watched && !st->done)) st = st->next;
+    return st;
+}
+
+void process_unwatch(struct thread *debugger, int id) {
+    lock_acquire(&process_lock);
+    struct child_status *st = watched_record(debugger, id), *extra = NULL;
+    if (st) {
+        st->watched = st->started = false;
+        if (st->event == CHILD_TRACED) st->event = 0;
+        if (st->attached) {
+            st->program->debugger = NULL;
+            unlink_child(debugger, st);
+            extra = st;
+            wait_queue_wake_all(&waiting_parents);      /* another thread may wait for it */
+        }
+    }
+    lock_release(&process_lock);
+    status_put(extra);                          /* the list's, */
+    status_put(extra);                          /* and the program's */
+}
+
+/* With process_lock held, and released here. */
+static void tell_debugger(struct child_status *st, int sig) {
+    if (st == NULL) {
+        lock_release(&process_lock);
+        return;
+    }
+    st->event = CHILD_TRACED;
+    st->stop_signal = sig;
+    tell_parent(st, true);
+}
+
+void process_traced(struct thread *p, int sig) {
+    lock_acquire(&process_lock);
+    struct child_status *st = p->status;
+    if (st && st->debugger) st = st->debugger;
+    tell_debugger(st && st->watched ? st : NULL, sig);
+}
+
+void process_traced_id(struct thread *debugger, int id, int sig) {
+    lock_acquire(&process_lock);
+    tell_debugger(watched_record(debugger, id), sig);
+}
+
+int process_next_watched(struct thread *debugger, bool *started) {
+    int id = 0;
+    lock_acquire(&process_lock);
+    for (const struct child_status *st = debugger->children; st && id == 0; st = st->next) {
+        if (!st->watched || st->done) continue;
+        id = st->id;
+        *started = st->started;
+    }
+    lock_release(&process_lock);
+    return id;
 }
 
 void process_forget_children(struct thread *t) {

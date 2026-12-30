@@ -3,6 +3,7 @@
 #include "perm.h"
 #include "string.h"
 #include "thread.h"
+#include "trace.h"
 #include "vfs.h"
 
 uint32_t caps_limit_of(const struct thread *p) {
@@ -39,6 +40,7 @@ void caps_inherit(const struct thread *parent, struct thread *child) {
     child->caps_dropped = parent->caps_dropped;
     child->caps_kept = parent->caps_kept;
     memcpy(child->app, parent->app, sizeof(child->app));
+    memcpy(child->program, parent->program, sizeof(child->program));
 }
 
 /* A set-user-id program runs as its file's owner, a set-group-id one as
@@ -49,6 +51,9 @@ static void apply_set_ids(struct thread *t, const struct vfs_node *file) {
        program never runs with only some of root's: it might not notice that
        it could not change its user, and go on as root. */
     if (t->denied || t->caps_dropped) return;
+    /* Nor a program that a debugger controls: it would give the debugger's user
+       the rights of that file's owner. */
+    if (trace_active(t)) return;
     if (!vfs_may_set_ids(file)) return;     /* on a stick, which anyone may have made */
     if (file->mode & PERM_SETUID) t->euid = file->uid;
     if (file->mode & PERM_SETGID) t->egid = file->gid;
@@ -57,6 +62,7 @@ static void apply_set_ids(struct thread *t, const struct vfs_node *file) {
 void caps_new_program(struct thread *t, const struct vfs_node *file, const struct program_app *app) {
     caps_deny(t, t->denied_at_exec | app->denied);
     memcpy(t->app, app->folder, sizeof(t->app));
+    memcpy(t->program, app->path, sizeof(t->program));
     t->denied_at_exec = 0;
     apply_set_ids(t, file);
 }

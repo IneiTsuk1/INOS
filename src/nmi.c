@@ -329,6 +329,15 @@ void debug_handler(struct nmi_frame *frame, uint64_t gs_before) {
     frame->rflags &= ~(1ull << 8);  /* clear the trap flag: one step is enough */
 }
 
+void debug_from_program(struct interrupt_frame *frame) {
+    struct trap_record *t = &traps[cpu_current()->index];
+    t->debug_count++;
+    t->debug_rip = frame->rip;
+    t->debug_user = true;
+    t->debug_gs = 0;
+    frame->rflags &= ~(1ull << 8);  /* as above */
+}
+
 void machine_check_handler(struct nmi_frame *frame, uint64_t gs_before) {
     (void)gs_before;
     struct trap_record *t = &traps[cpu_current()->index];

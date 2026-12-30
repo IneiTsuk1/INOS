@@ -9,6 +9,7 @@
 #include "string.h"
 #include "syscall.h"
 #include "thread.h"
+#include "trace.h"
 #include "tsc.h"
 
 /* The system call layer. A program puts a call number in rax and its
@@ -95,6 +96,7 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_EXIT, sys_exit, "exit"),
     CALL(SYS_FORK, sys_fork, "fork"),
     CALL(SYS_EXECVE, sys_execve, "execve"),
+    CALL_AGAIN(SYS_PTRACE, sys_ptrace, "ptrace"),
     CALL_AGAIN(SYS_WAITPID, sys_waitpid, "waitpid"),
     CALL(SYS_GETPID, sys_getpid, "getpid"),
     CALL(SYS_THREAD_SPAWN, sys_thread_spawn, "thread_spawn"),
@@ -272,9 +274,13 @@ bool syscall_irqs(void) {
    the way back (syscall_iretq), run with interrupts off again. */
 void syscall_dispatch(struct interrupt_frame *frame) {
     uint64_t number = frame->rax;
+    struct thread *me = thread_current();
+    me->user_frame = frame;
+    bool stepped = me->trace_step;  /* by a debugger, over this call */
     if (number == SYS_SIGRETURN) {
         signal_return(frame);       /* every register as before the handler */
         signal_deliver(frame);      /* and the next signal, if one waits */
+        trace_leave(frame, stepped);
         /* After signal_deliver, which may have stopped us and let us go
            on another CPU: RCX and R11 came back too, so not sysret. */
         cpu_current()->syscall_iretq = 1;
@@ -284,7 +290,6 @@ void syscall_dispatch(struct interrupt_frame *frame) {
     enum call_restart restart = RESTART_NEVER;
     uint64_t start = tsc_now();
     if (number < SYS_COUNT) stats[cpu_current()->index][number].calls++;
-    struct thread *me = thread_current();
     if (number < SYS_COUNT && table[number].fn) {
         __atomic_add_fetch(&me->in_syscall, 1, __ATOMIC_SEQ_CST);
         if (irqs_in_syscalls) __asm__ volatile ("sti" ::: "memory");
@@ -318,6 +323,7 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         me->signal_mask = me->saved_mask;
         me->saved_mask_valid = false;
     }
+    trace_leave(frame, stepped);
 }
 
 /* ---- The syscall instruction ------------------------------------------- */

@@ -137,7 +137,7 @@ struct thread {
     uint64_t altstack_sp, altstack_size;   /* sigaltstack */
     bool altstack_disabled;
     volatile bool stopped;      /* on the first: SIGSTOP came, waiting for SIGCONT */
-    bool halted;                /* another thread of a stopped program: it waits too */
+    bool halted;                /* its program is stopped, or a debugger stopped it: it waits */
     int kill_signal;            /* why kill_pending was set (SIGKILL, SIGINT ...) */
     uint64_t alarm_tick;        /* alarm(): when SIGALRM comes; 0 for never */
     int group;                  /* its process group (pgid): at first, the program */
@@ -158,6 +158,7 @@ struct thread {
     uint32_t caps_dropped;      /* CAP_ bits it can never have again (caps.h) */
     uint32_t caps_kept;         /* and those it has without being root */
     char app[PATH_MAX];         /* the folder of the app that its program is of (manifest.h), or "" */
+    char program[PATH_MAX];     /* the path of its program's file */
     struct rlimit limits[RLIMIT_NLIMITS];
     struct thread *wait_queue_next;   /* in a wait_queue, while waiting */
     /* Demand paging (mmap.c): its mmap regions, where the next one goes,
@@ -202,6 +203,15 @@ struct thread {
        until the call ends, so another thread's close cannot free it. */
     struct open_file *borrowed[4];
     int borrowed_count;
+    /* Debugging (trace.h). */
+    struct trace *trace;        /* on the first: set once a debugger has watched it */
+    bool traces;                /* on the first: it is a debugger, and lets go when it ends, */
+    bool traces_no_more;        /*   which it is doing now: it gets no other program */
+    struct interrupt_frame *user_frame; /* its program's registers, at its last way into the kernel */
+    bool trace_step;            /* stop after one more instruction */
+    int trace_signal;           /* what the debugger lets it go on with */
+    uint32_t trace_passed;      /* signals that the debugger has seen: they arrive now */
+    bool frame_changed;         /* leave the kernel with all of user_frame's registers */
     struct thread *next;        /* all threads form a ring */
     struct thread *id_next;     /* the next in its bucket of the table by id */
 };
@@ -512,6 +522,32 @@ void thread_inherit_sched(struct thread *child, const struct thread *parent);
    Returns what it was, -ESRCH, or -EPERM if that lifts a limit and may_raise
    is false. */
 int thread_cpu_limit(int id, int percent, bool may_raise);
+
+/* ---- For debuggers (trace.c) ---- */
+
+/* Call `look` with thread `id`, which stays as it is meanwhile: the list of all
+   threads is locked. -ESRCH if there is none; else what `look` returns. */
+int64_t thread_with(int id, int64_t (*look)(struct thread *t, void *arg), void *arg);
+
+/* These are for such a function. The threads of program p, itself first: after
+   `t` (NULL: from the start), or NULL at the end. */
+struct thread *thread_next_member(struct thread *p, struct thread *t);
+/* Those of p that need not halt any more go on. */
+void thread_members_go(struct thread *p);
+/* Those of p that run on a CPU enter the kernel now, and see that they halt. */
+void thread_members_poke(struct thread *p);
+/* Will t not touch its registers or its memory until it goes on, or what it
+   waits for in the kernel comes? */
+bool thread_is_still(const struct thread *t);
+
+/* Program `id`'s memory map for the caller alone, as for swap: nothing else uses
+   or frees it until thread_reclaim_end. NULL if it is in use right now, or
+   there is no such program; *gone says which. The program must be one that a
+   debugger watches (vm_enter then takes the lock). */
+struct thread *thread_take_memory(int id, bool *gone);
+
+/* Wait while the running thread has to halt. */
+void thread_halt(void);
 
 /* The running thread is about to go back to its program, holding nothing: if
    the program used more CPU time than cpu_limit allows, wait here; past

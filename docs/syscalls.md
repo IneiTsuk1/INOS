@@ -65,6 +65,7 @@ it is still the one place that says which calls there are:
 | `src/sys_device.c` | the display, terminals (`ioctl`, `openpty`) |
 | `src/sys_security.c` | users, capabilities, `deny`, kernel modules |
 | `src/sys_log.c` | the system log |
+| `src/sys_trace.c` | `ptrace`, for debuggers |
 | `src/sys_time.c` | clocks and sleeping, `uname`, `sysinfo`, `getrandom`, `reboot` |
 
 `src/open_file.c` has what those on descriptors share: `struct open_file`, and
@@ -406,6 +407,7 @@ They give `ENOSYS`, and will not be used again.
 | 216 | `audio_open(&format)` | A stream of sound, for `write` (`AUDIO_PLAY`) or `read` (`AUDIO_RECORD`), at `rate` (4000 to 192000) frames a second of one or two 16-bit samples. `EACCES` for an app without the permission `sound` or `microphone`, `ENODEV` without a card or microphone, `EMFILE` after 8 in one program, `EBUSY` after 32 in all |
 | 217 | `audio_control(stream, command, value)` | `AUDIO_DRAIN`: wait until all was heard. `AUDIO_DROP`: forget what was not heard, or not read. `AUDIO_PAUSE`: 1 or 0. `AUDIO_VOLUME`: 0 to 100. `AUDIO_QUEUED`: gives the frames that wait. `AUDIO_LOST`: gives how often it ran dry, or how many frames nobody read. `EIO` if the card failed |
 | 218 | `channel_app(channel, buffer, size)` | For who accepted: the folder of the app (`/apps/calculator`) that connected, or an empty text if it was none. The length, or `ERANGE` |
+| 219 | `ptrace(request, id, address, data, length)` | Watch another program: its registers, memory, breakpoints and signals ([debugger.md](debugger.md)). `EPERM` without all of its rights, `ESRCH` for a program that the caller does not watch, `EBUSY` while it runs |
 | 204 | `vmstat` | Paging counters |
 | 205 | `syscall_stats` | Calls, errors and TSC time for each call number |
 | 240, 241 | `buggy_peek`, `buggy_call` | Deliberately unsafe calls, for the `exploit` demo (step 39). Only in a kernel built with `make DEMO_BUGS=1`; otherwise `-ENOSYS` |
@@ -416,6 +418,7 @@ They give `ENOSYS`, and will not be used again.
   ([syscall-audit.md](syscall-audit.md)).
 - `run posixtest` exercises the calls above through the library, and
   `run threadtest` the threads.
+- `debugtest` covers `ptrace` and `/bin/debug`.
 - `proctest`, `sigtest`, `mmaptest` and `fattest` cover files, pipes, signals
   and paging.
 - `run ipcstress [SECONDS [SEED]]` has many programs and threads use channels, pipes, signals and

@@ -14,6 +14,10 @@
 #include "syscall.h"
 #include "random.h"
 #include "tlb.h"
+#include "trace.h"
+#include "gdt.h"
+#include "idt.h"
+#include "signal.h"
 #include "mmap.h"
 #include "vfs.h"
 #include "perm.h"
@@ -232,6 +236,7 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
     /* Switch this thread to the new address space, with interrupts off so
        no switch comes in between; then the old one can go. */
     vm_sync_all(t);                             /* the old program's shared file mappings */
+    bool locked = vm_enter(t);                  /* a debugger may be looking */
     uint64_t old_space = t->address_space;
     int old_pcid = t->pcid;
     uint64_t flags = interrupts_off();
@@ -263,6 +268,8 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
     t->areas = areas;                           /* the new program's segments */
     t->image_pages = loaded;
     t->resident_pages = loaded + 1;             /* and the stack's top page */
+    trace_exec(t);
+    vm_leave(t, locked);
     keep_args_text(t, pa);
     program_args_free(pa);                      /* nor to free these */
     syscall_put_borrowed(t);                    /* this call never returns to give them back */
@@ -274,6 +281,15 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
     /* execve ends here, not in syscall_dispatch. Without this the program would
        count as inside a system call for good: never swapped, and slow to kill. */
     __atomic_sub_fetch(&t->in_syscall, 1, __ATOMIC_SEQ_CST);
+    if (trace_active(t)) {                      /* the debugger sees it before its first instruction */
+        struct interrupt_frame first = { .rip = entry, .cs = USER_CODE | 3, .rflags = 0x202, .rsp = sp,
+                                         .ss = USER_DATA | 3 };
+        trace_exec_done(&first);
+        thread_check_limits();
+        signal_deliver(&first);
+        trace_leave(&first, false);
+        enter_user_frame(&first);
+    }
     enter_user_mode(entry, sp);                 /* interrupts go back on with its RFLAGS */
 }
 

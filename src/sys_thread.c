@@ -8,6 +8,7 @@
 #include "string.h"
 #include "syscall.h"
 #include "thread.h"
+#include "trace.h"
 #include "user.h"
 
 #define MSR_FS_BASE 0xC0000100
@@ -23,6 +24,9 @@ static void member_entry(void *arg) {
     thread_current()->start_frame = NULL;
     kfree(arg);
     __asm__ volatile ("cli");
+    thread_current()->user_frame = &frame;
+    thread_check_limits();                      /* its program may be stopped */
+    trace_leave(&frame, false);
     enter_user_frame(&frame);
 }
 
@@ -46,6 +50,7 @@ int64_t sys_thread_spawn(struct interrupt_frame *f) {
     start->rsp = stack;
     start->rdi = arg;
     start->rax = 0;
+    if (thread_current()->trace_step) start->rflags &= ~0x100ull;   /* a debugger steps us, not it */
     struct thread *t = thread_create_member(member_entry, start);
     if (t == NULL) {
         kfree(start);

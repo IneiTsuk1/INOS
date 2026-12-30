@@ -207,6 +207,7 @@ run proctest
 run libctest
 run libctest bench
 run sigtest
+run debugtest
 run mmaptest
 swapon /swapfile 16
 run mmaptest swap

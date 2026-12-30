@@ -12,7 +12,7 @@
 extern char common_return[]        __asm__("common_stub.return");
 extern char syscall_return[]       __asm__("syscall_entry.return");
 extern char nmi_return[]           __asm__("nmi_entry.return");
-extern char debug_return[]         __asm__("debug_entry.return");
+extern char debug_return[]         __asm__("debug_in_kernel.return");
 extern char machine_check_return[] __asm__("machine_check_entry.return");
 
 static bool read_word(uint64_t address, uint64_t *value) {

@@ -1,6 +1,7 @@
 /* Processes: fork, the exec family, waiting, exit and the environment. */
 #include <stdarg.h>
 #include "libc.h"
+#include "sys/ptrace.h"
 #include "sys/syscall.h"
 
 char **environ;
@@ -212,4 +213,8 @@ int unsetenv(const char *name) {
     if (e == NULL) return 0;
     do { e[0] = e[1]; } while (*e++);
     return 0;
+}
+
+long ptrace(int request, pid_t id, uint64_t address, uint64_t data, size_t length) {
+    return __syscall_ret(__syscall5(SYS_PTRACE, request, id, (long)address, (long)data, (long)length));
 }

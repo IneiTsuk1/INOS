@@ -11,7 +11,7 @@
    when something that programs use changes or goes: then those built for the
    old one do not start. */
 #define INOS_ABI_MAJOR 1
-#define INOS_ABI_MINOR 5
+#define INOS_ABI_MINOR 6
 #define INOS_ABI_VERSION ((INOS_ABI_MAJOR << 16) | INOS_ABI_MINOR)
 
 /* ---- open, fcntl, access, lseek -------------------------------------------- */
@@ -607,3 +607,61 @@ struct audio_format {
                                    start; gives what is left                         */
 #define CAPS_KEEP        2      /* still have `caps` when I am no longer root; I must
                                    have them now                                     */
+
+/* ptrace(request, id, address, data, length): a debugger looks into another
+   program, stops it and lets it go on (docs/debugger.md). `id` is the program's,
+   or one of its threads'. While the program is watched, each event below stops
+   all of its threads, and the debugger's waitpid gives its id and a status with
+   WIFSTOPPED. All but TRACEME, ATTACH and INTERRUPT need it stopped, or give
+   EBUSY. */
+#define PTRACE_TRACEME    0     /* my parent watches me: I stop at my next execve,
+                                   and end when it does                              */
+#define PTRACE_CONT       7     /* go on, with the signal `data` (0: none)           */
+#define PTRACE_SINGLESTEP 9     /* thread `id` runs one instruction, alone           */
+#define PTRACE_GETREGS   12     /* thread `id`'s registers, to the struct at `data`  */
+#define PTRACE_SETREGS   13     /* EBUSY inside a system call that has not ended     */
+#define PTRACE_ATTACH    16     /* watch a running program: it stops                 */
+#define PTRACE_DETACH    17     /* let go of it, without any breakpoint; goes on     */
+#define PTRACE_READ      32     /* `length` bytes from `address` in it to `data`; gives
+                                   how many: fewer if the rest is not there          */
+#define PTRACE_WRITE     33     /* the other way; also where it may not write itself */
+#define PTRACE_BREAK     34     /* a breakpoint at `address`                         */
+#define PTRACE_UNBREAK   35     /* take it away                                      */
+#define PTRACE_EVENT     36     /* why it stopped, to the struct at `data`           */
+#define PTRACE_INTERRUPT 37     /* stop it now                                       */
+#define PTRACE_THREADS   38     /* its threads' ids, to the `length` ints at `data`; gives
+                                   how many there are                                */
+#define PTRACE_MAP       39     /* the first region of its memory that ends after `address`,
+                                   to the struct at `data`; ENOENT after the last    */
+#define PTRACE_BREAKS_MAX 128   /* breakpoints in one program                        */
+
+#define PTRACE_EVENT_SIGNAL 1   /* a signal came, or a fault: it has not arrived yet */
+#define PTRACE_EVENT_BREAK  2   /* a breakpoint, before its instruction              */
+#define PTRACE_EVENT_STEP   3   /* its single step is done                           */
+#define PTRACE_EVENT_EXEC   4   /* it is a new program now, before its first instruction */
+#define PTRACE_EVENT_STOP   5   /* ATTACH or INTERRUPT; or the thread that ran alone ended */
+struct ptrace_event {
+    uint32_t size;              /* sizeof(struct ptrace_event): it may grow (docs/abi.md) */
+    int32_t kind;               /* PTRACE_EVENT_...                                  */
+    int32_t thread;             /* the thread that it happened to                    */
+    int32_t signal;             /* what waitpid's status says                        */
+    uint64_t address;           /* the breakpoint; for a fault, the address it was about */
+};
+
+struct ptrace_map {
+    uint32_t size;              /* sizeof(struct ptrace_map): it may grow (docs/abi.md) */
+    int32_t prot;               /* PROT_READ, PROT_WRITE and PROT_EXEC               */
+    uint64_t start, end;
+    uint64_t offset;            /* the place in the file that `start` shows          */
+    char name[128];             /* the program's whole path; the name of another file; or
+                                   "[heap]", "[stack]", or "": memory of its own     */
+};
+
+struct ptrace_regs {
+    uint32_t size;              /* sizeof(struct ptrace_regs): it may grow (docs/abi.md) */
+    int32_t call;               /* the system call that it is inside of, or -1       */
+    uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp;
+    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
+    uint64_t rip, rflags;
+    uint64_t fs_base;           /* the thread's own data (TLS); not to be changed    */
+};

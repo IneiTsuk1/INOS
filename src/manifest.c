@@ -115,5 +115,6 @@ bool manifest_find_program(const char *path, struct vfs_node *file, struct progr
     app->denied = folder ? read_denied(real, folder) : 0;
     memcpy(app->folder, real, folder);          /* it is shorter than `real` */
     app->folder[folder] = '\0';
+    memcpy(app->path, real, sizeof(app->path));
     return true;
 }

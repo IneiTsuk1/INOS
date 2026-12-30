@@ -15,6 +15,7 @@ struct vfs_node;
 struct program_app {
     uint32_t denied;                /* what it must do without (DENY_ bits)    */
     char folder[PATH_MAX];          /* "/apps/calculator"; or "": it is no app */
+    char path[PATH_MAX];            /* the program's own, without links        */
 };
 
 /* Find the program at `path` (a whole path), as vfs_find does, and its

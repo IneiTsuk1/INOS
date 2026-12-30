@@ -246,9 +246,17 @@ QEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(QEMUCPU) -smp 4 -device edu $(NIC) -m 2
 # the compiler's own, such as stdint.h and float.h).
 # Stack canaries (item 73): the guard is the global __stack_chk_guard in
 # user/lib/ssp.c, which _start fills with random bytes.
+# For the debugger (docs/debugger.md): which line each piece of code is from, in
+# the form that user/debug/symbols.c reads, and frame pointers, which show who
+# called whom. The compiler's folder stays out of the files.
+USER_DEBUG := -gline-tables-only -gdwarf-4 -fdebug-compilation-dir=. \
+              -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer
+# Code that the linker leaves out keeps its lines, at an address that says so.
+USER_LD = $(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
+          -z dead-reloc-in-nonalloc=.debug_line=0xffffffffffffffff
 USER_CFLAGS := --target=x86_64-unknown-none-elf -std=gnu11 -O2 -Wall -Wextra \
                -ffreestanding -fstack-protector-strong -mstack-protector-guard=global \
-               -fPIE -nostdlibinc \
+               -fPIE -nostdlibinc $(USER_DEBUG) \
                -ffunction-sections -fdata-sections -Iuser -Iuser/lib -Iuser/tls -Iinclude
 USER_PROGRAMS := $(filter-out start,$(basename $(notdir $(wildcard user/*.c))))
 USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
@@ -259,7 +267,12 @@ USER_ELFS += user/build/desktop.elf
 # The same for user/app/*.c, /bin/app.
 APP_PROGRAM_OBJECTS := $(patsubst user/app/%.c,user/build/app/%.o,$(wildcard user/app/*.c))
 USER_ELFS += user/build/app.elf
+# And user/debug/*.c, /bin/debug.
+DEBUG_OBJECTS := $(patsubst user/debug/%.c,user/build/debug/%.o,$(wildcard user/debug/*.c))
+USER_ELFS += user/build/debug.elf
 LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*.c)) user/build/lib/rsa.o
+# As an archive: a program gets the files that it needs, and their lines, not all.
+LIBC := user/build/libc.a
 
 # TLS, for https (docs/tls.md): Mbed TLS 4.1, whose branch gets fixes until March
 # 2029, as one archive with user/tls/*.c, which is all that programs see of it.
@@ -320,6 +333,9 @@ user/build/tls/%.o: user/tls/%.c $(MBEDTLS)/.fetched $(wildcard user/tls/*.h) $(
 	@mkdir -p $(dir $@)
 	$(CC) $(TLS_CFLAGS) -c $< -o $@
 
+$(LIBC): $(LIBC_OBJECTS)
+	ar rcs $@ $(LIBC_OBJECTS)
+
 $(TLS_LIBRARY): $(TLS_OBJECTS)
 	ar rcs $@ $(TLS_OBJECTS)
 
@@ -340,17 +356,22 @@ user/build/desktop/%.o: user/desktop/%.c $(wildcard user/desktop/*.h) $(USER_HEA
 	@mkdir -p user/build/desktop
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/build/desktop.elf: $(DESKTOP_OBJECTS) user/build/start.o $(LIBC_OBJECTS) user/linker.ld
-	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
-	      user/build/start.o $(DESKTOP_OBJECTS) $(LIBC_OBJECTS) -o $@
+user/build/desktop.elf: $(DESKTOP_OBJECTS) user/build/start.o $(LIBC) user/linker.ld
+	$(USER_LD) user/build/start.o $(DESKTOP_OBJECTS) $(LIBC) -o $@
+
+user/build/debug/%.o: user/debug/%.c user/debug/debug.h $(USER_HEADERS) Makefile
+	@mkdir -p user/build/debug
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+user/build/debug.elf: $(DEBUG_OBJECTS) user/build/start.o $(LIBC) user/linker.ld
+	$(USER_LD) user/build/start.o $(DEBUG_OBJECTS) $(LIBC) -o $@
 
 user/build/app/%.o: user/app/%.c user/app/app.h $(USER_HEADERS) Makefile
 	@mkdir -p user/build/app
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/build/app.elf: $(APP_PROGRAM_OBJECTS) user/build/start.o $(LIBC_OBJECTS) $(TLS_LIBRARY) user/linker.ld
-	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
-	      user/build/start.o $(APP_PROGRAM_OBJECTS) $(LIBC_OBJECTS) $(TLS_LIBRARY) -o $@
+user/build/app.elf: $(APP_PROGRAM_OBJECTS) user/build/start.o $(LIBC) $(TLS_LIBRARY) user/linker.ld
+	$(USER_LD) user/build/start.o $(APP_PROGRAM_OBJECTS) $(LIBC) $(TLS_LIBRARY) -o $@
 
 # Apps (docs/apps.md): user/apps/NAME/*.c make user/build/apps/NAME.elf, which
 # goes on the disk as /apps/NAME/app.elf, with the manifest and an icon beside
@@ -372,9 +393,8 @@ user/build/packages/%.o: user/packages/%.c $(wildcard user/packages/*/*.h) $(USE
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 .SECONDEXPANSION:
-$(APP_ELFS) $(patsubst %,user/build/apps/%.elf,$(PACKAGES)): user/build/apps/%.elf: $$(call APP_OBJECTS,%) user/build/start.o $(LIBC_OBJECTS) $(TLS_LIBRARY) user/linker.ld
-	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
-	      user/build/start.o $(call APP_OBJECTS,$*) $(LIBC_OBJECTS) $(TLS_LIBRARY) -o $@
+$(APP_ELFS) $(patsubst %,user/build/apps/%.elf,$(PACKAGES)): user/build/apps/%.elf: $$(call APP_OBJECTS,%) user/build/start.o $(LIBC) $(TLS_LIBRARY) user/linker.ld
+	$(USER_LD) user/build/start.o $(call APP_OBJECTS,$*) $(LIBC) $(TLS_LIBRARY) -o $@
 
 build/packages/%.app: user/build/apps/%.elf build/icons/%.bmp user/packages/%/manifest
 	rm -rf build/packages/$* && mkdir -p build/packages/$*
@@ -434,13 +454,12 @@ third_party/lua/.fetched:
 
 # LUA_USE_POSIX: io.popen, os.tmpname with mkstemp, and so on, all of
 # which the C library has.
-user/build/lua.o: third_party/lua/.fetched $(USER_HEADERS)
+user/build/lua.o: third_party/lua/.fetched $(USER_HEADERS) Makefile
 	@mkdir -p user/build
 	$(CC) $(USER_CFLAGS) -Wno-unused-parameter -DLUA_USE_POSIX -c third_party/lua/onelua.c -o $@
 
-user/build/%.elf: user/build/%.o user/build/start.o $(LIBC_OBJECTS) $(TLS_LIBRARY) user/linker.ld
-	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
-	      user/build/start.o $< $(LIBC_OBJECTS) $(TLS_LIBRARY) -o $@
+user/build/%.elf: user/build/%.o user/build/start.o $(LIBC) $(TLS_LIBRARY) user/linker.ld
+	$(USER_LD) user/build/start.o $< $(LIBC) $(TLS_LIBRARY) -o $@
 
 DISK_FILES := $(shell find disk -type f)
 ROOT_FILES := $(shell find root -type f)
@@ -473,7 +492,7 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/in
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
 	         build/root/root build/root/home/guest
 	cp -r root/. build/root/
-	for p in $(USER_PROGRAMS) app desktop lua; do cp user/build/$$p.elf build/root/bin/$$p; done
+	for p in $(USER_PROGRAMS) app debug desktop lua; do cp user/build/$$p.elf build/root/bin/$$p; done
 	mkdir -p $(addprefix build/root/apps/,$(APPS)) $(foreach home,root home/guest,$(addprefix build/root/$(home)/,Desktop Documents Downloads Music Pictures))
 	for a in $(APPS); do cp user/apps/$$a/manifest build/root/apps/$$a/; done
 	for a in $(patsubst user/build/apps/%.elf,%,$(APP_ELFS)); do \

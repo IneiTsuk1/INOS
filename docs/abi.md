@@ -120,3 +120,4 @@ build, on the compiler's own word.
 | 1.3 | `device_watch`, `audio_open` with `struct audio_format`, `audio_control` and `channel_app`; `DENY_MICROPHONE` |
 | 1.4 | `RB_SLEEP` for `reboot` |
 | 1.5 | `TIOCGPGRP`, `TIOCSPGRP` and `TOSTOP`; `nanosleep` ends for a handler |
+| 1.6 | `ptrace` with `struct ptrace_event`, `struct ptrace_map` and `struct ptrace_regs` |

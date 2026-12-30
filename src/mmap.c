@@ -12,6 +12,7 @@
 #include "random.h"
 #include "shm.h"
 #include "swap.h"
+#include "trace.h"
 #include "tsc.h"
 #include "mapping.h"
 #include "mutex.h"
@@ -83,10 +84,11 @@ static struct vm_area *find_in(struct vm_area *list, uint64_t address) {
    out while it is in a system call or a fault; but if swap began when there
    were more threads, it is still busy, and we wait for its end). The
    holder may come back in (a fault inside mmap's own work, a copy to user
-   memory): it goes straight on. */
+   memory): it goes straight on. One that a debugger watches takes the lock too:
+   the debugger looks into its memory (trace.c). */
 bool vm_enter(struct thread *p) {
     struct thread *me = thread_current();
-    if (me == p && __atomic_load_n(&p->extra_threads, __ATOMIC_SEQ_CST) == 0) {
+    if (me == p && __atomic_load_n(&p->extra_threads, __ATOMIC_SEQ_CST) == 0 && !trace_shares_memory(p)) {
         if (__atomic_load_n(&p->reclaim_busy, __ATOMIC_SEQ_CST)) thread_reclaim_wait(p);
         return false;
     }
@@ -608,6 +610,88 @@ bool vm_fault(uint64_t address, bool write, bool missing) {
     __atomic_sub_fetch(&t->in_fault, 1, __ATOMIC_SEQ_CST);
     me->sys_tsc += tsc_now() - start;           /* kernel time (time command) */
     return ok;
+}
+
+/* The page of t's memory at `page`, there and in RAM. NULL if nothing is
+   promised there. With t's memory map held. */
+static uint64_t *page_of(struct thread *t, uint64_t page, struct vm_area **a) {
+    uint64_t flags = promised(t, page, a);
+    if (flags == 0) return NULL;
+    uint64_t *pte = vmm_user_pte(t->address_space, page);
+    if (pte) return pte;
+    uint64_t *entry = vmm_user_entry(t->address_space, page);
+    bool ok = entry && (*entry & PTE_SWAP) ? swap_in_page(t, page, entry, flags) :
+              *a && (*a)->object           ? map_object_page(t, page, flags, *a) :
+                                             map_page(t, page, flags, *a, false);
+    t->out_of_memory = false;                   /* that is about its own faults */
+    return ok ? vmm_user_pte(t->address_space, page) : NULL;
+}
+
+/* Give t a copy of its own of a page that others map too, or that is the block
+   cache's, with the same rights. */
+static bool own_page(struct thread *t, uint64_t page, uint64_t *pte) {
+    uint64_t old = *pte & PTE_ADDRESS;
+    if (!(*pte & PTE_COW) && !pmm_page_shared(old)) return true;
+    uint64_t frame = alloc_user_frame();
+    if (frame == 0) return false;
+    memcpy(phys_to_virt(frame), phys_to_virt(old), PAGE_SIZE);
+    struct vm_area *a;
+    if (!vmm_map_user(t->address_space, page, frame, promised(t, page, &a))) {
+        pmm_free_page(frame);
+        return false;
+    }
+    pmm_page_put(old);
+    t->cow_copies++;
+    return true;
+}
+
+uint64_t vm_look(struct thread *t, uint64_t address, void *data, uint64_t length, bool write) {
+    uint64_t done = 0;
+    while (done < length && address + done < USER_SPACE_END) {
+        uint64_t at = address + done, page = at & ~(uint64_t)(PAGE_SIZE - 1);
+        uint64_t part = page + PAGE_SIZE - at;
+        if (part > length - done) part = length - done;
+        struct vm_area *a;
+        uint64_t *pte = page_of(t, page, &a);
+        if (pte == NULL) break;
+        if (write && !(*pte & PTE_WRITABLE)) {
+            if (a && a->shared) break;          /* it would change for others too */
+            if (!own_page(t, page, pte)) break;
+            tlb_flush_other(t, page, page + PAGE_SIZE);
+        }
+        uint8_t *there = (uint8_t *)phys_to_virt(*pte & PTE_ADDRESS) + (at - page);
+        if (write) memcpy(there, (const uint8_t *)data + done, part);
+        else memcpy((uint8_t *)data + done, there, part);
+        done += part;
+    }
+    return done;
+}
+
+static void first_region(struct ptrace_map *out, uint64_t address, uint64_t start, uint64_t end, int prot,
+                         uint64_t offset, const char *name) {
+    if (end <= address || end <= start || (out->end && start >= out->start)) return;
+    out->start = start;
+    out->end = end;
+    out->prot = prot;
+    out->offset = offset;
+    memset(out->name, 0, sizeof(out->name));
+    memcpy(out->name, name, strlen(name));      /* PATH_MAX or VFS_NAME_MAX at most, with the 0 */
+}
+
+bool vm_describe(struct thread *t, uint64_t address, struct ptrace_map *out) {
+    _Static_assert(sizeof(out->name) >= PATH_MAX && sizeof(out->name) >= VFS_NAME_MAX, "a name must fit");
+    const char *last = t->program;
+    for (const char *c = t->program; *c; c++) if (*c == '/') last = c + 1;
+    out->end = 0;
+    for (struct vm_area *a = t->areas; a; a = a->next) {
+        uint64_t offset = a->image ? a->offset - (a->seg_vaddr - a->start) : a->offset;
+        const char *name = !a->has_file ? "" : a->image && strcmp(a->file.name, last) == 0 ? t->program : a->file.name;
+        first_region(out, address, a->start, a->end, a->prot, offset, name);
+    }
+    first_region(out, address, t->heap_base, page_up(t->brk), PROT_READ | PROT_WRITE, 0, "[heap]");
+    first_region(out, address, t->user_stack_top - USER_STACK_SIZE, t->user_stack_top, PROT_READ | PROT_WRITE, 0,
+                 "[stack]");
+    return out->end != 0;
 }
 
 bool vm_is_stack_guard(const struct thread *t, uint64_t address) {

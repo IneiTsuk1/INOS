@@ -34,6 +34,8 @@ common_stub:
     jz .from_kernel
     swapgs
 .from_kernel:
+global common_stub.on_thread_stack ; debug_entry in nmi.asm comes in here
+.on_thread_stack:
     ; Save every general-purpose register: the interrupted code expects
     ; to find them unchanged when it continues.
     push rax

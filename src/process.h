@@ -18,11 +18,19 @@ struct child_status {
     int stop_signal;
     bool done;
     int refs;
+    /* Debuggers (trace.h). A parent that watches its child uses their record;
+       for another program the debugger gets one more, among its children. */
+    bool watched;                   /* the one whose record this is watches the program, */
+    bool started;                   /* having started it (TRACEME), */
+    bool attached;                  /* or it is a debugger's extra record (ATTACH): */
+    struct child_status *program;   /* then the program's own, until that ended, */
+    struct child_status *debugger;  /* which has the extra one here */
     struct child_status *next;      /* the parent's next younger child */
 };
 
 #define CHILD_STOPPED   1
 #define CHILD_CONTINUED 2
+#define CHILD_TRACED    3           /* stopped for its debugger */
 
 /* spawn: start the program at `path` (a name without '/' is looked for
    in /bin first) with `args`, as a child of the running program. Returns
@@ -59,6 +67,19 @@ void process_ended(struct child_status *status);
    added (the child may end meanwhile). */
 void process_stopped(struct child_status *status, int sig);
 void process_continued(struct child_status *status);
+
+/* For debuggers. Program `id`'s stops are for `debugger`'s waitpid from now on:
+   0, -EPERM (somebody watches it, or nobody ever waits for it) or -ESRCH. With id
+   0: the debugger's child `me`, which starts to be watched by its parent. */
+int64_t process_watch(struct thread *debugger, int id);
+int64_t process_watch_me(struct thread *me);
+void process_unwatch(struct thread *debugger, int id);
+void process_unwatch_me(struct thread *me);
+/* The program stopped for its debugger, with `sig`: tell it. */
+void process_traced(struct thread *p, int sig);
+void process_traced_id(struct thread *debugger, int id, int sig);
+/* A program that `debugger` watches, or 0; and whether the debugger started it. */
+int process_next_watched(struct thread *debugger, bool *started);
 
 /* A parent has ended: let go of its children's records (the reaper). */
 void process_forget_children(struct thread *t);
