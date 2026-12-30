@@ -5,6 +5,7 @@
 #include "sys/syscall.h"
 #include "sched.h"
 #include "poll.h"
+#include "sys/ioctl.h"
 
 #define CALL0(n)          __syscall_ret(__syscall0(n))
 #define CALL1(n, a)       __syscall_ret(__syscall1(n, a))
@@ -97,6 +98,15 @@ pid_t getsid(pid_t pid) { return (pid_t)CALL1(SYS_GETSID, pid); }
 int setpgid(pid_t pid, pid_t pgid) { return (int)CALL2(SYS_SETPGID, pid, pgid); }
 pid_t getpgid(pid_t pid) { return (pid_t)CALL1(SYS_GETPGID, pid); }
 pid_t getpgrp(void) { return getpgid(0); }
+
+pid_t tcgetpgrp(int fd) {
+    pid_t group;
+    return ioctl(fd, TIOCGPGRP, &group) < 0 ? -1 : group;
+}
+
+int tcsetpgrp(int fd, pid_t pgid) {
+    return ioctl(fd, TIOCSPGRP, &pgid);
+}
 uid_t getuid(void) { return (uid_t)__syscall0(SYS_GETUID); }
 uid_t geteuid(void) { return (uid_t)__syscall0(SYS_GETEUID); }
 gid_t getgid(void) { return (gid_t)__syscall0(SYS_GETGID); }
@@ -196,8 +206,9 @@ time_t time(time_t *out) {
 }
 
 unsigned sleep(unsigned seconds) {
-    struct timespec ts = { seconds, 0 };
-    return nanosleep(&ts, NULL) < 0 ? seconds : 0;
+    struct timespec ts = { seconds, 0 }, left = ts;
+    if (nanosleep(&ts, &left) == 0) return 0;
+    return (unsigned)left.tv_sec + (left.tv_nsec >= 500000000);     /* what a signal cut off */
 }
 
 int usleep(uint64_t microseconds) {

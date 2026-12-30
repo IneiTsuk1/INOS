@@ -137,7 +137,7 @@ entry, so it returns `ENOSYS`.
 | 29 | `fcntl(fd, cmd, arg)` | yes | `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). For shared memory, `F_ADD_SEALS` with `F_SEAL_SHRINK` (it can never get smaller: `ftruncate` gives `EPERM`) and `F_SEAL_SEAL` (no more seals), and `F_GET_SEALS` |
 | 30 | `ftruncate(fd, len)` | partial | Shared memory: any size up to 256 MiB. A file: only 0 or its current size, else `ENOTSUP` |
 | 31 | `poll(fds, n, timeout)` | yes | Up to 64 descriptors. `POLLIN`, `POLLOUT`, and `POLLERR`, `POLLHUP`, `POLLNVAL` always. Timeout in ms: 0 just looks, -1 waits for ever. A signal gives `EINTR`. Pipes, channels (and so windows) and sockets wake a poll at once; the keyboard is looked at every 10 ms. A pipe has `POLLOUT` with room for `PIPE_BUF` bytes. Files are always ready |
-| 32 | `ioctl(fd, request, arg)` | partial | For terminals; anything else gives `ENOTTY`. `TCGETS` and `TCSETS` (`tcgetattr`, `tcsetattr`): on the text console only `ECHO` counts; a pseudo-terminal has `ICANON`, `ECHO`, `ECHONL`, `ISIG`, `ICRNL`, `OPOST` and `ONLCR`. `TIOCGWINSZ`: its size in characters. For pseudo-terminals also `TIOCSWINSZ` (sends `SIGWINCH`) and `TIOCSCTTY` (a session leader's group gets its signals) |
+| 32 | `ioctl(fd, request, arg)` | partial | For terminals; anything else gives `ENOTTY`. `TCGETS` and `TCSETS` (`tcgetattr`, `tcsetattr`): on the text console only `ECHO` counts; a pseudo-terminal has `ICANON`, `ECHO`, `ECHONL`, `ISIG`, `ICRNL`, `OPOST` and `ONLCR`. `TIOCGWINSZ`: its size in characters. For pseudo-terminals also `TIOCSWINSZ` (sends `SIGWINCH`) and `TIOCSCTTY` (a session leader's group gets its signals), `TIOCGPGRP` and `TIOCSPGRP` (`tcgetpgrp`, `tcsetpgrp`: the group in the foreground). A program of another group gets `SIGTTIN` when it reads, and `SIGTTOU` when it changes the terminal, or writes with `TOSTOP` |
 | 33 | `statvfs(path, st)` | yes | How full a file system is. `f_bavail` is `f_bfree`; `f_blocks` is 0 for one that does not count, such as `/proc`. FAT counts its free clusters the first time |
 | 34, 35 | `mount(source, path, type)`, `umount(path)` | inos's own | Needs `CAP_MOUNT`, as root has (`EPERM`). `source` is a disk's name (`vda1`) or `tmpfs`; `type` may be `NULL`. `EBUSY` for a disk that is mounted, a place that is taken, or an unmount while files are open; `ENODEV`, `EINVAL` for no known file system |
 
@@ -156,7 +156,7 @@ until it returns, so another thread's `close` takes effect then.
 | 44, 45 | `getpid`, `getppid` | yes | `getppid` is 0 for a program the kernel's shell started, and for an orphan once its parent has ended |
 | 46 | `kill(pid, sig)` | yes | `pid` 0 or < -1 sends to a process group. Signal 0 only checks that the process exists. Another user's process gives `EPERM` (root may signal any) |
 | 47 | `sched_yield()` | yes | |
-| 48 | `nanosleep(req, rem)` | partial | At least as long as asked, and woken on time: the CPU's local APIC timer is armed for the moment (one-shot, or TSC-deadline mode where the CPU has it), so 2 ms takes about 2.1 ms. Signals do not cut it short yet; they arrive when it ends |
+| 48 | `nanosleep(req, rem)` | yes | At least as long as asked, and woken on time: the CPU's local APIC timer is armed for the moment (one-shot, or TSC-deadline mode where the CPU has it), so 2 ms takes about 2.1 ms. A handler ends it: `EINTR`, and `rem` says how long was left. After a stop and `SIGCONT` it goes on until the time it had |
 | 49, 50 | `getpriority`, `setpriority` | partial | `PRIO_PROCESS` only. Nice values run from -10 to 10 (others are clamped). Only root may set a negative one, or another user's |
 | 51, 52 | `getrlimit`, `setrlimit` | partial | Kept for all limits. Enforced: `RLIMIT_CPU` (seconds: `SIGXCPU` each second over the soft limit, `SIGKILL` at the hard one), `RLIMIT_NOFILE`, `RLIMIT_DATA` (the heap) and `RLIMIT_AS` (all of `mmap` and the heap; the shell's `ulimit -v` sets it) |
 | 53, 54 | `setsid`, `getsid` | yes | |
@@ -267,7 +267,8 @@ Default actions are as POSIX says:
 
 - **Ignored:** `SIGCHLD`, `SIGURG`, `SIGWINCH`.
 - **Continue:** `SIGCONT`.
-- **Stop:** `SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`.
+- **Stop:** `SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`: all threads of the program. The last three do
+  nothing to a process group that no parent could continue (an orphaned one).
 - **End the process:** everything else.
 
 Faults become signals: a bad memory access is `SIGSEGV`, a division by zero

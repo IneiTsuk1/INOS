@@ -46,6 +46,10 @@ pid_t getsid(pid_t pid);
 int setpgid(pid_t pid, pid_t pgid);
 pid_t getpgid(pid_t pid);
 pid_t getpgrp(void);
+/* Which process group is in the foreground of the terminal `fd`: it gets
+   Ctrl+C and Ctrl+Z, and may read. Not on the text console (ENOTTY). */
+pid_t tcgetpgrp(int fd);
+int tcsetpgrp(int fd, pid_t pgid);
 
 uid_t getuid(void);
 uid_t geteuid(void);

@@ -198,11 +198,6 @@ bool log_program_line(const struct log_origin *who, struct log_limit *limit, int
 
 /* ---- Reading ---------------------------------------------------------------------- */
 
-static int64_t tsc_to_ns(uint64_t tsc) {
-    if (tsc_per_ms == 0) return 0;
-    return (int64_t)(tsc / tsc_per_ms * 1000000ull + tsc % tsc_per_ms * 1000000ull / tsc_per_ms);
-}
-
 size_t log_collect(char *out, size_t room, uint64_t *from, uint32_t level, log_visible visible,
                    const void *context, bool *lost) {
     const struct ring *rings[2] = { &kernel_ring, &program_ring };
@@ -229,7 +224,7 @@ size_t log_collect(char *out, size_t room, uint64_t *from, uint32_t level, log_v
         if (r->level >= level && visible(r, context)) {
             if (r->size > room - used) break;
             ring_read(rings[i], at[i], out + used, r->size);
-            int64_t ns = tsc_to_ns((uint64_t)r->time_ns);
+            int64_t ns = (int64_t)tsc_to_ns((uint64_t)r->time_ns);
             memcpy(out + used + offsetof(struct log_record, time_ns), &ns, sizeof(ns));
             used += r->size;
         }

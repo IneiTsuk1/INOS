@@ -129,7 +129,6 @@ its own.
   process's memory map locked. Over a few TiB of reserved memory that is seconds. Kills and other programs
   still get their turn.
 - **Any user may bind any port**, also below 1024.
-- **A signal does not end `nanosleep`** (a kill does).
 - **A mistake in a driver is a mistake in the kernel.** Drivers share its memory.
 - Random calls and hostile arguments find what they reach. They prove nothing about what they do not:
   `fuzz` prints the calls that never worked in a run, which are those for root.

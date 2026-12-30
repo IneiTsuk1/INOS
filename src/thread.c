@@ -1429,8 +1429,43 @@ bool threads_frozen(bool strict) {
     return all;
 }
 
+/* Must p's other threads stand still? */
+static bool members_stop(const struct thread *p) {
+    return __atomic_load_n(&p->stopped, __ATOMIC_SEQ_CST);
+}
+
+/* The program is stopped, and this is another thread of it than the first. As
+   in freeze_self: either we see that it goes on, or members_go sees us. */
+static void halt_self(struct thread *me) {
+    uint64_t flags;
+    lock_my_queue(&flags);
+    me->halted = members_stop(me->owner);
+    unlock_my_queue(flags);
+    while (me->halted && !me->kill_pending) thread_block();
+    me->halted = false;
+}
+
+/* With threads_lock held: p goes on, and so do its other threads. */
+static void members_go(struct thread *p) {
+    if (__atomic_load_n(&p->extra_threads, __ATOMIC_SEQ_CST) == 0) return;
+    struct thread *t = first;
+    do {
+        if (t->owner == p) {
+            struct run_queue *q = lock_home(t);
+            if (t->halted) {
+                t->halted = false;
+                if (t->state == THREAD_BLOCKED) make_ready(t);
+                else if (t->state != THREAD_DEAD) t->wakeup_pending = true;
+            }
+            lock_release(&q->lock);
+        }
+        t = t->next;
+    } while (t != first);
+}
+
 void thread_check_limits(void) {
     struct thread *me = thread_current();
+    if (me->owner && members_stop(me->owner)) halt_self(me);
     if (__atomic_load_n(&freezing, __ATOMIC_RELAXED)) freeze_self(me);
     struct thread *p = thread_process(me);
     if (p->limit.percent) wait_for_limit(me, p);
@@ -1855,7 +1890,7 @@ static enum default_action default_action(int sig) {
 
 bool thread_signal(int id, int sig) {
     if (sig <= 0 || sig >= NSIG) return false;
-    bool found = false, kill = false;
+    bool found = false, kill = false, go = false;
     struct child_status *continued = NULL;
     lock_acquire(&threads_lock);
     struct thread *t = find_locked(id);
@@ -1870,6 +1905,7 @@ bool thread_signal(int id, int sig) {
                                SIG_BIT(SIGTTIN) | SIG_BIT(SIGTTOU)), __ATOMIC_SEQ_CST);
             if (t->stopped) {
                 t->stopped = false;
+                go = true;
                 if (t->state == THREAD_BLOCKED) make_ready(t);
                 else t->wakeup_pending = true;
                 if (sig == SIGCONT && t->status) {
@@ -1896,6 +1932,7 @@ bool thread_signal(int id, int sig) {
             }
         }
         lock_release(&q->lock);
+        if (go) members_go(t);
     }
     lock_release(&threads_lock);
     if (continued) process_continued(continued);
@@ -1905,6 +1942,17 @@ bool thread_signal(int id, int sig) {
 void thread_stop_self(int sig) {
     struct thread *me = thread_current();
     if (me->kill_pending) return;
+    if (sig != SIGSTOP && thread_group_orphaned(thread_process(me)->group, thread_process(me)->sid)) {
+        __atomic_and_fetch(&me->signals_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
+        return;                                  /* nobody could let it go on */
+    }
+    if (me->owner) {
+        /* Sent to one thread, but it stops the program: its first thread
+           sees to that, and we wait on our way out (thread_check_limits). */
+        __atomic_and_fetch(&me->signals_pending, ~SIG_BIT(sig), __ATOMIC_SEQ_CST);
+        thread_signal(me->owner->id, SIGSTOP);
+        return;
+    }
     /* Take the signal and stop in one step, with the lock thread_signal
        holds: a SIGCONT comes before it, and takes the signal back, or after
        it, and finds us stopped. */
@@ -1949,6 +1997,49 @@ static bool group_in_session(int group, int sid) {
         t = t->next;
     } while (t != first);
     return false;
+}
+
+bool thread_group_in_session(int group, int sid) {
+    lock_acquire(&threads_lock);
+    bool found = group_in_session(group, sid);
+    lock_release(&threads_lock);
+    return found;
+}
+
+/* With threads_lock held. */
+static bool group_orphaned(int group, int sid) {
+    struct thread *t = first;
+    do {
+        if (t->group == group && t->sid == sid && t->owner == NULL && t->address_space != 0 &&
+            t->state != THREAD_DEAD && t->parent_id > 0) {
+            struct thread *parent = find_locked(t->parent_id);
+            if (parent && parent->state != THREAD_DEAD && parent->sid == sid && parent->group != group) return false;
+        }
+        t = t->next;
+    } while (t != first);
+    return true;
+}
+
+bool thread_group_orphaned(int group, int sid) {
+    lock_acquire(&threads_lock);
+    bool orphaned = group_orphaned(group, sid);
+    lock_release(&threads_lock);
+    return orphaned;
+}
+
+void thread_group_lost_parent(int group, int sid) {
+    bool stopped = false;
+    lock_acquire(&threads_lock);
+    struct thread *t = first;
+    do {
+        if (t->group == group && t->sid == sid && t->stopped && t->state != THREAD_DEAD) stopped = true;
+        t = t->next;
+    } while (t != first && !stopped);
+    if (stopped) stopped = group_orphaned(group, sid);
+    lock_release(&threads_lock);
+    if (!stopped) return;
+    thread_signal_group(group, SIGHUP);
+    thread_signal_group(group, SIGCONT);
 }
 
 int64_t thread_set_pgid(int id, int pgid, int sid) {

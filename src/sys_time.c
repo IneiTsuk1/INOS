@@ -88,15 +88,33 @@ int64_t sys_gettimeofday(struct interrupt_frame *f) {
 }
 
 /* Sleep `ns` nanoseconds: at least that long, as POSIX says, and not much
-   more (the CPU's timer is armed for that moment). Not woken by signals
-   yet: they are taken when it ends. */
+   more (the CPU's timer is armed for that moment). A signal's handler ends it:
+   -EINTR, with what was left in *rem. A program that was only stopped (Ctrl+Z)
+   makes the call again as it goes on, and sleeps until the time that it first
+   had in mind (sleep_until). */
 static int64_t sleep_ns(int64_t ns, uint64_t rem_address) {
-    if (ns > 0) thread_sleep_ns((uint64_t)ns);
-    if (rem_address) {
-        struct timespec zero = { 0, 0 };
-        if (!copy_to_user(rem_address, &zero, sizeof(zero))) return -EFAULT;
+    struct thread *me = thread_current();
+    uint64_t now = tsc_now();
+    uint64_t until = me->sleep_until ? me->sleep_until : now + (ns > 0 ? ns_to_tsc((uint64_t)ns) : 0);
+    me->sleep_until = 0;
+    int64_t result = 0;
+    while (now < until && result == 0) {
+        me->interruptible = true;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);        /* pairs with thread_kill's check */
+        if (!thread_interrupted()) thread_block_timeout(tsc_to_ns(until - now));
+        me->interruptible = false;
+        now = tsc_now();
+        if (now < until && thread_interrupted()) {
+            me->sleep_until = until;
+            result = -EINTR;
+        }
     }
-    return 0;
+    if (rem_address) {
+        uint64_t left = result ? tsc_to_ns(until - now) : 0;
+        struct timespec rem = { (int64_t)(left / NS_PER_SEC), (int64_t)(left % NS_PER_SEC) };
+        if (!copy_to_user(rem_address, &rem, sizeof(rem))) return -EFAULT;
+    }
+    return result;
 }
 
 static int64_t read_timespec(uint64_t address, int64_t *ns) {

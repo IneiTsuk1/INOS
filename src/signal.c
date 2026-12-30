@@ -160,6 +160,7 @@ static bool enter_handler(struct thread *t, struct interrupt_frame *frame, int s
     t->signal_mask &= ~UNBLOCKABLE;
     if (a->flags & SA_RESETHAND) a->handler = SIG_DFL;
     t->signal_depth++;
+    t->sleep_until = 0;                         /* a sleep that the handler ended does not go on */
     return true;
 }
 

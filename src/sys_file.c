@@ -109,6 +109,10 @@ int64_t sys_read(struct interrupt_frame *f) {
         if (n > 0 && !copy_to_user(buffer, chunk, n)) return -EFAULT;
         return n;
     }
+    if (file->kind == FILE_PTY_SLAVE) {
+        int64_t error = pty_may_use(file->pty, PTY_READ);
+        if (error) return error;
+    }
     if (file->kind == FILE_PIPE_READ || is_pty(file)) {
         /* Up to a whole pipe's worth at once. A kill waits for the call
            to end (in_syscall), so this buffer is always freed. */
@@ -145,8 +149,10 @@ static int64_t write_fd(uint64_t fd, uint64_t data, uint64_t length) {
     if (f->kind == FILE_UNIX) return unix_write(f, data, length, 0, NULL);
     if (length > IO_MAX) length = IO_MAX;
     if (f->kind == FILE_SOCKET) return socket_write(f, data, length, addr_v4(0), 0);
+    int64_t n = f->kind == FILE_PTY_SLAVE ? pty_may_use(f->pty, PTY_WRITE) : 0;
+    if (n) return n;
     void *copy;
-    int64_t n = copy_in(data, length, &copy);
+    n = copy_in(data, length, &copy);
     if (n) return n;
     n = (int64_t)length;
     if (f->kind == FILE_OUTPUT || f->kind == FILE_ERRORS) {

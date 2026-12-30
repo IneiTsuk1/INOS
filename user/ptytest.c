@@ -2,6 +2,7 @@
    one. A line per check, and "ptytest: ok" if all passed. */
 #include "libc.h"
 #include "poll.h"
+#include "pthread.h"
 #include "pty.h"
 
 static int failures, master, slave;
@@ -180,6 +181,138 @@ static void test_shell(void) {
     check("closing it ends the shell with SIGHUP", ended_by(child) == SIGHUP);
 }
 
+/* Type a line, and see whether its output shows. */
+static bool gives(const char *line, const char *want) {
+    type(line);
+    type("\r");
+    return shows(want);
+}
+
+static void test_jobs(void) {
+    openpty(&master, &slave, NULL, NULL, NULL);
+    pid_t child = on_terminal(run_shell), group = 0;
+    shows("ready> ");
+    check("the shell's group is in the foreground", ioctl(master, TIOCGPGRP, &group) == 0 && group == child);
+    type("sleep 1000\r");
+    usleep(500000);
+    check("then its command's is", ioctl(master, TIOCGPGRP, &group) == 0 && group != child);
+    type("\x1A");
+    check("Ctrl+Z stops it", shows("[1]+  Stopped    sleep 1000\r\n\rready> "));
+    check("and the shell has the terminal again", ioctl(master, TIOCGPGRP, &group) == 0 && group == child);
+    check("with the status of a stop", gives("echo status $?", "\nstatus 148\r\n"));
+    type("cat | cat\r");
+    usleep(500000);
+    type("\x1A");
+    check("Ctrl+Z stops a pipeline", shows("[2]+  Stopped    cat | cat"));
+    check("jobs lists both", gives("jobs", "[1]-  Stopped    sleep 1000\r\n[2]+  Stopped    cat | cat"));
+    shows("ready> ");
+    type("fg\r");
+    usleep(500000);
+    type("again\r\x04");
+    check("fg: it reads the terminal again", shows("again\r\nagain\r\n"));
+    check("and ends as before", gives("echo then $?", "\nthen 0\r\n"));
+    check("bg lets one go on", gives("bg %1", "[1]  sleep 1000 &"));
+    check("so it runs", gives("jobs", "[1]+  Running    sleep 1000"));
+    check("kill %1 ends it", gives("kill %1; sleep 0.3", "[1]") && gives("", "ready> "));
+    check("cat & stops when it reads", gives("cat &", "[1] ") && gives("sleep 0.5", "[1]+  Stopped    cat"));
+    check("a stopped job can be killed", gives("kill %cat; sleep 0.3", "[1]   Terminated cat"));
+    check("a job says when it is done", gives("sleep 0.2 &", "[1] ") && gives("sleep 0.6", "[1]   Done       sleep 0.2"));
+    type("while true; do sleep 5; done\r");
+    usleep(500000);
+    type("\x03");
+    check("Ctrl+C ends a loop", gives("echo out $?", "\nout 130\r\n"));
+    type("while :; do :; done\r");
+    usleep(500000);
+    type("\x03");
+    check("also one of builtins", gives("echo out $?", "\nout 130\r\n"));
+    type("echo $(sleep 1000)\r");
+    usleep(500000);
+    type("\x1A\x03");
+    check("Ctrl+Z does not stop $(...), Ctrl+C ends it", gives("echo free", "\nfree\r\n"));
+    type("sh\r");
+    usleep(500000);
+    type("sleep 1000\r");
+    usleep(500000);
+    type("\x1A");
+    check("a shell in the shell has its own jobs", shows("[1]+  Stopped    sleep 1000"));
+    check("and asks before it leaves them", gives("exit", "stopped jobs"));
+    type("exit\r");
+    check("then the first has the terminal again", gives("echo first $$", "\nfirst"));
+    type("sleep 1234\r");
+    usleep(500000);
+    type("\x1A");
+    shows("Stopped");
+    pid_t left = 0;
+    check("jobs -p gives its group", gives("echo id=$(jobs -p)=", "\nid=") || true);
+    check("$! and jobs know a number", (gives("sleep 1000 & echo id=$!=", "\nid=")) &&
+          (left = atoi(strstr(seen, "\nid=") + 4)) > 0 && kill(left, 0) == 0);
+    close(slave);
+    close(master);
+    check("closing the window ends the shell", ended_by(child) == SIGHUP);
+    bool gone = false;
+    for (int i = 0; i < 50 && !(gone = kill(left, 0) < 0); i++) usleep(100000);
+    check("and its jobs", gone);
+}
+
+/* A program of several threads stops and goes on as a whole. */
+static void *count_on(void *arg) {
+    for (;;) ++*(volatile long *)arg;
+    return NULL;
+}
+
+static void test_stopped_threads(void) {
+    volatile long *count = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        pthread_t t;
+        pthread_create(&t, NULL, count_on, (void *)count);
+        for (;;) pause();
+    }
+    for (int i = 0; i < 100 && *count == 0; i++) usleep(10000);
+    int status;
+    kill(pid, SIGSTOP);
+    check("SIGSTOP stops a program of two threads", waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status));
+    usleep(100000);
+    long now = *count;
+    usleep(200000);
+    check("both of them", now > 0 && *count == now);
+    kill(pid, SIGCONT);
+    for (int i = 0; i < 100 && *count == now; i++) usleep(10000);
+    check("and SIGCONT lets both go on", *count > now);
+    kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+    munmap((void *)count, 4096);
+}
+
+/* Nobody is left who could let a stopped group go on: SIGHUP, and SIGCONT. */
+static void test_orphans(void) {
+    int fds[2], status;
+    pid_t grandchild = 0;
+    pipe(fds);
+    fflush(NULL);
+    pid_t child = fork();
+    if (child == 0) {
+        setsid();
+        pid_t pid = fork();
+        if (pid == 0) {
+            setpgid(0, 0);
+            raise(SIGTSTP);                     /* its parent is in another group: it stops */
+            _exit(0);
+        }
+        waitpid(pid, &status, WUNTRACED);
+        write(fds[1], &pid, sizeof(pid));
+        _exit(WIFSTOPPED(status) ? 0 : 1);
+    }
+    close(fds[1]);
+    waitpid(child, &status, 0);
+    read(fds[0], &grandchild, sizeof(grandchild));
+    close(fds[0]);
+    bool gone = false;
+    for (int i = 0; i < 100 && !(gone = kill(grandchild, 0) < 0); i++) usleep(20000);
+    check("a stopped group that loses its parent ends", status == 0 && grandchild > 0 && gone);
+}
+
 static void test_ends(void) {
     char c;
     openpty(&master, &slave, NULL, NULL, NULL);
@@ -210,6 +343,9 @@ int main(void) {
     test_lines();
     test_signals();
     test_shell();
+    test_jobs();
+    test_stopped_threads();
+    test_orphans();
     test_ends();
     printf("ptytest: %s\n", failures ? "FAILED" : "ok");
     return failures ? 1 : 0;

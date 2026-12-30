@@ -19,6 +19,11 @@ static inline uint64_t ns_to_tsc(uint64_t ns) {
     return ns / 1000000 * tsc_per_ms + ns % 1000000 * tsc_per_ms / 1000000;
 }
 
+/* And back. */
+static inline uint64_t tsc_to_ns(uint64_t ticks) {
+    return tsc_per_ms ? ticks / tsc_per_ms * 1000000 + ticks % tsc_per_ms * 1000000 / tsc_per_ms : 0;
+}
+
 /* A TSC difference in microseconds. */
 static inline uint64_t tsc_to_us(uint64_t ticks) {
     return tsc_per_ms ? ticks * 1000 / tsc_per_ms : 0;

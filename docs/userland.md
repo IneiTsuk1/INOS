@@ -148,7 +148,15 @@ split at `IFS`, matched against files, and their quotes removed.
   (`lineedit.c`); on the text console the kernel does the editing;
   `sh FILE ARGS` runs a script; `sh -c 'TEXT' NAME ARGS` runs text. A text
   file without `#!` that is run by name is run as a script.
-- Not there yet: job control (`fg`, `bg`, Ctrl+Z), aliases, arrays, `printf`
+- **Job control**, in a terminal window: each pipeline is a process group of
+  its own, and `tcsetpgrp` says which one the terminal belongs to. Ctrl+Z stops
+  it and gives the shell back, `jobs` lists what is stopped or runs in the
+  background, `fg %1` and `bg %1` let it go on, `kill %1` and `wait %1` take a
+  job too, and the shell says when a background job is done. A program in the
+  background that reads the terminal is stopped (`SIGTTIN`) until `fg`. All the
+  threads of a stopped program stand still. The text console has no job
+  control: it is not a pseudo-terminal (`src/pty.c`).
+- Not there yet: aliases, arrays, `printf`
   as a builtin, `trap`, `getopts`, tilde forms other than `~` and `~/`.
 
 The kernel shell (`src/shell.c`) has real pipes too, for its built-in

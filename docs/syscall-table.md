@@ -51,7 +51,7 @@ GitHub Actions, fails when it is out of date.
 | 45 | `SYS_GETPPID` | `getppid` | 0 | `sys_getppid` | [src/sys_proc.c](../src/sys_proc.c) | yes |
 | 46 | `SYS_KILL` | `kill` | 2 | `sys_kill` | [src/sys_signal.c](../src/sys_signal.c) | yes |
 | 47 | `SYS_SCHED_YIELD` | `sched_yield` | 0 | `sys_sched_yield` | [src/sys_proc.c](../src/sys_proc.c) | yes |
-| 48 | `SYS_NANOSLEEP` | `nanosleep` | 2 | `sys_nanosleep` | [src/sys_time.c](../src/sys_time.c) | partial |
+| 48 | `SYS_NANOSLEEP` | `nanosleep` | 2 | `sys_nanosleep` | [src/sys_time.c](../src/sys_time.c) | yes |
 | 49 | `SYS_GETPRIORITY` | `getpriority` | 2 | `sys_getpriority` | [src/sys_proc.c](../src/sys_proc.c) | partial |
 | 50 | `SYS_SETPRIORITY` | `setpriority` | 3 | `sys_setpriority` | [src/sys_proc.c](../src/sys_proc.c) | partial |
 | 51 | `SYS_GETRLIMIT` | `getrlimit` | 2 | `sys_getrlimit` | [src/sys_proc.c](../src/sys_proc.c) | partial |

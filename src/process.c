@@ -371,6 +371,7 @@ void process_forget_children(struct thread *t) {
     for (;;) {
         lock_acquire(&process_lock);
         struct child_status *st = t->children;
+        int group = -1;
         if (st) unlink_child(t, st);
         /* Still running: an orphan now. Nobody waits for it, its end
            signals nobody, and its getppid is 0 (adopted by the kernel,
@@ -378,8 +379,10 @@ void process_forget_children(struct thread *t) {
         if (st && !st->done && st->parent_id == t->id) {
             st->parent_id = 0;
             thread_orphan(st->id, t->id);       /* process_lock -> threads_lock */
+            group = thread_pgid_of(st->id);
         }
         lock_release(&process_lock);
+        if (group > 0 && group != t->group) thread_group_lost_parent(group, t->sid);
         if (st == NULL) return;
         status_put(st);
     }

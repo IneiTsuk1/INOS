@@ -92,6 +92,7 @@ struct thread {
     uint64_t wake_tsc;          /* when a sleeping thread wakes up (TSC) */
     struct thread *sleep_next;  /* the next sleeper on its CPU (sorted by wake_tsc) */
     bool on_sleepers;           /* in its CPU's sleepers (a sleep, or a timed block) */
+    uint64_t sleep_until;       /* nanosleep, when a signal came: until when (TSC), if it goes on */
     bool timed_out;             /* thread_block_timeout: the time ran out           */
     uint64_t address_space;     /* its CR3 value; 0 means the kernel's */
     uint64_t stack_canary;      /* its own stack canary (step 40) */
@@ -135,7 +136,8 @@ struct thread {
     bool saved_mask_valid;
     uint64_t altstack_sp, altstack_size;   /* sigaltstack */
     bool altstack_disabled;
-    volatile bool stopped;      /* SIGSTOP: waiting for SIGCONT */
+    volatile bool stopped;      /* on the first: SIGSTOP came, waiting for SIGCONT */
+    bool halted;                /* another thread of a stopped program: it waits too */
     int kill_signal;            /* why kill_pending was set (SIGKILL, SIGINT ...) */
     uint64_t alarm_tick;        /* alarm(): when SIGALRM comes; 0 for never */
     int group;                  /* its process group (pgid): at first, the program */
@@ -310,8 +312,20 @@ int thread_sid_of(int id);
    and whoever leads a session says which group a terminal signals. */
 int64_t thread_set_pgid(int id, int pgid, int sid);
 
+/* Has session `sid` a process group `group`? And is that group orphaned: has
+   none of its programs a parent in another group of the session, which could
+   see it stop and let it go on? Then a terminal's signals do not stop it. */
+bool thread_group_in_session(int group, int sid);
+bool thread_group_orphaned(int group, int sid);
+
+/* A program of `group`, in session `sid`, has lost its parent: if that leaves
+   the group orphaned and one of it is stopped, all get SIGHUP and SIGCONT
+   (POSIX), or it would stay for ever. */
+void thread_group_lost_parent(int group, int sid);
+
 /* SIGSTOP and friends: take the pending signal `sig`, and stop the running
-   thread until SIGCONT (or a kill). Does nothing if a SIGCONT took it back. */
+   program, all its threads, until SIGCONT (or a kill). Does nothing if a
+   SIGCONT took it back. */
 void thread_stop_self(int sig);
 
 /* The same for every program in a group (Ctrl+C). Returns how many got it. */

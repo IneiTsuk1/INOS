@@ -11,7 +11,7 @@
    when something that programs use changes or goes: then those built for the
    old one do not start. */
 #define INOS_ABI_MAJOR 1
-#define INOS_ABI_MINOR 4
+#define INOS_ABI_MINOR 5
 #define INOS_ABI_VERSION ((INOS_ABI_MAJOR << 16) | INOS_ABI_MINOR)
 
 /* ---- open, fcntl, access, lseek -------------------------------------------- */
@@ -175,9 +175,9 @@ struct rlimit {
 #define SIGCHLD   17            /* a child ended (ignored by default)       */
 #define SIGCONT   18            /* go on after SIGSTOP                      */
 #define SIGSTOP   19            /* stop: cannot be caught                   */
-#define SIGTSTP   20
-#define SIGTTIN   21
-#define SIGTTOU   22
+#define SIGTSTP   20            /* Ctrl+Z                                   */
+#define SIGTTIN   21            /* it read the terminal from the background */
+#define SIGTTOU   22            /* it changed the terminal from there       */
 #define SIGURG    23
 #define SIGXCPU   24            /* it used its RLIMIT_CPU                   */
 #define SIGWINCH  28
@@ -229,13 +229,15 @@ struct inos_stack {
 /* ---- The terminal (ioctl) ------------------------------------------------- */
 /* tcgetattr and tcsetattr, as on Linux. The text console always edits a
    line at a time, and only ECHO can be switched (off for a password). A
-   pseudo-terminal (openpty) also obeys ISIG, ICANON, ICRNL, OPOST and ONLCR;
+   pseudo-terminal (openpty) also obeys ISIG, ICANON, ICRNL, OPOST, ONLCR and TOSTOP;
    its control characters are fixed. */
 #define TCGETS   0x5401
 #define TCSETS   0x5402
 #define TCSETSW  0x5403
 #define TCSETSF  0x5404
 #define TIOCSCTTY  0x540E           /* our process group gets its Ctrl+C       */
+#define TIOCGPGRP  0x540F           /* the group in the foreground: an int   */
+#define TIOCSPGRP  0x5410           /* put another group of our session there */
 #define TIOCGWINSZ 0x5413           /* how many characters fit: struct winsize */
 #define TIOCSWINSZ 0x5414
 
@@ -260,6 +262,7 @@ struct termios {
 #define ECHOE   0000020
 #define ECHOK   0000040
 #define ECHONL  0000100
+#define TOSTOP  0000400             /* a program in the background that prints is stopped */
 
 /* ---- Time and the system ------------------------------------------------ */
 #define CLOCK_REALTIME           0
