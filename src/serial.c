@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "serial.h"
+#include "suspend.h"
 #include "io.h"
 #include "irq.h"
 #include "keyboard.h"
@@ -76,6 +77,7 @@ static int number;              /* the N in ESC [ N ~ */
 
 static void deliver(int key) {
     seen = true;
+    if (suspend_input("something came on the serial port")) return;
     keyboard_type_shell(key);   /* not to a desktop window */
 }
 

@@ -271,6 +271,9 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
     (void)interrupts_off();                     /* until the program runs */
     __asm__ volatile ("wrmsr" : : "c"(0xC0000100), "a"(0), "d"(0));   /* FS base */
     __asm__ volatile ("wrmsr" : : "c"(0xC0000102), "a"(0), "d"(0));   /* the program's GS base */
+    /* execve ends here, not in syscall_dispatch. Without this the program would
+       count as inside a system call for good: never swapped, and slow to kill. */
+    __atomic_sub_fetch(&t->in_syscall, 1, __ATOMIC_SEQ_CST);
     enter_user_mode(entry, sp);                 /* interrupts go back on with its RFLAGS */
 }
 

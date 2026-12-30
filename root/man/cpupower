@@ -1,0 +1,20 @@
+NAME
+    cpupower - how fast the CPUs run
+
+USAGE
+    cpupower                                    what there is
+    cpupower performance|balanced|powersave     choose
+    cpupower test                               registers that no CPU has
+
+DESCRIPTION
+    A command of the kernel's shell. balanced, as after a start, is fast when
+    there is work and slow when there is not; performance is always fast, and
+    powersave slow. Programs can read the same in /proc/cpupower.
+
+    It knows Intel CPUs from Sandy Bridge (2011) on and AMD's from Zen (2017)
+    on. In a virtual machine the host decides, so nothing is changed there. With
+    nocpupower on the kernel's command line everything stays as the firmware
+    left it.
+
+SEE ALSO
+    idle, suspend, top

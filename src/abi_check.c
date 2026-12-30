@@ -6,7 +6,7 @@
 #include <inos/errno.h>
 #include <inos/syscalls.h>
 
-/* Version 1.3 */
+/* Version 1.4 */
 _Static_assert(SYS_READ == 0, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_WRITE == 1, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_OPEN == 2, "the ABI changed (docs/abi.md)");
@@ -787,3 +787,4 @@ _Static_assert(offsetof(struct audio_format, rate) == 8, "the ABI changed (docs/
 _Static_assert(sizeof(((struct audio_format *)0)->rate) == 4, "the ABI changed (docs/abi.md)");
 _Static_assert(offsetof(struct audio_format, channels) == 12, "the ABI changed (docs/abi.md)");
 _Static_assert(sizeof(((struct audio_format *)0)->channels) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(RB_SLEEP == 436535299, "the ABI changed (docs/abi.md)");

@@ -148,12 +148,15 @@ only the Settings app changes them.
 
 ## Power
 
-`power_request(POWER_LOG_OUT)`, `POWER_RESTART` or `POWER_OFF` (`power.h`). Every program with a window is asked to close first,
-so that the user can save. Only a program with all of the user's rights may ask; an app with
+`power_request(POWER_LOG_OUT)`, `POWER_RESTART`, `POWER_OFF` or `POWER_SLEEP` (`power.h`). Every program with a window is asked to close first,
+so that the user can save; not for `POWER_SLEEP`, after which they all go on. Only a program with all of the user's rights may ask; an app with
 fewer gets `EPERM`.
 
-There is no sleep, no battery level and no way to dim the screen: inos has no drivers for them. When it
-has, they belong in this header.
+A sleep ([power.md](power.md)) looks to a program like a long wait: `CLOCK_MONOTONIC` goes on, so timeouts have passed
+afterwards, and whoever is at the other end of a connection may have given up.
+
+There is no battery level and no way to dim the screen: inos has no drivers for them. When it has, they
+belong in this header.
 
 ## System information
 

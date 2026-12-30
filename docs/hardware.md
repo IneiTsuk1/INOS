@@ -67,7 +67,8 @@ then a triple fault. The `reboot` system call goes through the same
 functions, so programs get the sync too.
 
 Try it: `acpi` shows the events and the reset register. In the QEMU
-monitor (Ctrl+Alt+2), `system_powerdown` presses the button.
+monitor (Ctrl+Alt+2), `system_powerdown` presses the button. While the machine sleeps the button only
+wakes it ([power.md](power.md), which also has the speed of the CPUs).
 
 ## Serial console input (item 51)
 

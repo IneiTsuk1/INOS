@@ -415,7 +415,7 @@ def test_boot_to_desktop(args):
 
         def ending(i):
             x, y, w, h = m.panel("launcher")
-            return x + 60, y + h - 40 - 34 * (3 - i) + 16
+            return x + 60, y + h - 40 - 34 * (4 - i) + 16
 
         def click(x, y):
             m.pointer(x, y, screen, True)
@@ -486,7 +486,7 @@ def test_boot_to_desktop(args):
         m.read_until("\nroot:", 5, start + 8)
         check("where there is none it starts one", m.out[start:].count(b"Widgets: at") == 2, m)
         click(30, 14)
-        m.pointer(*ending(2), screen, True)            # no letting go: the machine is off by then
+        m.pointer(*ending(3), screen, True)            # no letting go: the machine is off by then
         check("Shut down in the launcher switches the machine off", m.wait_exit() == 0, m)
     finally:
         m.stop()
@@ -2128,6 +2128,86 @@ def test_session(args):
         m.stop()
 
 
+def test_sleep(args):
+    """The machine sleeps from the launcher, by a command and from the kernel's
+    shell; a key, a mouse button, the power button and the serial port wake it, and
+    do nothing else. Nothing is typed on the serial port meanwhile: that wakes it."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Login screen started.", BOOT_TIMEOUT):
+            check("the login screen starts (sleep test)", False, m)
+            return
+        m.read_until("Type help and press Enter.")
+        time.sleep(1)
+        start = len(m.out)
+        m.command("gfx info", "Caching")
+        size = re.search(r"Screen: (\d+)x(\d+)", m.out[start:].decode(errors="replace"))
+        screen = (int(size.group(1)), int(size.group(2)))
+        check("guest logs in (sleep test)", m.log_in("guest"), m)
+
+        def black():
+            rows = m.screen_part(0, 0, *screen)
+            return not any(any(row) for row in rows)
+
+        def falls_asleep():
+            for _ in range(50):
+                if black():
+                    time.sleep(1)                    # and stays so: the click or key that did it is over
+                    return black()
+                time.sleep(0.1)
+            return False
+
+        def wakes(start, why):
+            return m.read_until("until %s." % why, 10, start) and not black()
+
+        m.launch("terminal")
+        check("a terminal opens (sleep test)", m.window("Terminal", 10) is not None, m)
+        m.key("meta_l")
+        time.sleep(0.5)
+        x, y, w, h = m.panel("launcher")
+        start = len(m.out)
+        for down in (True, False):
+            m.pointer(x + 60, y + h - 40 - 34 * 3 + 16, screen, down)
+        check("Sleep in the launcher: the screen goes black", falls_asleep(), m)
+        m.key("x")
+        check("a key wakes the machine, and the picture is back", wakes(start, "a key was pressed"), m)
+        check("the launcher is closed then", m.panel("launcher") is None, m)
+        m.keys("mkdir /tmp/awake\n")
+        time.sleep(1)
+        check("that key was not typed, and the next ones are", m.command("ls /tmp", "awake"), m)
+
+        start = len(m.out)
+        m.launch("sleep")
+        check("the launcher's search finds Sleep too", falls_asleep(), m)
+        for down in (True, False):
+            m.pointer(30, 14, screen, down)
+        check("a mouse button wakes it", wakes(start, "a mouse button was pressed"), m)
+        time.sleep(0.5)
+        check("and is no click", m.panel("launcher") is None, m)
+
+        start = len(m.out)
+        m.type("run shutdown -s\r")
+        check("shutdown -s lets it sleep", falls_asleep(), m)
+        m.qmp_command("system_powerdown")
+        check("the power button wakes it", wakes(start, "the power button was pressed"), m)
+        m.settle()
+        check("and does not switch it off", m.command("echo still on", "\nstill on"), m)
+
+        start = len(m.out)
+        m.type("suspend\r")
+        check("so does suspend in the kernel's shell", falls_asleep(), m)
+        m.type("z")
+        check("the serial port wakes it", wakes(start, "something came on the serial port"), m)
+        m.settle()
+        check("what came is not typed", m.command("echo right", "\nright"), m)
+        check("the desktop goes on", m.window("Terminal") is not None and m.window("Clock") is not None, m)
+        check("and so does the network", m.command("ping 10.0.2.2", "time"), m)
+        m.qmp_command("system_powerdown")
+        check("awake, the power button switches it off again", m.wait_exit() == 0, m)
+    finally:
+        m.stop()
+
+
 def test_restart(args):
     """Restart in the launcher closes everything first."""
     m = Machine(args + ["-no-shutdown"])
@@ -2464,6 +2544,7 @@ def main():
     test_web_server(args)
     test_settings(args)
     test_session(args)
+    test_sleep(args)
     test_restart(args)
     test_recovery(args)
     passed = sum(results)

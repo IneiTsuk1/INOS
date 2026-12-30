@@ -36,6 +36,12 @@ void desktop_quit(int code) {
     for (struct window *w = bottom; w; w = w->next) send_close(w);
 }
 
+/* The session manager does it (session.h). 0 or an errno value. */
+int desktop_sleep(void) {
+    if (quit_at) return EBUSY;
+    return write(SESSION_SLEEP_FD, "", 1) == 1 || errno == EAGAIN ? 0 : errno;
+}
+
 void settings_reload(void) {
     uint32_t glass = theme()->panel;
     theme_reload();
@@ -63,7 +69,7 @@ static void read_input(void) {
 
 /* desktop -s login|user|restarted: only the session manager (session.c)
    starts it. It lends us the display as descriptor 3, and as 4 the channel
-   that programs connect to. "login" shows only the login screen's window;
+   that programs connect to, and as 5 a pipe to ask for sleep. "login" shows only the login screen's window;
    "restarted" says that the desktop before us crashed. */
 int main(int argc, char **argv) {
     struct display_info info;
@@ -77,6 +83,7 @@ int main(int argc, char **argv) {
     pid_t session = getppid();
     fcntl(display, F_SETFD, FD_CLOEXEC);        /* not for the programs we start */
     fcntl(display, F_SETFL, O_NONBLOCK);
+    fcntl(SESSION_SLEEP_FD, F_SETFD, FD_CLOEXEC);
     signal(SIGTERM, on_term);
     signal(SIGCHLD, on_child);
     signal(SIGPIPE, SIG_IGN);

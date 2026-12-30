@@ -13,6 +13,7 @@
 #include "thread.h"
 #include "syscall.h"
 #include "cpu.h"
+#include "msr.h"
 #include "lapic.h"
 #include "smpcall.h"
 #include "protect.h"
@@ -132,6 +133,15 @@ static inline uint64_t read_cr2(void) {
 
 static void dispatch(struct interrupt_frame *frame);
 
+/* The two instructions in msr.asm that may fault, and where they go on then. */
+extern const char msr_read_access[], msr_write_access[], msr_try_fault[];
+
+bool msr_fault(struct interrupt_frame *frame) {
+    if (frame->rip != (uint64_t)msr_read_access && frame->rip != (uint64_t)msr_write_access) return false;
+    frame->rip = (uint64_t)msr_try_fault;
+    return true;
+}
+
 /* Called by common_stub in interrupts.asm for every interrupt. On the way
    back to a user program, run its signal handler first if a signal waits
    (signal.c): Ctrl+C reaches a program that never makes a system call.
@@ -140,6 +150,7 @@ __attribute__((no_stack_protector)) void interrupt_dispatch(struct interrupt_fra
     if (frame->vector < 32 && (frame->cs & 3) == 0 && (panic_started() || !panic_gs_valid())) {
         panic_exception(frame, read_cr2());
     }
+    if (frame->vector == 13 && msr_fault(frame)) return;
     dispatch(frame);
     if ((frame->cs & 3) == 3 && frame->vector != 0x80) {
         thread_check_limits();

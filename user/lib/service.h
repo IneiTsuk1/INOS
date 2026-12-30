@@ -17,6 +17,8 @@ enum init_message_type {
     INIT_RESTART_MACHINE,   /* these two are answered before it starts on them     */
     INIT_POWER_OFF,
     INIT_RELOAD,            /* read /etc/services again                            */
+    INIT_SLEEP,             /* the machine sleeps until somebody wakes it: answered
+                               before that, as above                               */
 
     INIT_LINE = 100,        /* text */
     INIT_DONE,              /* error: an errno value, or 0; text: why, or "" */

@@ -4,6 +4,7 @@
 #include "cmdline.h"
 #include "cpu.h"
 #include "cpu_features.h"
+#include "cpupower.h"
 #include "devices.h"
 #include "dhcp.h"
 #include "netdev.h"
@@ -297,6 +298,8 @@ struct proc_file {
     void (*show)(int pid);
 };
 
+static void show_cpupower(int pid)   { (void)pid; cpupower_show(); }
+
 static const struct proc_file files[] = {
     { "meminfo",    show_meminfo },
     { "memory",     show_memory },
@@ -317,6 +320,7 @@ static const struct proc_file files[] = {
     { "stat",       show_stat },
     { "tasks",      show_tasks },
     { "sched",      show_sched },
+    { "cpupower",   show_cpupower },
     { "caps",       show_caps },
     { "cmdline",    show_cmdline },
     { "modules",    show_modules },

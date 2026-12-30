@@ -35,15 +35,17 @@
 /* The ways to end are found by the search too. */
 static const struct ending { const char *label, *icon; int code; } endings[] = {
     { "Log out", "logout", SESSION_DONE },
+    { "Sleep", "sleep", SESSION_SLEEP },
     { "Restart", "restart", SESSION_RESTART },
     { "Shut down", "power", SESSION_SHUT_DOWN },
     { "Text console", "terminal", SESSION_TEXT_CONSOLE },       /* root only, in recovery mode: it is a root shell */
 };
-static int ending_count = 4;
+#define ENDINGS ((int)(sizeof(endings) / sizeof(endings[0])))
+static int ending_count = ENDINGS;
 
 static struct app apps[MAX_APPS];
 static int app_count;
-static int found[MAX_APPS + 4], found_count;        /* what matches: an app, or app_count + an ending */
+static int found[MAX_APPS + ENDINGS], found_count;        /* what matches: an app, or app_count + an ending */
 static int chosen = -1, top_row;                    /* in `found`; the first row that shows */
 static int side = -1;                               /* the ending under the pointer */
 static char search[64];
@@ -131,8 +133,8 @@ static void hide(void) {
 
 static void end(int code) {
     struct display_message m = { .type = DISPLAY_SESSION, .key = code };
+    hide();                                     /* first: after a sleep it must not be there */
     panel_ask(panel, &m, NULL, NULL);
-    hide();
 }
 
 static void find_clock(const struct display_message *m, void *context) {

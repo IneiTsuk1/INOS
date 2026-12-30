@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include "random.h"
 #include "thread.h"
+#include "smpcall.h"
 #include "caps.h"
 #include "fpu.h"
 #include "lock.h"
@@ -10,6 +11,7 @@
 #include "gdt.h"
 #include "vmm.h"
 #include "cpu.h"
+#include "cpupower.h"
 #include "cpu_features.h"
 #include "lapic.h"
 #include "kstack.h"
@@ -1377,8 +1379,59 @@ static void wait_for_limit(struct thread *me, struct thread *p) {
     me->throttled = false;
 }
 
+/* ---- While the machine sleeps -------------------------------------------- */
+
+static volatile bool freezing;
+
+/* As in thread_stop_self: with the lock that threads_freeze takes, so either we
+   see that it is over, or it sees us. A kill ends us here on the spot. */
+static void freeze_self(struct thread *me) {
+    uint64_t flags;
+    lock_my_queue(&flags);
+    me->frozen = __atomic_load_n(&freezing, __ATOMIC_SEQ_CST);
+    unlock_my_queue(flags);
+    while (me->frozen && !me->kill_pending) thread_block();
+    me->frozen = false;
+}
+
+void threads_freeze(bool freeze) {
+    __atomic_store_n(&freezing, freeze, __ATOMIC_SEQ_CST);
+    if (freeze) return;                         /* they see it within a time slice */
+    lock_acquire(&threads_lock);
+    struct thread *t = first;
+    do {
+        struct run_queue *q = lock_home(t);
+        if (t->frozen) {
+            t->frozen = false;
+            if (t->state == THREAD_BLOCKED) make_ready(t);
+            else if (t->state != THREAD_DEAD) t->wakeup_pending = true;
+        }
+        lock_release(&q->lock);
+        t = t->next;
+    } while (t != first);
+    lock_release(&threads_lock);
+}
+
+bool threads_frozen(bool strict) {
+    const struct thread *me = thread_current();
+    bool all = true;
+    lock_acquire(&threads_lock);
+    struct thread *t = first;
+    do {
+        struct run_queue *q = lock_home(t);
+        bool runs = t->state == THREAD_READY || t->state == THREAD_RUNNING;
+        bool halfway = t->state == THREAD_BLOCKED && !t->frozen && !t->interruptible && !t->reading_keyboard;
+        if (t != me && t->address_space && (runs || (strict && halfway))) all = false;
+        lock_release(&q->lock);
+        t = t->next;
+    } while (t != first && all);
+    lock_release(&threads_lock);
+    return all;
+}
+
 void thread_check_limits(void) {
     struct thread *me = thread_current();
+    if (__atomic_load_n(&freezing, __ATOMIC_RELAXED)) freeze_self(me);
     struct thread *p = thread_process(me);
     if (p->limit.percent) wait_for_limit(me, p);
     const struct rlimit *most = &p->limits[RLIMIT_CPU];
@@ -1478,6 +1531,16 @@ static bool work_elsewhere(void) {
    CPU writes the watched line (idle_wake), which poke_cpu does before its
    IPI. The IPI stays: some CPUs (and QEMU) only wake mwait by interrupt. */
 static bool use_mwait;
+static volatile uint32_t mwait_hint;        /* 0: C1, which wakes up fastest */
+
+static void look_again(void *arg) {
+    (void)arg;
+}
+
+void idle_deep(bool on) {
+    mwait_hint = on ? cpupower_deepest_idle() : 0;
+    if (mwait_hint) smp_call_others(look_again, NULL);      /* those that wait already chose the other */
+}
 
 void idle_init(void) {
     use_mwait = cpu_on.monitor = cpu_has.monitor;
@@ -1507,7 +1570,7 @@ static void idle_halt(struct cpu *c) {
         /* A wake written after the last look but before monitor would be
            missed: look once more now that the line is watched. */
         if (c->queue.length == 0 && !c->need_switch) {
-            __asm__ volatile ("sti; mwait" : : "a"(0), "c"(0));   /* hint 0: C1 */
+            __asm__ volatile ("sti; mwait" : : "a"(mwait_hint), "c"(0));
         } else {
             __asm__ volatile ("sti");
         }
@@ -1644,23 +1707,42 @@ bool thread_may_act_on(int id) {
     return ok;
 }
 
-int thread_signal_group_checked(int group, int sig, bool *denied) {
-    struct thread *me = process_current();
-    int ids[64], count = 0;
-    *denied = false;
+/* Signal a whole process group, however big. The list of threads is in the
+   order of their ids: so a few at a time, each time from where the last ones
+   ended. `most` keeps a group that goes on growing from holding us here.
+   With `me`, only those that it may signal; *denied: there were others. */
+static int signal_group(int group, int sig, const struct thread *me, bool *denied) {
+    int ids[64], count, after = 0, sent = 0;
     lock_acquire(&threads_lock);
-    struct thread *t = first;
-    do {
-        if (t->group == group && t->address_space != 0 && t->state != THREAD_DEAD && count < 64) {
-            if (me == NULL || may_act_on_locked(me, t)) ids[count++] = t->id;
-            else *denied = true;
-        }
-        t = t->next;
-    } while (t != first);
+    int most = next_id;
     lock_release(&threads_lock);
-    int sent = 0;
-    for (int i = 0; i < count; i++) sent += sig == 0 ? 1 : thread_signal(ids[i], sig);
+    do {
+        count = 0;
+        lock_acquire(&threads_lock);
+        struct thread *t = first;
+        do {
+            if (t->group == group && t->address_space != 0 && t->state != THREAD_DEAD && t->id > after &&
+                t->id < most && count < 64) {
+                if (me == NULL || may_act_on_locked(me, t)) ids[count++] = t->id;
+                else *denied = true;
+            }
+            t = t->next;
+        } while (t != first);
+        lock_release(&threads_lock);
+        for (int i = 0; i < count; i++) sent += sig == 0 ? 1 : thread_signal(ids[i], sig);
+        if (count > 0) after = ids[count - 1];
+    } while (count == 64);
     return sent;
+}
+
+int thread_signal_group_checked(int group, int sig, bool *denied) {
+    *denied = false;
+    return signal_group(group, sig, process_current(), denied);
+}
+
+int thread_signal_group(int group, int sig) {
+    bool denied;
+    return signal_group(group, sig, NULL, &denied);
 }
 
 bool thread_kill(int id) {
@@ -1889,22 +1971,6 @@ int thread_get_nice(int id) {
     if (t && t->state != THREAD_DEAD) nice = t->nice;
     lock_release(&threads_lock);
     return nice;
-}
-
-int thread_signal_group(int group, int sig) {
-    int ids[64], count = 0;
-    lock_acquire(&threads_lock);
-    struct thread *t = first;
-    do {
-        if (t->group == group && t->address_space != 0 && t->state != THREAD_DEAD && count < 64) {
-            ids[count++] = t->id;
-        }
-        t = t->next;
-    } while (t != first);
-    lock_release(&threads_lock);
-    int sent = 0;
-    for (int i = 0; i < count; i++) sent += thread_signal(ids[i], sig);
-    return sent;
 }
 
 int threads_alive(void) {

@@ -142,6 +142,10 @@ kernel shell's `shutdown` and `reboot` and the power button do the same:
 
 If init does not manage that in 20 seconds, the kernel goes on without it.
 
+"Sleep" in the launcher, and `shutdown -s`, end nothing: programs stand still, and go on when somebody wakes
+the machine ([power.md](power.md)). The desktop asks for it with a byte in a pipe that the session manager lent it,
+and that asks init, which does not count the time as time that a service took.
+
 ## How the desktop runs without root's rights
 
 Only root may take the display, and the display server must not be root: it
@@ -172,7 +176,7 @@ The session manager checks it too, and does not rely on the menu.
 - A program without a window that a user left running goes on after they log
   out, as on most Unix systems.
 - One desktop at a time: no switching between users who are both logged in, and
-  no lock screen.
+  no lock screen: whoever wakes the machine from sleep has the desktop as it was.
 
 ## Tests
 

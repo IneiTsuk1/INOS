@@ -5,6 +5,7 @@
 #include "gfx.h"
 #include "init.h"
 #include "storage.h"
+#include "suspend.h"
 #include "thread.h"
 #include "log.h"
 #include "print.h"
@@ -15,6 +16,7 @@ static bool button_pressed;
 
 /* In the SCI handler: only wake the thread. Syncing disks can sleep. */
 static void pressed(void) {
+    if (suspend_input("the power button was pressed")) return;
     __atomic_store_n(&button_pressed, true, __ATOMIC_RELEASE);
     thread_unblock(button_thread);
 }

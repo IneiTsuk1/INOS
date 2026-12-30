@@ -1,3 +1,4 @@
+#include "suspend.h"
 #include "mouse.h"
 #include "io.h"
 #include "irq.h"
@@ -192,7 +193,14 @@ static void mouse_irq(void) {
 static void queue_event(int wheel) {
     if (wheel < -100) wheel = -100;
     if (wheel > 100) wheel = 100;
-    struct mouse_event e = { x, y, buttons, (int8_t)wheel };
+    /* The press that wakes the machine is for nobody else: that button counts as
+       up until it is let go. */
+    static uint8_t before, waking;
+    uint8_t pressed = buttons & ~before;
+    before = buttons;
+    if (pressed && suspend_input("a mouse button was pressed")) waking |= pressed;
+    waking &= buttons;
+    struct mouse_event e = { x, y, buttons & ~waking, (int8_t)wheel };
     if (sink && sink(&e)) return;
     uint32_t next = (head + 1) % QUEUE_SIZE;
     if (next != tail) {             /* full: drop it, the next one has the position too */

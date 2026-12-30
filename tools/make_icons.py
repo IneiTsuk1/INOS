@@ -97,6 +97,7 @@ ICONS = {
     "logout": [tile(DUSK), box(3, 3.5, 4, 9, WHITE, 1), line(6, 8, 12.4, 8, 1.5, WHITE),
                line(10, 5.6, 12.5, 8, 1.5, WHITE), line(10, 10.4, 12.5, 8, 1.5, WHITE), box(5.4, 5, 1.6, 6, VIOLET)],
     "restart": [tile(SEA), arc(8, 8.4, 3.9, 1.6, 60, 360, WHITE), polygon([(7.8, 2), (11.8, 4.5), (7.8, 7)], WHITE)],
+    "sleep": [tile(DARK), (lambda x, y: math.hypot(x - 7.6, y - 8.3) <= 4.6 and math.hypot(x - 10, y - 6.2) > 4, ICE)],
     "settings": [tile(STEEL), box(1, 1, 14, 14, DARK, 3.4), line(3.6, 5, 12.4, 5, 1.1, STEEL), line(3.6, 8, 12.4, 8, 1.1, STEEL),
                  line(3.6, 11, 12.4, 11, 1.1, STEEL), disc(10, 5, 1.6, BLUE), disc(5.8, 8, 1.6, MINT), disc(9, 11, 1.6, VIOLET)],
     # Without a tile: for the bar and quick settings.

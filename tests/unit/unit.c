@@ -8,7 +8,7 @@
 #include <time.h>
 #include "unit.h"
 
-#define TESTS_MAX 64
+#define TESTS_MAX 96
 
 static struct { const char *name; void (*run)(void); } tests[TESTS_MAX];
 static int count, checks, failures;

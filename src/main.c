@@ -39,6 +39,7 @@
 #include "thread.h"
 #include "cpu.h"
 #include "cpu_features.h"
+#include "cpupower.h"
 #include "cmdline.h"
 #include "protect.h"
 #include "canary.h"
@@ -265,6 +266,7 @@ __attribute__((noreturn, no_stack_protector)) static void kmain_continue(void) {
     idle_init();                            /* hlt or mwait in the idle loop */
     threads_init();                         /* kmain becomes thread 0 */
     smp_init();                             /* wake the other CPUs: they run threads too */
+    cpupower_init();                        /* how fast they all run */
 
     kprintf("PCI: found %d devices (type lspci to list them)\n", pci_scan());
     guard_init();                           /* cuts off devices that go wrong */

@@ -6,6 +6,7 @@
 #include "keyboard.h"
 #include "print.h"
 #include "string.h"
+#include "suspend.h"
 #include "timer.h"
 #include "pmm.h"
 #include "io.h"
@@ -1151,6 +1152,16 @@ static void cmd_reboot(int argc, char **argv) {
     power_reboot();                             /* syncs the disks first */
 }
 
+/* suspend [SECONDS]: sleep until a key is pressed, or for so long. */
+static void cmd_suspend(int argc, char **argv) {
+    int seconds = 0;
+    if (argc > 2 || (argc == 2 && (!shell_parse_int(argv[1], &seconds) || seconds < 1))) {
+        shell_usage(argv[0]);
+        return;
+    }
+    if (suspend((uint64_t)seconds * 1000) < 0) shell_error("suspend: a program could not be stopped\n");
+}
+
 static void cmd_shutdown(int argc, char **argv) {
     (void)argc; (void)argv;
     init_power(false);                          /* the programs end first */
@@ -1219,6 +1230,7 @@ const struct command system_commands[] = {
     { "module", "module [load NAME|FILE | unload NAME]", "list the kernel's modules, or add and take out one", NEEDS_FILES | READS_INPUT, cmd_module },
     { "recovery", "recovery",        "how to repair a machine whose desktop does not start", NEEDS_NOTHING, cmd_recovery },
     { "reboot", "reboot",            "restart the computer",                     NEEDS_NOTHING, cmd_reboot },
+    { "suspend", "suspend [SECONDS]", "sleep until a key is pressed, or for so long", NEEDS_NOTHING, cmd_suspend },
     { "shutdown", "shutdown",        "switch the computer off (ACPI)",           NEEDS_NOTHING, cmd_shutdown },
     { NULL, NULL, NULL, NEEDS_NOTHING, NULL },
 };

@@ -5,7 +5,7 @@
    root console). So it does once at boot if /etc/autologin names a user.
 
    It keeps the display and the name /display itself, and lends both to each
-   display server it starts. So a display server needs no rights of its own,
+   display server it starts, with a pipe to ask for sleep. So a display server needs no rights of its own,
    the text console does not show between two of them, and no other program
    can take the name. */
 #include "libc.h"
@@ -24,6 +24,7 @@
 
 static int display = -1, listener = -1;
 static int wake[2];                 /* a pipe: signal handlers end poll with it */
+static int sleepy[2];               /* a pipe: the desktop asks for sleep with it */
 static volatile sig_atomic_t told_to_end;
 static pid_t init;
 
@@ -46,9 +47,15 @@ static bool must_end(void) {
 }
 
 static void wait_a_moment(void) {
-    struct pollfd p = { .fd = wake[0], .events = POLLIN };
+    struct pollfd p[2] = { { .fd = wake[0], .events = POLLIN }, { .fd = sleepy[0], .events = POLLIN } };
     char bytes[64];
-    if (poll(&p, 1, 1000) > 0) while (read(wake[0], bytes, sizeof(bytes)) > 0) { }
+    if (poll(p, 2, 1000) <= 0) return;
+    while (read(wake[0], bytes, sizeof(bytes)) > 0) { }
+    bool asked = false;
+    while (read(sleepy[0], bytes, sizeof(bytes)) > 0) asked = true;     /* twice is once */
+    if (asked && !must_end() && init_request(INIT_SLEEP, "", "", NULL) < 0) {
+        fprintf(stderr, "session: cannot ask init to let the machine sleep: %s\n", strerror(errno));
+    }
 }
 
 /* The one before us may still be ending, so try for a while. */
@@ -74,10 +81,12 @@ static pid_t start_desktop(const struct passwd *who, bool login, bool restarted)
     setsid();
     signal(SIGPIPE, SIG_DFL);
     /* Out of the way first: ours may have the numbers it is to get. */
-    int d = fcntl(display, F_DUPFD, 10), l = fcntl(listener, F_DUPFD, 10);
-    if (d < 0 || l < 0 || dup2(d, LENT_DISPLAY) < 0 || dup2(l, LENT_LISTENER) < 0) _exit(1);
+    int d = fcntl(display, F_DUPFD, 10), l = fcntl(listener, F_DUPFD, 10), s = fcntl(sleepy[1], F_DUPFD, 10);
+    if (d < 0 || l < 0 || s < 0 || dup2(d, LENT_DISPLAY) < 0 || dup2(l, LENT_LISTENER) < 0 ||
+        dup2(s, SESSION_SLEEP_FD) < 0) _exit(1);
     close(d);
     close(l);
+    close(s);
     if (account_become(who) < 0) {
         fprintf(stderr, "session: cannot become %s: %s\n", who->pw_name, strerror(errno));
         _exit(1);
@@ -240,7 +249,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "session: only root can run this (init starts it: service start session)\n");
         return 1;
     }
-    if (pipe2(wake, O_CLOEXEC | O_NONBLOCK) < 0) return 1;
+    if (pipe2(wake, O_CLOEXEC | O_NONBLOCK) < 0 || pipe2(sleepy, O_CLOEXEC | O_NONBLOCK) < 0) return 1;
     signal(SIGTERM, on_signal);
     signal(SIGCHLD, on_signal);
     signal(SIGPIPE, SIG_IGN);

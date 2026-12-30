@@ -1,0 +1,18 @@
+NAME
+    suspend - let the machine sleep
+
+USAGE
+    suspend             until somebody wakes it
+    suspend SECONDS     or for so long at most
+
+DESCRIPTION
+    A command of the kernel's shell. Every program stands still, the disks are
+    synced, the screen goes black and the CPUs do as little as they can. A key,
+    a mouse button, the power button or something on the serial port wakes the
+    machine, and does nothing else.
+
+    The clocks go on: a program that waited for a time that passed meanwhile
+    goes on at once.
+
+SEE ALSO
+    cpupower, idle, shutdown

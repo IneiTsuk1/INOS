@@ -144,7 +144,7 @@ struct thread {
     /* A program started by another one (spawn): where its exit code and
        end are reported, for the parent's wait. And that parent's children. */
     struct child_status *status;
-    struct child_status *children[16];
+    struct child_status *children;  /* a list, the oldest first (process.c) */
     /* POSIX process facts: its parent, process group and session, ids,
        and limits. fork copies them; spawn and the shell start them fresh. */
     int parent_id;              /* 0: started by the kernel's shell */
@@ -190,6 +190,7 @@ struct thread {
     struct lock limit_lock;     /*   guarded by this, */
     uint64_t process_tsc;       /*   and what all its threads used so far (RLIMIT_CPU) */
     uint64_t cpu_warnings;      /*   SIGXCPUs it was sent: one for each second over */
+    bool frozen;                /* the machine sleeps, and so does it (threads_freeze) */
     bool throttled;             /* it waits because its program used too much CPU time */
     bool threads_ending;        /* on the first: its threads are being ended: no new ones */
     bool group_exiting;         /* on the first: exit() in some thread ends them all */
@@ -211,6 +212,8 @@ static inline struct thread *thread_process(struct thread *t) {
 /* Idle: find out whether the CPU has MONITOR/MWAIT (once, at boot), and
    switch between mwait and hlt (false if there is no mwait). */
 void idle_init(void);
+/* The machine sleeps (suspend.h): mwait, where it is used, takes the deepest state. */
+void idle_deep(bool on);
 bool idle_set_mwait(bool on);
 bool idle_mwait(void);
 bool idle_have_mwait(void);
@@ -255,6 +258,14 @@ void thread_reclaim_end(struct thread *t);
 /* The owner's side: call after counting itself into in_syscall or
    in_fault; it waits while another thread takes its pages. */
 void thread_reclaim_wait(struct thread *t);
+
+/* Sleep (suspend.h). From threads_freeze(true) on every program stops on its way
+   back to user mode, where it holds nothing; those that wait in the kernel stop
+   when that is over. With false they all go on. */
+void threads_freeze(bool freeze);
+/* Does no program run any more, but for the caller? With `strict`, none waits for
+   something that is about to come either, such as a disk. */
+bool threads_frozen(bool strict);
 
 /* Set t's alarm() time, in PIT ticks (0: none). */
 void thread_set_alarm(struct thread *t, uint64_t tick);

@@ -10,6 +10,7 @@
 #include "random.h"
 #include "rtc.h"
 #include "string.h"
+#include "suspend.h"
 #include "syscall.h"
 #include "thread.h"
 #include "perm.h"
@@ -166,6 +167,7 @@ int64_t sys_reboot(struct interrupt_frame *f) {
         power_off();                            /* syncs the disks first */
         return -EIO;                            /* still here: ACPI did not do it */
     }
+    if (ARG1 == RB_SLEEP) return suspend(0);
     if (ARG1 != RB_AUTOBOOT) return -EINVAL;
     power_reboot();
 }

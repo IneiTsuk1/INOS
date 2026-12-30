@@ -20,7 +20,7 @@
 #include "inos/abi.h"
 #include "inos/errno.h"
 
-/* Guards every child_status, and every thread's children[]. */
+/* Guards every child_status, and every thread's list of children. */
 static struct lock process_lock;
 LOCK_STATS(process, &process_lock, "processes");
 /* Parents waiting for a child: woken whenever any program ends. */
@@ -45,15 +45,13 @@ static bool find_program(const char *cwd, const char *given, struct vfs_node *fi
     return found && !file->is_directory;
 }
 
-/* Take a slot in the parent's children[] for a new child, with a record in it:
-   one reference for the parent, one for the child. Another thread of the
-   parent may be at the same thing, so the slot is taken at once; until
-   name_child the child has no number, and only waitpid(-1) can wait for it.
-   -1 if there is no room. */
-static int new_child_record(struct thread *me, struct child_status **out) {
-    int slot = -1;
+/* A record for a new child, at the end of its parent's list: one reference for
+   the parent, one for the child. Until name_child the child has no number, and
+   only waitpid(-1) can wait for it. There may be as many children as there is
+   memory for. NULL if there is none. */
+static struct child_status *new_child_record(struct thread *me) {
     struct child_status *st = kmalloc(sizeof(*st));
-    if (st == NULL) return -1;
+    if (st == NULL) return NULL;
     memset(st, 0, sizeof(*st));
     st->id = -1;
     st->parent_id = me->id;
@@ -61,16 +59,19 @@ static int new_child_record(struct thread *me, struct child_status **out) {
     st->signal = SIGSEGV;
     st->refs = 2;
     lock_acquire(&process_lock);
-    for (int i = 0; i < 16 && slot < 0; i++) {
-        if (me->children[i] == NULL) {
-            me->children[i] = st;
-            slot = i;
-        }
-    }
+    struct child_status **end = &me->children;
+    while (*end) end = &(*end)->next;
+    *end = st;
     lock_release(&process_lock);
-    if (slot < 0) kfree(st);
-    else *out = st;
-    return slot;
+    return st;
+}
+
+/* Take a record out of its parent's list, with process_lock held. */
+static void unlink_child(struct thread *parent, struct child_status *st) {
+    struct child_status **at = &parent->children;
+    while (*at != st) at = &(*at)->next;
+    *at = st->next;
+    st->next = NULL;
 }
 
 /* Its number, before it first runs: from then on it may end at any time, and
@@ -82,9 +83,9 @@ static void name_child(struct child_status *st, int id) {
 }
 
 /* The child was not made after all. */
-static void drop_child_record(struct thread *me, int slot, struct child_status *st) {
+static void drop_child_record(struct thread *me, struct child_status *st) {
     lock_acquire(&process_lock);
-    me->children[slot] = NULL;
+    unlink_child(me, st);
     wait_queue_wake_all(&waiting_parents);      /* a waitpid(-1) may have counted on it */
     lock_release(&process_lock);
     kfree(st);
@@ -93,7 +94,7 @@ static void drop_child_record(struct thread *me, int slot, struct child_status *
 bool process_is_child(struct thread *parent, int id) {
     bool found = false;
     lock_acquire(&process_lock);
-    for (int i = 0; i < 16; i++) found |= parent->children[i] && parent->children[i]->id == id;
+    for (const struct child_status *st = parent->children; st && !found; st = st->next) found = st->id == id;
     lock_release(&process_lock);
     return found;
 }
@@ -140,16 +141,15 @@ int64_t process_spawn(const char *path, const char *args, const int fds[3], int 
     struct program_app app;
     if (!find_program(me->cwd, path, &file, &app)) return -ENOENT;
     if (!perm_may(&file, PERM_EXEC)) return -EACCES;
-    struct child_status *st;
-    int slot = new_child_record(me, &st);
-    if (slot < 0) return -EAGAIN;
+    struct child_status *st = new_child_record(me);
+    if (st == NULL) return -ENOMEM;
 
     struct spawn_setup setup = { me, fds, nice, st };
     struct program_io io = { me->prints_for, NULL, 0, me->keyboard_input, me->env, NULL,
                              setup_child, &setup, NULL };
     int id = user_run_program(file.name, &file, &app, args, me->cwd, &io);
     if (id < 0) {
-        drop_child_record(me, slot, st);
+        drop_child_record(me, st);
         return -ENOMEM;
     }
     return id;
@@ -183,12 +183,11 @@ int64_t process_fork(const struct interrupt_frame *frame) {
        the rest is the process's (thread_process). */
     struct thread *caller = thread_current();
     struct thread *me = thread_process(caller);
-    struct child_status *st;
-    int slot = new_child_record(me, &st);
-    if (slot < 0) return -EAGAIN;
+    struct child_status *st = new_child_record(me);
+    if (st == NULL) return -ENOMEM;
     struct interrupt_frame *start = kmalloc(sizeof(*start));
     if (start == NULL) {
-        drop_child_record(me, slot, st);
+        drop_child_record(me, st);
         return -ENOMEM;
     }
     *start = *frame;
@@ -197,7 +196,7 @@ int64_t process_fork(const struct interrupt_frame *frame) {
     struct thread *child = thread_create_paused(me->name, fork_child_entry, start);
     if (child == NULL) {
         kfree(start);
-        drop_child_record(me, slot, st);
+        drop_child_record(me, st);
         return -ENOMEM;
     }
     child->start_frame = start;
@@ -221,7 +220,7 @@ int64_t process_fork(const struct interrupt_frame *frame) {
     }
     if (!ok) {
         thread_discard(child);                  /* the idle thread frees it all */
-        drop_child_record(me, slot, st);
+        drop_child_record(me, st);
         return -ENOMEM;
     }
     child->input_length = me->input_length;
@@ -275,14 +274,13 @@ int64_t process_waitpid(int64_t id, int *status, int options) {
     lock_acquire(&process_lock);
     for (;;) {
         bool have_child = false;
-        for (int i = 0; i < 16; i++) {
-            struct child_status *st = p->children[i];
-            if (st == NULL || !child_matches(st, id, p->group)) continue;
+        for (struct child_status *st = p->children; st; st = st->next) {
+            if (!child_matches(st, id, p->group)) continue;
             have_child = true;
             int found = st->id;
             if (st->done) {
                 *status = wait_status(st);
-                p->children[i] = NULL;
+                unlink_child(p, st);
                 lock_release(&process_lock);
                 status_put(st);
                 return found;
@@ -370,10 +368,10 @@ void process_continued(struct child_status *st) {
 }
 
 void process_forget_children(struct thread *t) {
-    for (int i = 0; i < 16; i++) {
+    for (;;) {
         lock_acquire(&process_lock);
-        struct child_status *st = t->children[i];
-        t->children[i] = NULL;
+        struct child_status *st = t->children;
+        if (st) unlink_child(t, st);
         /* Still running: an orphan now. Nobody waits for it, its end
            signals nobody, and its getppid is 0 (adopted by the kernel,
            which collects it, as init does on Unix). */
@@ -382,6 +380,7 @@ void process_forget_children(struct thread *t) {
             thread_orphan(st->id, t->id);       /* process_lock -> threads_lock */
         }
         lock_release(&process_lock);
+        if (st == NULL) return;
         status_put(st);
     }
 }

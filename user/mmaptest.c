@@ -57,6 +57,52 @@ static int child_checks(uint64_t *p, uint64_t pages) {
     return 0;
 }
 
+/* A program that execve started, and that only computes: its memory can go to
+   swap too. It has 4 MiB, says so with a byte in the pipe (descriptor 9), and
+   looks at them again after SIGUSR1. */
+#define SPINNER_PAGES 1024
+static volatile sig_atomic_t told;
+
+static void on_told(int sig) {
+    (void)sig;
+    told = 1;
+}
+
+static int spinner(void) {
+    signal(SIGUSR1, on_told);
+    uint32_t *p = mmap(0, SPINNER_PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 2;
+    for (uint32_t i = 0; i < SPINNER_PAGES; i++) p[i * 1024] = i * 2654435761u;
+    if (write(9, "", 1) != 1) return 2;
+    while (!told) { }
+    for (uint32_t i = 0; i < SPINNER_PAGES; i++) if (p[i * 1024] != i * 2654435761u) return 3;
+    struct vm_stats st;
+    vmstat(&st);
+    return st.swap_ins > 0 ? 0 : 4;
+}
+
+static void test_swap_after_exec(void) {
+    int ends[2], status = -1;
+    char byte;
+    if (pipe(ends) < 0) return check(false, "pipe");
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(ends[1], 9);
+        execl("/bin/mmaptest", "mmaptest", "spinner", NULL);
+        _exit(99);
+    }
+    close(ends[1]);
+    bool ready = read(ends[0], &byte, 1) == 1;
+    close(ends[0]);
+    int code = child("pressure");
+    if (code) printf("  (pressure ended with %d)\n", code);
+    check(ready && code == 0, "the same next to a program that only computes");
+    kill(pid, SIGUSR1);
+    waitpid(pid, &status, 0);
+    if (status) printf("  (status %x)\n", (unsigned)status);
+    check(status == 0, "execve started it, and its memory went to swap too");
+}
+
 static int test_swap(void) {
     printf("Swap:\n");
     enum { PAGES = 1024 };                      /* 4 MiB */
@@ -95,6 +141,7 @@ static int test_swap(void) {
     check(after.swapped_pages == before.swapped_pages, "locked pages stay in RAM");
     munmap(q, 16 * 4096);
     check(child("pressure") == 0, "8 MiB more than is free: it fits, with swap");
+    test_swap_after_exec();
     return failures;
 }
 
@@ -224,10 +271,19 @@ int main(void) {
     }
     if (strcmp(arguments, "deep") == 0) return deep(100) > 0 ? 0 : 1;
     if (strcmp(arguments, "swap") == 0) return test_swap();
+    if (strcmp(arguments, "spinner") == 0) return spinner();
     if (strcmp(arguments, "pressure") == 0) {
-        /* 8 MiB more than is free: some of it has to go to swap. */
+        /* 8 MiB more than is free: some of it has to go to swap. The memory of
+           a program that just ended may still be on its way back: wait until
+           no more comes. */
         struct vm_stats st;
+        uint64_t free_before;
         vmstat(&st);
+        do {
+            free_before = st.free_pages;
+            usleep(50000);
+            vmstat(&st);
+        } while (st.free_pages > free_before + 64);
         uint64_t pages = st.free_pages + 2048;
         uint64_t *p = mmap(0, pages * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p == MAP_FAILED) return 2;

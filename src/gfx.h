@@ -58,6 +58,10 @@ void gfx_init(struct limine_framebuffer *fb);
    it needs no memory, so it can come first. The console must be paused. */
 void gfx_boot_splash(void);
 
+/* The machine sleeps: the screen is black, whatever is drawn, until this is
+   called with false. Then what should be there shows again. */
+void gfx_dark(bool on);
+
 /* The machine is about to switch off or restart: whoever gives the screen
    back from now on (gfx_end) leaves a picture that says `note`, and not the
    text console. NULL: it did not happen, so the console may show again. The
