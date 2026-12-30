@@ -2536,7 +2536,7 @@ def test_settings_people(args):
             m.settle()
             start = len(m.out)
             m.type(line + "\r")
-            m.read_until("\nroot:", 5, start)
+            m.read_until("\nroot:/", 5, start)         # the prompt, not root's line in /etc/passwd
             if expect in m.out[start:].decode(errors="replace").split("\n", 1)[-1]:
                 return True
             time.sleep(0.5)
