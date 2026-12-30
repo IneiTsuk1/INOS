@@ -84,6 +84,25 @@ bool apps_permission(int i, const char **name, const char **words, int *allows);
 /* Does it open this file? 2: it names the file's kind, 1: it opens any text,
    and this is text; 0: no. */
 int apps_opens(const struct app_info *app, const char *path);
+
+/* ---- Which app opens what ----
+   The user's choices are in .defaults in their home directory, and everyone's in
+   /etc/defaults: lines such as ".html = texteditor", with a kind of file and an app's
+   short name. A kind is an ending, in small letters; "text" for text whose ending no
+   app names; or "folder". Without a choice, or if that app is not there, it is the
+   first app by title that names the ending, and then the first that opens text. */
+#define APP_KIND_MAX 24
+
+/* What kind it is, or "" if there can be no choice for it. */
+void apps_kind(const char *path, char out[APP_KIND_MAX]);
+/* All the kinds that these apps name: "folder", "text" and then the endings, in order. */
+int apps_kinds(const struct app_info *all, int count, char (*out)[APP_KIND_MAX], int most);
+bool apps_names_kind(const struct app_info *app, const char *kind);
+/* The user's choice. False: there is none, or it is not installed. */
+bool apps_chosen(const char *kind, struct app_info *out);
+/* Change it; NULL: no choice. 0, or -1 (errno). */
+int apps_choose(const char *kind, const char *name);
+
 /* The best app for a file or folder. False: there is none. */
 bool apps_for_file(const char *path, struct app_info *out);
 

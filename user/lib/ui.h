@@ -34,6 +34,12 @@
    and Ctrl+Tab and Ctrl+Shift+Tab do it from any widget of the window.
    Which widgets are on a page: ui_page. Both give UI_SELECTED.
 
+   A card (UI_CARD) is a part of the window for one thing: an icon, a title and a
+   `note` under it. With `opens` all of it is a button, with an arrow. Without, the
+   program puts widgets on it, which it adds after the card, and `max` pixels at the
+   right stay free of text for them. A switch (UI_SWITCH) is a check box for what
+   happens at once, and has no words of its own: put it on a card.
+
    Selected text can be dragged to another place, box or window: within one
    text it moves (with Ctrl it is copied). For more than text: a list with
    `draggable` gives UI_DRAGGED when a line is dragged away, and the program
@@ -43,14 +49,14 @@
 #include "libc.h"
 #include "gui.h"
 
-#define UI_MAX_WIDGETS 32
+#define UI_MAX_WIDGETS 96
 #define UI_TEXT_MAX    256
 #define UI_AREA_MAX    (4 << 20)   /* bytes in a text area */
 #define UI_MENU_BAR_H  22          /* the menu bar's height, when there is one */
 #define UI_LINE_H      18          /* one line of a list */
 
 enum ui_kind { UI_LABEL, UI_BUTTON, UI_TEXTBOX, UI_LIST, UI_CHECKBOX, UI_RADIO, UI_SLIDER, UI_PROGRESS, UI_TEXTAREA, UI_ICONS,
-               UI_DRAWING, UI_CHOICE, UI_TABS };
+               UI_DRAWING, UI_CHOICE, UI_TABS, UI_SWITCH, UI_CARD };
 
 /* How UI_ICONS shows its items. */
 enum ui_view {
@@ -66,7 +72,8 @@ struct ui_widget {
     enum ui_kind kind;
     int x, y, w, h;                /* in the window, set with ui_place */
     const char *label;             /* labels (over several lines if they are high enough),
-                                      buttons, check boxes and radio buttons */
+                                      buttons, check boxes and radio buttons;
+                                      text boxes: what shows while they are empty, or NULL */
     char text[UI_TEXT_MAX];        /* text boxes: what is typed (ui_text) */
     int cursor;                    /* text: where the next character goes, a byte position */
     int anchor;                    /* text: from here to the cursor is selected */
@@ -75,14 +82,18 @@ struct ui_widget {
     int left, want_x;              /* text: pixels scrolled away; where Up and Down aim */
     const char *const *items;      /* lists, icons, drop-downs and tabs: the lines, `count` of them */
     int count, selected, top;      /* lists: the chosen line, and the first shown (text areas and drawings too) */
-    const char *icon;              /* buttons: a small icon in the place of the label */
+    const char *icon;              /* buttons: a small icon in the place of the label. Cards too */
+    const char *note;              /* cards: what stands under the label, or NULL */
+    bool opens;                    /* cards: a click gives UI_CLICKED */
+    int size;                      /* labels of one line: another text size than the theme's; or 0 */
+    uint32_t colour;               /* radio buttons: they are to choose this colour; or 0 */
     enum ui_view view;             /* icons: */
     const char *const *icons;      /* the name of each item's icon (icon.h) */
     const char *const *notes;      /* rows: what stands at the right of each; or NULL.
                                       A '\t' in it starts the next of equal columns */
     bool *marks;                   /* `count` of them: several can be chosen; or NULL */
     bool pressed;                  /* a button held down */
-    int value, min, max;           /* sliders and progress bars; check boxes and radio
+    int value, min, max;           /* sliders and progress bars; check boxes, switches and radio
                                       buttons: 1 if it is on */
     int group;                     /* radio buttons: only one with this number is on */
     int drops;                     /* what can be dropped on it: DRAG_TEXT | DRAG_FILES */
@@ -105,6 +116,9 @@ struct ui_widget {
 #define UI_LIST_INIT          { .kind = UI_LIST, .selected = -1 }
 #define UI_CHECKBOX_INIT(text, on)      { .kind = UI_CHECKBOX, .label = (text), .value = (on) }
 #define UI_RADIO_INIT(text, number, on) { .kind = UI_RADIO, .label = (text), .group = (number), .value = (on) }
+#define UI_SWITCH_INIT(on)              { .kind = UI_SWITCH, .value = (on) }
+#define UI_CARD_INIT(name, title, words)       { .kind = UI_CARD, .icon = (name), .label = (title), .note = (words) }
+#define UI_CARD_OPENS_INIT(name, title, words) { .kind = UI_CARD, .icon = (name), .label = (title), .note = (words), .opens = true }
 #define UI_SLIDER_INIT(least, most, now)   { .kind = UI_SLIDER, .min = (least), .max = (most), .value = (now) }
 #define UI_PROGRESS_INIT(most)          { .kind = UI_PROGRESS, .max = (most) }
 #define UI_ICON_BUTTON_INIT(name, text) { .kind = UI_BUTTON, .icon = (name), .label = (text) }
@@ -163,7 +177,7 @@ enum ui_action_kind {
     UI_SELECTED,                   /* a list's chosen line changed, a drop-down's, or the tab */
     UI_OPENED,                     /* a list's line was double-clicked, or Enter */
     UI_MENU,                       /* a menu item was picked: `id` */
-    UI_CHANGED,                    /* text was edited, or a check box, radio button or slider
+    UI_CHANGED,                    /* text was edited, or a check box, switch, radio button or slider
                                       changed: its `value` is `id`. Text: `id` is -1 if Ctrl+Z
                                       took a change back, 1 if one was made again, or else 0 */
     UI_RESIZED,                    /* the window has a new size: place the widgets again */

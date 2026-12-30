@@ -82,7 +82,8 @@ On the desktop:
 - What you put in the `Desktop` folder of your home shows on the wallpaper, with your
   home and your trash. Double-click it, drag it, or use the right button.
 - The button at the top right (or Windows+A) opens quick settings: dark colours,
-  quiet, the volume and the notifications. Windows+I opens Settings.
+  quiet, the volume and the notifications. Windows+I opens Settings: how it
+  looks, which app opens what, accounts and passwords, and more.
 - In the terminal, `sketch &` and `bounce &` start programs that open their
   own windows.
 

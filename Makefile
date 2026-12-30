@@ -270,6 +270,9 @@ USER_ELFS += user/build/app.elf
 # And user/debug/*.c, /bin/debug.
 DEBUG_OBJECTS := $(patsubst user/debug/%.c,user/build/debug/%.o,$(wildcard user/debug/*.c))
 USER_ELFS += user/build/debug.elf
+# And user/settings/*.c, /bin/settings.
+SETTINGS_OBJECTS := $(patsubst user/settings/%.c,user/build/settings/%.o,$(wildcard user/settings/*.c))
+USER_ELFS += user/build/settings.elf
 LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*.c)) user/build/lib/rsa.o
 # As an archive: a program gets the files that it needs, and their lines, not all.
 LIBC := user/build/libc.a
@@ -431,6 +434,13 @@ user/build/debug/%.o: user/debug/%.c user/debug/debug.h $(USER_HEADERS) Makefile
 user/build/debug.elf: $(DEBUG_OBJECTS) user/build/start.o $(LIBC) user/linker.ld
 	$(USER_LD) user/build/start.o $(DEBUG_OBJECTS) $(LIBC) -o $@
 
+user/build/settings/%.o: user/settings/%.c user/settings/pages.h $(USER_HEADERS) Makefile
+	@mkdir -p user/build/settings
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+user/build/settings.elf: $(SETTINGS_OBJECTS) user/build/start.o $(LIBC) user/linker.ld
+	$(USER_LD) user/build/start.o $(SETTINGS_OBJECTS) $(LIBC) -o $@
+
 user/build/app/%.o: user/app/%.c user/app/app.h $(USER_HEADERS) Makefile
 	@mkdir -p user/build/app
 	$(CC) $(USER_CFLAGS) -c $< -o $@
@@ -558,7 +568,7 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/in
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
 	         build/root/root build/root/home/guest
 	cp -r root/. build/root/
-	for p in $(USER_PROGRAMS) app debug desktop lua; do cp user/build/$$p.elf build/root/bin/$$p; done
+	for p in $(USER_PROGRAMS) app debug desktop settings lua; do cp user/build/$$p.elf build/root/bin/$$p; done
 	mkdir -p $(addprefix build/root/apps/,$(APPS)) $(foreach home,root home/guest,$(addprefix build/root/$(home)/,Desktop Documents Downloads Music Pictures))
 	for a in $(APPS); do cp user/apps/$$a/manifest build/root/apps/$$a/; done
 	for a in $(patsubst user/build/apps/%.elf,%,$(APP_ELFS)); do \

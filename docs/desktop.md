@@ -143,12 +143,12 @@ does not stop the icons.
   crashes or cannot start. Any program of the user's or root's can send one with
   `notify(title, text, icon)`, also without a window. The server keeps the newest 20.
   An app that does without some permission is shown under its own name, and has at most five.
-- **Settings** (`user/settings.c`): in the launcher, in quick settings, or
-  Windows+I. Light or dark, the accent colour, the text size, animations, the
-  wallpaper, the icons on it, the volume, quiet, and what the machine is.
+- **Settings** (`user/settings/`): in the launcher, in quick settings, or
+  Windows+I. See [below](#the-settings-program).
 
-What you choose is saved in two text files in your home directory, which can be
-edited by hand too: `.theme` ([below](#themes)) and `.desktop`. What they do not
+What you choose is saved in text files in your home directory, which can be
+edited by hand too: `.theme` ([below](#themes)), `.defaults`
+([which app opens what](apps.md#which-app-opens-what)) and `.desktop`. What they do not
 say comes from [`/etc/theme`](../root/etc/theme) and [`/etc/desktop`](../root/etc/desktop):
 
 ```
@@ -158,6 +158,30 @@ icons = on               off: none on the wallpaper
 quiet = off
 volume = 100
 ```
+
+### The Settings program
+
+At the left are you, a search and six sections; at the right is a page of cards. A card has
+a switch or a button, or leads to another page or program.
+
+| Section | What is there |
+| --- | --- |
+| System | Sound, Notifications, Storage (how full each disk is; leads to Disks), About |
+| Network & internet | The connection and its addresses; leads to Network |
+| Personalisation | Background, Colours (light or dark, the accent), the icons on the desktop |
+| Apps | Leads to Applications; Default apps: which app opens each kind of file |
+| Accounts | Your password. With root's password: add and remove people, and change their passwords |
+| Accessibility | Text size, animations |
+
+- **Search:** "Find a setting" knows other words too, such as "wallpaper" or "font". Enter
+  opens the first that it finds.
+- `settings PAGE` opens at a page, by its title: `settings Background`.
+- **Accounts** changes nothing itself. It runs `passwd` as you, and `adduser`, `passwd` and
+  `deluser` as root through `/bin/su` ([security.md](security.md)). Passwords go to them
+  through a pipe, never on a command line, which others could see.
+- **The source:** `main.c` has the window, the sections and the search; each other file has some
+  pages. A page is a `struct page` (`pages.h`): `add` its widgets, `show` them where they
+  belong, `act` when something happens. A new one needs a line in `pages` and one in `index`.
 
 **How a change reaches everyone** (`user/lib/settings.h`): the program that changed
 something writes the file and sends `DISPLAY_SETTINGS`. The server reads the files
@@ -408,7 +432,9 @@ one of them, and its source is the example to copy from.
 | --- | --- |
 | Label | Text; over several lines if it is at least two lines high |
 | Button | Pressed with the mouse, Enter or Space |
-| Text box | One line; `secret` shows stars |
+| Switch | On or off, at once: for a setting |
+| Card | A row for a setting: an icon, a name, a note, and room at the right for another widget; one that `opens` is pressed like a button |
+| Text box | One line; `secret` shows stars, and a `label` shows while it is empty |
 | Text area | Many lines, up to 4 MiB; `read_only` for text that is only shown |
 | List | Lines to choose from; a double click or Enter opens one |
 | Icons | Files or places, as a grid, as rows with notes, or as a sidebar; several can be chosen |
@@ -532,3 +558,6 @@ Files and the icons on the wallpaper offer files. The terminal, Files, Applicati
 - **`tests/hwtest.py`, settings:** Settings and quick settings change the colours, the
   accent and the wallpaper, and save them; a notification pops up, or not while it is
   quiet; windows fade, or not.
+- **`tests/hwtest.py`, people:** the search, the links to Network, Disks and
+  Applications, a default app, another password after a wrong one, and a new person
+  who logs in and is removed again.

@@ -73,6 +73,14 @@ BELL = [box(4, 3.4, 8, 8.4, ICE, 4), box(4, 7, 8, 4.8, ICE), box(2.6, 10.6, 10.8
         disc(8, 2.9, 1, ICE)]
 SPEAKER = [box(1.6, 5.8, 4, 4.4, ICE, 0.8), polygon([(4, 7.9), (8.4, 2.8), (8.4, 13.2)], ICE)]
 
+
+def on_tile(colour, shapes):
+    """A tile with these shapes on it, in white and somewhat smaller."""
+    def smaller(inside):
+        return lambda x, y: inside((x - 8) / 0.68 + 8, (y - 8) / 0.68 + 8)
+    return [tile(colour)] + [(smaller(inside), WHITE) for inside, _ in shapes]
+
+
 # A colour may be a pair: a gradient, from the top of the icon to the bottom.
 # Later shapes are on top.
 ICONS = {
@@ -110,6 +118,23 @@ ICONS = {
     "moon": [(lambda x, y: math.hypot(x - 7.4, y - 8.4) <= 5.8 and math.hypot(x - 10.4, y - 5.8) > 5, ICE)],
     "motion": [disc(11, 8, 3.6, ICE), line(1.6, 5.2, 6, 5.2, 1.2, STEEL), line(0.9, 8, 5, 8, 1.2, STEEL),
                line(1.6, 10.8, 6, 10.8, 1.2, STEEL)],
+    "person": [tile(SEA), disc(8, 5.9, 2.5, WHITE), box(3.7, 9.4, 8.6, 3.7, WHITE, 1.8)],
+    # The sections of Settings, and what is in them.
+    "set-system": [tile(DUSK), box(3, 3.8, 10, 6.8, WHITE, 1), box(4.1, 4.9, 7.8, 4.6, DEEP, 0.4), box(7.2, 10.4, 1.6, 1.8, WHITE),
+                   box(5.2, 11.8, 5.6, 1.2, WHITE, 0.6)],
+    "set-look": [tile(WARM), line(11.8, 3.6, 7.4, 8.4, 1.8, WHITE), disc(5.7, 10.3, 2.3, WHITE), line(3.6, 12.4, 5.4, 11.2, 1.2, WHITE)],
+    "set-colours": [tile(DARK), disc(8, 5.6, 2.7, BLUE), disc(5.6, 9.8, 2.7, CORAL), disc(10.4, 9.8, 2.7, MINT)],
+    "set-access": [tile(DEEP), disc(8, 4.2, 1.5, WHITE), line(3.9, 6.9, 12.1, 6.9, 1.3, WHITE), line(8, 7, 8, 9.4, 2, WHITE),
+                   line(7.6, 9.4, 6, 13, 1.3, WHITE), line(8.4, 9.4, 10, 13, 1.3, WHITE)],
+    "set-text": [tile(STEEL), line(3.4, 12, 6.2, 4.4, 1.4, WHITE), line(6.2, 4.4, 9, 12, 1.4, WHITE), line(4.4, 9.4, 8, 9.4, 1.2, WHITE),
+                 disc(11.2, 10.4, 1.9, WHITE, 0.9), line(12.9, 8.6, 12.9, 12, 1, WHITE)],
+    "set-key": [tile(WARM), disc(5.8, 8, 2.7, WHITE, 1.2), line(8.2, 8, 12.8, 8, 1.4, WHITE), line(12.4, 8, 12.4, 10.2, 1.3, WHITE),
+                line(10.4, 8, 10.4, 9.8, 1.2, WHITE)],
+    "set-add": [tile(SEA), line(8, 4, 8, 12, 1.7, WHITE), line(4, 8, 12, 8, 1.7, WHITE)],
+    "set-sound": on_tile(DUSK, SPEAKER + [arc(8, 8, 3.2, 1.4, 45, 135, ICE), arc(8, 8, 6, 1.4, 45, 135, ICE)]),
+    "set-bell": on_tile(WARM, BELL),
+    "set-motion": on_tile(SEA, [disc(11, 8, 3.6, ICE), line(1.6, 5.2, 6, 5.2, 1.4, ICE), line(0.9, 8, 5, 8, 1.4, ICE),
+                                line(1.6, 10.8, 6, 10.8, 1.4, ICE)]),
     "power": [tile(WARM), arc(8, 8.6, 4, 1.6, 38, 322, WHITE), line(8, 3.2, 8, 7.8, 1.6, WHITE)],
 }
 

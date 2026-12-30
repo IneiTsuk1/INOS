@@ -1,5 +1,6 @@
 #include "account.h"
 #include "crypt.h"
+#include "ctype.h"
 #include "errno.h"
 #include "shadow.h"
 #include "stdio.h"
@@ -9,6 +10,9 @@
 #include "unistd.h"
 #include "fcntl.h"
 #include "sys/stat.h"
+
+#define FIRST_PERSON 1000               /* people's ids start here (adduser.c) */
+#define NOBODY       65534
 
 int account_read_line(const char *prompt, char *out, size_t size, bool secret) {
     struct termios saved, quiet;
@@ -98,6 +102,58 @@ int account_set_password(const char *name, const char *password) {
         return -1;
     }
     return 0;
+}
+
+bool account_valid_name(const char *name) {
+    if (strlen(name) > 31 || !(islower((unsigned char)*name) || *name == '_')) return false;
+    for (const char *p = name; *p; p++) {
+        if (!islower((unsigned char)*p) && !isdigit((unsigned char)*p) && *p != '_' && *p != '-') return false;
+    }
+    return true;
+}
+
+bool account_is_person(uid_t id) {
+    return id >= FIRST_PERSON && id < NOBODY;
+}
+
+/* Write `path` again without the line that begins with "name:". */
+static int drop_line(const char *path, const char *name, mode_t mode) {
+    char fresh[64], line[512];
+    size_t length = strlen(name);
+    bool ok = true, starts = true, dropping = false;
+    snprintf(fresh, sizeof(fresh), "%s.new", path);
+    FILE *in = fopen(path, "re");
+    if (in == NULL) return -1;
+    int fd = open(fresh, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    FILE *out = fd >= 0 && fchmod(fd, mode) == 0 ? fdopen(fd, "w") : NULL;
+    if (out == NULL) {
+        int saved = errno;
+        if (fd >= 0) close(fd);
+        fclose(in);
+        unlink(fresh);
+        errno = saved;
+        return -1;
+    }
+    while (fgets(line, sizeof(line), in)) {             /* a long line comes in pieces */
+        if (starts) dropping = strncmp(line, name, length) == 0 && line[length] == ':';
+        starts = strchr(line, '\n') != NULL;
+        if (!dropping && fputs(line, out) < 0) ok = false;
+    }
+    if (ferror(in)) ok = false;
+    memset(line, 0, sizeof(line));
+    fclose(in);
+    if (fclose(out) != 0) ok = false;
+    if (ok && rename(fresh, path) == 0) return 0;
+    int saved = errno ? errno : EIO;
+    unlink(fresh);
+    errno = saved;
+    return -1;
+}
+
+int account_remove(const char *name) {
+    if (drop_line("/etc/passwd", name, 0644) != 0) return -1;
+    if (drop_line("/etc/shadow", name, 0600) != 0) return -1;
+    return drop_line("/etc/group", name, 0644);
 }
 
 int account_become(const struct passwd *pw) {

@@ -4,6 +4,8 @@
    from a terminal, with their input from a pipe. */
 #include "libc.h"
 #include "sys/mman.h"
+#include "account.h"
+#include "files.h"
 
 static int passed, failed;
 
@@ -135,6 +137,46 @@ static int as_guest(void) {
     return failed ? 1 : 0;
 }
 
+/* adduser, passwd and deluser, with a user that is not there before or after. */
+static void people(void) {
+    char out[512];
+    struct stat st;
+    char *add[] = { "adduser", "permtester", "O'Brien, P.", NULL }, *again[] = { "adduser", "Bad:Name", NULL };
+    char *odd[] = { "adduser", "permodd", "a:0:0", NULL }, *password[] = { "passwd", "permtester", NULL };
+    char *login[] = { "login", "permtester", NULL }, *del[] = { "deluser", "permtester", NULL };
+    char *del_all[] = { "deluser", "-r", "permtester", NULL }, *del_root[] = { "deluser", "root", NULL };
+    check(account_valid_name("ann_2-b") && !account_valid_name("") && !account_valid_name("2b") && !account_valid_name("Ann") &&
+          !account_valid_name("a/b") && !account_valid_name("a:b") && !account_valid_name("a234567890123456789012345678901x"), "which user names there can be");
+    check(run("/bin/adduser", again, "", out, sizeof(out)) != 0 && run("/bin/adduser", odd, "", out, sizeof(out)) != 0 && getpwnam("permodd") == NULL,
+          "adduser refuses names that would break /etc/passwd");
+    check(run("/bin/adduser", add, "", out, sizeof(out)) == 0 && run("/bin/passwd", password, "one\none\n", out, sizeof(out)) == 0 &&
+          run("/bin/login", login, "one\nid -un\n", out, sizeof(out)) == 0 && strstr(out, "permtester"), "a new user logs in");
+    struct passwd *pw = getpwnam("permtester");
+    check(pw && strcmp(pw->pw_gecos, "O'Brien, P.") == 0 && account_is_person(pw->pw_uid) && !account_is_person(0) && !account_is_person(65534),
+          "and is a person, which root and nobody are not");
+    uid_t id = pw ? pw->pw_uid : 1;
+    pid_t busy = fork();
+    if (busy == 0) {
+        if (setuid(id) != 0) _exit(1);
+        for (;;) pause();
+    }
+    usleep(100000);
+    check(run("/bin/deluser", del, "", out, sizeof(out)) == 1 && getpwnam("permtester"), "deluser waits until their programs have ended");
+    kill(busy, SIGKILL);
+    waitpid(busy, NULL, 0);
+    check(run("/bin/deluser", del, "", out, sizeof(out)) == 0 && getpwnam("permtester") == NULL && getgrnam("permtester") == NULL &&
+          getpwnam("guest") && getpwnam("nobody"), "then it removes them, and nobody else");
+    check(run("/bin/login", login, "one\none\none\none\n", out, sizeof(out)) != 0, "who cannot log in any more");
+    check(stat("/home/permtester", &st) != 0 && stat("/home/permtester.old", &st) == 0 && st.st_uid == 0 && (st.st_mode & 07777) == 0700,
+          "their files are kept for root");
+    files_delete("/home/permtester.old", NULL);
+    check(run("/bin/adduser", add, "", out, sizeof(out)) == 0 && run("/bin/deluser", del_all, "", out, sizeof(out)) == 0 &&
+          stat("/home/permtester", &st) != 0 && stat("/home/permtester.old", &st) != 0, "or deleted, with -r");
+    check(run("/bin/deluser", del_root, "", out, sizeof(out)) == 1 && getpwnam("root"), "root stays");
+    check(stat("/etc/shadow", &st) == 0 && (st.st_mode & 07777) == 0600 && stat("/etc/passwd", &st) == 0 && (st.st_mode & 07777) == 0644,
+          "and the files keep their modes");
+}
+
 int main(void) {
     printf("Users and permissions:\n");
     if (geteuid() != 0) {
@@ -169,6 +211,7 @@ int main(void) {
           "/bin/su is set-user-id root");
     check(stat("/etc/shadow", &st) == 0 && (st.st_mode & 07777) == 0600, "/etc/shadow is 0600");
 
+    people();
     printf("permtest: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

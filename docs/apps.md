@@ -135,6 +135,22 @@ reads manifests, and `user/lib/files.h` copies, moves and deletes whole folders.
 
 It has the permission `all`, because what it starts would otherwise have its limits too.
 
+### Which app opens what
+
+Without a choice it is the first app, by title, whose manifest names the file's ending, and then
+the first that opens `text`. The user's choice comes before that: in Settings, Apps, Default apps, or in
+Files with Open with, and then "always". Installing an app never changes a choice. They are in
+`~/.defaults`, and for everyone in `/etc/defaults`:
+
+```
+.html = texteditor
+text = texteditor
+folder = filemanager
+```
+
+`text` is for text whose ending no app names. If the chosen app is not there any more, or
+does not open such a file, it is as if there was no choice. `apps_for_file` in `user/lib/apps.h` answers for every program.
+
 ## Applications
 
 `user/apps/appmanager`: what is installed, what the catalogues have, and what is newer there; what each app may do, and buttons to open,
@@ -229,7 +245,8 @@ A thread asks the questions, so the window never waits. It reads `/proc/net` and
 
 `user/lib/admin.h`: `admin_run` asks for root's password in a dialog and gives it to `/bin/su`, which checks it and runs one
 command. The app itself never becomes root. As root there is no question. It needs the permission `all`, because a
-program that gave up rights gets none back from `su`.
+program that gave up rights gets none back from `su`. `admin_run_with` also gives the command its input (a new
+password, say) and tells what it said; `admin_program` runs a program as the user in the same way.
 
 ## Mines
 
@@ -239,7 +256,7 @@ N starts again.
 ## Tests
 
 - `run apptest` (self-test): each right that `deny` takes, manifests, and installing,
-  updating and removing as guest, with broken and hostile packages; reading PNG pictures. `run apptest desktop`: what the desktop refuses an app.
+  updating and removing as guest, with broken and hostile packages; which app opens what; reading PNG pictures. `run apptest desktop`: what the desktop refuses an app.
 - `tests/hwtest.py`, apps: Files and the Text Editor with the mouse and the keys, and an app installed while the
   desktop runs. Small apps: the calculator, the image viewer and the system monitor. Logs: the Log Viewer and the tab Messages. App manager: installing a
   game from the catalogue, playing it, and removing it. Disks and network: unmounting and mounting a USB stick with a

@@ -1,5 +1,6 @@
 #include "apps.h"
 #include "libc.h"
+#include "settings.h"
 
 /* `text` without the spaces around it. */
 static char *trim(char *text) {
@@ -372,9 +373,74 @@ int apps_opens(const struct app_info *app, const char *path) {
     return opens(app, path, is_folder(path), &text);
 }
 
+/* A name for a line of the user's choices: with no space or '=' in it. */
+static bool is_kind(const char *kind) {
+    if (strcmp(kind, "text") == 0 || strcmp(kind, "folder") == 0) return true;
+    return kind[0] == '.' && strlen(kind) < APP_KIND_MAX && only(kind + 1, "-_+~");
+}
+
+void apps_kind(const char *path, char out[APP_KIND_MAX]) {
+    const char *name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path, *dot = strrchr(name, '.');
+    out[0] = '\0';
+    if (is_folder(path)) {
+        strcpy(out, "folder");
+    } else if (dot && dot > name) {             /* ".profile" has no ending */
+        if (!is_kind(dot)) return;
+        strcpy(out, dot);
+        for (char *p = out; *p; p++) *p = (char)tolower((unsigned char)*p);
+    } else if (is_text(path)) {
+        strcpy(out, "text");
+    }
+}
+
+bool apps_names_kind(const struct app_info *app, const char *kind) {
+    char word[APP_KIND_MAX];
+    for (const char *list = app->opens; next_word(&list, word, sizeof(word)); ) if (strcasecmp(word, kind) == 0) return true;
+    return false;
+}
+
+static int by_kind(const void *a, const void *b) {
+    const char *x = a, *y = b;
+    if ((x[0] == '.') != (y[0] == '.')) return x[0] == '.' ? 1 : -1;
+    return strcmp(x, y);
+}
+
+int apps_kinds(const struct app_info *all, int count, char (*out)[APP_KIND_MAX], int most) {
+    int kinds = 0;
+    char word[APP_KIND_MAX];
+    for (int i = 0; i < count; i++) {
+        for (const char *list = all[i].opens; kinds < most && next_word(&list, word, sizeof(word)); ) {
+            bool there = false;
+            for (char *p = word; *p; p++) *p = (char)tolower((unsigned char)*p);
+            for (int k = 0; k < kinds; k++) if (strcmp(out[k], word) == 0) there = true;
+            if (!there && is_kind(word)) strcpy(out[kinds++], word);
+        }
+    }
+    qsort(out, (size_t)kinds, sizeof(*out), by_kind);
+    return kinds;
+}
+
+bool apps_chosen(const char *kind, struct app_info *out) {
+    char name[APP_NAME_MAX];
+    return kind[0] && setting_get(DEFAULTS_FILE, kind, name, sizeof(name)) && apps_find(name, out);
+}
+
+int apps_choose(const char *kind, const char *name) {
+    if (is_kind(kind) && (name == NULL || only(name, "-_"))) return setting_set(DEFAULTS_FILE, kind, name);
+    errno = EINVAL;
+    return -1;
+}
+
 bool apps_for_file(const char *path, struct app_info *out) {
+    struct app_info chosen;
+    char kind[APP_KIND_MAX];
     int count, best = 0, text = -1;
     bool folder = is_folder(path);
+    apps_kind(path, kind);
+    if (apps_chosen(kind, &chosen) && opens(&chosen, path, folder, &text)) {
+        *out = chosen;
+        return true;
+    }
     struct app_info *all = apps_installed(&count);
     for (int i = 0; i < count; i++) {
         int how_well = opens(&all[i], path, folder, &text);
@@ -383,6 +449,7 @@ bool apps_for_file(const char *path, struct app_info *out) {
         *out = all[i];
     }
     free(all);
+    if (best == 1 && apps_chosen("text", &chosen) && opens(&chosen, path, folder, &text)) *out = chosen;
     return best > 0;
 }
 
