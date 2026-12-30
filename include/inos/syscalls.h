@@ -193,6 +193,7 @@ enum syscall_number {
     SYS_AUDIO_CONTROL = 217,/* pause it, its volume, wait for its end          */
     SYS_CHANNEL_APP = 218,  /* which app connected to this server              */
     SYS_PTRACE      = 219,  /* watch and control another program (a debugger)  */
+    SYS_DISPLAY_SHOW = 220,    /* show several parts of its picture at once    */
     SYS_BUGGY_PEEK  = 240,  /* demo builds only (make DEMO_BUGS=1): reads a pointer (step 39) */
     SYS_BUGGY_CALL  = 241,  /* demo builds only (make DEMO_BUGS=1): calls a pointer (step 39) */
 

@@ -206,6 +206,7 @@ int64_t sys_display_open(struct interrupt_frame *f);
 int64_t sys_display_info(struct interrupt_frame *f);
 int64_t sys_display_present(struct interrupt_frame *f);
 int64_t sys_display_cursor(struct interrupt_frame *f);
+int64_t sys_display_show(struct interrupt_frame *f);
 int64_t sys_openpty(struct interrupt_frame *f);
 int64_t sys_ioctl(struct interrupt_frame *f);
 

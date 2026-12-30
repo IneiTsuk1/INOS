@@ -13,8 +13,8 @@ The session manager starts it for each user who logs in, and as that user
                         |  and the window's pixels in shared memory
  display server   /bin/desktop (user/desktop): windows, damage, focus,
                         |  moving, resizing, minimising, the glass
-                        |  display_present, display_cursor, struct input_event
- kernel           display.c -> gfx.c -> framebuffer (write-combining)
+                        |  display_show, display_cursor, struct input_event
+ kernel           display.c -> gfx.c -> graphics card, or framebuffer
 ```
 
 | File in `user/desktop` | What it does |
@@ -243,9 +243,10 @@ draws when something changed, and only the rectangles that changed:
 - A blur needs everything under the glass. So a rectangle that overlaps the dock,
   the launcher or the switcher goes around it, and that piece of glass is
   drawn whole, once, at the end.
-- Rows are copied with `memcpy` into the display's picture, and
-  `display_present` copies the changed parts to the write-combining
-  framebuffer (item 48).
+- Rows are copied with `memcpy` into the display's picture. When the frame is
+  complete, `display_show` shows all its changed parts: the graphics card
+  fetches them ([graphics.md](graphics.md)), or without one the CPU copies them to the
+  write-combining framebuffer (item 48).
 
 `windows stats` (or `gfx stats` in the kernel's shell) prints the frames and rectangles in the last second, the
 pixels composed, and the draw time per frame (average and worst, from the

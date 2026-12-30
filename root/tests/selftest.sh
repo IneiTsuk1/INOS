@@ -390,6 +390,10 @@ syscalls | grep "interrupts on"
 # mouse were found, and the sound card plays WAV files (make test checks
 # what came out of QEMU's audio afterwards)
 gfx info | grep write-combining
+# A graphics card has the picture while a program has the screen (docs/graphics.md)
+gfx info | grep "Graphics card: virtio-gpu, off"
+drivers | grep "virtio-gpu: 0 strikes"
+drivers known | grep "virtio-gpu (display): 1 device"
 clocks | grep "Measured against: HPET"
 clocks test
 serial test
@@ -443,6 +447,7 @@ run play /home/welcome.txt > /tmp/e.txt; grep "not a WAV" /tmp/e.txt
 # What a display server in user space needs (docs/gui.md): channels that
 # carry open files, and the screen, keyboard and mouse for one program
 run displaytest
+drivers | grep "virtio-gpu: 0 strikes"
 
 # Pseudo-terminals, and /bin/sh editing lines on one: what a terminal
 # window is built on

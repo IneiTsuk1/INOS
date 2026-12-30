@@ -1,5 +1,6 @@
 #include "display.h"
 #include "gfx.h"
+#include "gpu.h"
 #include "heap.h"
 #include "inos/errno.h"
 #include "keyboard.h"
@@ -11,6 +12,8 @@
 #include "shm.h"
 #include "string.h"
 #include "thread.h"
+
+_Static_assert(DISPLAY_SHOW_MAX <= GFX_MAX_PARTS, "gfx.c takes them all");
 
 /* There is one screen, so there is one of each of these. gfx.c decides who
    has the screen (gfx_begin_with fails if anyone does), and only the one
@@ -80,15 +83,21 @@ void display_describe(struct display_info *info) {
 }
 
 int64_t display_open(struct display_info *info) {
-    int width, height;
-    if (!gfx_screen_size(&width, &height)) return -ENODEV;
+    int width, height, plain_width, plain_height;
+    if (!gfx_screen_size(&plain_width, &plain_height)) return -ENODEV;
+    if (!gfx_take(&width, &height)) return -EBUSY;
     uint32_t *pixels;
     struct mem_object *picture = new_picture((uint64_t)width * height * 4, &pixels);
-    if (picture == NULL) return -ENOMEM;
-    if (!gfx_begin_with(pixels)) {
-        mem_object_put(picture);
-        return -EBUSY;
+    if (picture == NULL && (int64_t)width * height > (int64_t)plain_width * plain_height) {
+        width = plain_width;                        /* a large monitor, and little memory */
+        height = plain_height;
+        picture = new_picture((uint64_t)width * height * 4, &pixels);
     }
+    if (picture == NULL) {
+        gfx_end();
+        return -ENOMEM;
+    }
+    gfx_set_picture(pixels, width, height);
     object = picture;
     lock_acquire(&queue_lock);
     head = tail = 0;
@@ -117,6 +126,14 @@ struct mem_object *display_object(void) {
 
 void display_present(int x, int y, int width, int height) {
     gfx_present(x, y, width, height);
+}
+
+void display_show(const struct display_rect *parts, int count) {
+    struct gpu_rect all[DISPLAY_SHOW_MAX];
+    for (int i = 0; i < count; i++) {
+        all[i] = (struct gpu_rect){ parts[i].x, parts[i].y, parts[i].width, parts[i].height };
+    }
+    gfx_present_parts(all, count);
 }
 
 void display_cursor(int x, int y, bool visible) {

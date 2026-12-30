@@ -187,6 +187,9 @@ int display_open(struct display_info *info);
 int display_info(int display, struct display_info *info);   /* the same, for a display we were given */
 uint32_t *display_map(int display, const struct display_info *info);
 int display_present(int display, int x, int y, int width, int height);
+/* Several parts at once: a whole frame, which shows in one piece if there is a
+   graphics card. At most DISPLAY_SHOW_MAX. */
+int display_show(int display, const struct display_rect *parts, int count);
 int display_cursor(int display, int x, int y, bool visible);
 
 /* ---- Channels: messages between programs on this machine ----

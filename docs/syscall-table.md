@@ -162,5 +162,6 @@ GitHub Actions, fails when it is out of date.
 | 217 | `SYS_AUDIO_CONTROL` | `audio_control` | 3 | `sys_audio_control` | [src/sys_audio.c](../src/sys_audio.c) | inos's own |
 | 218 | `SYS_CHANNEL_APP` | `channel_app` | 3 | `sys_channel_app` | [src/sys_ipc.c](../src/sys_ipc.c) | inos's own |
 | 219 | `SYS_PTRACE` | `ptrace` | 2 | `sys_ptrace` | [src/sys_trace.c](../src/sys_trace.c) | inos's own |
+| 220 | `SYS_DISPLAY_SHOW` | `display_show` | 3 | `sys_display_show` | [src/sys_device.c](../src/sys_device.c) | inos's own |
 | 240 | `SYS_BUGGY_PEEK` | `buggy_peek` | 1 | `sys_buggy_peek` | [src/syscall.c](../src/syscall.c) | inos's own |
 | 241 | `SYS_BUGGY_CALL` | `buggy_call` | 1 | `sys_buggy_call` | [src/syscall.c](../src/syscall.c) | inos's own |

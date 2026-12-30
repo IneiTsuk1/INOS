@@ -81,7 +81,7 @@ void gfx_stop(void);
    PAT or there is no screen: it stays as it was. */
 bool gfx_write_combining(void);
 
-/* Print the screen's size and how its memory is cached. */
+/* Print the screen's size, how its memory is cached, and what the card does. */
 void gfx_info(void);
 
 /* Take over the screen: the text console stops drawing (it still keeps
@@ -90,7 +90,8 @@ void gfx_info(void);
    is no memory for the back buffer. */
 struct canvas *gfx_begin(void);
 
-/* The screen's size. False if there is no screen. */
+/* The screen's size now. False if there is no screen. A display server can have
+   another one than the console (gfx_take). */
 bool gfx_screen_size(int *width, int *height);
 
 /* The same as gfx_begin, but the back buffer is the caller's: width x
@@ -98,11 +99,29 @@ bool gfx_screen_size(int *width, int *height);
    is no screen or someone else has it. */
 bool gfx_begin_with(uint32_t *pixels);
 
-/* Copy a rectangle of the back buffer to the screen, or all of it. */
+/* The same with the graphics card (gpu.h), if there is one, for a display server.
+   First take the screen: `width` and `height` are what the picture should have.
+   Another size works too, but without a card only what fits shows. Then give it the
+   picture, in one piece in memory. Both may sleep. gfx_end ends it, after gfx_take
+   alone too. */
+bool gfx_take(int *width, int *height);
+void gfx_set_picture(uint32_t *pixels, int width, int height);
+
+/* For the card's driver: is the firmware's framebuffer in these bytes of physical
+   memory? And for gpu.c: the card is gone, so go on without it. */
+bool gfx_screen_is_in(uint64_t phys, uint64_t bytes);
+struct gpu;
+void gfx_card_lost(struct gpu *g);
+
+/* Copy a rectangle of the back buffer to the screen, or all of it. Several at once
+   (gfx_present_parts) also show at once if there is a card. */
 void gfx_present(int x, int y, int w, int h);
+struct gpu_rect;
+#define GFX_MAX_PARTS 64
+void gfx_present_parts(const struct gpu_rect *parts, int count);
 void gfx_present_all(void);
 
-/* The mouse pointer (step 53). It is drawn on the screen only, never in
+/* The mouse pointer (step 53). A card draws it. Without one it is drawn on the screen only, never in
    the back buffer, so drawing never has to work around it. Moving it
    copies its old place from the back buffer (wiping it out) and draws
    it at the new place. gfx_present draws it again where it overlaps. */

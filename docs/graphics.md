@@ -1,0 +1,89 @@
+# Graphics cards
+
+Without a driver for the graphics card, the screen is a piece of memory that the firmware set
+up, and the CPU copies every changed pixel there. With one, the card fetches the picture itself,
+draws the pointer over it, and shows a whole frame at once.
+
+```
+ display server    draws in a picture in RAM, then display_show(the parts that changed)
+                        |
+ display.c              |  who has the screen, keyboard and mouse
+ gfx.c                  |  the card, or else the CPU copies
+                   gpu.h: start, show, update, pointer, blank, stop, halt
+                        |                                   |
+ virtio_gpu.c      QEMU's card                          (the next driver)
+ virtio_pci.c      registers and queues of any modern virtio device
+```
+
+| Card | Driver | State |
+| --- | --- | --- |
+| QEMU's virtio-gpu, as a VGA card (`-vga virtio`) | `src/virtio_gpu.c` | works |
+| The same with 3D (`virtio-vga-gl`) | | not used yet: see below |
+| Any other | | the firmware's framebuffer, as before |
+
+Programs still draw with the CPU, and so does the desktop when it puts their windows together. The card
+does not draw windows, shadows or glass yet.
+
+## Who has the screen
+
+The card works only while a display server has the screen. The text console, the picture while inos
+starts, and a panic draw on the firmware's framebuffer, which needs no driver.
+
+| When | What happens |
+| --- | --- |
+| `display_open` | `start`: the card says what size its monitor likes, and the picture is made in that size. `show`: the monitor shows it |
+| `display_show`, `display_present` | `update`: the card copies those parts, and shows them together. The call returns when it is done, so nobody draws in what it is still reading |
+| `display_cursor` | `pointer`: a command in a queue of its own. Nobody waits for it |
+| The machine sleeps | `blank`: the monitor is off |
+| The display is closed, or its program ends | The console draws its text, then `stop`: the framebuffer is back |
+| A panic | `halt`: the same, without taking a lock |
+| The card is cut off, gives an error, or does not answer for 2 seconds | `stop`, and the CPU copies from then on |
+
+So the desktop can have another size than the text console. If the card fails while the desktop is
+larger than the framebuffer, only the part that fits shows, until the desktop starts again.
+
+The smallest size is 1024 x 768, whatever the monitor says. If there is no memory in one piece for a large picture,
+it has the framebuffer's size. A window that is made larger while inos runs changes nothing until the display
+is opened again.
+
+## virtio-gpu
+
+- **Matching:** only a card that is also a VGA card, and has the firmware's framebuffer in its own memory. Its
+  reset brings that framebuffer back, which is how `stop` and `halt` work.
+- **Commands** go in a queue, up to 32 at once, each with room for its answer. An interrupt says when they are
+  done. All copies of a frame come before the first part is shown.
+- **Memory:** the card may read the picture and nothing else of ours, for as long as it shows it (`dma_allow`,
+  [hardware.md](hardware.md#devices-reach-only-their-own-memory-iommu)).
+- **No refresh signal:** the card does not say when the monitor starts a new picture, so the desktop keeps
+  its own pace of 60 frames a second.
+- **With 3D** the card is left alone. QEMU 8.2 ends with an OpenGL error when that card is reset while its window shows
+  something. A driver for it must give the screen back in another way.
+
+## Another card
+
+Fill in a `struct gpu` (`src/gpu.h`) and call `gpu_add` from the driver's `probe`; [drivers.md](drivers.md) has the
+rest. `stop` may be called at any time, never sleeps, and must bring the framebuffer back. That is what
+makes a driver safe to try: whatever goes wrong, there is a screen to say so on.
+
+## Try it
+
+`make run` has the card; `make VGA=std run` has none. `gfx info` says which one is used, how many frames it showed, and
+how long they took. `drivers` counts what it did wrong, and `drivers cut BB:DD.F` takes it away.
+Another size: `qemu-system-x86_64 ... -vga none -device virtio-vga,xres=1920,yres=1080`.
+
+How long it takes to show a whole screen of 1280 x 800 (`run displaytest`, with QEMU's emulated CPU):
+
+| | |
+| --- | --- |
+| `VGA=std`, the CPU copies | 17.8 ms |
+| `VGA=virtio` | 0.4 ms |
+
+An emulated CPU copies slowly and the card is the host's own code, so on a real CPU, or with KVM, the
+difference is much smaller.
+
+## Tests
+
+- **Self-test:** runs with the card. `displaytest` shows many parts at once, and moves the pointer faster than
+  the card can follow.
+- **`tests/hwtest.py`, `test_graphics_card`:** the desktop in the monitor's size, sleep, the console after the
+  desktop, a killed display server, a card that is cut off, and a panic. The other tests there have no card.

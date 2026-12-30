@@ -12,12 +12,12 @@
 
    What a device then does for the rest of the kernel is not here. For that each
    kind has an interface of its own, which `probe` registers with: blockdev.h
-   for disks, netdev.h for network cards, sound.h, usb.h. */
+   for disks, netdev.h for network cards, gpu.h for graphics cards, sound.h, usb.h. */
 
 struct device;
 
 /* The kinds, in no order. kmain starts them one after the other. */
-enum driver_class { DRIVER_DISK, DRIVER_NETWORK, DRIVER_SOUND, DRIVER_USB, DRIVER_OTHER };
+enum driver_class { DRIVER_DISK, DRIVER_NETWORK, DRIVER_SOUND, DRIVER_USB, DRIVER_DISPLAY, DRIVER_OTHER };
 
 /* What a driver needs. It gets nothing else: the device is not switched on for
    it, and the functions below refuse. Interrupts are messages that the device

@@ -1,0 +1,452 @@
+#include "virtio_gpu.h"
+#include "dma.h"
+#include "gfx.h"
+#include "gpu.h"
+#include "inos/errno.h"
+#include "lock.h"
+#include "memory.h"
+#include "mutex.h"
+#include "print.h"
+#include "string.h"
+#include "thread.h"
+#include "tsc.h"
+#include "virtio_pci.h"
+
+/* A virtio graphics card takes commands from a queue, each with room for its answer.
+   It has "resources", pictures of its own. We make one of the screen's size, tell it
+   which memory of ours is behind it, and have the monitor (a "scanout") show it. When
+   something was drawn, TRANSFER copies those parts to the resource, and FLUSH puts
+   them on the monitor. The pointer is a second, small resource, with a queue of its
+   own so that it never waits for the picture.
+
+   This one is also a VGA card, and shows the firmware's framebuffer until it is told
+   to show a resource. A reset brings that back: it is how `stop` works. */
+
+#define VIRTIO_GPU_DEVICE 0x1050
+
+#define GET_DISPLAY_INFO 0x0100
+#define CREATE_2D        0x0101
+#define SET_SCANOUT      0x0103
+#define FLUSH            0x0104
+#define TRANSFER_2D      0x0105
+#define ATTACH_BACKING   0x0106
+#define UPDATE_CURSOR    0x0300
+#define MOVE_CURSOR      0x0301
+#define OK_NODATA        0x1100
+#define OK_DISPLAY_INFO  0x1101
+
+#define FEATURE_VIRGL (1ull << 0)       /* it draws in 3D: virtio-vga-gl */
+
+#define FORMAT_BGRA 1                   /* B8G8R8A8 in memory: 0xAARRGGBB */
+#define FORMAT_BGRX 2                   /* the same without alpha */
+
+struct header {
+    uint32_t type, flags;
+    uint64_t fence;
+    uint32_t context, reserved;
+};
+struct area { uint32_t x, y, width, height; };
+
+struct create_2d { struct header h; uint32_t resource, format, width, height; };
+struct set_scanout { struct header h; struct area r; uint32_t scanout, resource; };
+struct flush { struct header h; struct area r; uint32_t resource, reserved; };
+struct transfer_2d { struct header h; struct area r; uint64_t offset; uint32_t resource, reserved; };
+struct attach_backing {
+    struct header h;
+    uint32_t resource, entries;
+    uint64_t address;                   /* the one entry */
+    uint32_t length, reserved;
+};
+struct cursor {
+    struct header h;
+    uint32_t scanout, x, y, reserved;
+    uint32_t resource, hot_x, hot_y, reserved2;
+};
+struct monitors {
+    struct header h;
+    struct { struct area r; uint32_t enabled, flags; } modes[16];
+};
+
+enum { SCREEN = 1, POINTER = 2 };       /* our resources */
+
+#define SLOTS 32                        /* commands at once */
+#define SLOT_BYTES 512                  /* each has its command, */
+#define SLOT_ANSWER 64                  /* and from here the answer */
+#define CURSOR_SLOTS 16
+#define ANSWER_MS 2000                  /* a card that takes longer is broken */
+#define SMALLEST_W 1024                 /* the desktop needs so much */
+#define SMALLEST_H 768
+#define LARGEST 8192
+
+_Static_assert(sizeof(struct header) == 24 && sizeof(struct cursor) == 56 && sizeof(struct attach_backing) == 48,
+               "as the standard has them");
+_Static_assert(sizeof(struct transfer_2d) <= SLOT_ANSWER && sizeof(struct cursor) <= SLOT_ANSWER, "a command fits");
+_Static_assert(SLOT_ANSWER + sizeof(struct monitors) <= SLOT_BYTES, "and so does its answer");
+_Static_assert(SLOTS * SLOT_BYTES % PAGE_SIZE == 0, "whole pages");
+
+static struct {
+    struct gpu gpu;
+    struct virtio v;
+    struct virtio_queue control, cursor;
+    struct device_guard *guard;
+    bool have_interrupts;               /* MSI-X works on this machine */
+
+    struct mutex commands;              /* one caller at a time, over all of a command's life */
+    int count;                          /* commands in the slots, not sent yet */
+    uint8_t *slots;
+    uint64_t slots_phys;
+    uint8_t *cursor_slots;              /* CURSOR_SLOTS, each SLOT_ANSWER bytes */
+    uint64_t cursor_phys;
+    uint32_t *pointer;                  /* its picture */
+    uint64_t pointer_phys;
+    int pitch;                          /* pixels from one row of the screen's picture to the next */
+    int width, height;
+
+    struct lock lock;                   /* guards the rest, and is held to ring a bell */
+    struct wait_queue waiting;
+    bool on;                            /* it may be given commands */
+    bool interrupts;                    /* and says when they are done */
+    bool pointer_shows;
+    uint64_t picture, picture_bytes;    /* the memory that it may read, 0: none */
+} card;
+MUTEX_STATS(virtio_gpu, &card.commands, "virtio-gpu");
+
+/* ---- Commands, with card.commands held ---------------------------------------- */
+
+static uint8_t *slot(int i) { return card.slots + i * SLOT_BYTES; }
+
+/* The next command: `bytes` long, zeroed but for its type. There is always room:
+   whoever fills more than SLOTS calls run() in between. */
+static void *command(uint32_t type, uint32_t bytes, uint32_t answer_bytes) {
+    int i = card.count++;
+    uint8_t *at = slot(i);
+    uint64_t phys = card.slots_phys + (uint64_t)i * SLOT_BYTES;
+    memset(at, 0, SLOT_ANSWER + sizeof(struct header));
+    ((struct header *)at)->type = type;
+    uint16_t d = (uint16_t)(2 * i);
+    card.control.desc[d] = (struct virtio_desc){ phys, bytes, VIRTIO_DESC_NEXT, (uint16_t)(d + 1) };
+    card.control.desc[d + 1] = (struct virtio_desc){ phys + SLOT_ANSWER, answer_bytes, VIRTIO_DESC_WRITE, 0 };
+    return at;
+}
+#define COMMAND(type, kind) ((struct kind *)command(type, sizeof(struct kind), sizeof(struct header)))
+
+static void interrupt(void *context) {
+    (void)context;
+    lock_acquire(&card.lock);
+    wait_queue_wake_all(&card.waiting);
+    lock_release(&card.lock);
+}
+
+/* Until the card has given back every command. False: it was switched off, it does
+   not answer, or it talks nonsense. */
+static bool wait_done(void) {
+    uint64_t end = tsc_now() + ANSWER_MS * tsc_per_ms;
+    struct thread *me = thread_current();
+    lock_acquire(&card.lock);
+    for (;;) {
+        uint16_t left = card.on ? virtio_waiting(&card.control) : 0;
+        bool nonsense = left > SLOTS, late = left && tsc_now() >= end;
+        if (left == 0 || nonsense || late) {
+            bool ok = card.on && !nonsense && !late;
+            lock_release(&card.lock);
+            if (nonsense) guard_strike(card.guard, "finished more commands than it was given");
+            if (late) kprintf_error("virtio-gpu: the card does not answer\n");
+            return ok;
+        }
+        wait_queue_add(&card.waiting, me);
+        bool told = card.interrupts;
+        lock_release(&card.lock);
+        thread_block_timeout(told ? 100000000 : 200000);       /* look again now and then in any case */
+        lock_acquire(&card.lock);
+        wait_queue_remove(&card.waiting, me);
+    }
+}
+
+/* Send the commands in the slots, and wait until they are done. */
+static bool run(void) {
+    int count = card.count;
+    card.count = 0;
+    lock_acquire(&card.lock);
+    bool on = card.on;
+    if (on) {
+        for (int i = 0; i < count; i++) virtio_offer(&card.control, (uint16_t)(2 * i));
+        virtio_kick(&card.control);
+    }
+    lock_release(&card.lock);
+    if (!on || !wait_done()) return false;
+    for (int i = 0; i < count; i++) {
+        uint32_t asked = ((struct header *)slot(i))->type;
+        uint32_t said = ((volatile struct header *)(slot(i) + SLOT_ANSWER))->type;
+        if (said == (asked == GET_DISPLAY_INFO ? OK_DISPLAY_INFO : OK_NODATA)) continue;
+        kprintf_error("virtio-gpu: command 0x%x failed: 0x%x\n", asked, said);
+        return false;
+    }
+    return true;
+}
+
+/* ---- For gfx.c ------------------------------------------------------------------ */
+
+static void vgpu_stop(struct gpu *g) {
+    (void)g;
+    lock_acquire(&card.lock);
+    bool was_on = card.on, quiet = true;
+    uint64_t picture = card.picture;
+    card.on = false;
+    card.picture = 0;
+    if (was_on) quiet = virtio_reset(&card.v);
+    wait_queue_wake_all(&card.waiting);
+    lock_release(&card.lock);
+    if (!quiet) guard_cut(card.guard, "it could not be reset");     /* or it would go on reading */
+    if (picture) {
+        dma_forbid(card.guard, picture, card.picture_bytes);
+        dma_flush(card.guard);
+    }
+}
+
+static void vgpu_halt(struct gpu *g) {
+    (void)g;
+    if (card.on) virtio_reset(&card.v);
+}
+
+/* With card.commands held: a card that takes commands, and shows nothing of ours. */
+static bool switch_on(void) {
+    uint64_t features = 0;
+    bool interrupts, none;
+    vgpu_stop(&card.gpu);
+    card.count = 0;
+    if (guard_is_cut(card.guard)) return false;
+    if (!virtio_begin(&card.v, &features) ||
+        !virtio_queue_start(&card.v, &card.control, card.have_interrupts ? 0 : -1, &interrupts) ||
+        !virtio_queue_start(&card.v, &card.cursor, -1, &none)) {
+        virtio_reset(&card.v);
+        return false;
+    }
+    virtio_ready(&card.v);
+    lock_acquire(&card.lock);
+    card.interrupts = interrupts;
+    card.pointer_shows = false;
+    card.on = true;
+    lock_release(&card.lock);
+    return true;
+}
+
+static bool vgpu_start(struct gpu *g, int *width, int *height) {
+    mutex_lock(&card.commands);
+    bool ok = switch_on();
+    if (ok) {
+        command(GET_DISPLAY_INFO, sizeof(struct header), sizeof(struct monitors));
+        ok = run();
+    }
+    if (ok) {
+        /* The size of the window it is shown in, or what the command line says. */
+        const struct monitors *info = (const void *)(slot(0) + SLOT_ANSWER);
+        struct area r = info->modes[0].r;
+        bool sensible = info->modes[0].enabled && r.width <= LARGEST && r.height <= LARGEST;
+        *width = sensible && r.width > SMALLEST_W ? (int)r.width : SMALLEST_W;
+        *height = sensible && r.height > SMALLEST_H ? (int)r.height : SMALLEST_H;
+    } else {
+        vgpu_stop(g);
+    }
+    mutex_unlock(&card.commands);
+    return ok;
+}
+
+static void new_picture(uint32_t resource, uint32_t format, int width, int height, uint64_t phys) {
+    struct create_2d *c = COMMAND(CREATE_2D, create_2d);
+    c->resource = resource;
+    c->format = format;
+    c->width = (uint32_t)width;
+    c->height = (uint32_t)height;
+    struct attach_backing *a = COMMAND(ATTACH_BACKING, attach_backing);
+    a->resource = resource;
+    a->entries = 1;
+    a->address = phys;
+    a->length = (uint32_t)width * (uint32_t)height * 4;
+}
+
+static void transfer(uint32_t resource, const struct gpu_rect *r, int pitch) {
+    struct transfer_2d *t = COMMAND(TRANSFER_2D, transfer_2d);
+    t->r = (struct area){ (uint32_t)r->x, (uint32_t)r->y, (uint32_t)r->w, (uint32_t)r->h };
+    t->offset = ((uint64_t)r->y * (uint64_t)pitch + (uint64_t)r->x) * 4;
+    t->resource = resource;
+}
+
+static void scanout(uint32_t resource) {
+    struct set_scanout *s = COMMAND(SET_SCANOUT, set_scanout);
+    if (resource) s->r = (struct area){ 0, 0, (uint32_t)card.width, (uint32_t)card.height };
+    s->resource = resource;
+}
+
+/* With card.commands held. */
+static bool show_parts(const struct gpu_rect *parts, int count) {
+    for (int i = 0; i < count; i++) {
+        transfer(SCREEN, &parts[i], card.pitch);
+        if (card.count == SLOTS && !run()) return false;
+    }
+    for (int i = 0; i < count; i++) {           /* only now, so that they show together */
+        struct flush *f = COMMAND(FLUSH, flush);
+        const struct gpu_rect *r = &parts[i];
+        f->r = (struct area){ (uint32_t)r->x, (uint32_t)r->y, (uint32_t)r->w, (uint32_t)r->h };
+        f->resource = SCREEN;
+        if (card.count == SLOTS && !run()) return false;
+    }
+    return card.count == 0 || run();
+}
+
+static bool vgpu_show(struct gpu *g, uint64_t phys, int width, int height, const uint32_t *pointer) {
+    uint64_t bytes = (uint64_t)width * (uint64_t)height * 4;
+    if (width <= 0 || height <= 0 || width > LARGEST || height > LARGEST) return false;
+    if (!dma_allow(card.guard, phys, bytes, false)) return false;
+    mutex_lock(&card.commands);
+    lock_acquire(&card.lock);
+    bool ok = card.on && card.picture == 0;
+    if (ok) {
+        card.picture = phys;                    /* from here on `stop` takes it back */
+        card.picture_bytes = bytes;
+    }
+    lock_release(&card.lock);
+    if (ok) {
+        card.width = card.pitch = width;
+        card.height = height;
+        memcpy(card.pointer, pointer, GPU_POINTER * GPU_POINTER * 4);
+        new_picture(SCREEN, FORMAT_BGRX, width, height, phys);
+        new_picture(POINTER, FORMAT_BGRA, GPU_POINTER, GPU_POINTER, card.pointer_phys);
+        transfer(POINTER, &(struct gpu_rect){ 0, 0, GPU_POINTER, GPU_POINTER }, GPU_POINTER);
+        transfer(SCREEN, &(struct gpu_rect){ 0, 0, width, height }, width);
+        scanout(SCREEN);
+        ok = run() && show_parts(&(struct gpu_rect){ 0, 0, width, height }, 1);
+        if (!ok) vgpu_stop(g);
+    } else {
+        dma_forbid(card.guard, phys, bytes);
+        dma_flush(card.guard);
+    }
+    mutex_unlock(&card.commands);
+    return ok;
+}
+
+static bool vgpu_update(struct gpu *g, const struct gpu_rect *parts, int count) {
+    (void)g;
+    mutex_lock(&card.commands);
+    bool ok = show_parts(parts, count);
+    card.count = 0;
+    mutex_unlock(&card.commands);
+    return ok;
+}
+
+static bool vgpu_blank(struct gpu *g, bool on) {
+    (void)g;
+    mutex_lock(&card.commands);
+    scanout(on ? 0 : SCREEN);
+    bool ok = run();
+    mutex_unlock(&card.commands);
+    return ok;
+}
+
+/* Nobody waits for the answer: the pointer has to keep up with the hand. */
+static void vgpu_pointer(struct gpu *g, int x, int y, bool visible) {
+    (void)g;
+    for (int tries = 0; tries < 100; tries++) {
+        lock_acquire(&card.lock);
+        bool room = virtio_waiting(&card.cursor) < card.cursor.size;
+        if (!card.on || (room && !visible && !card.pointer_shows)) {
+            lock_release(&card.lock);
+            return;
+        }
+        if (room) {
+            uint16_t i = card.cursor.offered % card.cursor.size;    /* it takes them in order */
+            struct cursor *c = (struct cursor *)(card.cursor_slots + i * SLOT_ANSWER);
+            *c = (struct cursor){
+                .h.type = visible == card.pointer_shows ? MOVE_CURSOR : UPDATE_CURSOR,
+                .x = x > 0 ? (uint32_t)x : 0, .y = y > 0 ? (uint32_t)y : 0,
+                .resource = visible ? POINTER : 0,
+            };
+            card.pointer_shows = visible;
+            card.cursor.desc[i] = (struct virtio_desc){ card.cursor_phys + i * SLOT_ANSWER, sizeof(*c), 0, 0 };
+            virtio_offer(&card.cursor, i);
+            virtio_kick(&card.cursor);
+            lock_release(&card.lock);
+            return;
+        }
+        lock_release(&card.lock);
+        thread_sleep(1);
+    }
+}
+
+static const struct gpu_ops ops = {
+    .start = vgpu_start, .show = vgpu_show, .update = vgpu_update, .pointer = vgpu_pointer,
+    .blank = vgpu_blank, .stop = vgpu_stop, .halt = vgpu_halt,
+};
+
+/* ---- The driver ------------------------------------------------------------------- */
+
+static bool setup(struct device *device) {
+    device_enable(device);
+    uint64_t pointer_pages = GPU_POINTER * GPU_POINTER * 4 / PAGE_SIZE;
+    card.slots = dma_alloc(card.guard, SLOTS * SLOT_BYTES / PAGE_SIZE, PAGE_SIZE, &card.slots_phys);
+    card.cursor_slots = dma_alloc(card.guard, 1, PAGE_SIZE, &card.cursor_phys);
+    card.pointer = dma_alloc(card.guard, pointer_pages, PAGE_SIZE, &card.pointer_phys);
+    if (!card.slots || !card.cursor_slots || !card.pointer || !virtio_reset(&card.v) ||
+        !virtio_queue_make(&card.v, &card.control, 0, 2 * SLOTS) || card.control.size < 2 * SLOTS ||
+        !virtio_queue_make(&card.v, &card.cursor, 1, CURSOR_SLOTS)) return false;
+    void *context = &card;
+    card.have_interrupts = pci_find_capability(&device->pci, 0x11) &&
+                           device_interrupts(device, 1, interrupt, &context) == 1;
+    int width, height;
+    if (!vgpu_start(&card.gpu, &width, &height)) return false;      /* does it answer? */
+    vgpu_stop(&card.gpu);
+    card.gpu.model = "virtio-gpu";
+    card.gpu.ops = &ops;
+    kprintf("virtio-gpu: a graphics card, for %d x %d pixels\n", width, height);
+    return gpu_add(&card.gpu);
+}
+
+/* The kind that can draw in 3D is left alone for now. We reset the card whenever the
+   text console gets the screen back, and QEMU 8.2 does not survive that with this one:
+   its window loses its OpenGL context ("eglMakeCurrent failed"), and QEMU ends. */
+static bool draws_3d(void) {
+    uint64_t features = FEATURE_VIRGL;
+    bool yes = virtio_begin(&card.v, &features) && (features & FEATURE_VIRGL);
+    virtio_reset(&card.v);              /* harmless: it has shown nothing yet */
+    return yes;
+}
+
+static int probe(struct device *device) {
+    if (card.guard) return -ENOSPC;
+    /* Another card's framebuffer would not come back when this one stops. */
+    if (!gfx_screen_is_in(pci_bar_address(&device->pci, 0), pci_bar_size(&device->pci, 0))) return -ENODEV;
+    card.guard = device->guard;
+    if (!virtio_map(&card.v, device)) {
+        card.guard = NULL;
+        device_quiet(device);
+        return -EIO;
+    }
+    if (draws_3d()) {
+        kprintf("virtio-gpu: this card's 3D version is not used yet\n");
+        card.guard = NULL;
+        device_quiet(device);
+        return -ENODEV;
+    }
+    if (setup(device)) return 0;
+    device_interrupts_off(device);
+    if (virtio_reset(&card.v)) device_quiet(device);
+    card.guard = NULL;
+    return -EIO;
+}
+
+static void lost(struct device *device) {
+    (void)device;
+    vgpu_stop(&card.gpu);
+    gpu_lost(&card.gpu);
+}
+
+/* Only the kind that is a VGA card as well: see gpu.h. */
+static const struct driver_match matches[] = {
+    { VIRTIO_VENDOR_ID, VIRTIO_GPU_DEVICE, 0x03, 0x00, MATCH_ANY },
+    { 0 },
+};
+
+const struct driver virtio_gpu_driver = {
+    .name = "virtio-gpu", .class = DRIVER_DISPLAY,
+    .needs = DRIVER_REGISTERS | DRIVER_DMA | DRIVER_INTERRUPTS,
+    .matches = matches, .probe = probe, .lost = lost,
+};
