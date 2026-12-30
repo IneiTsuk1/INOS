@@ -1,5 +1,6 @@
 #include "procfs.h"
 #include "blockdev.h"
+#include "crypt.h"
 #include "bcache.h"
 #include "cmdline.h"
 #include "cpu.h"
@@ -265,10 +266,16 @@ static void show_neighbours(int pid) {
    partition, with what it is a part of ("-": nothing), its size in kB, ro or
    rw, how many transfers failed, and the model, which is last:
      disk NAME PARENT KB rw|ro FAILED MODEL
+   one for each that has a file system (or is encrypted), and whether that is marked
+   as inos's own (fsprobe.h):
+     holds NAME TYPE inos|other
+   one for each open encrypted disk, with the one that it is the contents of:
+     opened NAME DISK
    and one for each mount, with the path last:
      mount SOURCE TYPE USERS PATH */
-static void volume_line(const char *path, const char *type, const char *source, int users, void *context) {
+static void volume_line(const char *path, const char *type, const char *source, int users, bool read_only, void *context) {
     (void)context;
+    (void)read_only;                                /* statvfs says so */
     kprintf("mount %s %s %d %s\n", source, type, users, path);
 }
 
@@ -281,6 +288,9 @@ static void show_volumes(int pid) {
         const struct blockdev *whole = blockdev_disk(d, &offset);
         kprintf("disk %s %s %lu %s %lu %s\n", d->name, d->parent ? d->parent->name : "-", d->sectors / 2,
                 whole->read_only ? "ro" : "rw", whole->failures, whole->model[0] ? whole->model : "-");
+        if (d->holds[0]) kprintf("holds %s %s %s\n", d->name, d->holds, d->ours ? "inos" : "other");
+        const struct blockdev *under = crypt_under(d);
+        if (under) kprintf("opened %s %s\n", d->name, under->name);
     }
     vfs_each_mount(volume_line, NULL);
 }

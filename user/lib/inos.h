@@ -24,7 +24,21 @@ int64_t read_line(char *line, size_t size);
    only. 0, or -1: EBUSY while it is in use, ENODEV for no such disk, EINVAL if
    it holds no file system that inos knows. */
 int mount(const char *source, const char *path, const char *type);
+/* The same, with MOUNT_WRITE: it may be changed, whoever's it is (EROFS if INOS
+   cannot change that file system); or MOUNT_READ_ONLY (inos/abi.h). mount leaves
+   disks that are not marked as INOS's own as they are (docs/storage.md). */
+int mount_flags(const char *source, const char *path, const char *type, int flags);
 int umount(const char *path);
+
+/* Sectors of a disk, 512 bytes each, whatever is on it: at most DISK_SECTORS_MAX at
+   once. How many, or -1: ENODEV, EINVAL if it has no such sectors, EIO; and to write
+   EBUSY while it is mounted or open, EROFS. Root only. */
+ssize_t disk_read(const char *disk, uint64_t sector, unsigned count, void *buffer);
+ssize_t disk_write(const char *disk, uint64_t sector, unsigned count, const void *buffer);
+
+/* Open or close an encrypted disk, of which the caller knows the key (struct disk_crypt,
+   inos/abi.h). /bin/cryptdisk finds it from a passphrase. Root only. */
+int disk_crypt(struct disk_crypt *request);
 
 /* One ICMP echo to `ip` (10.0.2.2 is 0x0A000202): how long the answer took, in
    microseconds, or -1: ETIMEDOUT after `ms`, ENODEV without a network card,

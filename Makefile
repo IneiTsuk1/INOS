@@ -37,7 +37,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES)) build/sha256.c.o
 
-.PHONY: run-hw all run debug test testdisks crashtest upgradecrashtest usbtest faultytest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs abi unit analyze clean
+.PHONY: run-hw all run debug test testdisks crashtest upgradecrashtest usbtest disktest fstest faultytest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs abi unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -270,6 +270,9 @@ USER_ELFS += user/build/app.elf
 # And user/debug/*.c, /bin/debug.
 DEBUG_OBJECTS := $(patsubst user/debug/%.c,user/build/debug/%.o,$(wildcard user/debug/*.c))
 USER_ELFS += user/build/debug.elf
+# And user/cryptdisk/*.c, /bin/cryptdisk.
+CRYPTDISK_OBJECTS := $(patsubst user/cryptdisk/%.c,user/build/cryptdisk/%.o,$(wildcard user/cryptdisk/*.c)) user/build/cryptdisk/aes.o
+USER_ELFS += user/build/cryptdisk.elf
 LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*.c)) user/build/lib/rsa.o
 # As an archive: a program gets the files that it needs, and their lines, not all.
 LIBC := user/build/libc.a
@@ -417,6 +420,10 @@ user/build/lib/rsa.o: src/rsa.c src/rsa.h src/string.h Makefile
 	@mkdir -p user/build/lib
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
+user/build/cryptdisk/aes.o: src/aes.c src/aes.h Makefile
+	@mkdir -p user/build/cryptdisk
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
 user/build/desktop/%.o: user/desktop/%.c $(wildcard user/desktop/*.h) $(USER_HEADERS) Makefile
 	@mkdir -p user/build/desktop
 	$(CC) $(USER_CFLAGS) -c $< -o $@
@@ -427,6 +434,13 @@ user/build/desktop.elf: $(DESKTOP_OBJECTS) user/build/start.o $(LIBC) user/linke
 user/build/debug/%.o: user/debug/%.c user/debug/debug.h $(USER_HEADERS) Makefile
 	@mkdir -p user/build/debug
 	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+user/build/cryptdisk/%.o: user/cryptdisk/%.c $(wildcard user/cryptdisk/*.h) src/aes.h $(USER_HEADERS) Makefile
+	@mkdir -p user/build/cryptdisk
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+user/build/cryptdisk.elf: $(CRYPTDISK_OBJECTS) user/build/start.o $(LIBC) user/linker.ld
+	$(USER_LD) user/build/start.o $(CRYPTDISK_OBJECTS) $(LIBC) -o $@
 
 user/build/debug.elf: $(DEBUG_OBJECTS) user/build/start.o $(LIBC) user/linker.ld
 	$(USER_LD) user/build/start.o $(DEBUG_OBJECTS) $(LIBC) -o $@
@@ -530,10 +544,18 @@ user/build/%.elf: user/build/%.o user/build/start.o $(LIBC) $(TLS_LIBRARY) user/
 DISK_FILES := $(shell find disk -type f)
 ROOT_FILES := $(shell find root -type f)
 
-disk.img: $(DISK_FILES)
+# inos changes only disks with a label of its own (docs/storage.md). Those that this
+# Makefile made before it had one get it here, once; what is on them stays.
+build/disks-marked:
+	@mkdir -p build
+	if test -f disk.img; then MTOOLS_SKIP_CHECK=1 mlabel -i disk.img ::INOS-DATA; fi
+	if test -f build/usb.img; then $(TUNE2FS) -L inos-data 'build/usb.img?offset=1048576'; fi
+	touch $@
+
+disk.img: $(DISK_FILES) | build/disks-marked
 	rm -f disk.img
 	dd if=/dev/zero of=disk.img bs=1M count=64
-	mkfs.fat -F 32 -s 1 -n MYOS disk.img
+	mkfs.fat -F 32 -s 1 -n INOS-DATA disk.img
 	mcopy -s -i disk.img disk/* ::/
 
 # mke2fs -d copies a folder into the new file system. We build the folder
@@ -546,6 +568,7 @@ MKE2FS ?= mke2fs
 # item 71): it comes with mke2fs (e2fsprogs), from the same folder.
 DEBUGFS ?= $(patsubst %mke2fs,%debugfs,$(MKE2FS))
 E2FSCK ?= $(patsubst %mke2fs,%e2fsck,$(MKE2FS))
+TUNE2FS ?= $(patsubst %mke2fs,%tune2fs,$(MKE2FS))
 
 # They take a few seconds each, so they are kept.
 WALLPAPERS := build/wallpapers/aurora.bmp build/wallpapers/day.bmp build/wallpapers/night.bmp
@@ -558,7 +581,7 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/in
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
 	         build/root/root build/root/home/guest
 	cp -r root/. build/root/
-	for p in $(USER_PROGRAMS) app debug desktop lua; do cp user/build/$$p.elf build/root/bin/$$p; done
+	for p in $(USER_PROGRAMS) app debug desktop cryptdisk lua; do cp user/build/$$p.elf build/root/bin/$$p; done
 	mkdir -p $(addprefix build/root/apps/,$(APPS)) $(foreach home,root home/guest,$(addprefix build/root/$(home)/,Desktop Documents Downloads Music Pictures))
 	for a in $(APPS); do cp user/apps/$$a/manifest build/root/apps/$$a/; done
 	for a in $(patsubst user/build/apps/%.elf,%,$(APP_ELFS)); do \
@@ -585,7 +608,7 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/in
 	cp third_party/dejavu/DejaVuSans.ttf third_party/dejavu/LICENSE build/root/fonts/
 	python3 tools/make_wav.py build/root/sounds/tone.wav 440 0.5 44100 2
 	python3 tools/make_wav.py build/root/sounds/mono.wav 660 0.3 22050 1
-	$(MKE2FS) -q -t ext2 -b 4096 -J size=4 -O ^dir_index -L myroot -d build/root root.img 64M
+	$(MKE2FS) -q -t ext2 -b 4096 -J size=4 -O ^dir_index -L inos-root -d build/root root.img 64M
 	python3 tools/disk_owners.py build/root > build/owners.debugfs
 	$(DEBUGFS) -w -f build/owners.debugfs root.img > build/owners.log 2>&1
 	@if grep -q -i "error\|not found\|usage" build/owners.log; then cat build/owners.log; rm -f root.img; exit 1; fi
@@ -596,7 +619,7 @@ run: $(ISO) root.img disk.img
 # The same, plus the hardware docs/hardware.md describes: a USB keyboard,
 # mouse and stick (build/usb.img, made once) on an xHCI controller, and an
 # Intel HD Audio card playing through QEMU's default audio output.
-run-hw: $(ISO) root.img disk.img build/part.img
+run-hw: $(ISO) root.img disk.img build/part.img | build/disks-marked
 	test -f build/usb.img || python3 tools/make_disk.py build/usb.img 8 mbr build/part.img
 	qemu-system-x86_64 $(QEMUFLAGS) -device qemu-xhci,id=xhci \
 		-device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0 \
@@ -675,19 +698,19 @@ HWQEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -m 256M -cd
                -device ide-hd,drive=disk,bus=piix.0,unit=1 \
                $(TESTDISKFLAGS) $(TESTHWFLAGS) -audiodev none,id=snd0
 
-build/part.img:
+build/part.img: build/disks-marked
 	rm -rf build/part && mkdir -p build/part
 	echo "found on an extra disk" > build/part/hello.txt
-	$(MKE2FS) -q -t ext2 -b 1024 -L extra -d build/part build/part.img 4M
+	$(MKE2FS) -q -t ext2 -b 1024 -L inos-data -d build/part build/part.img 4M
 
 # (4 KiB is the smallest block a disk with 4 KiB sectors can have.)
 build/part4k.img: build/part.img
-	$(MKE2FS) -q -t ext3 -b 4096 -J size=4 -L extra4k -d build/part $@ 12M
+	$(MKE2FS) -q -t ext3 -b 4096 -J size=4 -L inos-data -d build/part $@ 12M
 
 build/fat4k.img: build/part.img
 	rm -f $@
 	dd if=/dev/zero of=$@ bs=1M count=16 status=none
-	mkfs.fat -F 32 -S 4096 -s 1 -n FAT4K $@ > /dev/null
+	mkfs.fat -F 32 -S 4096 -s 1 -n INOS-DATA $@ > /dev/null
 	MTOOLS_SKIP_CHECK=1 mcopy -i $@ build/part/hello.txt ::/
 
 TESTDISKIMAGES := build/part.img build/part4k.img build/fat4k.img
@@ -773,6 +796,20 @@ usbtest: myos.iso root.img disk.img $(TESTDISKIMAGES)
 	for i in 1 2; do python3 tools/make_disk.py $(TESTDIR)/test-stick$$i.img 8 mbr build/part.img; done
 	python3 tests/usbtest.py $(TESTDIR) $(HWQEMUFLAGS) $(NOON)
 
+# inos beside other systems' disks: not a byte of them may change unless asked to. And
+# encrypted disks. Needs ntfs-3g, exfatprogs and cryptsetup-bin.
+build/root-name.conf: limine.conf Makefile
+	@mkdir -p build
+	sed '0,/^    path:.*/s//&\n    cmdline: root=vdb/' $< > $@
+
+build/root-name.iso: build/kernel build/root-name.conf
+	$(call make_iso,build/root-name.conf,$@)
+
+disktest: myos.iso build/root-name.iso root.img build/unit/lukstool
+	@mkdir -p $(TESTDIR)
+	python3 tests/disktest.py $(TESTDIR) -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -m 256M \
+	    -no-reboot -boot d -device piix3-ide,id=piix -device qemu-xhci,id=xhci
+
 # Devices that lie: USB devices and disks played by a script (tests/faultytest.py).
 faultytest: myos.iso root.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
@@ -809,12 +846,12 @@ abi:
 # computer with the address and undefined-behaviour sanitizers, and run. Two
 # programs, because the kernel and the C library both have a memcpy. Their
 # symbols get "inos_" in front, so they do not replace the host's own.
-UNIT_KERNEL := rsa path match vars string print partition manifest caps perm usercopy reserve klog log mix chacha driver devguard iommu cpupower
+UNIT_KERNEL := rsa path match vars string print partition manifest caps perm usercopy reserve klog log mix chacha driver devguard iommu cpupower aes
 UNIT_LIBC := printf strtod scanf malloc utf8 sha256 crypt string stdlib servicelist time inflate math getopt undo log
 UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Iinclude \
                -ffunction-sections -fdata-sections -fno-omit-frame-pointer \
                -fsanitize=address,undefined -fno-sanitize-recover=undefined
-UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_usercopy test_rsa test_reserve test_log test_mix test_random test_driver test_cpupower)
+UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_usercopy test_rsa test_reserve test_log test_mix test_random test_driver test_cpupower test_aes)
 UNIT_LIBC_OBJECTS := $(patsubst %,build/unit/libc/%.o,$(UNIT_LIBC) test_libc test_url)
 UNIT_HEADERS := $(wildcard tests/unit/*.h src/*.h user/lib/*.h user/lib/sys/*.h include/inos/*.h) Makefile
 
@@ -838,7 +875,7 @@ build/unit/unit.o: tests/unit/unit.c tests/unit/unit.h Makefile
 	@mkdir -p $(dir $@)
 	$(CC) -std=gnu11 -O1 -g -Wall -Wextra -c $< -o $@
 
-# $(call link_unit,OBJECTS,PROGRAM): what the objects define gets the prefix,
+# $(call link_unit,OBJECTS,PROGRAM[,HOST-OBJECT]): what the objects define gets the prefix,
 # also where they use it; what is left over comes from the host. What no
 # test calls may need functions that are not here (the disk's, for one): a
 # test that did call one would jump to address 0, and be stopped there.
@@ -846,7 +883,7 @@ define link_unit
 	ld.lld -r $(1) -o $(2).all.o
 	nm --defined-only -g $(2).all.o | awk '$$3 !~ /^(__asan|__odr|__ubsan|asan)/ { print $$3, "inos_" $$3 }' > $(2).names
 	objcopy --redefine-syms=$(2).names $(2).all.o $(2).o
-	$(CC) -fsanitize=address,undefined -fuse-ld=lld -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all $(2).o build/unit/unit.o -lm -o $(2)
+	$(CC) -fsanitize=address,undefined -fuse-ld=lld -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all $(2).o $(or $(3),build/unit/unit.o) -lm -o $(2)
 endef
 
 build/unit/test-kernel: $(UNIT_KERNEL_OBJECTS) build/unit/unit.o
@@ -858,6 +895,34 @@ build/unit/test-libc: $(UNIT_LIBC_OBJECTS) build/unit/unit.o
 unit: build/unit/test-kernel build/unit/test-libc
 	build/unit/test-kernel
 	build/unit/test-libc
+
+# The file systems of other computers, run here on disks that their own tools made
+# (tests/fstest.py). It mounts those, so it asks for root's rights with sudo.
+FSTOOL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,fstool ext4 ntfs exfat fsprobe path string)
+
+build/unit/kernel/fstool.o: tests/fs/fstool.c tests/fs/fstool.h src/rtc.c $(UNIT_HEADERS)
+	@mkdir -p $(dir $@)
+	$(CC) $(UNIT_CFLAGS) -ffreestanding -iquote src -c $< -o $@
+
+build/unit/fstool-host.o: tests/fs/host.c tests/fs/fstool.h Makefile
+	@mkdir -p $(dir $@)
+	$(CC) -std=gnu11 -O1 -g -Wall -Wextra -c $< -o $@
+
+build/unit/fstool: $(FSTOOL_OBJECTS) build/unit/fstool-host.o
+	$(call link_unit,$(FSTOOL_OBJECTS),$@,build/unit/fstool-host.o)
+
+LUKSTOOL_OBJECTS := $(patsubst %,build/unit/luks/%.o,tests/fs/lukstool user/cryptdisk/luks user/cryptdisk/hash \
+                    user/cryptdisk/argon2 user/cryptdisk/json user/lib/mkext user/lib/sha256 src/aes)
+
+build/unit/luks/%.o: %.c tests/fs/fstool.h src/aes.h $(wildcard user/cryptdisk/*.h) $(UNIT_HEADERS)
+	@mkdir -p $(dir $@)
+	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc -Iuser -Iuser/lib -c $< -o $@
+
+build/unit/lukstool: $(LUKSTOOL_OBJECTS) build/unit/fstool-host.o
+	$(call link_unit,$(LUKSTOOL_OBJECTS),$@,build/unit/fstool-host.o)
+
+fstest: build/unit/fstool build/unit/lukstool
+	python3 tests/fstest.py $(FSTESTFLAGS)
 
 # Static analysis (item 79): what is new in it is an error.
 analyze: src/font8x16.h src/font8x16_more.h src/module_key.h src/module_abi.h $(MBEDTLS)/.fetched third_party/lua/.fetched

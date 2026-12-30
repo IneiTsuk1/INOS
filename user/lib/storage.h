@@ -16,6 +16,10 @@ struct volume {
     bool read_only;
     unsigned long failed;           /* transfers, of the whole disk */
     int parts;                      /* a disk with partitions: how many */
+    char holds[8];                  /* "ext4", "ntfs", "luks" (encrypted) ...; "" if INOS does not know */
+    bool ours;                      /* it is marked as INOS's: INOS changes it without being asked */
+    char under[VOLUME_NAME];        /* an unlocked disk: the encrypted one that it is in; or "" */
+    bool can_change;                /* mounted to be read, but INOS could change it (mount_flags) */
     bool mounted;
     char path[64], type[VOLUME_NAME];   /* where, and which file system */
     bool counted;                   /* these two are known: */

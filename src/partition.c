@@ -147,8 +147,10 @@ void partition_scan(struct blockdev *disk) {
         return;                         /* no table: the whole disk is one file system */
     }
     /* A FAT boot sector also ends with 55 AA. Its "file system type"
-       text marks it: then sector 0 is not a partition table. */
-    if (memcmp(sector + 82, "FAT32", 5) == 0 || memcmp(sector + 54, "FAT", 3) == 0) {
+       text marks it: then sector 0 is not a partition table. Those of NTFS and
+       exFAT have theirs at byte 3. */
+    if (memcmp(sector + 82, "FAT32", 5) == 0 || memcmp(sector + 54, "FAT", 3) == 0 ||
+        memcmp(sector + 3, "NTFS    ", 8) == 0 || memcmp(sector + 3, "EXFAT   ", 8) == 0) {
         kfree(sector);
         return;
     }

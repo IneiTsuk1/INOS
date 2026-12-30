@@ -4,9 +4,15 @@
 
 #define WRONG "Authentication failure"  /* what su says (user/su.c) */
 
-/* Run it, through su unless we are root, giving `password` to su. The exit
+static void write_line(int fd, const char *text) {
+    write(fd, text, strlen(text));
+    write(fd, "\n", 1);
+}
+
+/* Run it, through su unless we are root, giving `password` to su and then `line` to
+   the command (each may be NULL). The exit
    code, or -1; and what it printed, without su's question. */
-static int run(const char *command, const char *password, char *said, size_t size) {
+static int run(const char *command, const char *password, const char *line, char *said, size_t size) {
     int in[2], out[2], status;
     size_t length = 0;
     said[0] = '\0';
@@ -27,11 +33,11 @@ static int run(const char *command, const char *password, char *said, size_t siz
     }
     close(in[0]);
     close(out[1]);
-    if (pid > 0 && password) {
+    if (pid > 0 && (password || line)) {
         struct sigaction ignore = { .sa_handler = SIG_IGN }, before;
         sigaction(SIGPIPE, &ignore, &before);           /* su may have ended already */
-        write(in[1], password, strlen(password));
-        write(in[1], "\n", 1);
+        if (password) write_line(in[1], password);
+        if (line) write_line(in[1], line);
         sigaction(SIGPIPE, &before, NULL);
     }
     close(in[1]);
@@ -54,12 +60,17 @@ static int run(const char *command, const char *password, char *said, size_t siz
 }
 
 enum admin_result admin_run(struct ui *owner, const char *why, const char *command, char *said, size_t size) {
+    return admin_run_with(owner, why, command, NULL, said, size);
+}
+
+enum admin_result admin_run_with(struct ui *owner, const char *why, const char *command, const char *line,
+                                 char *said, size_t size) {
     char password[UI_TEXT_MAX], text[400];
-    if (geteuid() == 0) return run(command, NULL, said, size) == 0 ? ADMIN_DONE : ADMIN_FAILED;
+    if (geteuid() == 0) return run(command, NULL, line, said, size) == 0 ? ADMIN_DONE : ADMIN_FAILED;
     for (bool again = false; ; again = true) {
         snprintf(text, sizeof(text), "%s%s Type root's password.", again ? "That was not root's password. " : "", why);
         if (!dialog_password(owner, "Only root may do this", text, password, sizeof(password))) return ADMIN_CANCELLED;
-        int code = run(command, password, said, size);
+        int code = run(command, password, line, said, size);
         memset(password, 0, sizeof(password));
         if (code == 0) return ADMIN_DONE;
         if (strstr(said, WRONG) == NULL) return ADMIN_FAILED;

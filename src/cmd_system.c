@@ -219,13 +219,24 @@ static void cmd_write(int argc, char **argv) {
     shell_join(argc, argv, next, text, sizeof(text));
     uint8_t data[SECTOR_SIZE] = {0};
     for (int i = 0; text[i] != '\0' && i < SECTOR_SIZE; i++) data[i] = text[i];
-    if (blockdev_write(d, lba, 1, data)) kprintf("Wrote sector %u of %s\n", lba, d->name);
+    if (blockdev_write_raw(d, lba, 1, data)) kprintf("Wrote sector %u of %s\n", lba, d->name);
     else shell_error("Could not write sector %u of %s\n", lba, d->name);
 }
 
-/* mount [SOURCE PATH [TYPE]]: list the mounts, or mount a device (or
-   tmpfs, proc or dev) at PATH. */
+/* mount [[-w|-r] SOURCE PATH [TYPE]]: list the mounts, or mount a device (or
+   tmpfs, proc or dev) at PATH. -w: to change what is on it, though it is not
+   marked as inos's; -r: only to read, though it is. */
 static void cmd_mount(int argc, char **argv) {
+    int flags = 0;
+    if (argc > 1 && argv[1][0] == '-') {
+        flags = strcmp(argv[1], "-w") == 0 ? MOUNT_WRITE : strcmp(argv[1], "-r") == 0 ? MOUNT_READ_ONLY : -1;
+        if (flags < 0 || argc < 4) {
+            shell_usage(argv[0]);
+            return;
+        }
+        argc--;                                 /* argv[0] is only for shell_usage */
+        argv++;
+    }
     if (argc == 1) {
         vfs_list_mounts();
         return;
@@ -236,10 +247,11 @@ static void cmd_mount(int argc, char **argv) {
     }
     char path[PATH_MAX];
     if (!shell_path(argv[2], path)) return;
-    int error = storage_mount(argv[1], path, argc == 4 ? argv[3] : NULL);
+    int error = storage_mount(argv[1], path, argc == 4 ? argv[3] : NULL, flags);
     if (error == -ENODEV) shell_error("mount: no such device: %s (see disk)\n", argv[1]);
     else if (error == -EINVAL) shell_error("mount: %s holds no file system I know, or %s is not a good place\n", argv[1], path);
     else if (error == -EBUSY) shell_error("mount: %s is mounted already, or something is mounted at %s\n", argv[1], path);
+    else if (error == -EROFS) shell_error("mount: INOS can only read what %s holds: leave out -w\n", argv[1]);
     else if (error) shell_error("mount: error %d\n", -error);
     else kprintf("Mounted %s at %s\n", argv[1], path);
 }
@@ -251,7 +263,7 @@ static void cmd_umount(int argc, char **argv) {
     }
     char path[PATH_MAX];
     if (!shell_path(argv[1], path)) return;
-    int error = vfs_unmount(path);
+    int error = storage_unmount(path);
     if (error == -EBUSY) shell_error("umount: %s is in use (open files, programs, or a mount inside it)\n", path);
     else if (error) shell_error("umount: nothing is mounted at %s\n", path);
     else kprintf("Unmounted %s\n", path);
@@ -1189,7 +1201,7 @@ const struct command system_commands[] = {
     { "sound",  "sound",             "the sound card, and what it has played (write a WAV file to /dev/audio)", NEEDS_NOTHING, cmd_sound },
     { "acpi",   "acpi",              "how many ACPI events (SCIs, power button presses) came", NEEDS_NOTHING, cmd_acpi },
     { "disk",   "disk [fail DEV N]", "list the disks and partitions, or make N transfers fail", NEEDS_DISK, cmd_disk },
-    { "mount",  "mount [SRC PATH [TYPE]]", "list mounts, or mount a disk, tmpfs, proc or dev at PATH", NEEDS_NOTHING, cmd_mount },
+    { "mount",  "mount [[-w|-r] SRC PATH [TYPE]]", "list mounts, or mount a disk, tmpfs, proc or dev at PATH", NEEDS_NOTHING, cmd_mount },
     { "umount", "umount PATH",       "unmount the file system at PATH",          NEEDS_NOTHING, cmd_umount },
     { "sync",   "sync",              "put every change on the disks now",        NEEDS_NOTHING, cmd_sync },
     { "sector", "sector [DEV] N",    "show sector N of a disk (ata0)",           NEEDS_DISK,    cmd_sector },

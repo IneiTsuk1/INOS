@@ -3,7 +3,9 @@
    umount. */
 #include "syscall_internal.h"
 #include "open_file.h"
+#include "blockdev.h"
 #include "caps.h"
+#include "crypt.h"
 #include "devfs.h"
 #include "heap.h"
 #include "path.h"
@@ -61,6 +63,7 @@ int64_t may_change_entry(const char *path, const struct vfs_node *entry) {
     if (!vfs_find(parent, &dir)) return path_error(path);
     if (!dir.is_directory) return -ENOTDIR;
     if (!perm_may(&dir, PERM_WRITE | PERM_EXEC)) return -EACCES;
+    if (vfs_read_only(&dir)) return -EROFS;
     if (entry && !perm_sticky_ok(&dir, entry)) return -EPERM;
     return 0;
 }
@@ -110,6 +113,9 @@ again:
     } else if (!perm_may(&file->node, (access != O_WRONLY ? PERM_READ : 0) |
                                       (access != O_RDONLY || (flags & O_TRUNC) ? PERM_WRITE : 0))) {
         error = -EACCES;                        /* its mode does not allow it (item 71) */
+    } else if (!file->node.is_directory && vfs_read_only(&file->node) &&
+               (access != O_RDONLY || (flags & O_TRUNC))) {
+        error = -EROFS;
     } else if (devfs_is_sound(&file->node, access != O_RDONLY) && perm_denied(DENY_SOUND)) {
         error = -EACCES;
     } else if (file->node.is_directory) {
@@ -204,7 +210,8 @@ int64_t sys_access(struct interrupt_frame *f) {
        the user who started it could. (Root may read and write anything.) */
     int mask = (ARG2 & R_OK ? PERM_READ : 0) | (ARG2 & W_OK ? PERM_WRITE : 0) |
                (ARG2 & X_OK ? PERM_EXEC : 0);
-    return perm_may_real(&n, mask) ? 0 : -EACCES;
+    if (!perm_may_real(&n, mask)) return -EACCES;
+    return (ARG2 & W_OK) && vfs_read_only(&n) ? -EROFS : 0;
 }
 
 /* getdents: fill a buffer with directory entries, from the next one on. */
@@ -392,6 +399,7 @@ int64_t sys_chdir(struct interrupt_frame *f) {
    bit (POSIX: it is silently dropped). */
 static int64_t change_mode(struct vfs_node *n, uint64_t mode) {
     if (!perm_owns(n)) return -EPERM;
+    if (vfs_read_only(n)) return -EROFS;
     struct thread *p = process_current();
     if (p && !caps_have(CAP_FILES) && n->gid != p->egid) mode &= ~(uint64_t)PERM_SETGID;
     return vfs_setattr(n, (uint16_t)(mode & 07777), n->uid, n->gid) ? 0 :
@@ -406,6 +414,7 @@ static int64_t change_owner(struct vfs_node *n, uint64_t uid_arg, uint64_t gid_a
     uint32_t uid = uid_arg == (uint64_t)-1 || (uint32_t)uid_arg == UINT32_MAX ? n->uid : (uint32_t)uid_arg;
     uint32_t gid = gid_arg == (uint64_t)-1 || (uint32_t)gid_arg == UINT32_MAX ? n->gid : (uint32_t)gid_arg;
     if (!perm_owns(n)) return -EPERM;
+    if (vfs_read_only(n)) return -EROFS;
     if (p && !caps_have(CAP_FILES) && (uid != n->uid || (gid != n->gid && gid != p->egid))) return -EPERM;
     uint16_t mode = n->mode & 07777;
     if (uid != n->uid || gid != n->gid) mode &= (uint16_t)~(PERM_SETUID | PERM_SETGID);
@@ -469,6 +478,7 @@ int64_t sys_sync(struct interrupt_frame *f) {
 
 /* ---- Whole file systems ------------------------------------------------------ */
 
+#define DISK_CRYPT_FIRST_SIZE 144   /* struct disk_crypt's first version */
 #define WORD_MAX 16                 /* the name of a disk or a file system type */
 
 int64_t sys_statvfs(struct interrupt_frame *f) {
@@ -489,19 +499,80 @@ int64_t sys_statvfs(struct interrupt_frame *f) {
 
 /* mount(source, path, type): a disk's name ("vda1"), where, and "ext2",
    "fat32", or 0 for whatever is on it. */
-int64_t sys_mount(struct interrupt_frame *f) {
+static int64_t mount_with(struct interrupt_frame *f, int flags) {
     char source[WORD_MAX], path[PATH_MAX], type[WORD_MAX] = "";
     if (!caps_have(CAP_MOUNT)) return -EPERM;
     int64_t error = copy_string_from_user(source, ARG1, sizeof(source));
     if (!error) error = user_path(ARG2, path);
     if (!error && ARG3) error = copy_string_from_user(type, ARG3, sizeof(type));
     if (error) return error;
-    return storage_mount(source, path, type[0] ? type : NULL);
+    return storage_mount(source, path, type[0] ? type : NULL, flags);
+}
+
+int64_t sys_mount(struct interrupt_frame *f) {
+    return mount_with(f, 0);
+}
+
+/* mount_flags(source, path, type, flags): the same, saying whether it may be
+   changed (MOUNT_WRITE) or not (MOUNT_READ_ONLY). */
+int64_t sys_mount_flags(struct interrupt_frame *f) {
+    if (ARG4 != MOUNT_WRITE && ARG4 != MOUNT_READ_ONLY && ARG4 != 0) return -EINVAL;
+    return mount_with(f, (int)ARG4);
+}
+
+/* disk_read and disk_write(name, sector, count, buffer): how many sectors. */
+static int64_t raw(struct interrupt_frame *f, bool write) {
+    char name[WORD_MAX];
+    if (!caps_have(CAP_MOUNT)) return -EPERM;
+    if (ARG3 > DISK_SECTORS_MAX) return -EINVAL;
+    int64_t error = copy_string_from_user(name, ARG1, sizeof(name));
+    if (error) return error;
+    uint32_t count = (uint32_t)ARG3, bytes = count * SECTOR_SIZE;
+    uint8_t *data = kmalloc(bytes ? bytes : 1);
+    if (data == NULL) return -ENOMEM;
+    if (write) {
+        error = copy_from_user(data, ARG4, bytes) ? 0 : -EFAULT;
+        if (!error) error = storage_raw_write(name, ARG2, count, data);
+    } else {
+        error = storage_raw_read(name, ARG2, count, data);
+        if (!error && !copy_to_user(ARG4, data, bytes)) error = -EFAULT;
+    }
+    kfree(data);
+    return error ? error : count;
+}
+
+int64_t sys_disk_read(struct interrupt_frame *f) { return raw(f, false); }
+int64_t sys_disk_write(struct interrupt_frame *f) { return raw(f, true); }
+
+/* disk_crypt(request): struct disk_crypt says what. */
+int64_t sys_disk_crypt(struct interrupt_frame *f) {
+    struct disk_crypt a;
+    struct crypt_setup s;
+    if (!caps_have(CAP_MOUNT)) return -EPERM;
+    int64_t error = copy_struct_from_user(&a, sizeof(a), DISK_CRYPT_FIRST_SIZE, ARG1);
+    if (error) return error;
+    a.disk[sizeof(a.disk) - 1] = a.name[sizeof(a.name) - 1] = '\0';
+    if (a.action == DISK_CRYPT_CLOSE) return storage_crypt_close(a.name);
+    if (a.action != DISK_CRYPT_OPEN || (a.flags & ~(uint32_t)DISK_CRYPT_READ_ONLY) || a.reserved || a.key_bytes > sizeof(s.key)) {
+        error = -EINVAL;
+    } else {
+        s = (struct crypt_setup){ .start = a.start, .sectors = a.sectors, .first = a.first, .sector_size = a.sector_size,
+                                  .read_only = a.flags & DISK_CRYPT_READ_ONLY, .key_bytes = a.key_bytes };
+        memcpy(s.key, a.key, sizeof(s.key));
+        memset(a.name, 0, sizeof(a.name));
+        error = storage_crypt_open(a.disk, &s, a.name);
+        memset(&s, 0, sizeof(s));
+        __asm__ volatile("" : : "r"(&s) : "memory");        /* the key does not stay on the stack */
+    }
+    memset(a.key, 0, sizeof(a.key));
+    __asm__ volatile("" : : "r"(&a) : "memory");
+    if (error) return error;
+    return copy_to_user(ARG1 + offsetof(struct disk_crypt, name), a.name, sizeof(a.name)) ? 0 : -EFAULT;
 }
 
 int64_t sys_umount(struct interrupt_frame *f) {
     char path[PATH_MAX];
     if (!caps_have(CAP_MOUNT)) return -EPERM;
     int64_t error = user_path(ARG1, path);
-    return error ? error : vfs_unmount(path);
+    return error ? error : storage_unmount(path);
 }

@@ -11,3 +11,8 @@
    printed. ADMIN_CANCELLED: the user did not want to. */
 enum admin_result { ADMIN_DONE, ADMIN_FAILED, ADMIN_CANCELLED };
 enum admin_result admin_run(struct ui *owner, const char *why, const char *command, char *said, size_t size);
+
+/* The same for a command that reads a line, such as a passphrase, which nobody should
+   see in a list of processes: `line` is what it gets. */
+enum admin_result admin_run_with(struct ui *owner, const char *why, const char *command, const char *line,
+                                 char *said, size_t size);

@@ -11,7 +11,7 @@
    when something that programs use changes or goes: then those built for the
    old one do not start. */
 #define INOS_ABI_MAJOR 1
-#define INOS_ABI_MINOR 7
+#define INOS_ABI_MINOR 8
 #define INOS_ABI_VERSION ((INOS_ABI_MAJOR << 16) | INOS_ABI_MINOR)
 
 /* ---- open, fcntl, access, lseek -------------------------------------------- */
@@ -467,6 +467,34 @@ struct statvfs {
     uint64_t f_namemax;
 };
 #define ST_RDONLY 1
+
+/* mount_flags: without either, what is marked as inos's own may be changed, and
+   other systems' disks can only be read (docs/storage.md). */
+#define MOUNT_WRITE     1       /* change what is on it, whoever's it is */
+#define MOUNT_READ_ONLY 2
+
+/* disk_read and disk_write: at most this many sectors of 512 bytes at once. */
+#define DISK_SECTORS_MAX 128
+
+/* disk_crypt: an encrypted disk, opened with its key, is one more disk. Its contents
+   are AES-XTS, numbered in sectors of 512 bytes from `first` on ("plain64"). It may
+   grow (docs/abi.md). */
+#define DISK_CRYPT_OPEN      1
+#define DISK_CRYPT_CLOSE     2      /* only `name` counts */
+#define DISK_CRYPT_READ_ONLY 1      /* flags: nothing on it can be changed */
+struct disk_crypt {
+    uint32_t size;                  /* sizeof(struct disk_crypt) */
+    uint32_t action;
+    char disk[16];                  /* the encrypted one, such as "nvme0p2" */
+    char name[16];                  /* the open one, such as "crypt0": the kernel gives it */
+    uint64_t start, sectors;        /* which part of the disk, in sectors of 512 bytes */
+    uint64_t first;
+    uint32_t sector_size;           /* what is encrypted in one go: 512 to 4096 bytes */
+    uint32_t flags;
+    uint32_t key_bytes;             /* 32 or 64 (AES-128 or AES-256, with XTS's two keys) */
+    uint32_t reserved;              /* 0 */
+    uint8_t key[64];
+};
 
 /* An address and port, as the socket calls take them. With family 0 it is
    an IPv4 one, in `ip`; with NET_IPV6 it is in `ip6`, in network order. */

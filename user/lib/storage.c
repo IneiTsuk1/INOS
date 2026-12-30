@@ -29,6 +29,14 @@ int volumes_list(struct volume *out, int most) {
             if (whole) whole->parts++;
             else v.whole[0] = '\0';
             out[count++] = v;
+        } else if (sscanf(line, "holds %15s %7s %15s", source, type, path) == 3) {
+            struct volume *on = with_name(out, count, source);
+            if (on == NULL) continue;
+            snprintf(on->holds, sizeof(on->holds), "%s", type);
+            on->ours = strcmp(path, "inos") == 0;
+        } else if (sscanf(line, "opened %15s %15s", source, type) == 2) {
+            struct volume *on = with_name(out, count, source);
+            if (on) snprintf(on->under, sizeof(on->under), "%s", type);
         } else if (sscanf(line, "mount %15s %15s %*d %63[^\n]", source, type, path) == 3) {
             struct volume *on = with_name(out, count, source);
             if (on == NULL) continue;           /* /proc and such */
@@ -45,6 +53,8 @@ int volumes_list(struct volume *out, int most) {
         v->counted = true;
         v->room = st.f_blocks * st.f_frsize;
         v->used = (st.f_blocks - st.f_bfree) * st.f_frsize;
+        bool only_read = strcmp(v->holds, "ext4") == 0 || strcmp(v->holds, "ntfs") == 0;
+        v->can_change = !v->read_only && (st.f_flag & ST_RDONLY) && !only_read;
         v->read_only = v->read_only || (st.f_flag & ST_RDONLY);
     }
     return count;
@@ -52,7 +62,7 @@ int volumes_list(struct volume *out, int most) {
 
 void volume_title(const struct volume *v, char *out, size_t size) {
     static const struct { const char *start, *words; } kinds[] = {
-        { "usb", "USB disk" }, { "nvme", "NVMe disk" }, { "ata", "Hard disk" }, { "sd", "SATA disk" }, { "vd", "Virtual disk" },
+        { "usb", "USB disk" }, { "nvme", "NVMe disk" }, { "ata", "Hard disk" }, { "sd", "SATA disk" }, { "vd", "Virtual disk" }, { "crypt", "Unlocked disk" },
     };
     const char *words = "Disk";
     for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {

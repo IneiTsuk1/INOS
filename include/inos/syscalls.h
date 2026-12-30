@@ -51,6 +51,10 @@ enum syscall_number {
     SYS_STATVFS     = 33,   /* how full the file system that holds a path is */
     SYS_MOUNT       = 34,   /* root only, as umount                          */
     SYS_UMOUNT      = 35,
+    SYS_MOUNT_FLAGS = 36,   /* mount, saying whether it may be changed       */
+    SYS_DISK_READ   = 37,   /* sectors of a disk, whatever is on it          */
+    SYS_DISK_WRITE  = 38,
+    SYS_DISK_CRYPT  = 39,   /* open and close an encrypted disk              */
 
     /* Processes (40-69) */
     SYS_EXIT        = 40,

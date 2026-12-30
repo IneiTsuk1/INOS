@@ -1,5 +1,7 @@
 /* Disks: every disk and partition, how full it is and where it is mounted.
-   Here they are opened, mounted, and unmounted before a stick is pulled out. */
+   Here they are opened, mounted, and unmounted before a stick is pulled out. Encrypted
+   ones are unlocked, and other systems' disks, which INOS leaves as they are, can be
+   opened for changes. */
 #include "disks.h"
 #include "admin.h"
 #include "canvas.h"
@@ -14,13 +16,13 @@
 #define LOOK_MS  2000
 #define CTRL(c)  ((c) & 0x1F)
 
-enum { OPEN = 1, CHANGE };
+enum { OPEN = 1, CHANGE, ALLOW };
 
 static struct ui ui;
 static void draw_card(struct canvas *c, const struct ui_widget *w);
 static struct ui_widget list = UI_ICONS_INIT(UI_VIEW_ROWS), card = UI_DRAWING_INIT(draw_card);
-static struct ui_widget open_it = UI_BUTTON_INIT("Open"), change = UI_BUTTON_INIT("Mount"), status = UI_LABEL_INIT("");
-static struct ui_menu menu = { "", { "Open", "Mount" }, { OPEN, CHANGE }, 2 };
+static struct ui_widget open_it = UI_BUTTON_INIT("Open"), change = UI_BUTTON_INIT("Mount"), allow = UI_BUTTON_INIT("Allow changes"), status = UI_LABEL_INIT("");
+static struct ui_menu menu = { "", { "Open", "Mount", "Allow changes" }, { OPEN, CHANGE, ALLOW }, 2 };
 
 static struct volume volumes[MOST_VOLUMES];
 static const char *names[MOST_VOLUMES], *icons[MOST_VOLUMES], *notes[MOST_VOLUMES];
@@ -36,6 +38,14 @@ static void size_words(char *out, size_t size, uint64_t bytes) {
 
 static const struct volume *chosen(void) {
     return list.selected >= 0 && list.selected < list.count ? &volumes[list.selected] : NULL;
+}
+
+static bool is_encrypted(const struct volume *v) { return strcmp(v->holds, "luks") == 0; }
+
+/* What is in this encrypted disk, if it is unlocked. */
+static const struct volume *unlocked(const struct volume *v) {
+    for (int i = 0; i < list.count; i++) if (strcmp(volumes[i].under, v->name) == 0) return &volumes[i];
+    return NULL;
 }
 
 /* INOS itself runs from this one. */
@@ -73,6 +83,10 @@ static void draw_card(struct canvas *c, const struct ui_widget *w) {
         snprintf(text, sizeof(text), "%s of %s used", used, room);
     } else if (v->parts) {
         snprintf(text, sizeof(text), "It has %d part%s, which are in the list too", v->parts, v->parts == 1 ? "" : "s");
+    } else if (is_encrypted(v)) {
+        const struct volume *in = unlocked(v);
+        if (in) snprintf(text, sizeof(text), "Encrypted, and unlocked: see %s in the list", in->name);
+        else snprintf(text, sizeof(text), "Encrypted. Unlock it to use what is on it");
     } else {
         snprintf(text, sizeof(text), v->mounted ? "How full it is, is not known" : "Mount it to use what is on it");
     }
@@ -80,7 +94,11 @@ static void draw_card(struct canvas *c, const struct ui_widget *w) {
     font_draw_in(c, x, y, wide, text, th->ink, size);
     y += line;
 
-    if (v->mounted) snprintf(text, sizeof(text), "%s at %s%s%s", v->type, v->path, v->read_only ? ", can only be read" : "", is_system(v) ? ". INOS runs from it" : "");
+    if (v->mounted) {
+        const char *more = is_system(v) ? ". INOS runs from it" : v->can_change ? ", to be read: it is not INOS's own" :
+                           v->read_only ? ", can only be read" : "";
+        snprintf(text, sizeof(text), "%s at %s%s", v->type, v->path, more);
+    }
     else snprintf(text, sizeof(text), "%s", v->parts ? "" : v->read_only ? "Not mounted, can only be read" : "Not mounted");
     font_draw_in(c, x, y, wide, text, th->dim, size);
     y += line;
@@ -95,8 +113,10 @@ static void draw_card(struct canvas *c, const struct ui_widget *w) {
 static void set_buttons(void) {
     const struct volume *v = chosen();
     open_it.disabled = !v || !v->mounted;
-    change.label = menu.items[1] = v && v->mounted ? "Unmount" : "Mount";
-    change.disabled = !v || v->parts || is_system(v);
+    change.label = menu.items[1] = v && v->under[0] ? "Lock" : v && v->mounted ? "Unmount" : v && is_encrypted(v) ? "Unlock" : "Mount";
+    change.disabled = !v || v->parts || is_system(v) || (is_encrypted(v) && unlocked(v));
+    allow.hidden = !v || !v->can_change;
+    menu.count = allow.hidden ? 2 : 3;
     status.label = said;
 }
 
@@ -119,7 +139,7 @@ static void refresh(void) {
         size_words(size, sizeof(size), (uint64_t)v->kb * 1024);
         snprintf(name_text[i], sizeof(name_text[i]), "%s%s", v->whole[0] ? "    " : "", title);
         if (v->mounted) snprintf(note_text[i], sizeof(note_text[i]), "%s\t%s", size, v->path);
-        else snprintf(note_text[i], sizeof(note_text[i]), "%s\t%s", size, v->parts ? "" : "Not mounted");
+        else snprintf(note_text[i], sizeof(note_text[i]), "%s\t%s", size, v->parts ? "" : is_encrypted(v) ? "Encrypted" : "Not mounted");
         names[i] = name_text[i];
         icons[i] = "place-disk";
         notes[i] = note_text[i];
@@ -150,12 +170,50 @@ static void open_chosen(void) {
     if (pid < 0) dialog_message(&ui, "Not opened", strerror(errno));
 }
 
+/* Unlock an encrypted disk, or lock it again. */
+static void unlock(const struct volume *v, const char *title, bool open) {
+    char command[80], why[200], answer[300] = "", passphrase[UI_TEXT_MAX] = "";
+    if (open) {
+        snprintf(why, sizeof(why), "\"%s\" (%s) is encrypted. Type its passphrase.", title, v->name);
+        if (!dialog_password(&ui, "Unlock", why, passphrase, sizeof(passphrase))) return;
+    }
+    snprintf(command, sizeof(command), "/bin/cryptdisk %s %s", open ? "open" : "close", v->name);
+    snprintf(why, sizeof(why), "%s \"%s\" (%s).", open ? "Unlock" : "Lock", title, v->name);
+    enum admin_result result = admin_run_with(&ui, why, command, open ? passphrase : NULL, answer, sizeof(answer));
+    memset(passphrase, 0, sizeof(passphrase));
+    if (result == ADMIN_FAILED) dialog_message(&ui, open ? "Not unlocked" : "Not locked", answer[0] ? answer : "It did not work.");
+    if (result == ADMIN_DONE) snprintf(said, sizeof(said), open ? "It is unlocked." : "It is locked.");
+}
+
+/* Mount another system's disk again, now for changes. */
+static void allow_changes(void) {
+    const struct volume *now = chosen();
+    char command[200], why[200], text[300], answer[300], title[48], place[64];
+    if (now == NULL || allow.hidden) return;
+    struct volume v = *now;
+    volume_title(&v, title, sizeof(title));
+    volume_place(&v, place, sizeof(place));
+    if (strcmp(place, v.path) != 0) return;
+    snprintf(text, sizeof(text), "\"%s\" (%s) is not marked as INOS's own: another system may need what is on it. Until it is unmounted, INOS may then change it.",
+             title, v.name);
+    if (!dialog_confirm(&ui, "Allow changes", text, "Allow changes")) return;
+    snprintf(command, sizeof(command), "/bin/umount %s && /bin/mount -w %s %s", place, v.name, place);
+    snprintf(why, sizeof(why), "Allow changes on \"%s\" (%s).", title, v.name);
+    enum admin_result result = admin_run(&ui, why, command, answer, sizeof(answer));
+    if (result == ADMIN_FAILED) dialog_message(&ui, "Not changed", answer[0] ? answer : "It did not work.");
+    if (result == ADMIN_DONE) snprintf(said, sizeof(said), "What is on it can be changed now.");
+}
+
 static void change_chosen(void) {
     const struct volume *now = chosen();
     char command[160], why[200], answer[300], title[48], place[64];
     if (now == NULL || change.disabled) return;
     struct volume v = *now;                     /* the list goes on while we ask */
     volume_title(&v, title, sizeof(title));
+    if (v.under[0] || is_encrypted(&v)) {
+        unlock(&v, title, !v.under[0]);
+        return;
+    }
     volume_place(&v, place, sizeof(place));
     if (v.mounted) {
         /* `place` is where it is now, unless that has other characters in it. */
@@ -181,7 +239,8 @@ static void place_all(void) {
     int buttons = ui.height - PAD - BUTTON_H, card_y = buttons - PAD - CARD_H;
     ui_place(&list, PAD, PAD, ui.width - 2 * PAD, card_y - 2 * PAD);
     ui_place(&card, PAD, card_y, ui.width - 2 * PAD, CARD_H);
-    ui_place(&status, PAD + 2, buttons + 5, ui.width - 2 * PAD - 200, 22);
+    ui_place(&status, PAD + 2, buttons + 5, ui.width - 2 * PAD - 324, 22);
+    ui_place(&allow, ui.width - PAD - 310, buttons, 116, BUTTON_H);
     ui_place(&open_it, ui.width - PAD - 186, buttons, 88, BUTTON_H);
     ui_place(&change, ui.width - PAD - 90, buttons, 90, BUTTON_H);
 }
@@ -198,7 +257,7 @@ int main(void) {
         return 1;
     }
     refresh();
-    struct ui_widget *all[] = { &list, &open_it, &change, &card, &status };
+    struct ui_widget *all[] = { &list, &allow, &open_it, &change, &card, &status };
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) ui_add(&ui, all[i]);
     place_all();
     ui_draw(&ui);
@@ -218,6 +277,7 @@ int main(void) {
         }
         if (a.kind == UI_OPENED || (a.kind == UI_CLICKED && a.widget == &open_it) || (a.kind == UI_MENU && a.id == OPEN)) open_chosen();
         else if ((a.kind == UI_CLICKED && a.widget == &change) || (a.kind == UI_MENU && a.id == CHANGE)) change_chosen();
+        else if ((a.kind == UI_CLICKED && a.widget == &allow) || (a.kind == UI_MENU && a.id == ALLOW)) allow_changes();
         else if (a.kind == UI_CONTEXT && a.widget == &list && a.id >= 0) {
             refresh();
             ui_draw(&ui);

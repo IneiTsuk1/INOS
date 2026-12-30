@@ -134,7 +134,8 @@ void blockdev_remove(struct blockdev *disk) {
         d->last_bad_sector = 0;
         d->most_active = 0;
         d->fail_next = 0;
-        d->read_only = false;
+        d->read_only = d->may_write = d->ours = false;
+        d->holds[0] = '\0';
         __atomic_store_n(&d->index, -1, __ATOMIC_RELEASE);  /* partition.c may use it again */
     }
     lock_release(&table_lock);
@@ -183,6 +184,10 @@ bool blockdev_read(struct blockdev *d, uint64_t lba, uint32_t count, void *buffe
 }
 
 bool blockdev_write(struct blockdev *d, uint64_t lba, uint32_t count, const void *buffer) {
+    return d != NULL && d->may_write && blockdev_write_raw(d, lba, count, buffer);
+}
+
+bool blockdev_write_raw(struct blockdev *d, uint64_t lba, uint32_t count, const void *buffer) {
     if (d == NULL || !in_range(d, lba, count)) return false;
     uint64_t offset;
     struct blockdev *disk = blockdev_disk(d, &offset);

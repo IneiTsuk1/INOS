@@ -32,6 +32,7 @@ struct vfs_mount {
     int users;                      /* nodes held (open files, mappings), also of a file system
                                        that was pulled out: the slot is free once it is 0 */
     bool no_set_ids;                /* VFS_NO_SET_IDS */
+    bool read_only;                 /* VFS_READ_ONLY */
     uint32_t generation;            /* new for every mount in this slot */
 };
 
@@ -177,6 +178,7 @@ int vfs_mount(const char *path, const struct vfs_ops *ops, void *fs, const char 
         slot->ops = ops;
         slot->fs = fs;
         slot->no_set_ids = flags & VFS_NO_SET_IDS;
+        slot->read_only = flags & VFS_READ_ONLY;
         slot->generation = next_generation++;
         slot->used = true;
         mutex_unlock(&names_lock);
@@ -242,11 +244,15 @@ bool vfs_may_set_ids(const struct vfs_node *file) {
     return file->mount == NULL || !file->mount->no_set_ids;
 }
 
+bool vfs_read_only(const struct vfs_node *node) {
+    return node->mount != NULL && node->mount->read_only;
+}
+
 static void sync_all(bool commit_only) {
     rwmutex_read_lock(&table_lock);
     for (int i = 0; i < MAX_MOUNTS; i++) {
         struct vfs_mount *m = &mounts[i];
-        if (!m->used || m->ops->sync == NULL) continue;
+        if (!m->used || m->read_only || m->ops->sync == NULL) continue;
         struct held h;
         lock_mount(&h, m, !m->ops->shared_sync);
         bool ok = commit_only && m->ops->commit ? m->ops->commit(m->fs) : m->ops->sync(m->fs);
@@ -265,19 +271,19 @@ void vfs_commit(void) {
 }
 
 void vfs_each_mount(void (*fn)(const char *path, const char *type, const char *source,
-                               int users, void *context), void *context) {
+                               int users, bool read_only, void *context), void *context) {
     mutex_lock(&names_lock);
     for (int i = 0; i < MAX_MOUNTS; i++) {
         struct vfs_mount *m = &mounts[i];
-        if (m->used) fn(m->path, m->ops->type, m->source, m->users, context);
+        if (m->used) fn(m->path, m->ops->type, m->source, m->users, m->read_only, context);
     }
     mutex_unlock(&names_lock);
 }
 
 static void print_mount(const char *path, const char *type, const char *source, int users,
-                        void *context) {
+                        bool read_only, void *context) {
     (void)context;
-    kprintf("  %s  (%s on %s", path, type, source);
+    kprintf("  %s  (%s on %s%s", path, type, source, read_only ? ", read-only" : "");
     if (users) kprintf(", %d in use", users);
     kprintf(")\n");
 }
@@ -406,6 +412,7 @@ bool vfs_usage(const char *path, struct vfs_usage *out) {
         memset(out, 0, sizeof(*out));
         out->type = h.mount->ops->type;
         if (h.mount->ops->usage) found = h.mount->ops->usage(h.mount->fs, out);
+        if (h.mount->read_only) out->read_only = true;
     }
     unlock_mount(&h);
     rwmutex_read_unlock(&table_lock);
@@ -566,7 +573,7 @@ bool vfs_create(const char *path, bool directory, struct vfs_node *out) {
     struct held h = { .mount = NULL };
     struct vfs_node parent, existing;
     bool ok = walk(parent_path, &parent, true, &h, true, full) && parent.is_directory &&
-              parent.ops->create != NULL &&
+              parent.ops->create != NULL && !h.mount->read_only &&
               !is_mount_point(full, name, length) &&
               !parent.ops->lookup(&parent, name, length, &existing) &&
               parent.ops->create(&parent, name, length, directory, out);
@@ -576,11 +583,12 @@ bool vfs_create(const char *path, bool directory, struct vfs_node *out) {
     return ok;
 }
 
-/* Run a change on a node's mount, with the mount to itself. */
+/* Run a change on a node's mount, with the mount to itself. NULL if it may not
+   be changed. */
 static struct vfs_mount *lock_node_alone(const struct vfs_node *node, struct held *h) {
     rwmutex_read_lock(&table_lock);
     struct vfs_mount *m = mount_of(node);
-    if (m == NULL) {
+    if (m == NULL || m->read_only) {
         rwmutex_read_unlock(&table_lock);
         return NULL;
     }
@@ -598,7 +606,7 @@ int64_t vfs_write(struct vfs_node *file, uint64_t offset, const void *buffer, ui
     rwmutex_read_lock(&table_lock);
     struct vfs_mount *m = mount_of(file);
     int64_t result = -1;
-    if (m) {
+    if (m && !m->read_only) {
         struct held h;
         lock_file(&h, m, file, true);
         result = file->ops->write(file, offset, buffer, length);
@@ -613,7 +621,7 @@ bool vfs_map_page(const struct vfs_node *file, uint64_t offset, bool shared, str
     rwmutex_read_lock(&table_lock);
     struct vfs_mount *m = mount_of(file);
     bool ok = false;
-    if (m) {
+    if (m && !(shared && m->read_only)) {
         /* Until the cache has it, the file must not give the block away. */
         struct held h;
         lock_file(&h, m, file, false);
@@ -669,7 +677,7 @@ bool vfs_remove(const char *path) {
     struct held h = { .mount = NULL };
     struct vfs_node parent, target;
     bool ok = walk(parent_path, &parent, true, &h, true, full) && parent.is_directory &&
-              parent.ops->remove != NULL &&
+              parent.ops->remove != NULL && !h.mount->read_only &&
               /* A mount point, such as /fat, is not a file that can be deleted. */
               !is_mount_point(full, name, length) &&
               parent.ops->lookup(&parent, name, length, &target);
@@ -698,7 +706,7 @@ bool vfs_rename(const char *from, const char *to) {
        must be on one file system. */
     bool ok = walk(from_parent, &source_dir, true, &h, true, from_full) &&
               walk(to_parent, &target_dir, true, &h, true, to_full) && target_dir.is_directory &&
-              source_dir.ops->rename != NULL &&
+              source_dir.ops->rename != NULL && !h.mount->read_only &&
               !is_mount_point(from_full, from_name, from_length) &&
               !is_mount_point(to_full, to_name, to_length) &&
               source_dir.ops->lookup(&source_dir, from_name, from_length, &existing) &&
@@ -722,7 +730,7 @@ bool vfs_symlink(const char *target, const char *path) {
     struct held h = { .mount = NULL };
     struct vfs_node parent, existing, made;
     bool ok = walk(parent_path, &parent, true, &h, true, full) && parent.is_directory &&
-              parent.ops->symlink != NULL &&
+              parent.ops->symlink != NULL && !h.mount->read_only &&
               !is_mount_point(full, name, length) &&
               !parent.ops->lookup(&parent, name, length, &existing) &&
               parent.ops->symlink(&parent, name, length, target, &made);
@@ -744,7 +752,7 @@ bool vfs_link(const char *existing, const char *path) {
     bool ok = walk(existing, &file, true, &h, true, NULL) && !file.is_directory &&
               walk(parent_path, &parent, true, &h, true, full) && parent.is_directory &&
               file.fs == parent.fs &&                    /* one file system */
-              parent.ops->link != NULL &&
+              parent.ops->link != NULL && !h.mount->read_only &&
               !is_mount_point(full, name, length) &&
               !parent.ops->lookup(&parent, name, length, &taken) &&
               parent.ops->link(&parent, name, length, &file);
