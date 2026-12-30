@@ -152,10 +152,7 @@ int64_t sys_getrandom(struct interrupt_frame *f) {
     if (ARG3 & ~(uint64_t)(GRND_NONBLOCK | GRND_RANDOM)) return -EINVAL;
     if (length > 256) length = 256;             /* a short read, as Linux allows */
     uint8_t bytes[256];
-    for (uint64_t i = 0; i < length; i += 8) {
-        uint64_t r = random_u64();
-        memcpy(bytes + i, &r, length - i < 8 ? length - i : 8);
-    }
+    random_bytes(bytes, length);
     return copy_to_user(ARG1, bytes, length) ? (int64_t)length : -EFAULT;
 }
 

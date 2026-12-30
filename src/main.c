@@ -14,6 +14,7 @@
 #include "memory.h"
 #include "pmm.h"
 #include "vmm.h"
+#include "random.h"
 #include "refclock.h"
 #include "power.h"
 #include "fpu.h"
@@ -157,6 +158,7 @@ __attribute__((no_stack_protector)) void kmain(void) {
 
     cpu_features_init();                    /* what the CPU can do: cpu_has */
     const char *canary_source = canary_init();   /* a random stack canary (step 40) */
+    random_init();                          /* before anything takes a random number */
     serial_init();
     kprintf("Hello from my kernel!\n");
     kprintf("Stack canaries: one per thread, picked at random by %s.\n", canary_source);
@@ -250,6 +252,7 @@ __attribute__((noreturn, no_stack_protector)) static void kmain_continue(void) {
     __asm__ volatile ("sti");               /* let interrupts in */
     kprintf("Timer started at 100 Hz.\n");
     refclock_init();                        /* the HPET or the ACPI PM timer, to measure against */
+    random_gather();                        /* strong random numbers, also without RDRAND */
     lapic_timer_init();                     /* this CPU's own timer, measured against that */
     vdata_init();                           /* the time page programs read the clocks from */
     if (!mouse_init((int)fb->width, (int)fb->height)) kprintf("No PS/2 mouse answered.\n");   /* step 53 */

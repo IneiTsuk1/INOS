@@ -321,7 +321,7 @@ accounts.
 | 133 | `clock_getres` | yes | |
 | 134 | `clock_nanosleep` | partial | As `nanosleep`. Also takes `TIMER_ABSTIME` |
 | 135 | `sysinfo(info)` | yes | Uptime, RAM, threads and CPUs |
-| 136 | `getrandom(buf, n, flags)` | yes | RDRAND when the CPU has it. At most 256 bytes per call |
+| 136 | `getrandom(buf, n, flags)` | yes | The kernel's generator, good enough for keys ([security.md](security.md#random-numbers)). At most 256 bytes per call |
 | 137 | `reboot(cmd)` | yes | `RB_AUTOBOOT` or `RB_POWER_OFF`, with `CAP_POWER`, as root has. inos adds `RB_SOON_OFF` and `RB_SOON_RESTART`: only announce it, so that the screen shows a picture when the desktop goes |
 | 138 | `log_write(message)` | inos's own | One message for the system log ([logging.md](logging.md)): a `struct log_message`. The kernel adds who and when. `EINVAL` for an empty text, one over `LOG_TEXT_MAX`, or a level or flag that does not exist; `EAGAIN` after too many in a short time |
 | 139 | `log_read(query)` | inos's own | The messages from number `from` on that the caller may see, as many `struct log_record`s as fit in `room` (at least `LOG_RECORD_MAX`). Returns the bytes, 0 if there are no more, and sets `from` to where to go on. Never waits |

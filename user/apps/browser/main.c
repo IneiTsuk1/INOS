@@ -1,4 +1,4 @@
-/* Web Browser: pages over http, with their text, links and pictures.
+/* Web Browser: pages over https and http, with their text, links and pictures.
    `app run browser [ADDRESS]`
 
    A page is fetched in a thread (fetch.c), read into a list of pieces
@@ -29,11 +29,11 @@
 static const char start_page[] =
     "<title>Web Browser</title><h1>Web Browser</h1>"
     "<p>Type an address above, and press Enter. For example:"
-    "<ul><li><a href='http://example.com/'>example.com</a>"
+    "<ul><li><a href='https://example.com/'>example.com</a>"
     "<li><a href='http://info.cern.ch/'>info.cern.ch</a>, the first web site"
-    "<li><a href='http://neverssl.com/'>neverssl.com</a></ul>"
-    "<p>This browser shows text, links, and PNG and BMP pictures, from <b>http</b> addresses and files. It cannot open "
-    "<b>https</b> pages yet, and most web sites are only there. It does not run programs that are on a page, and it does "
+    "<li><a href='https://www.gnu.org/'>gnu.org</a></ul>"
+    "<p>This browser shows text, links, and PNG and BMP pictures, from <b>https</b> and <b>http</b> addresses and files. "
+    "With https nobody on the way can read or change a page; it is only shown if the server can prove who it is. It does not run programs that are on a page, and it does "
     "not keep or send cookies."
     "<h3>Keys</h3>"
     "<ul><li>Ctrl+L: type an address<li>Alt+Left and Alt+Right, or Backspace: back and forward"
@@ -54,8 +54,9 @@ static char base[URL_MAX];              /* where the page's links start from */
 static int text_size;
 
 /* Where we have been; `now` is the one that shows, or is on its way. `web`:
-   a page on the web sent us there, which may not open files. */
-static struct { char url[URL_MAX]; int top; bool web; } past[MAX_PAST];
+   a page on the web sent us there, which may not open files. `guessed`: "https"
+   was our idea. */
+static struct { char url[URL_MAX]; int top; bool web, guessed; } past[MAX_PAST];
 static int past_count, now = -1;
 
 static struct fetch *coming;            /* the page */
@@ -133,10 +134,17 @@ static void next_picture(void) {
     char url[URL_MAX];
     struct url from;
     bool web = !url_parse(base, &from) || strcmp(from.scheme, "file") != 0;
+    bool secure = web && strcmp(from.scheme, "https") == 0;
     for (; at_picture < page.picture_count && picture == NULL; at_picture += picture == NULL) {
         const struct page_picture *p = &page.pictures[at_picture];
         if (p->picture.pixels) continue;
-        if (pixels < MAX_PIXELS && url_join(base, page.words + p->source, url)) picture = fetch_start(url, MAX_PICTURE, web);
+        if (pixels < MAX_PIXELS && url_join(base, page.words + p->source, url)) {
+            /* On a safe page nothing may come that others can change: ask for it safely. */
+            struct url to;
+            char safe[URL_MAX];
+            if (secure && url_parse(url, &to) && strcmp(to.scheme, "http") == 0 && url_with_scheme(url, "https", safe)) strcpy(url, safe);
+            picture = fetch_start(url, MAX_PICTURE, FETCH_PART | (web ? FETCH_WEB : 0));
+        }
         if (picture == NULL) pictures_missing++;
     }
 }
@@ -207,6 +215,7 @@ static void page_here(void) {
     coming = NULL;
     strcpy(past[now].url, f->url);              /* it may have been sent on */
     past[now].web = f->web;
+    past[now].guessed = false;                  /* what it was is known now */
     if (f->problem[0]) show_problem(f->url, f->problem);
     else if (strncmp(f->type, "image/", 6) == 0 && (wrong = picture_decode(f->data, f->length, &alone)) != NULL) {
         snprintf(problem, sizeof(problem), "This picture cannot be shown: %s.", wrong);
@@ -239,7 +248,7 @@ static void load(int top) {
         return;
     }
     ui_text_set(&address, url);
-    coming = fetch_start(url, MAX_PAGE, past[now].web);
+    coming = fetch_start(url, MAX_PAGE, (past[now].web ? FETCH_WEB : 0) | (past[now].guessed ? FETCH_GUESSED : 0));
     if (coming == NULL) show_problem(url, "There is not enough memory for it.");
 }
 
@@ -248,7 +257,7 @@ static void leave(void) {
 }
 
 /* Go to a new address. */
-static void go_to(const char *url, bool web) {
+static void go_to(const char *url, bool web, bool guessed) {
     leave();
     if (now + 1 == MAX_PAST) {
         memmove(past, past + 1, sizeof(past) - sizeof(past[0]));
@@ -257,6 +266,7 @@ static void go_to(const char *url, bool web) {
     snprintf(past[++now].url, URL_MAX, "%s", url);
     past[now].top = 0;
     past[now].web = web;
+    past[now].guessed = guessed;
     past_count = now + 1;
     load(-1);
 }
@@ -285,13 +295,14 @@ static void reload(void) {
 
 static void go_typed(void) {
     char url[URL_MAX];
+    bool guessed;
     const char *text = ui_text(&address);
     /* An address too long for the box is only shown in part: Enter there means the whole one. */
     if (now >= 0 && strlen(text) == UI_TEXT_MAX - 1 && strncmp(past[now].url, text, UI_TEXT_MAX - 1) == 0) load(0);
-    else if (url_typed(text, url)) go_to(url, false);
+    else if (url_typed(text, url, &guessed)) go_to(url, false, guessed);
     else if (text[0]) {
         snprintf(url, sizeof(url), "%s", text);
-        go_to(url, false);                      /* it will say that this is not an address */
+        go_to(url, false, false);               /* it will say that this is not an address */
     }
     ui_focus(&ui, &view);
 }
@@ -301,7 +312,7 @@ static void follow(const char *link) {
     struct url from;
     bool web = !url_parse(base, &from) || (strcmp(from.scheme, "file") != 0 && strcmp(from.scheme, "about") != 0);
     if (!url_join(base, link, url)) {
-        go_to(link, web);
+        go_to(link, web, false);
         return;
     }
     size_t same = strcspn(url, "#");
@@ -316,7 +327,7 @@ static void follow(const char *link) {
         to_place(url);
         return;
     }
-    go_to(url, web);
+    go_to(url, web, false);
 }
 
 /* ---- The window ------------------------------------------------------------------------------------------- */
@@ -371,6 +382,7 @@ static bool look(void) {
 
 int main(int argc, char **argv) {
     char url[URL_MAX], saved[8];
+    bool guessed;
     if (ui_open(&ui, "Web Browser", 860, 600, WINDOW_RESIZABLE) < 0) {
         fprintf(stderr, "browser: no desktop\n");
         return 1;
@@ -383,7 +395,8 @@ int main(int argc, char **argv) {
         if (size >= SMALLEST && size <= LARGEST) text_size = size;
     }
     place();
-    go_to(argc > 1 && url_typed(argv[1], url) ? url : "about:start", false);
+    if (argc > 1 && url_typed(argv[1], url, &guessed)) go_to(url, false, guessed);
+    else go_to("about:start", false, false);
     ui_focus(&ui, argc > 1 ? &view : &address);
     say();
     ui_draw(&ui);
@@ -396,7 +409,7 @@ int main(int argc, char **argv) {
             int link = a.widget == &view ? layout_link(&layout, &page, a.x - 2, a.y - 2 + view.top) : -1;
             if (a.widget == &back) go_along(-1);
             if (a.widget == &forward) go_along(1);
-            if (a.widget == &home) go_to("about:start", false);
+            if (a.widget == &home) go_to("about:start", false, false);
             if (a.widget == &again) reload();
             ui_focus(&ui, &view);
             if (link >= 0) follow(page.words + page.links[link]);
