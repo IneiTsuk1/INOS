@@ -145,7 +145,7 @@ def main():
     drives = []
     for name, block in DISKS.items():
         base = f"{work}/{name}.base"
-        tool(os.environ.get("MKE2FS", "mke2fs"), "-q", "-t", "ext3", "-b", str(block), "-J", "size=4",
+        tool(os.environ.get("MKE2FS", "mke2fs"), "-q", "-t", "ext3", "-b", str(block), "-J", "size=4", "-L", "inos-data",
              base, f"{SIZE_MIB}M")
         shutil.copyfile(base, f"{work}/{name}.img")
         open(f"{work}/{name}.log", "w").close()
