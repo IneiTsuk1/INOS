@@ -18,7 +18,7 @@
 #define CTRL(c)   ((c) & 0x1F)
 
 enum { OPEN = 1, CUT, COPY, PASTE, RENAME, TRASH, DELETE, PROPERTIES, NEW_FOLDER, NEW_FILE, SELECT_ALL, HIDDEN,
-       BY_NAME, BY_DATE, BY_SIZE, TERMINAL, RESTORE, EMPTY_TRASH, OPEN_WITH, NEW_WINDOW, WITH = 100 };
+       BY_NAME, BY_DATE, BY_SIZE, TERMINAL, RESTORE, EMPTY_TRASH, OPEN_WITH, ALWAYS_WITH, NEW_WINDOW, WITH = 100 };
 
 struct item {
     char *name;
@@ -532,19 +532,33 @@ static void menu_add(const char *text, int id) {
     menu.ids[menu.count++] = id;
 }
 
-/* The apps that open what is chosen. */
-static void menu_open_with(void) {
-    char path[PATH_MAX];
+static bool always;                     /* the app that is picked opens every file of this kind */
+
+/* The apps that open what is chosen. The last line shows them again, to pick one for
+   every such file from now on. */
+static void menu_open_with(bool for_always) {
+    static char line[80];           /* the menu keeps no copy */
+    char path[PATH_MAX], kind[APP_KIND_MAX];
+    struct app_info chosen;
     int installed, i = list.selected;
     if (i < 0 || !files_join(path, dir, items[i].name)) return;
     struct app_info *all = apps_installed(&installed);
     menu.count = 0;
-    for (int a = 0; a < installed && menu.count < UI_MENU_ITEMS; a++) {
+    always = for_always;
+    for (int a = 0; a < installed && menu.count < UI_MENU_ITEMS - 1; a++) {
         if (apps_opens(&all[a], path) == 0) continue;
         openers[menu.count] = all[a];
         menu_add(openers[menu.count].title, WITH + menu.count);
     }
     free(all);
+    apps_kind(path, kind);
+    if (menu.count > 0 && kind[0] && !always) {
+        bool text = strcmp(kind, "text") == 0, have = apps_chosen(kind, &chosen);
+        const char *what = text ? "other text" : kind;
+        if (have) snprintf(line, sizeof(line), "%s: always %s. Change...", what, chosen.title);
+        else snprintf(line, sizeof(line), "%s: always with...", what);
+        menu_add(line, ALWAYS_WITH);
+    }
     if (menu.count == 0) dialog_message(&ui, "Open with", "No app opens this.");
     else ui_popup(&ui, &menu);
 }
@@ -587,7 +601,8 @@ static void do_it(int id) {
     char path[PATH_MAX];
     switch (id) {
     case OPEN:        open_chosen(); break;
-    case OPEN_WITH:   menu_open_with(); break;
+    case OPEN_WITH:   menu_open_with(false); break;
+    case ALWAYS_WITH: menu_open_with(true); break;
     case NEW_WINDOW:  if (files_join(path, dir, items[list.selected].name)) open_window(path); break;
     case CUT:         take(true); break;
     case COPY:        take(false); break;
@@ -609,6 +624,9 @@ static void do_it(int id) {
         break;
     default:
         if (id >= WITH && id < WITH + UI_MENU_ITEMS && list.selected >= 0 && files_join(path, dir, items[list.selected].name)) {
+            char kind[APP_KIND_MAX];
+            apps_kind(path, kind);
+            if (always && apps_choose(kind, openers[id - WITH].name) < 0) dialog_message(&ui, "Not saved", strerror(errno));
             open_with(openers[id - WITH].name, path);
         }
     }

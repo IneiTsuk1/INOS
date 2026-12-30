@@ -172,10 +172,11 @@ static void open_chosen(void) {
 
 /* Unlock an encrypted disk, or lock it again. */
 static void unlock(const struct volume *v, const char *title, bool open) {
-    char command[80], why[200], answer[300] = "", passphrase[UI_TEXT_MAX] = "";
+    char command[80], why[200], answer[300] = "", passphrase[UI_TEXT_MAX + 1] = "";
     if (open) {
         snprintf(why, sizeof(why), "\"%s\" (%s) is encrypted. Type its passphrase.", title, v->name);
-        if (!dialog_password(&ui, "Unlock", why, passphrase, sizeof(passphrase))) return;
+        if (!dialog_password(&ui, "Unlock", why, passphrase, UI_TEXT_MAX)) return;
+        strcat(passphrase, "\n");
     }
     snprintf(command, sizeof(command), "/bin/cryptdisk %s %s", open ? "open" : "close", v->name);
     snprintf(why, sizeof(why), "%s \"%s\" (%s).", open ? "Unlock" : "Lock", title, v->name);

@@ -11,8 +11,11 @@
    printed. ADMIN_CANCELLED: the user did not want to. */
 enum admin_result { ADMIN_DONE, ADMIN_FAILED, ADMIN_CANCELLED };
 enum admin_result admin_run(struct ui *owner, const char *why, const char *command, char *said, size_t size);
-
-/* The same for a command that reads a line, such as a passphrase, which nobody should
-   see in a list of processes: `line` is what it gets. */
-enum admin_result admin_run_with(struct ui *owner, const char *why, const char *command, const char *line,
+/* The same, and the command reads `input`: for what must not be on its line, where
+   everybody can see it, such as a password. */
+enum admin_result admin_run_with(struct ui *owner, const char *why, const char *command, const char *input,
                                  char *said, size_t size);
+
+/* Run a program as we are, give it `input` (or NULL), and wait. What it said goes in
+   `said`. Its exit code, or -1. */
+int admin_program(char *const argv[], const char *input, char *said, size_t size);

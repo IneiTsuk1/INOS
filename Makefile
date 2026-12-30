@@ -279,6 +279,9 @@ USER_ELFS += user/build/debug.elf
 # And user/cryptdisk/*.c, /bin/cryptdisk.
 CRYPTDISK_OBJECTS := $(patsubst user/cryptdisk/%.c,user/build/cryptdisk/%.o,$(wildcard user/cryptdisk/*.c)) user/build/cryptdisk/aes.o
 USER_ELFS += user/build/cryptdisk.elf
+# And user/settings/*.c, /bin/settings.
+SETTINGS_OBJECTS := $(patsubst user/settings/%.c,user/build/settings/%.o,$(wildcard user/settings/*.c))
+USER_ELFS += user/build/settings.elf
 LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*.c)) user/build/lib/rsa.o
 # As an archive: a program gets the files that it needs, and their lines, not all.
 LIBC := user/build/libc.a
@@ -451,6 +454,13 @@ user/build/cryptdisk.elf: $(CRYPTDISK_OBJECTS) user/build/start.o $(LIBC) user/l
 user/build/debug.elf: $(DEBUG_OBJECTS) user/build/start.o $(LIBC) user/linker.ld
 	$(USER_LD) user/build/start.o $(DEBUG_OBJECTS) $(LIBC) -o $@
 
+user/build/settings/%.o: user/settings/%.c user/settings/pages.h $(USER_HEADERS) Makefile
+	@mkdir -p user/build/settings
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+user/build/settings.elf: $(SETTINGS_OBJECTS) user/build/start.o $(LIBC) user/linker.ld
+	$(USER_LD) user/build/start.o $(SETTINGS_OBJECTS) $(LIBC) -o $@
+
 user/build/app/%.o: user/app/%.c user/app/app.h $(USER_HEADERS) Makefile
 	@mkdir -p user/build/app
 	$(CC) $(USER_CFLAGS) -c $< -o $@
@@ -597,7 +607,7 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/in
 	         build/root/root build/root/home/guest
 	cp -r root/. build/root/
 	rm -r build/root/tests
-	for p in $(USER_PROGRAMS) app debug desktop cryptdisk lua; do cp user/build/$$p.elf build/root/bin/$$p; done
+	for p in $(USER_PROGRAMS) app debug desktop settings cryptdisk lua; do cp user/build/$$p.elf build/root/bin/$$p; done
 	mkdir -p $(addprefix build/root/apps/,$(APPS)) $(foreach home,root home/guest,$(addprefix build/root/$(home)/,Desktop Documents Downloads Music Pictures))
 	for a in $(APPS); do cp user/apps/$$a/manifest build/root/apps/$$a/; done
 	for a in $(patsubst user/build/apps/%.elf,%,$(APP_ELFS)); do \

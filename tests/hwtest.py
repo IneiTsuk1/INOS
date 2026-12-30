@@ -2006,23 +2006,34 @@ def test_settings(args):
         check("and the dock does not cover it", dock and place and place[1] + place[3] <= dock[1], m)
         if place is None:
             return
+        m.command("windows move Settings 40 %d" % place[1], "root:")    # not over the other one
+        place = m.window("Settings")
         x, y = place[0] + 3, place[1] + TITLE
         cx, cy, cw, ch = m.window("Calculator")
         beside = (cx + 3 + 5, cy + TITLE + 300)         # its edge, in the window colour
         check("the windows are light", m.screen_pixel(*beside) == FROST, m)
-        click(x + 182 + 190 + 8, y + 59)
+        def section(i):                                 # System, Network, Personalisation, Apps, Accounts, Accessibility
+            click(x + 80, y + 128 + 30 * i + 15)
+
+        def card(i, right=None):                        # in the middle, or so far from its right edge
+            click(x + (840 - right if right else 500), y + 60 + 68 * i + 31)
+        section(2)
+        card(1)                                         # Colours
+        card(0, 60)                                     # the drop-down: Light, Dark
+        click(x + 840 - 60, y + 60 + 47 + 2 + 18 + 9)
         dark = (24, 34, 54)
         check("Dark makes it dark, and other programs' windows too",
-              m.screen_pixel(x + 400, y + 350) == dark and m.screen_pixel(*beside) == dark, m)
+              m.screen_pixel(x + 600, y + 540) == dark and m.screen_pixel(*beside) == dark, m)
         check("and is saved", saved(".theme", "base = dark"), m)
-        click(x + 182 + 90 + 8, y + 95 + 28)            # Mint
+        card(1, 14 + 28 * 3 + 10 * 2 - 14)              # Mint
         check("the accent is another colour", m.screen_pixel(1135, 8) == (79, 191, 159), m)
 
         sky = (20, 100)
-        click(x + 60, y + 14 + 18 + 9)                  # the Wallpaper page
-        click(x + 182 + 100, y + 94 + 2 * 18 + 9)       # Day: the one for the time of day may be Night already
+        section(2)
+        card(0)                                         # Background: Changes, Aurora, Day, Night
+        click(x + 400, y + 94 + 2 * 26 + 13)            # Day: the one for the time of day may be Night already
         before = m.screen_pixel(*sky)
-        click(x + 182 + 100, y + 94 + 3 * 18 + 9)       # Night
+        click(x + 400, y + 94 + 3 * 26 + 13)            # Night
         night = m.screen_pixel(*sky)
         check("another wallpaper", night != before and sum(night) < 160, m)
 
@@ -2038,15 +2049,16 @@ def test_settings(args):
         quick = m.panel("quick")
         check("so does the button on the bar", quick is not None, m)
         click(quick[0] + 60, quick[1] + 40)
-        check("light again, from there", m.screen_pixel(x + 400, y + 350) == FROST and saved(".theme", "base = light"), m)
+        check("light again, from there", m.screen_pixel(x + 242, y + 540) == FROST and saved(".theme", "base = light"), m)
         click(quick[0] + 42 + 121, quick[1] + 99)       # the middle of the volume
         check("the volume is a slider", saved(".desktop", "volume = 50") and m.command("sound", "volume 50"), m)
         click(600, 100)
         check("a click elsewhere closes them", m.panel("quick") is None, m)
 
         def send_one():
-            click(x + 60, y + 14 + 3 * 18 + 9)          # the Notifications page
-            click(x + 182 + 50, y + 98)
+            section(0)
+            card(1)                                     # Notifications
+            card(1, 60)
         send_one()
         toast = m.panel("toast")
         check("a notification pops up", toast is not None and toast[1] == 36, m)
@@ -2417,6 +2429,114 @@ def test_icons(args):
         m.stop()
 
 
+def test_settings_people(args):
+    """Settings: the search, Default apps, and people and their passwords."""
+    m = Machine(args)
+    screen = (1280, 800)
+
+    def click(x, y):
+        m.pointer(x, y, screen, True)
+        m.pointer(x, y, screen, False)
+        time.sleep(0.5)
+
+    def said(line, expect):                             # what a command prints, not its echo
+        for _ in range(8):
+            m.settle()
+            start = len(m.out)
+            m.type(line + "\r")
+            m.read_until("\nroot:", 5, start)
+            if expect in m.out[start:].decode(errors="replace").split("\n", 1)[-1]:
+                return True
+            time.sleep(0.5)
+        return False
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT) or not m.log_in("guest"):
+            check("guest logs in (people test)", False, m)
+            return
+        m.combo("meta_l", "i")
+        place = m.window("Settings")
+        if place is None:
+            check("Settings opens (people test)", False, m)
+            return
+        x, y = place[0] + 3, place[1] + TITLE
+
+        def card(i, right=None):
+            click(x + (840 - right if right else 500), y + 60 + 68 * i + 31)
+
+        def search(words):                              # and Enter opens the first that it finds
+            click(x + 100, y + 99)
+            m.keys(words + "\n")
+            time.sleep(0.5)
+
+        # What it leaves to other programs.
+        for words, line, title in ("network", 3, "Network"), ("installed", 0, "Applications"), ("storage", None, "Disks"):
+            search(words)
+            for i in range(6, 0, -1) if line is None else (line,):  # after the disks, however many there are
+                card(i)
+                if m.window(title, 2) is not None:
+                    break
+            check("Settings leads to %s" % title, m.window(title) is not None, m)
+            m.combo("alt", "f4")
+            time.sleep(0.5)
+
+        # Default apps: the browser for .html, and no choice again.
+        search("default")
+        click(x + 400, y + 128 + 4 + 8 * 26 + 13)       # .html, after Folders, Other text, .bmp .c .conf .css .h .htm
+        card(0, 60)
+        click(x + 840 - 60, y + 60 + 46 + 2 + 18 + 9)   # after Automatic: Web Browser
+        check("a default app is saved", said("cat /home/guest/.defaults", ".html = browser"), m)
+        card(0, 60)
+        click(x + 840 - 60, y + 60 + 46 + 2 + 9)
+        check("and Automatic forgets it", not m.command("cat /home/guest/.defaults", "\n.html =", 2), m)
+
+        # Another password, with a wrong old one first.
+        search("your pass")
+        card(0, 60)
+        check("the search finds the password", m.window("Change your password") is not None, m)
+        m.keys("wrong\tsecond\tsecond\n")
+        time.sleep(2)
+        check("the old password must be right", m.window("Change your password") is not None, m)
+        m.keys("guest\n")
+        time.sleep(2)
+        check("then it is changed", m.window("Change your password", 1) is None, m)
+
+        # A new person: guest needs root's password for it.
+        card(1, 60)
+        m.keys("ann o neill\tann\tapple\tpear\n")
+        time.sleep(0.5)
+        check("two different passwords are not taken", m.window("Add a person") is not None, m)
+        m.keys("apple\n")
+        check("root's password is asked for", m.window("Only root may do this") is not None, m)
+        m.keys("root\n")
+        check("a person is added", said("cat /etc/passwd", "ann:x:1001:1001:ann o neill:/home/ann:/bin/sh"), m)
+        check("with a home of their own", said("run ls -l /home", "ann      ann"), m)
+
+        # They can log in; and guest with the new password.
+        m.launch("log o")
+        if m.window("Log in", 10) is None:
+            check("log out (people test)", False, m)
+            return
+        check("the new person logs in", m.log_in("ann", "apple"), m)
+        m.launch("log o")
+        check("the password from Settings works", m.window("Log in", 10) is not None and m.log_in("guest", "second"), m)
+
+        # Remove them again.
+        m.combo("meta_l", "i")
+        time.sleep(1)
+        search("remove people")
+        click(x + 400, y + 60 + 2 * 68 + 32 + 4 + 2 * 26 + 13)  # root, guest, ann
+        click(x + 840 - 50, y + 580 - 12 - 24)          # Remove...
+        check("removing asks first", m.window("Remove a person") is not None, m)
+        m.combo("shift", "tab")                         # from Cancel to Keep their files
+        m.key("ret")
+        time.sleep(0.6)
+        m.keys("root\n")
+        check("a person is removed", said("run ls -l /home", "ann.old"), m)
+        check("and cannot log in", not m.command("cat /etc/passwd", "\nann:", 2), m)
+    finally:
+        m.stop()
+
+
 def test_apps(args):
     """The file manager and the text editor, as people use them."""
     m = Machine(args)
@@ -2502,6 +2622,22 @@ def test_apps(args):
         check("Delete puts it in the trash", says("run ls /home/guest/.trash/files", "work"), m)
         check("and out of the folder", not says("run ls /home/guest/Documents", "work"), m)
 
+        # Open with: once, and always.
+        write("a.html", "words")
+        time.sleep(3)
+        px, py = item(0)
+        click(px, py, name="right")
+        for line in (1, 2, 0):                       # Open with..., .html: always with..., Text Editor
+            click(px + 8, py + 2 + 18 * line + 9)    # each menu comes in the same place
+        check("Open with, always: saves the choice", says("cat /home/guest/.defaults", ".html = texteditor"), m)
+        check("and opens the page in the Text Editor", m.window("a.html", 8) is not None, m)
+        m.combo("alt", "f4")
+        time.sleep(0.8)
+        click(*item(0), times=2)
+        check("as a double click does from then on", m.window("a.html", 8) is not None, m)
+        m.combo("alt", "f4")
+        m.command("rm /home/guest/Documents/a.html", "root:")
+
         # The text editor: a file opens in it from Files.
         write("b.txt", "one two one")
         time.sleep(3)
@@ -2577,6 +2713,7 @@ def main():
     test_https(args)
     test_web_server(args)
     test_settings(args)
+    test_settings_people(args)
     test_session(args)
     test_sleep(args)
     test_restart(args)

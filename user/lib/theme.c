@@ -4,7 +4,7 @@
 /* Aurora: Midnight 101827, Frost EDF2FA, Aurora Blue 478BDE, Ice A9DDF5. */
 static const struct theme light = {
     .face = 0xEDF2FA, .ink = 0x101827, .dim = 0x5B6B85, .edge = 0xA9B8CF,
-    .accent = 0x478BDE, .accent_ink = 0x101827, .button = 0xDFE8F5, .pressed = 0xC7D8F0, .field = 0xFFFFFF,
+    .accent = 0x478BDE, .accent_ink = 0x101827, .button = 0xDFE8F5, .pressed = 0xC7D8F0, .card = 0xF9FBFE, .field = 0xFFFFFF,
     .title = 0xEDF2FA, .title_ink = 0x101827, .frame = 0xDCE4F0, .frame_ink = 0x5B6B85,
     .close = 0xE5484D, .box = 0xC3D0E4,
     .panel = 0x101827, .panel_ink = 0xEDF2FA, .panel_dim = 0xA3B4CF, .panel_edge = 0xA9DDF5,
@@ -12,7 +12,7 @@ static const struct theme light = {
 };
 static const struct theme dark = {
     .face = 0x182236, .ink = 0xEDF2FA, .dim = 0x9DAEC9, .edge = 0x43536F,
-    .accent = 0x478BDE, .accent_ink = 0x101827, .button = 0x26334C, .pressed = 0x35466A, .field = 0x101827,
+    .accent = 0x478BDE, .accent_ink = 0x101827, .button = 0x26334C, .pressed = 0x35466A, .card = 0x202C45, .field = 0x101827,
     .title = 0x202C45, .title_ink = 0xEDF2FA, .frame = 0x141D2F, .frame_ink = 0x9DAEC9,
     .close = 0xE5484D, .box = 0x3D4F74,
     .panel = 0x101827, .panel_ink = 0xEDF2FA, .panel_dim = 0xA3B4CF, .panel_edge = 0xA9DDF5,

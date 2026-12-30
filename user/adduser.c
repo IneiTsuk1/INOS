@@ -5,11 +5,9 @@
 #include "libc.h"
 #include "account.h"
 
-static bool valid_name(const char *name) {
-    if (!*name || strlen(name) > 31 || !(islower((unsigned char)*name) || *name == '_')) return false;
-    for (const char *p = name; *p; p++) {
-        if (!islower((unsigned char)*p) && !isdigit((unsigned char)*p) && *p != '_' && *p != '-') return false;
-    }
+/* No ':' and nothing that would end the line. */
+static bool valid_full_name(const char *name) {
+    for (const char *p = name; *p; p++) if (*p == ':' || iscntrl((unsigned char)*p)) return false;
     return true;
 }
 
@@ -30,8 +28,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, "adduser: only root can add users\n");
         return 1;
     }
-    if (!valid_name(name) || strchr(full, ':') || strchr(full, '\n')) {
+    if (!account_valid_name(name)) {
         fprintf(stderr, "adduser: %s: not a valid name (a-z, 0-9, _ and -)\n", name);
+        return 1;
+    }
+    if (!valid_full_name(full)) {
+        fprintf(stderr, "adduser: a full name has no ':' and no control characters\n");
         return 1;
     }
     if (getpwnam(name) || getgrnam(name)) {
@@ -43,7 +45,10 @@ int main(int argc, char **argv) {
 
     char line[256], home[128];
     snprintf(home, sizeof(home), "/home/%s", name);
-    snprintf(line, sizeof(line), "%s:x:%u:%u:%s:%s:/bin/sh\n", name, id, id, full, home);
+    if (snprintf(line, sizeof(line), "%s:x:%u:%u:%s:%s:/bin/sh\n", name, id, id, full, home) >= (int)sizeof(line)) {
+        fprintf(stderr, "adduser: that full name is too long\n");
+        return 1;
+    }
     if (append("/etc/passwd", line) != 0) goto failed;
     snprintf(line, sizeof(line), "%s:x:%u:\n", name, id);
     if (append("/etc/group", line) != 0) goto failed;

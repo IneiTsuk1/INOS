@@ -9,6 +9,9 @@
 #define MARK 16                    /* the box of a check box, the circle of a radio button */
 #define DRAG_AWAY 4                /* pixels: less is a click by an unsteady hand */
 #define KNOB 12                    /* a slider's */
+#define SWATCH 24                  /* a radio button that is a colour */
+#define SWITCH_W 40
+#define SWITCH_H 20
 #define CTRL_Y ('Y' & 0x1F)
 #define CTRL_Z ('Z' & 0x1F)
 
@@ -95,7 +98,7 @@ static void draw_scroll_bar(struct canvas *c, const struct ui_widget *w) {
 
 /* A disc `d` pixels across, with a soft edge. */
 static void draw_disc(struct canvas *c, int x, int y, int d, uint32_t colour) {
-    uint8_t cover[MARK * MARK];
+    uint8_t cover[SWATCH * SWATCH];
     float middle = (float)d / 2;
     for (int i = 0; i < d * d; i++) {
         float dx = (float)(i % d) + 0.5f - middle, dy = (float)(i / d) + 0.5f - middle;
@@ -130,6 +133,10 @@ int ui_label_lines(const char *text, int width) {
 
 static void draw_label(struct canvas *c, const struct ui_widget *w, uint32_t ink) {
     const char *s = w->label ? w->label : "", *next;
+    if (w->size) {
+        font_draw_in(c, w->x, w->y + (w->h - font_height(w->size)) / 2, w->w, s, ink, w->size);
+        return;
+    }
     if (w->h < 2 * UI_LINE_H) {
         text_in(c, w->x, w->y, w->w, w->h, s, ink);
         return;
@@ -201,13 +208,44 @@ static void draw_tabs(struct canvas *c, const struct ui_widget *w, bool focused)
     }
 }
 
+/* A card: its icon, title and note, and an arrow if it opens something. */
+static void draw_card(struct canvas *c, const struct ui_widget *w, bool focused) {
+    const struct theme *th = theme();
+    int icon = w->icon == NULL ? 0 : w->h >= 56 ? 32 : 16, left = w->x + 14 + (icon ? icon + 14 : 0);
+    int room = w->x + w->w - 12 - (w->opens ? 20 : w->max) - left, half = UI_LINE_H + 1;
+    box(c, w->x, w->y, w->w, w->h, ROUND + 2, w->pressed ? th->pressed : th->card, focused ? th->accent : th->button);
+    if (icon) icon_draw(c, w->x + 14, w->y + (w->h - icon) / 2, icon, w->icon);
+    const char *label = w->label ? w->label : "";
+    if (w->note && w->note[0]) {
+        text_in(c, left, w->y + w->h / 2 - half, room, half, label, w->disabled ? th->dim : th->ink);
+        text_in(c, left, w->y + w->h / 2, room, half, w->note, th->dim);
+    } else {
+        text_in(c, left, w->y, room, w->h, label, w->disabled ? th->dim : th->ink);
+    }
+    int x = w->x + w->w - 22, y = w->y + w->h / 2;
+    for (int i = 0; i < 2 && w->opens; i++) {
+        canvas_line(c, x + i, y - 4, x + 4 + i, y, th->dim);
+        canvas_line(c, x + 4 + i, y, x + i, y + 4, th->dim);
+    }
+}
+
+/* What is behind a widget: the window, or the card that it is on. */
+static uint32_t behind(const struct ui *ui, const struct ui_widget *w) {
+    for (int i = 0; i < ui->count && ui->widgets[i] != w; i++) {
+        const struct ui_widget *card = ui->widgets[i];
+        if (card->kind == UI_CARD && !card->opens && !gone(card) && w->x >= card->x && w->y >= card->y &&
+            w->x + w->w <= card->x + card->w && w->y + w->h <= card->y + card->h) return theme()->card;
+    }
+    return theme()->face;
+}
+
 static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
     struct canvas p = canvas(ui);
     uint32_t outline = focused || w == ui->drop_on ? theme()->accent : theme()->edge;
     if (gone(w) || w->w <= 0 || w->h <= 0) return;
     const struct theme *th = theme();
-    uint32_t ink = w->disabled ? th->dim : th->ink;
-    canvas_fill(&p, w->x, w->y, w->w, w->h, th->face);      /* around round corners */
+    uint32_t ink = w->disabled ? th->dim : th->ink, back = behind(ui, w);
+    canvas_fill(&p, w->x, w->y, w->w, w->h, back);      /* around round corners */
     switch (w->kind) {
     case UI_LABEL:
         draw_label(&p, w, ink);
@@ -215,10 +253,10 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
     case UI_BUTTON: {
         if (w->icon) {                          /* flat, until it has the pointer's button or the keys */
             if (focused) canvas_round(&p, w->x, w->y, w->w, w->h, ROUND, th->accent, 255);
-            if (focused) canvas_round(&p, w->x + 1, w->y + 1, w->w - 2, w->h - 2, ROUND - 1, th->face, 255);
+            if (focused) canvas_round(&p, w->x + 1, w->y + 1, w->w - 2, w->h - 2, ROUND - 1, back, 255);
             if (w->pressed || w->value) canvas_round(&p, w->x + 1, w->y + 1, w->w - 2, w->h - 2, ROUND - 1, th->pressed, 255);
             icon_draw(&p, w->x + (w->w - 16) / 2, w->y + (w->h - 16) / 2, 16, w->icon);
-            if (w->disabled) canvas_fill_alpha(&p, w->x, w->y, w->w, w->h, th->face, 170);
+            if (w->disabled) canvas_fill_alpha(&p, w->x, w->y, w->w, w->h, back, 170);
             break;
         }
         box(&p, w->x, w->y, w->w, w->h, ROUND, w->pressed ? th->pressed : th->button, outline);
@@ -231,6 +269,7 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
     case UI_TEXTBOX: case UI_TEXTAREA:
         box(&p, w->x, w->y, w->w, w->h, ROUND, w->disabled ? th->face : th->field, outline);
         ui_text_draw(&p, w, focused);
+        if (w->kind == UI_TEXTBOX && w->label && w->text[0] == '\0') text_in(&p, w->x + 8, w->y, w->w - 16, w->h, w->label, th->dim);
         draw_scroll_bar(&p, w);
         break;
     case UI_CHOICE:
@@ -239,7 +278,25 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
     case UI_TABS:
         draw_tabs(&p, w, focused);
         break;
+    case UI_CARD:
+        draw_card(&p, w, focused);
+        break;
+    case UI_SWITCH: {
+        int y = w->y + (w->h - SWITCH_H) / 2, knob = SWITCH_H - 8, x = w->value ? w->x + SWITCH_W - knob - 5 : w->x + 5;
+        uint32_t line = focused ? th->ink : w->value && !w->disabled ? th->accent : th->dim;
+        box(&p, w->x, y, SWITCH_W, SWITCH_H, SWITCH_H / 2, w->value && !w->disabled ? th->accent : th->field, line);
+        draw_disc(&p, x, y + 4, knob, w->value && !w->disabled ? th->accent_ink : th->dim);
+        break;
+    }
     case UI_CHECKBOX: case UI_RADIO: {
+        if (w->kind == UI_RADIO && w->colour) {     /* a disc of it, and a ring around the one that is on */
+            int left = w->x + (w->w - SWATCH) / 2, top = w->y + (w->h - SWATCH) / 2;
+            if (w->value || focused) draw_disc(&p, left, top, SWATCH, focused ? th->ink : w->colour);
+            if (w->value || focused) draw_disc(&p, left + 2, top + 2, SWATCH - 4, back);
+            draw_disc(&p, left + 4, top + 4, SWATCH - 8, w->colour);
+            if (w->value) draw_disc(&p, left + 9, top + 9, SWATCH - 18, th->accent_ink);
+            break;
+        }
         int x = w->x + 1, y = w->y + (w->h - MARK) / 2;
         uint32_t inside = w->value && !w->disabled ? th->accent : th->field, edge = focused ? th->accent : th->edge;
         uint32_t mark = w->disabled ? th->dim : th->accent_ink;
@@ -268,7 +325,7 @@ static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
         uint32_t colour = w->disabled ? th->edge : th->accent;
         canvas_round(&p, w->x, middle - 2, w->w, 4, 2, th->pressed, 255);
         canvas_round(&p, w->x, middle - 2, at, 4, 2, colour, 255);
-        draw_disc(&p, w->x + at - 1, middle - KNOB / 2 - 1, KNOB + 2, focused ? th->ink : th->face);
+        draw_disc(&p, w->x + at - 1, middle - KNOB / 2 - 1, KNOB + 2, focused ? th->ink : back);
         draw_disc(&p, w->x + at, middle - KNOB / 2, KNOB, colour);
         break;
     }
@@ -449,7 +506,7 @@ void ui_close(struct ui *ui) {
 }
 
 static bool takes_keys(const struct ui_widget *w) {
-    return w->kind != UI_LABEL && w->kind != UI_PROGRESS && !gone(w) && !w->disabled;
+    return w->kind != UI_LABEL && w->kind != UI_PROGRESS && (w->kind != UI_CARD || w->opens) && !gone(w) && !w->disabled;
 }
 
 void ui_add(struct ui *ui, struct ui_widget *w) {
@@ -520,7 +577,7 @@ static struct ui_action act_at(enum ui_action_kind kind, struct ui_widget *w, in
     return a;
 }
 
-/* A check box, radio button or slider gets a new value. */
+/* A check box, switch, radio button or slider gets a new value. */
 static struct ui_action set_value(struct ui *ui, struct ui_widget *w, int value) {
     if (value < w->min) value = w->min;
     if (w->kind == UI_SLIDER && value > w->max) value = w->max;
@@ -662,7 +719,7 @@ static struct ui_action key_for(struct ui *ui, int key, int modifiers) {
     if (w == NULL || !takes_keys(w)) return unused;
     unused.widget = w;
     switch (w->kind) {
-    case UI_BUTTON:
+    case UI_BUTTON: case UI_CARD:
         if (key == '\n' || key == ' ') return act(UI_CLICKED, w, 0);
         break;
     case UI_TEXTBOX: case UI_TEXTAREA:
@@ -688,7 +745,7 @@ static struct ui_action key_for(struct ui *ui, int key, int modifiers) {
         if (key == KEY_HOME) return choose_tab(ui, w, 0);
         if (key == KEY_END) return choose_tab(ui, w, w->count - 1);
         break;
-    case UI_CHECKBOX:
+    case UI_CHECKBOX: case UI_SWITCH:
         if (key == ' ' || key == '\n') return set_value(ui, w, !w->value);
         break;
     case UI_RADIO:
@@ -891,7 +948,7 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
             set_focus(ui, i);
             if (grab_bar(ui, w, x, y)) return dragged(ui, x, y);
             if (w->kind == UI_DRAWING) ui->may_choose = true;
-            if (w->kind == UI_BUTTON) {
+            if (w->kind == UI_BUTTON || w->kind == UI_CARD) {
                 w->pressed = true;
                 ui_redraw(ui, w);
             } else if (w->kind == UI_TEXTBOX || w->kind == UI_TEXTAREA) {
@@ -949,11 +1006,11 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
     if (up && ui->held >= 0) {
         struct ui_widget *w = ui->widgets[ui->held];
         ui->held = -1;
-        if (w->kind == UI_BUTTON && w->pressed) {
+        if ((w->kind == UI_BUTTON || w->kind == UI_CARD) && w->pressed) {
             w->pressed = false;
             ui_redraw(ui, w);
             if (inside(w, x, y)) return act(UI_CLICKED, w, 0);   /* let go on it: pressed */
-        } else if ((w->kind == UI_CHECKBOX || w->kind == UI_RADIO) && inside(w, x, y)) {
+        } else if ((w->kind == UI_CHECKBOX || w->kind == UI_SWITCH || w->kind == UI_RADIO) && inside(w, x, y)) {
             return set_value(ui, w, w->kind == UI_RADIO ? 1 : !w->value);
         } else if (w->kind == UI_DRAWING) {
             if (ui->may_choose && inside(w, x, y)) return act_at(UI_CLICKED, w, 0, x, y);
