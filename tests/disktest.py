@@ -262,7 +262,7 @@ def test_crypt(folder, args, disks):
         with open(disks.path("files/big.bin"), "rb") as f:
             want = "sum %08x" % zlib.adler32(f.read())
         check("crypt: a big file on it", want in m.ask("run lua /tests/sum.lua /mnt/crypt0/big.bin"), m)
-        check("crypt: it is open once", "in use" in m.ask("run cryptdisk open usb0", ("Passphrase:", SECRET)), m)
+        check("crypt: it is open once", "in use" in m.ask("run cryptdisk open usb0"), m)
 
         said = m.ask("run cryptdisk format vda", ("go on:", "vda"), ("New passphrase:", SECRET), ("Again:", SECRET))
         check("crypt: a new one", "vda is open as crypt1, mounted at /mnt/crypt1\n" in said.replace("\r", ""), m)

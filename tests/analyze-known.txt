@@ -3,6 +3,8 @@
 
 # cpu_count does not change between the two loops over the CPUs in top.
 src/cmd_perf.c: The right operand of '-' is a garbage value [core.UndefinedBinaryOperatorResult]
+# exfat_open takes only clusters of 512 bytes or more.
+src/exfat.c: Division by zero [core.DivideZero]
 # The heap always has a first block, so the last one is never NULL.
 src/heap.c: Access to field 'free' results in a dereference of a null pointer (loaded from variable 'last') [core.NullDereference]
 src/heap.c: Access to field 'next' results in a dereference of a null pointer (loaded from variable 'last') [core.NullDereference]

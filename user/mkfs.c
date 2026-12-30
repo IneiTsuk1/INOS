@@ -30,6 +30,10 @@ int main(int argc, char **argv) {
     for (int i = 0; i < count; i++) {
         const struct volume *v = &volumes[i];
         if (strcmp(v->name, name) != 0) continue;
+        if (volume_in_use(volumes, count, name)) {
+            why = "it is in use: unmount it first";
+            break;
+        }
         if (!sure) {
             char answer[32];
             printf("Everything on %s (%lu MiB) will be lost. Type its name to go on: ", name, v->kb / 1024);

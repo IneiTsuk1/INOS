@@ -383,7 +383,7 @@ def change_exfat(work, name, image, was, rng):
             if not taken(path):
                 files[path] = bytearray()
         elif what < 0.26 and len(directories) < 12:
-            path += ' dir'
+            path = 'dir '.join(re.fullmatch('(.*/)(.*)', path).groups())     # at the start: names are cut at 63 bytes
             do(not taken(path), 'mkdir', path)
             directories.add(path)
         elif what < 0.72 and old:

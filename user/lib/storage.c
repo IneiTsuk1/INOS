@@ -60,6 +60,25 @@ int volumes_list(struct volume *out, int most) {
     return count;
 }
 
+/* Itself, not what it is a part of. */
+static bool is_held(const struct volume *all, int count, const char *name) {
+    for (int i = 0; i < count; i++) {
+        if (all[i].mounted && strcmp(all[i].name, name) == 0) return true;
+        if (all[i].under[0] && strcmp(all[i].under, name) == 0) return true;
+    }
+    return false;
+}
+
+bool volume_in_use(const struct volume *all, int count, const char *name) {
+    if (is_held(all, count, name)) return true;
+    for (int i = 0; i < count; i++) {
+        const struct volume *v = &all[i];
+        if (strcmp(v->name, name) == 0 && v->whole[0] && is_held(all, count, v->whole)) return true;
+        if (strcmp(v->whole, name) == 0 && is_held(all, count, v->name)) return true;
+    }
+    return false;
+}
+
 void volume_title(const struct volume *v, char *out, size_t size) {
     static const struct { const char *start, *words; } kinds[] = {
         { "usb", "USB disk" }, { "nvme", "NVMe disk" }, { "ata", "Hard disk" }, { "sd", "SATA disk" }, { "vd", "Virtual disk" }, { "crypt", "Unlocked disk" },

@@ -570,7 +570,7 @@ run mount nvme0 /mnt/nvme0
 save /mnt/nvme0/yes.txt it can be changed; cat /mnt/nvme0/yes.txt | grep "can be changed"
 run mkfs -y ata0 2> /tmp/e.txt; grep "in use" /tmp/e.txt
 run cryptdisk format -y ata0 2> /tmp/e.txt; grep "in use" /tmp/e.txt
-run cryptdisk open nvme0 2> /tmp/e.txt; grep "nvme0" /tmp/e.txt
+run cryptdisk open nvme0 2> /tmp/e.txt; grep "nvme0: it is in use" /tmp/e.txt
 run admintest
 # Kernel modules: /etc/modules loaded one, and only signed ones load
 cat /proc/modules | grep "uuid "

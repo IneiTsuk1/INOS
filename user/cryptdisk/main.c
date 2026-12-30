@@ -16,6 +16,7 @@
 #define VOLUMES 32
 
 static struct volume volumes[VOLUMES];
+static int volume_count;                /* what find found there */
 
 static int usage(void) {
     fprintf(stderr, "Usage: cryptdisk open [-r] DISK | close NAME | format [-y] DISK\n");
@@ -41,8 +42,8 @@ static bool ask(const char *question, char *out) {
 }
 
 static const struct volume *find(const char *name) {
-    int count = volumes_list(volumes, VOLUMES);
-    for (int i = 0; i < count; i++) if (strcmp(volumes[i].name, name) == 0) return &volumes[i];
+    volume_count = volumes_list(volumes, VOLUMES);
+    for (int i = 0; i < volume_count; i++) if (strcmp(volumes[i].name, name) == 0) return &volumes[i];
     return NULL;
 }
 
@@ -58,7 +59,8 @@ static bool write_open(void *context, uint64_t sector, uint32_t count, const voi
     return disk_write(context, sector, count, data) == (ssize_t)count;
 }
 
-/* The disk of that name; false if there is none, and it has said so. */
+/* The disk of that name; false if there is none or it is in use, and it has said so:
+   before anybody types a passphrase in vain. */
 static bool find_disk(const char *name, struct luks_disk *disk) {
     static uint8_t sector[512];
     if (disk_read(name, 0, 1, sector) < 0) {
@@ -68,6 +70,10 @@ static bool find_disk(const char *name, struct luks_disk *disk) {
     const struct volume *v = find(name);
     if (v == NULL) {
         fail(name, words(ENODEV));
+        return false;
+    }
+    if (volume_in_use(volumes, volume_count, name)) {
+        fail(name, words(EBUSY));
         return false;
     }
     *disk = (struct luks_disk){ .context = (void *)v->name, .sectors = (uint64_t)v->kb * 2, .transfer = transfer };
