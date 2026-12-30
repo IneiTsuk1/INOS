@@ -28,6 +28,7 @@
 #include "thread.h"
 #include "cpu.h"
 #include "tsc.h"
+#include "cpupower.h"
 #include "syscall.h"
 #include "refclock.h"
 #include "lapic.h"
@@ -485,6 +486,23 @@ static void cmd_idle(int argc, char **argv) {
     }
     kprintf("Idle CPUs wait with %s%s.\n", idle_mwait() ? "mwait" : "hlt",
             idle_have_mwait() ? "" : " (the CPU has no MONITOR/MWAIT)");
+}
+
+/* cpupower [performance|balanced|powersave|test]: how fast the CPUs run. */
+static void cmd_cpupower(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "test") == 0) {
+        if (!cpupower_test_registers()) shell_error("cpupower: that register had something in it\n");
+        return;
+    }
+    if (argc == 2) {
+        enum cpupower_mode mode = 0;
+        while (mode < CPUPOWER_MODES && strcmp(argv[1], cpupower_mode_name(mode)) != 0) mode++;
+        if (mode == CPUPOWER_MODES) shell_usage(argv[0]);
+        else if (!cpupower_set_mode(mode)) shell_error("cpupower: the speed cannot be set here (cpupower says why)\n");
+        return;
+    }
+    if (argc != 1) shell_usage(argv[0]);
+    else cpupower_show();
 }
 
 /* shm: the shared memory objects, and files mapped MAP_SHARED. */
@@ -1052,6 +1070,7 @@ static void cmd_killall(int argc, char **argv) {
 
 const struct command perf_commands[] = {
     { "bench", "bench [mem|disk|alloc|pages|check]", "measure memory copies, disk reads and allocators", NEEDS_NOTHING, cmd_bench },
+    { "cpupower", "cpupower [performance|balanced|powersave|test]", "how fast the CPUs run", NEEDS_NOTHING, cmd_cpupower },
     { "idle",   "idle [hlt|mwait]",  "how idle CPUs wait", NEEDS_NOTHING, cmd_idle },
     { "clocks", "clocks [test]",     "the HPET and ACPI PM timer, and the TSC and APIC timer rates measured with them; or test every CPU's timer", NEEDS_NOTHING, cmd_clocks },
     { "shm",    "shm",               "list shared memory objects and shared file mappings", NEEDS_NOTHING, cmd_shm },
