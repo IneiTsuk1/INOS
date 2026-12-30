@@ -60,7 +60,7 @@ void trace_signal_self(int signal) {
 bool trace_fault(int signal, uint64_t address) {
     int sent = trace_report(PTRACE_EVENT_SIGNAL, signal, address);
     if (sent == TRACE_NOT_WATCHED) return false;
-    if (sent == signal) {
+    if (sent > 0 && sent == signal) {
         thread_current()->trace_passed |= SIG_BIT(signal);
         return false;
     }

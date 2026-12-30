@@ -860,7 +860,7 @@ unit: build/unit/test-kernel build/unit/test-libc
 	build/unit/test-libc
 
 # Static analysis (item 79): what is new in it is an error.
-analyze: src/font8x16.h src/font8x16_more.h src/module_key.h src/module_abi.h $(MBEDTLS)/.fetched
-	ANALYZE_CFLAGS="$(CFLAGS) -Isrc" ANALYZE_USER_CFLAGS="$(USER_CFLAGS)" ANALYZE_TLS_CFLAGS='$(subst ',,$(TLS_CFLAGS))' tests/analyze.sh $(ANALYZE_FILES)
+analyze: src/font8x16.h src/font8x16_more.h src/module_key.h src/module_abi.h $(MBEDTLS)/.fetched third_party/lua/.fetched
+	ANALYZE_CFLAGS="$(CFLAGS) -Isrc" ANALYZE_USER_CFLAGS="$(USER_CFLAGS) -Ithird_party/lua" ANALYZE_TLS_CFLAGS='$(subst ',,$(TLS_CFLAGS))' tests/analyze.sh $(ANALYZE_FILES)
 clean:
 	rm -rf build myos.iso test.iso secure.iso user/build src/module_key.h src/module_abi.h

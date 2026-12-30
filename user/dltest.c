@@ -51,7 +51,8 @@ static void test_open(void) {
     check("constructors: those of what it needs first", strcmp(getenv("DLTEST_ORDER") ?: "", "second first") == 0);
     int (*number)(void) = dlsym(first, "first_number");
     const char *(*text)(void) = dlsym(first, "first_text");
-    check("its functions reach the other's variables, and .bss is zero", number && number() == 42);
+    if (number == NULL) return check("dlsym finds a function in it", false);
+    check("its functions reach the other's variables, and .bss is zero", number() == 42);
     check("pointers in data are right", text && strcmp(text(), "from the second") == 0);
     const char *(*asks)(void) = dlsym(first, "first_asks");
     check("a name that the program has too is the program's", asks && strcmp(asks(), "the program") == 0);
@@ -185,8 +186,7 @@ static void test_programs(void) {
     fflush(NULL);
     pid_t pid = fork();
     if (pid == 0) {
-        setgid(1000);
-        setuid(1000);
+        if (setgid(1000) || setuid(1000)) _exit(2);
         setenv("LD_LIBRARY_PATH", "/tmp", 1);
         close(2);
         open("/dev/null", O_WRONLY);

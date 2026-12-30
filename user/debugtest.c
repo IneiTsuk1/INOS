@@ -370,8 +370,7 @@ static void test_rights(void) {
     if (victim == 0) waits_for_ever();
     pid_t pid = fork();
     if (pid == 0) {
-        setgid(1000);
-        setuid(1000);
+        if (setgid(1000) || setuid(1000)) _exit(2);
         _exit(ptrace(PTRACE_ATTACH, victim, 0, 0, 0) < 0 && errno == EPERM ? 0 : 1);
     }
     int status = 1;
@@ -389,8 +388,7 @@ static void test_rights(void) {
     /* su is set-user-id root: under a user's debugger it stays that user's. */
     pid = fork();
     if (pid == 0) {
-        setgid(1000);
-        setuid(1000);
+        if (setgid(1000) || setuid(1000)) _exit(2);
         pid_t su = fork();
         if (su == 0) {
             ptrace(PTRACE_TRACEME, 0, 0, 0, 0);

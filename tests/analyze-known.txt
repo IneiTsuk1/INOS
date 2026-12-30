@@ -29,3 +29,5 @@ user/sh.c: Null pointer passed as 1st argument to memory copy function [unix.cst
 src/panic_test.c: Called function pointer is null (null dereference) [core.CallAndMessage]
 # The copy in the list of authorities keeps it, for as long as the program runs.
 user/tls/trust.c: Potential leak of memory pointed to by 'a.der' [unix.Malloc]
+# Two references to one record: the list's, and that of the program which runs.
+src/process.c: Use of memory after it is freed [unix.Malloc]
