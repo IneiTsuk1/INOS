@@ -22,6 +22,7 @@
 
 #define THEME_FILE   ".theme"
 #define DESKTOP_FILE ".desktop"
+#define DEFAULTS_FILE ".defaults"          /* which app opens what (apps.h) */
 
 /* The value of `name`; false if neither file has it, and `out` is "". */
 bool setting_get(const char *file, const char *name, char *out, size_t size);

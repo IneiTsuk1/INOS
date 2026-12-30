@@ -21,6 +21,7 @@
     X(accent_ink)       /* text on that                                   */ \
     X(button)                                                                \
     X(pressed)          /* a button held down, a line chosen but idle     */ \
+    X(card)             /* a part of the window for one thing (UI_CARD)   */ \
     X(field)            /* where one types, and lists                     */ \
     X(title)            /* the frame of the window with the keys          */ \
     X(title_ink)        /* its title                                      */ \

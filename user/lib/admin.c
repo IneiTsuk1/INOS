@@ -4,9 +4,18 @@
 
 #define WRONG "Authentication failure"  /* what su says (user/su.c) */
 
-/* Run it, through su unless we are root, giving `password` to su. The exit
-   code, or -1; and what it printed, without su's question. */
-static int run(const char *command, const char *password, char *said, size_t size) {
+static void send(int fd, const char *text) {
+    for (size_t left = strlen(text); left > 0; ) {
+        ssize_t n = write(fd, text, left);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return;                             /* it has ended: its exit code says more */
+        text += n;
+        left -= (size_t)n;
+    }
+}
+
+/* Run it, and give it these two texts to read (or NULL). */
+static int run(char *const argv[], const char *first, const char *second, char *said, size_t size) {
     int in[2], out[2], status;
     size_t length = 0;
     said[0] = '\0';
@@ -21,17 +30,16 @@ static int run(const char *command, const char *password, char *said, size_t siz
         dup2(in[0], 0);
         dup2(out[1], 1);
         dup2(out[1], 2);
-        if (geteuid() == 0) execl("/bin/sh", "sh", "-c", command, (char *)NULL);
-        else execl("/bin/su", "su", "-c", command, (char *)NULL);
+        execv(argv[0], argv);
         _exit(127);
     }
     close(in[0]);
     close(out[1]);
-    if (pid > 0 && password) {
+    if (pid > 0) {
         struct sigaction ignore = { .sa_handler = SIG_IGN }, before;
         sigaction(SIGPIPE, &ignore, &before);           /* su may have ended already */
-        write(in[1], password, strlen(password));
-        write(in[1], "\n", 1);
+        if (first) send(in[1], first);
+        if (second) send(in[1], second);
         sigaction(SIGPIPE, &before, NULL);
     }
     close(in[1]);
@@ -47,20 +55,33 @@ static int run(const char *command, const char *password, char *said, size_t siz
     close(out[0]);
     if (pid < 0) return -1;
     while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) return -1;
-    const char *question = "Password: ";
-    if (password && strncmp(said, question, strlen(question)) == 0) memmove(said, said + strlen(question), strlen(said + strlen(question)) + 1);
-    while (said[0] && said[strlen(said) - 1] == '\n') said[strlen(said) - 1] = '\0';
+    while (length > 0 && said[length - 1] == '\n') said[--length] = '\0';
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
+int admin_program(char *const argv[], const char *input, char *said, size_t size) {
+    return run(argv, input, NULL, said, size);
+}
+
 enum admin_result admin_run(struct ui *owner, const char *why, const char *command, char *said, size_t size) {
-    char password[UI_TEXT_MAX], text[400];
-    if (geteuid() == 0) return run(command, NULL, said, size) == 0 ? ADMIN_DONE : ADMIN_FAILED;
+    return admin_run_with(owner, why, command, NULL, said, size);
+}
+
+enum admin_result admin_run_with(struct ui *owner, const char *why, const char *command, const char *input,
+                                 char *said, size_t size) {
+    static const char question[] = "Password: ";        /* su's */
+    char password[UI_TEXT_MAX + 1], text[400];
+    char *const as_root[] = { "/bin/sh", "-c", (char *)command, NULL };
+    char *const with_su[] = { "/bin/su", "-c", (char *)command, NULL };
+    if (geteuid() == 0) return run(as_root, input, NULL, said, size) == 0 ? ADMIN_DONE : ADMIN_FAILED;
     for (bool again = false; ; again = true) {
         snprintf(text, sizeof(text), "%s%s Type root's password.", again ? "That was not root's password. " : "", why);
-        if (!dialog_password(owner, "Only root may do this", text, password, sizeof(password))) return ADMIN_CANCELLED;
-        int code = run(command, password, said, size);
+        if (!dialog_password(owner, "Only root may do this", text, password, UI_TEXT_MAX)) return ADMIN_CANCELLED;
+        strcat(password, "\n");
+        int code = run(with_su, password, input, said, size);
         memset(password, 0, sizeof(password));
+        size_t n = strlen(question);
+        if (strncmp(said, question, n) == 0) memmove(said, said + n, strlen(said + n) + 1);
         if (code == 0) return ADMIN_DONE;
         if (strstr(said, WRONG) == NULL) return ADMIN_FAILED;
     }

@@ -157,6 +157,35 @@ static void manifests(void) {
     check(!apps_for_file("/bin/sh", &app), "a program opens in nothing");
 }
 
+/* Which app opens what, with a home directory of its own for the choices. */
+static void defaults(void) {
+    struct app_info app, *all;
+    char kinds[40][APP_KIND_MAX], kind[APP_KIND_MAX];
+    int count, has_html = 0;
+    setenv("HOME", WORK, 1);
+    make_file(WORK "/page.HTML", "<p>text</p>\n", 0644);
+    make_file(WORK "/other.zzz", "text\n", 0644);
+    apps_kind(WORK "/page.HTML", kind);
+    check(strcmp(kind, ".html") == 0, "a kind is the ending, in small letters");
+    apps_kind("/etc", kind);
+    check(strcmp(kind, "folder") == 0, "or a folder");
+    all = apps_installed(&count);
+    int n = apps_kinds(all, count, kinds, 40);
+    for (int i = 0; i < n; i++) if (strcmp(kinds[i], ".html") == 0) has_html++;
+    check(n > 2 && strcmp(kinds[0], "folder") == 0 && strcmp(kinds[1], "text") == 0 && has_html == 1, "each kind that apps open, once");
+    free(all);
+    check(!apps_chosen(".html", &app) && apps_for_file(WORK "/page.HTML", &app) && strcmp(app.name, "browser") == 0, "no choice yet: the browser");
+    check(apps_choose(".html", "texteditor") == 0 && apps_for_file(WORK "/page.HTML", &app) && strcmp(app.name, "texteditor") == 0,
+          "the user's choice comes first");
+    check(apps_choose("text", "browser") == 0 && apps_for_file(WORK "/other.zzz", &app) && strcmp(app.name, "texteditor") == 0,
+          "but not for an app that does not open such files");
+    check(!apps_for_file("/bin/sh", &app), "which does not make a program text");
+    check(apps_choose(".html", "not-there") == 0 && apps_for_file(WORK "/page.HTML", &app) && strcmp(app.name, "browser") == 0,
+          "an app that is not there is no choice");
+    check(apps_choose(".html", NULL) == 0 && !apps_chosen(".html", &app) && apps_chosen("text", &app), "a choice can be taken back");
+    check(failed_with(apps_choose(".a = b", "browser"), EINVAL) && failed_with(apps_choose(".html", "a\nb"), EINVAL), "and holds nothing strange");
+}
+
 static bool cut_short(const char *from, const char *to, size_t length) {
     char part[1024];
     int in = open(from, O_RDONLY), out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -415,6 +444,7 @@ int main(int argc, char **argv) {
         close(memory);
         printf("Apps:\n");
         manifests();
+        apart(defaults);
         apart(packages);
         bad_paths();
         pictures();

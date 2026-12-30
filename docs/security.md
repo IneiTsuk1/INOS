@@ -80,7 +80,7 @@ The root disk comes with three accounts:
 | `guest` | 1000 | `guest` | `/home/guest` |
 | `nobody` | 65534 | locked | `/` |
 
-Change them with `passwd` (as root: `run passwd root`). They are there so
+Change them in Settings, Accounts, or with `passwd` (as root: `run passwd root`). They are there so
 the system can be tried; they are not secrets.
 
 ### Programs
@@ -91,6 +91,7 @@ the system can be tried; they are not secrets.
 | `su [-c CMD] [USER]` | Become USER (root if none): a shell, or one command. Set-user-id root |
 | `passwd [-l] [USER]` | Change your password (the old one first), or as root anyone's; `-l` locks |
 | `adduser NAME [FULL NAME]` | As root: a new account with the next free id from 1000, a group of its own and `/home/NAME`, locked until `passwd NAME` |
+| `deluser [-r] NAME` | As root: remove a person's account, if no program of theirs runs. `-r` deletes their files; without it they go to `/home/NAME.old`, which only root can open, so that the next user with that number does not get them |
 | `id [-u\|-g [-n]] [USER]`, `whoami` | Who you are |
 | `chmod MODE FILE...` | Octal (`4755`) or symbolic (`u+x`, `go-w`, `a=r`) |
 | `chown USER[:GROUP] FILE...` | By name or number |
