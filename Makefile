@@ -249,10 +249,10 @@ QEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(QEMUCPU) -smp 4 -device edu $(NIC) -m 2
 USER_CFLAGS := --target=x86_64-unknown-none-elf -std=gnu11 -O2 -Wall -Wextra \
                -ffreestanding -fstack-protector-strong -mstack-protector-guard=global \
                -fPIE -nostdlibinc \
-               -ffunction-sections -fdata-sections -Iuser -Iuser/lib -Iinclude
+               -ffunction-sections -fdata-sections -Iuser -Iuser/lib -Iuser/tls -Iinclude
 USER_PROGRAMS := $(filter-out start,$(basename $(notdir $(wildcard user/*.c))))
 USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
-USER_HEADERS := src/font8x16.h src/font8x16_more.h $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
+USER_HEADERS := src/font8x16.h src/font8x16_more.h user/tls/stream.h $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
 # A program too big for one file has a directory: user/desktop/*.c make /bin/desktop.
 DESKTOP_OBJECTS := $(patsubst user/desktop/%.c,user/build/desktop/%.o,$(wildcard user/desktop/*.c))
 USER_ELFS += user/build/desktop.elf
@@ -260,6 +260,68 @@ USER_ELFS += user/build/desktop.elf
 APP_PROGRAM_OBJECTS := $(patsubst user/app/%.c,user/build/app/%.o,$(wildcard user/app/*.c))
 USER_ELFS += user/build/app.elf
 LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*.c)) user/build/lib/rsa.o
+
+# TLS, for https (docs/tls.md): Mbed TLS 4.1, whose branch gets fixes until March
+# 2029, as one archive with user/tls/*.c, which is all that programs see of it.
+# Programs that do not use it get nothing of it. For a newer version: change
+# the number and the checksum, and add what the linker then misses to the list.
+MBEDTLS_VERSION := 4.1.2
+MBEDTLS_URL := https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$(MBEDTLS_VERSION)/mbedtls-$(MBEDTLS_VERSION).tar.bz2
+MBEDTLS_SHA := 392215e5e4846df04e2f4c4516079303bd73edde837d8f3e68fb4d4d7ddf0126
+MBEDTLS_FILES := $(addprefix tf-psa-crypto/drivers/builtin/src/,aes aesni bignum bignum_core block_cipher chacha20 \
+                chachapoly ecdsa ecp ecp_curves gcm poly1305 psa_crypto_aead psa_crypto_cipher psa_crypto_ecp \
+                psa_crypto_hash psa_crypto_mac psa_crypto_rsa psa_util_internal rsa rsa_alt_helpers sha256 sha512) \
+                $(addprefix tf-psa-crypto/utilities/,asn1parse asn1write base64 constant_time oid) \
+                $(addprefix tf-psa-crypto/extras/,md pk pk_ecc pk_rsa pk_wrap pkparse) \
+                $(addprefix tf-psa-crypto/platform/,platform_util threading) \
+                $(addprefix tf-psa-crypto/core/,psa_crypto psa_crypto_client psa_crypto_driver_wrappers_no_static \
+                psa_crypto_slot_management psa_util) \
+                $(addprefix library/,ssl_ciphersuites ssl_client ssl_msg ssl_tls ssl_tls12_client ssl_tls13_client \
+                ssl_tls13_generic ssl_tls13_keys x509 x509_crt x509_oid)
+MBEDTLS_PARTS := LICENSE include library tf-psa-crypto/include tf-psa-crypto/core tf-psa-crypto/dispatch tf-psa-crypto/extras \
+                 tf-psa-crypto/platform tf-psa-crypto/utilities tf-psa-crypto/drivers/builtin
+MBEDTLS := third_party/mbedtls-$(MBEDTLS_VERSION)
+$(MBEDTLS)/.fetched:
+	mkdir -p third_party
+	curl -fsSL --retry 5 -o $(MBEDTLS).tar.bz2 $(MBEDTLS_URL)
+	echo "$(MBEDTLS_SHA)  $(MBEDTLS).tar.bz2" | sha256sum -c -
+	tar -xjf $(MBEDTLS).tar.bz2 -C third_party $(addprefix mbedtls-$(MBEDTLS_VERSION)/,$(MBEDTLS_PARTS))
+	touch $@
+
+# The authorities that vouch for web sites: Mozilla's list, as the Python package
+# certifi carries it. /etc/certificates/mozilla.pem on the disk.
+CERTIFI_VERSION := 2026.11.20
+CERTIFI_URL := https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl
+CERTIFI_SHA := 7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
+CERTIFICATES := third_party/certificates-$(CERTIFI_VERSION)
+$(CERTIFICATES)/mozilla.pem:
+	mkdir -p $(CERTIFICATES)
+	curl -fsSL --retry 5 -o $(CERTIFICATES)/certifi.zip $(CERTIFI_URL)
+	echo "$(CERTIFI_SHA)  $(CERTIFICATES)/certifi.zip" | sha256sum -c -
+	python3 -c "import zipfile; z = zipfile.ZipFile('$(CERTIFICATES)/certifi.zip'); [open('$(CERTIFICATES)/' + to, 'wb').write(z.read(n)) for end, to in (('licenses/LICENSE', 'LICENSE'), ('certifi/cacert.pem', 'mozilla.pem')) for n in z.namelist() if n.endswith(end)]"
+
+.PHONY: tls-sources
+tls-sources: $(MBEDTLS)/.fetched $(CERTIFICATES)/mozilla.pem
+
+TLS_CFLAGS := $(USER_CFLAGS) '-DMBEDTLS_CONFIG_FILE="mbedtls_inos.h"' '-DTF_PSA_CRYPTO_CONFIG_FILE="crypto_inos.h"' \
+              $(addprefix -isystem $(MBEDTLS)/,include tf-psa-crypto/include tf-psa-crypto/drivers/builtin/include)
+MBEDTLS_CFLAGS := $(TLS_CFLAGS) -w $(addprefix -I$(MBEDTLS)/,library tf-psa-crypto/core tf-psa-crypto/dispatch \
+                  tf-psa-crypto/extras tf-psa-crypto/platform tf-psa-crypto/utilities \
+                  tf-psa-crypto/drivers/builtin/src)
+TLS_OBJECTS := $(patsubst user/tls/%.c,user/build/tls/%.o,$(wildcard user/tls/*.c)) \
+               $(patsubst %,user/build/tls/mbedtls/%.o,$(MBEDTLS_FILES))
+TLS_LIBRARY := user/build/libtls.a
+
+user/build/tls/mbedtls/%.o: $(MBEDTLS)/.fetched $(wildcard user/tls/*_inos.h) $(USER_HEADERS) Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(MBEDTLS_CFLAGS) -c $(MBEDTLS)/$*.c -o $@
+
+user/build/tls/%.o: user/tls/%.c $(MBEDTLS)/.fetched $(wildcard user/tls/*.h) $(USER_HEADERS) Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(TLS_CFLAGS) -c $< -o $@
+
+$(TLS_LIBRARY): $(TLS_OBJECTS)
+	ar rcs $@ $(TLS_OBJECTS)
 
 user/build/start.o: user/start.c $(USER_HEADERS) Makefile
 	@mkdir -p user/build
@@ -286,9 +348,9 @@ user/build/app/%.o: user/app/%.c user/app/app.h $(USER_HEADERS) Makefile
 	@mkdir -p user/build/app
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/build/app.elf: $(APP_PROGRAM_OBJECTS) user/build/start.o $(LIBC_OBJECTS) user/linker.ld
+user/build/app.elf: $(APP_PROGRAM_OBJECTS) user/build/start.o $(LIBC_OBJECTS) $(TLS_LIBRARY) user/linker.ld
 	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
-	      user/build/start.o $(APP_PROGRAM_OBJECTS) $(LIBC_OBJECTS) -o $@
+	      user/build/start.o $(APP_PROGRAM_OBJECTS) $(LIBC_OBJECTS) $(TLS_LIBRARY) -o $@
 
 # Apps (docs/apps.md): user/apps/NAME/*.c make user/build/apps/NAME.elf, which
 # goes on the disk as /apps/NAME/app.elf, with the manifest and an icon beside
@@ -310,9 +372,9 @@ user/build/packages/%.o: user/packages/%.c $(wildcard user/packages/*/*.h) $(USE
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 .SECONDEXPANSION:
-$(APP_ELFS) $(patsubst %,user/build/apps/%.elf,$(PACKAGES)): user/build/apps/%.elf: $$(call APP_OBJECTS,%) user/build/start.o $(LIBC_OBJECTS) user/linker.ld
+$(APP_ELFS) $(patsubst %,user/build/apps/%.elf,$(PACKAGES)): user/build/apps/%.elf: $$(call APP_OBJECTS,%) user/build/start.o $(LIBC_OBJECTS) $(TLS_LIBRARY) user/linker.ld
 	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
-	      user/build/start.o $(call APP_OBJECTS,$*) $(LIBC_OBJECTS) -o $@
+	      user/build/start.o $(call APP_OBJECTS,$*) $(LIBC_OBJECTS) $(TLS_LIBRARY) -o $@
 
 build/packages/%.app: user/build/apps/%.elf build/icons/%.bmp user/packages/%/manifest
 	rm -rf build/packages/$* && mkdir -p build/packages/$*
@@ -376,9 +438,9 @@ user/build/lua.o: third_party/lua/.fetched $(USER_HEADERS)
 	@mkdir -p user/build
 	$(CC) $(USER_CFLAGS) -Wno-unused-parameter -DLUA_USE_POSIX -c third_party/lua/onelua.c -o $@
 
-user/build/%.elf: user/build/%.o user/build/start.o $(LIBC_OBJECTS) user/linker.ld
+user/build/%.elf: user/build/%.o user/build/start.o $(LIBC_OBJECTS) $(TLS_LIBRARY) user/linker.ld
 	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
-	      user/build/start.o $< $(LIBC_OBJECTS) -o $@
+	      user/build/start.o $< $(LIBC_OBJECTS) $(TLS_LIBRARY) -o $@
 
 DISK_FILES := $(shell find disk -type f)
 ROOT_FILES := $(shell find root -type f)
@@ -406,7 +468,7 @@ build/wallpapers/%.bmp: tools/make_wallpaper.py
 	@mkdir -p build/wallpapers
 	python3 tools/make_wallpaper.py $* $@
 
-root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/index build/test-packages/done $(wildcard user/apps/*/manifest) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf tools/make_icons.py $(WALLPAPERS) $(MODULES) $(TEST_MODULES)
+root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/index build/test-packages/done $(wildcard user/apps/*/manifest) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf $(CERTIFICATES)/mozilla.pem tools/make_icons.py $(WALLPAPERS) $(MODULES) $(TEST_MODULES)
 	rm -rf build/root root.img
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
 	         build/root/root build/root/home/guest
@@ -425,6 +487,8 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/in
 	mkdir -p build/root/lib/modules build/root/tests/modules
 	cp $(MODULES) build/root/lib/modules/
 	cp $(TEST_MODULES) build/root/tests/modules/
+	mkdir -p build/root/etc/certificates
+	cp $(CERTIFICATES)/mozilla.pem build/root/etc/certificates/mozilla.pem
 	mkdir -p build/root/sounds build/root/fonts build/root/icons
 	mkdir -p build/root/pictures/wallpapers
 	cp $(WALLPAPERS) build/root/pictures/wallpapers/
@@ -655,13 +719,13 @@ abi:
 # computer with the address and undefined-behaviour sanitizers, and run. Two
 # programs, because the kernel and the C library both have a memcpy. Their
 # symbols get "inos_" in front, so they do not replace the host's own.
-UNIT_KERNEL := rsa path match vars string print partition manifest caps perm usercopy reserve klog log mix
+UNIT_KERNEL := rsa path match vars string print partition manifest caps perm usercopy reserve klog log mix chacha
 UNIT_LIBC := printf strtod scanf malloc utf8 sha256 crypt string stdlib servicelist time inflate math getopt undo log
 UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Iinclude \
                -ffunction-sections -fdata-sections -fno-omit-frame-pointer \
                -fsanitize=address,undefined -fno-sanitize-recover=undefined
-UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_usercopy test_rsa test_reserve test_log test_mix)
-UNIT_LIBC_OBJECTS := $(patsubst %,build/unit/libc/%.o,$(UNIT_LIBC) test_libc)
+UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_usercopy test_rsa test_reserve test_log test_mix test_random)
+UNIT_LIBC_OBJECTS := $(patsubst %,build/unit/libc/%.o,$(UNIT_LIBC) test_libc test_url)
 UNIT_HEADERS := $(wildcard tests/unit/*.h src/*.h user/lib/*.h user/lib/sys/*.h include/inos/*.h) Makefile
 
 build/unit/kernel/%.o: src/%.c $(UNIT_HEADERS)
@@ -676,7 +740,7 @@ build/unit/libc/%.o: user/lib/%.c $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc -Iuser -Iuser/lib -c $< -o $@
 
-build/unit/libc/%.o: tests/unit/%.c $(UNIT_HEADERS)
+build/unit/libc/%.o: tests/unit/%.c user/apps/browser/url.c user/apps/browser/url.h $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc -Iuser -Iuser/lib -c $< -o $@
 
@@ -706,7 +770,7 @@ unit: build/unit/test-kernel build/unit/test-libc
 	build/unit/test-libc
 
 # Static analysis (item 79): what is new in it is an error.
-analyze: src/font8x16.h src/font8x16_more.h src/module_key.h src/module_abi.h
-	ANALYZE_CFLAGS="$(CFLAGS) -Isrc" ANALYZE_USER_CFLAGS="$(USER_CFLAGS)" tests/analyze.sh $(ANALYZE_FILES)
+analyze: src/font8x16.h src/font8x16_more.h src/module_key.h src/module_abi.h $(MBEDTLS)/.fetched
+	ANALYZE_CFLAGS="$(CFLAGS) -Isrc" ANALYZE_USER_CFLAGS="$(USER_CFLAGS)" ANALYZE_TLS_CFLAGS='$(subst ',,$(TLS_CFLAGS))' tests/analyze.sh $(ANALYZE_FILES)
 clean:
 	rm -rf build myos.iso test.iso secure.iso user/build src/module_key.h src/module_abi.h

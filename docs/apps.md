@@ -187,12 +187,14 @@ It may read files (`files-read`), and so what its user's programs said; the kern
 
 ## Web Browser
 
-`user/apps/browser`: pages from `http://` addresses, and `.html` files. It shows their text, links, lists and pictures
+`user/apps/browser`: pages from `https://` and `http://` addresses, and `.html` files. It shows their text, links, lists and pictures
 (PNG and BMP), in the desktop's colours.
 
 - **Keys:** Ctrl+L goes to the address; Alt+Left and Right, or Backspace, go back and forward; Ctrl+R fetches the page
   again; Esc stops; Ctrl with +, - and 0 changes the size of the text; the arrows, Page Up and Down, Space, Home and End scroll.
-- **Not yet:** `https`, which most web sites need (inos has no TLS), style sheets, forms, JPEG and GIF pictures, and columns that
+- **https:** a page is only shown if the server proves who it is ([tls.md](tls.md)). An address without `http://` or `https://`
+  is tried with `https` first.
+- **Not yet:** style sheets, forms, JPEG and GIF pictures, and columns that
   line up in tables: the cells of a row stand one after the other.
 - **Never:** a page's programs do not run, cookies are not kept or sent, and a server is told only `User-Agent: inos`. A page
   from the web cannot open files on this computer, also not when its server sends the browser on to one.

@@ -43,10 +43,10 @@ one. NAME is what people see: "Signed by inos". Delete the file, and nothing wit
 
 ```
 inos = /packages
-games = http://example.com/inos
+games = https://example.com/inos
 ```
 
-A place is a folder or an `http://` address. It has packages, and a file `index` that lists them.
+A place is a folder, or an `https://` or `http://` address. It has packages, and a file `index` that lists them.
 The key for both is `/etc/app-keys/NAME.pub`, with the name from the line. It does not matter that `http` can be
 read and changed on the way: what was changed does not fit its signature.
 

@@ -1,8 +1,8 @@
 /* Getting files from where a catalogue is: a folder, or a web server. Nothing
    that comes is trusted here: whoever asked checks the signature. So plain
-   http will do. */
+   http will do; with https nobody on the way sees what is fetched either. */
 #include "app.h"
-#include "net.h"
+#include "stream.h"
 
 #define QUIET_MS 15000                  /* a server that says nothing for so long: give up */
 #define HEAD_MAX 8192
@@ -41,10 +41,12 @@ static const char *copy_from(const char *path, struct sink *out) {
 
 /* ---- HTTP (RFC 9112), as little of it as this needs --------------------------------------- */
 
-/* "HOST:PORT/PATH", which came after "http://". */
-static bool take_apart(const char *address, char *host, size_t host_size, uint16_t *port, const char **path) {
+/* "https://HOST:PORT/PATH". */
+static bool take_apart(const char *address, bool *secure, char *host, size_t host_size, int *port, const char **path) {
+    *secure = strncmp(address, "https://", 8) == 0;
+    address += *secure ? 8 : 7;
     size_t n = strcspn(address, ":/");
-    uint64_t number = 80;
+    uint64_t number = *secure ? 443 : 80;
     if (n == 0 || n >= host_size) return false;
     snprintf(host, host_size, "%.*s", (int)n, address);
     address += n;
@@ -55,7 +57,7 @@ static bool take_apart(const char *address, char *host, size_t host_size, uint16
         address = end;
     }
     if (*address != '\0' && *address != '/') return false;
-    *port = (uint16_t)number;
+    *port = (int)number;
     *path = address;
     return true;
 }
@@ -76,13 +78,13 @@ static bool content_length(const char *head, uint64_t *out) {
     return false;
 }
 
-static const char *read_answer(int s, struct sink *out) {
+static const char *read_answer(struct stream *s, struct sink *out) {
     static char buffer[HEAD_MAX + 1], problem[48];
     size_t length = 0, head = 0;
     uint64_t wanted = 0;
     int status = 0;
     while (head == 0) {
-        ssize_t n = length < HEAD_MAX ? read(s, buffer + length, HEAD_MAX - length) : 0;
+        ssize_t n = length < HEAD_MAX ? stream_read(s, buffer + length, HEAD_MAX - length, QUIET_MS) : 0;
         if (n <= 0) return "the server does not answer as a web server does";
         length += (size_t)n;
         head = head_length(buffer, length);
@@ -104,8 +106,8 @@ static const char *read_answer(int s, struct sink *out) {
     if (wrong == NULL) wrong = put(out, start, first);
     free(start);
     while (wrong == NULL && (!sized || got < wanted)) {
-        ssize_t n = read(s, buffer, HEAD_MAX);
-        if (n < 0) return errno == EAGAIN || errno == ETIMEDOUT ? "the server stopped in the middle" : strerror(errno);
+        ssize_t n = stream_read(s, buffer, HEAD_MAX, QUIET_MS);
+        if (n < 0) return n == STREAM_QUIET ? "the server stopped in the middle" : "the connection was broken";
         if (n == 0) break;
         got += (uint64_t)n;
         wrong = put(out, buffer, (size_t)n);
@@ -115,38 +117,39 @@ static const char *read_answer(int s, struct sink *out) {
 }
 
 static const char *get(const char *address, const char *file, struct sink *out) {
+    static char why[200];
     char host[128], request[600];
-    const char *path;
-    struct net_address to;
-    uint16_t port;
-    if (!take_apart(address, host, sizeof(host), &port, &path)) return "its address is not http://HOST/PATH";
-    const char *problem = resolve_address(host, &to);
-    if (problem) return problem;
-    to.port = port;
+    const char *path, *problem = NULL;
+    bool secure;
+    int port;
+    if (!take_apart(address, &secure, host, sizeof(host), &port, &path)) return "its address is not https://HOST/PATH";
     size_t n = strlen(path);
     while (n > 0 && path[n - 1] == '/') n--;
     /* HTTP/1.0: the server closes at the end, and sends the file in one piece. */
     int length = snprintf(request, sizeof(request), "GET %.*s/%s HTTP/1.0\r\nHost: %s\r\nUser-Agent: inos\r\n\r\n",
                           (int)n, path, file, host);
     if (length >= (int)sizeof(request)) return strerror(ENAMETOOLONG);
-    int s = socket(SOCKET_TCP);
-    if (s < 0) return strerror(errno);
-    timeout(s, QUIET_MS);
-    if (connect(s, &to) < 0) problem = "the server does not answer";
-    else if (write(s, request, (size_t)length) != length) problem = "the connection was broken";
+    struct stream *s = stream_open(host, port, secure, NULL, why, sizeof(why), NULL);
+    if (s == NULL) {
+        size_t end = strlen(why);               /* it becomes part of a sentence */
+        if (end > 0 && why[end - 1] == '.') why[end - 1] = '\0';
+        return why;
+    }
+    if (!stream_write(s, request, (size_t)length)) problem = "the connection was broken";
     else problem = read_answer(s, out);
-    close(s);
+    stream_close(s);
     return problem;
 }
 
 const char *fetch(const char *place, const char *file, const char *to, uint64_t most) {
-    static const char http[] = "http://";
     char path[PATH_MAX];
     const char *problem;
-    if (place[0] != '/' && strncmp(place, http, strlen(http)) != 0) return "its place is neither a folder nor http://";
+    if (place[0] != '/' && strncmp(place, "http://", 7) != 0 && strncmp(place, "https://", 8) != 0) {
+        return "its place is neither a folder nor https:// or http://";
+    }
     struct sink out = { open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644), most };
     if (out.fd < 0) return strerror(errno);
-    if (place[0] != '/') problem = get(place + strlen(http), file, &out);
+    if (place[0] != '/') problem = get(place, file, &out);
     else if (snprintf(path, sizeof(path), "%s/%s", place, file) >= (int)sizeof(path)) problem = strerror(ENAMETOOLONG);
     else problem = copy_from(path, &out);
     if (close(out.fd) < 0 && problem == NULL) problem = strerror(errno);

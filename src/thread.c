@@ -1,4 +1,5 @@
 #include <stdbool.h>
+#include "random.h"
 #include "thread.h"
 #include "caps.h"
 #include "fpu.h"
@@ -374,7 +375,7 @@ static struct thread *new_thread(const char *name, void (*entry)(void *), void *
     t->cpu = cpu_current()->index;
     t->affinity = ALL_CPUS;
     t->lent_rank = RANK_NONE;
-    t->stack_canary = canary_new();       /* its own secret (step 40) */
+    t->stack_canary = random_u64() & ~0xFFull;   /* its own secret (step 40), as canary_new makes them */
 
     /* Build the stack so that switch_context's pops and ret "return" into
        thread_entry. From the top down: a fake return address (never used),

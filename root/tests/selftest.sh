@@ -513,6 +513,9 @@ ping ::1 1
 ping fec0::2 1
 cat /proc/neighbours | grep "10.0.2.2"
 run nettest
+# Random numbers good enough for keys, and https with servers that do not speak it
+random | grep "Random numbers: strong"
+run tlstest
 # TCP on a line that loses and reorders packets: every byte still arrives
 badline 3 3
 run nettest bulk 1
