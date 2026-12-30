@@ -264,7 +264,7 @@ static bool child_matches(struct child_status *st, int64_t id, int my_group) {
     if (id > 0) return st->id == id;
     if (id == -1) return true;
     int group = st->done ? st->pgid : thread_pgid_of(st->id);
-    return group == (id == 0 ? my_group : (int)-id);
+    return id == 0 ? group == my_group : -(int64_t)group == id;     /* -id could overflow */
 }
 
 /* The POSIX wait status for an ended child. */
