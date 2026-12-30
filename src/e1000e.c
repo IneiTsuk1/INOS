@@ -1,15 +1,15 @@
 #include "e1000e.h"
-#include "devguard.h"
-#include "devices.h"
 #include "dma.h"
 #include "ip.h"
 #include "msix.h"
 #include "net.h"
+#include "netdev.h"
 #include "memory.h"
 #include "print.h"
 #include "random.h"
 #include "string.h"
 #include "lock.h"
+#include "inos/errno.h"
 
 /* More of the card's registers (Intel 82574 datasheet, chapter 10). */
 #define REG_CTRL   0x0000
@@ -125,6 +125,7 @@ struct rx_queue {
 
 static volatile uint32_t *regs;
 static struct device_guard *guard;
+static volatile bool ready;         /* the rings are there: interrupts are looked at */
 static volatile bool lost;          /* it was cut off */
 static struct rx_queue rx[E1000E_RX_QUEUES];
 static uint64_t dropped, received_bad;
@@ -157,101 +158,25 @@ static void init_scaling(void) {
     reg_write(REG_MRQC, MRQC_ENABLE | MRQC_HASHES);
 }
 
-/* The card was cut off. From here on it is as if there were none; what it had
-   still to send nobody will. */
-static void card_lost(void *arg) {
-    (void)arg;
-    devices_changed();
-    lock_acquire(&tx_lock);
-    lost = true;
-    for (uint32_t i = 0; i < RING_SIZE; i++) {
-        packet_free(tx_packets[i]);
-        tx_packets[i] = NULL;
-    }
-    tx_clean = tx_next;
-    while (tx_first != NULL) {
-        struct packet *p = tx_first;
-        tx_first = p->next;
-        packet_free(p);
-    }
-    tx_waiting = 0;
-    lock_release(&tx_lock);
-    kprintf_error("e1000e: going on without a network card\n");
+static bool in_use(void) {
+    return ready && !lost;
 }
 
-bool e1000e_init(void) {
-    regs = msix_card_registers();
-    if (regs == NULL) return false;
-    guard = msix_card_guard();
-
-    uint64_t rx_phys[E1000E_RX_QUEUES], tx_phys;
-    tx_ring = dma_alloc(guard, 1, PAGE_SIZE, &tx_phys);
-    if (tx_ring == NULL || !packet_let_reach(guard)) return false;
-    for (int n = 0; n < E1000E_RX_QUEUES; n++) {
-        rx[n].ring = dma_alloc(guard, 1, PAGE_SIZE, &rx_phys[n]);
-        if (rx[n].ring == NULL) return false;
-        for (uint32_t i = 0; i < RING_SIZE; i++) {
-            struct packet *p = packet_alloc_receive();
-            if (p == NULL) return false;
-            rx_give(&rx[n], i, p);
-        }
-    }
-
-    reg_write(REG_CTRL, reg_read(REG_CTRL) | CTRL_SLU);
-    for (uint32_t i = 0; i < 128; i++) reg_write(REG_MTA + 4 * i, 0);
-
-    /* Receive: the card owns every descriptor from head up to, but not
-       including, tail. Giving it all but one leaves head == tail meaning
-       "empty", never "full". */
-    reg_write(REG_RFCTL, reg_read(REG_RFCTL) | RFCTL_EXTEN);
-    init_scaling();
-    for (uint32_t n = 0; n < E1000E_RX_QUEUES; n++) {
-        reg_write(REG_RDBAL + n * RX_QUEUE, (uint32_t)rx_phys[n]);
-        reg_write(REG_RDBAH + n * RX_QUEUE, (uint32_t)(rx_phys[n] >> 32));
-        reg_write(REG_RDLEN + n * RX_QUEUE, RING_SIZE * sizeof(union rx_desc));
-        reg_write(REG_RDH + n * RX_QUEUE, 0);
-    }
-    reg_write(REG_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
-    for (uint32_t n = 0; n < E1000E_RX_QUEUES; n++) {
-        rx[n].returned = RING_SIZE - 1;
-        reg_write(REG_RDT + n * RX_QUEUE, RING_SIZE - 1);
-    }
-
-    /* Transmit: empty, head == tail. We add frames at the tail. */
-    reg_write(REG_TDBAL, (uint32_t)tx_phys);
-    reg_write(REG_TDBAH, (uint32_t)(tx_phys >> 32));
-    reg_write(REG_TDLEN, RING_SIZE * sizeof(union tx_desc));
-    reg_write(REG_TDH, 0);
-    reg_write(REG_TDT, 0);
-    /* We look for ourselves which frames have been sent, when we need the
-       room: no interrupt for each. */
-    reg_write(REG_IMC, TX_CAUSE);
-    /* Collision threshold 15 and distance 63 (bits 4-11 and 12-21) only
-       matter on half-duplex links, but the datasheet asks for them. */
-    reg_write(REG_TCTL, TCTL_EN | TCTL_PSP | (15u << 4) | (63u << 12));
-    /* Gaps between frames: Linux's e1000e uses 8, 8 and 6 on copper. */
-    reg_write(REG_TIPG, 8 | (8u << 10) | (6u << 20));
-    guard_on_cut(guard, card_lost, NULL);
-    return true;
+static bool link_up(struct netdev *n) {
+    (void)n;
+    return (reg_read(REG_STATUS) & 2) != 0;
 }
 
-bool e1000e_present(void) {
-    return regs != NULL && !lost && rx[E1000E_RX_QUEUES - 1].returned != 0;
-}
-
-bool e1000e_link_up(void) {
-    return !lost && (reg_read(REG_STATUS) & 2) != 0;
-}
-
-void e1000e_mac(uint8_t mac[6]) {
+/* The card's MAC address, which QEMU puts in receive address 0. */
+static void read_mac(uint8_t mac[6]) {
     uint32_t low = reg_read(REG_RAL0), high = reg_read(REG_RAH0);
     for (int i = 0; i < 4; i++) mac[i] = low >> (8 * i);
     mac[4] = high;
     mac[5] = high >> 8;
 }
 
-void e1000e_accept_multicast(const uint8_t mac[6]) {
-    if (!e1000e_present()) return;
+static void accept_multicast(struct netdev *n, const uint8_t mac[6]) {
+    (void)n;
     /* A 12-bit hash: the top bits of the address (datasheet, 7.1.1.3). It
        lets some others through as well; ipv6.c looks at the real address. */
     uint32_t hash = ((uint32_t)mac[5] << 4 | mac[4] >> 4) & 0xFFF;
@@ -319,11 +244,8 @@ static void tx_tell(void) {
     reg_write(REG_TDT, tx_next);                /* "there is more to send" */
 }
 
-bool e1000e_send(struct packet *p) {
-    if (!e1000e_present() || p->length > FRAME_MAX) {
-        packet_free(p);
-        return false;
-    }
+static bool send(struct netdev *n, struct packet *p) {
+    (void)n;
     lock_acquire(&tx_lock);
     if (lost) {
         lock_release(&tx_lock);
@@ -356,7 +278,7 @@ bool e1000e_send(struct packet *p) {
 }
 
 void e1000e_transmit_interrupt(void) {
-    if (!e1000e_present()) return;
+    if (!in_use()) return;
     lock_acquire(&tx_lock);
     tx_reclaim();
     bool any = false;
@@ -374,7 +296,8 @@ void e1000e_transmit_interrupt(void) {
 
 /* ---- Receiving ---------------------------------------------------------------- */
 
-int e1000e_receive(int queue, void (*deliver)(struct packet *p)) {
+static int receive(struct netdev *n, int queue, void (*deliver)(struct packet *p)) {
+    (void)n;
     struct rx_queue *q = &rx[queue];
     int count = 0;
     /* Only this queue's net thread calls this, so no lock. */
@@ -413,7 +336,8 @@ int e1000e_receive(int queue, void (*deliver)(struct packet *p)) {
     return count;
 }
 
-bool e1000e_receive_done(int queue) {
+static bool receive_done(struct netdev *n, int queue) {
+    (void)n;
     struct rx_queue *q = &rx[queue];
     reg_write(REG_IMS, rx_cause[queue]);
     /* One that came just before may have been counted as told already. */
@@ -423,24 +347,118 @@ bool e1000e_receive_done(int queue) {
 }
 
 void e1000e_receive_interrupt(int queue) {
-    if (!e1000e_present()) return;
-    reg_write(REG_IMC, rx_cause[queue]);        /* quiet, until e1000e_receive_done */
+    if (!in_use()) return;
+    reg_write(REG_IMC, rx_cause[queue]);        /* quiet, until receive_done */
     rx[queue].interrupts++;
     net_wake(queue);                            /* let its net thread do the work */
 }
 
-void e1000e_counts(uint64_t *s, uint64_t *r, uint64_t *d) {
-    *s = sent;
-    *r = 0;
-    for (int i = 0; i < E1000E_RX_QUEUES; i++) *r += rx[i].frames;
-    *d = dropped + received_bad;
-}
-
-void e1000e_stats(struct e1000e_stats *out) {
+static void stats(struct netdev *n, struct netdev_stats *out) {
+    (void)n;
+    out->sent = sent;
+    out->dropped = dropped + received_bad;
+    out->checksums = checksums;
+    out->waited = waited;
     for (int i = 0; i < E1000E_RX_QUEUES; i++) {
+        out->received += rx[i].frames;
         out->queue_frames[i] = rx[i].frames;
         out->queue_interrupts[i] = rx[i].interrupts;
     }
-    out->checksums = checksums;
-    out->waited = waited;
 }
+
+/* ---- Starting ----------------------------------------------------------------- */
+
+static const struct netdev_ops ops = {
+    .link_up = link_up, .accept_multicast = accept_multicast, .send = send,
+    .receive = receive, .receive_done = receive_done, .stats = stats,
+};
+static struct netdev card = { .model = "Intel 82574L", .queues = E1000E_RX_QUEUES, .ops = &ops };
+
+/* The card was cut off. From here on it is as if there were none; what it had
+   still to send nobody will. */
+static void card_lost(struct device *d) {
+    (void)d;
+    netdev_lost(&card);
+    lock_acquire(&tx_lock);
+    lost = true;
+    for (uint32_t i = 0; i < RING_SIZE; i++) {
+        packet_free(tx_packets[i]);
+        tx_packets[i] = NULL;
+    }
+    tx_clean = tx_next;
+    while (tx_first != NULL) {
+        struct packet *p = tx_first;
+        tx_first = p->next;
+        packet_free(p);
+    }
+    tx_waiting = 0;
+    lock_release(&tx_lock);
+    kprintf_error("e1000e: going on without a network card\n");
+}
+
+static int probe(struct device *d) {
+    if (guard != NULL || netdev_present()) return -ENODEV;     /* one card is all that this file and net.c know */
+    if (!msix_init(d)) return -EIO;
+    regs = msix_card_registers();
+    guard = d->guard;
+
+    uint64_t rx_phys[E1000E_RX_QUEUES], tx_phys;
+    tx_ring = dma_alloc(guard, 1, PAGE_SIZE, &tx_phys);
+    if (tx_ring == NULL || !packet_let_reach(guard)) return -ENOMEM;
+    for (int n = 0; n < E1000E_RX_QUEUES; n++) {
+        rx[n].ring = dma_alloc(guard, 1, PAGE_SIZE, &rx_phys[n]);
+        if (rx[n].ring == NULL) return -ENOMEM;
+        for (uint32_t i = 0; i < RING_SIZE; i++) {
+            struct packet *p = packet_alloc_receive();
+            if (p == NULL) return -ENOMEM;
+            rx_give(&rx[n], i, p);
+        }
+    }
+
+    reg_write(REG_CTRL, reg_read(REG_CTRL) | CTRL_SLU);
+    for (uint32_t i = 0; i < 128; i++) reg_write(REG_MTA + 4 * i, 0);
+
+    /* Receive: the card owns every descriptor from head up to, but not
+       including, tail. Giving it all but one leaves head == tail meaning
+       "empty", never "full". */
+    reg_write(REG_RFCTL, reg_read(REG_RFCTL) | RFCTL_EXTEN);
+    init_scaling();
+    for (uint32_t n = 0; n < E1000E_RX_QUEUES; n++) {
+        reg_write(REG_RDBAL + n * RX_QUEUE, (uint32_t)rx_phys[n]);
+        reg_write(REG_RDBAH + n * RX_QUEUE, (uint32_t)(rx_phys[n] >> 32));
+        reg_write(REG_RDLEN + n * RX_QUEUE, RING_SIZE * sizeof(union rx_desc));
+        reg_write(REG_RDH + n * RX_QUEUE, 0);
+    }
+    reg_write(REG_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
+    for (uint32_t n = 0; n < E1000E_RX_QUEUES; n++) {
+        rx[n].returned = RING_SIZE - 1;
+        reg_write(REG_RDT + n * RX_QUEUE, RING_SIZE - 1);
+    }
+
+    /* Transmit: empty, head == tail. We add frames at the tail. */
+    reg_write(REG_TDBAL, (uint32_t)tx_phys);
+    reg_write(REG_TDBAH, (uint32_t)(tx_phys >> 32));
+    reg_write(REG_TDLEN, RING_SIZE * sizeof(union tx_desc));
+    reg_write(REG_TDH, 0);
+    reg_write(REG_TDT, 0);
+    /* We look for ourselves which frames have been sent, when we need the
+       room: no interrupt for each. */
+    reg_write(REG_IMC, TX_CAUSE);
+    /* Collision threshold 15 and distance 63 (bits 4-11 and 12-21) only
+       matter on half-duplex links, but the datasheet asks for them. */
+    reg_write(REG_TCTL, TCTL_EN | TCTL_PSP | (15u << 4) | (63u << 12));
+    /* Gaps between frames: Linux's e1000e uses 8, 8 and 6 on copper. */
+    reg_write(REG_TIPG, 8 | (8u << 10) | (6u << 20));
+    read_mac(card.mac);
+    if (!netdev_add(&card)) return -EBUSY;
+    ready = true;
+    return 0;
+}
+
+static const struct driver_match matches[] = { MATCH_ID(0x8086, 0x10d3), { 0 } };    /* the 82574L */
+
+const struct driver e1000e_driver = {
+    .name = "e1000e", .class = DRIVER_NETWORK, .needs = DRIVER_REGISTERS | DRIVER_DMA | DRIVER_INTERRUPTS,
+    .matches = matches, .probe = probe, .lost = card_lost,
+};
+

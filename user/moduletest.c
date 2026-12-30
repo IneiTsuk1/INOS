@@ -8,6 +8,7 @@
 #define COPY   "/tmp/moduletest.ko"
 #define GUEST  1000
 #define ROUNDS 30
+#define DRIVER_ROUNDS 40
 #define TRAILER 16                      /* struct modsig_trailer */
 #define SIGNATURE 384                   /* RSA-3072 */
 
@@ -158,6 +159,15 @@ int main(void) {
     }
     unsigned long after = free_memory();
     check("load and unload, many times", ok);
+    check("nothing is lost", after + 256 * 1024 >= before);
+
+    before = free_memory();
+    ok = true;
+    for (int i = 0; i < DRIVER_ROUNDS; i++) {
+        ok = ok && module_load(TESTS "edudriver.ko") == 0 && module_unload("edudriver") == 0;
+    }
+    after = free_memory();
+    check("a driver, many times", ok);                  /* more often than there are vectors */
     check("nothing is lost", after + 256 * 1024 >= before);
 
     if (!loaded("parts")) check("data, zeros, constants and pointers", module_load(TESTS "parts.ko") == 0);

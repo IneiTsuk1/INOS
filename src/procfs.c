@@ -6,7 +6,7 @@
 #include "cpu_features.h"
 #include "devices.h"
 #include "dhcp.h"
-#include "e1000e.h"
+#include "netdev.h"
 #include "heap.h"
 #include "idt.h"
 #include "journal.h"
@@ -236,14 +236,14 @@ static void show_net(int pid) {
 static void show_netcard(int pid) {
     (void)pid;
     char text[18];
-    uint64_t sent, received, dropped;
-    if (!e1000e_present()) return;
-    e1000e_counts(&sent, &received, &dropped);
+    struct netdev_stats card;
+    if (!netdev_present()) return;
+    netdev_stats(&card);
     kprintf("MAC:      %s\n", mac_text(net.mac, text));
-    kprintf("Link:     %s\n", e1000e_link_up() ? "up" : "down");
+    kprintf("Link:     %s\n", netdev_link_up() ? "up" : "down");
     kprintf("Lease:    %u s\n", net.lease_seconds);
     kprintf("Left:     %u s\n", dhcp_seconds_left());
-    kprintf("Sent:     %lu\nReceived: %lu\nDropped:  %lu\n", sent, received, dropped);
+    kprintf("Sent:     %lu\nReceived: %lu\nDropped:  %lu\n", card.sent, card.received, card.dropped);
 }
 
 /* Every TCP connection and UDP port, for netstat: PROTOCOL LOCAL REMOTE STATE,

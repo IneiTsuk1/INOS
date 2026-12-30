@@ -1,15 +1,11 @@
 #include <stddef.h>
 #include "msix.h"
-#include "devguard.h"
-#include "pci.h"
+#include "driver.h"
 #include "cpu.h"
 #include "lapic.h"
 #include "timer.h"
 #include "print.h"
 #include "e1000e.h"
-
-#define E1000E_VENDOR 0x8086
-#define E1000E_DEVICE 0x10d3        /* the Intel 82574L */
 
 /* Card registers, in BAR 0 (Intel 82574 datasheet, chapter 10). */
 #define REG_CTRL  0x0000            /* bit 26: reset the card               */
@@ -40,7 +36,6 @@ struct msix_entry {
 };
 
 static struct pci_device card;
-static struct device_guard *guard;
 static volatile uint32_t *regs;
 static volatile struct msix_entry *table;
 static int target[MSIX_QUEUES];
@@ -63,8 +58,8 @@ static void program_entry(int queue, int cpu) {
     target[queue] = cpu;
 }
 
-bool msix_init(void) {
-    if (!pci_find_id(E1000E_VENDOR, E1000E_DEVICE, &card)) return false;
+bool msix_init(struct device *d) {
+    card = d->pci;
     uint8_t cap = pci_find_capability(&card, PCI_CAP_MSIX);
     if (cap == 0) return false;
 
@@ -74,17 +69,15 @@ bool msix_init(void) {
     uint32_t entries = ((control >> 16) & 0x7FF) + 1;       /* table size - 1, in bits 0-10 */
     if (entries < MSIX_QUEUES) return false;
 
-    guard = guard_add(&card, "e1000e");
-    if (guard == NULL) return false;
+    device_enable(d);
     uint32_t command = pci_read32(card.bus, card.device, card.function, 0x04);
-    pci_write32(card.bus, card.device, card.function, 0x04,
-                command | (1u << 1) | (1u << 2) | (1u << 10));  /* memory, bus master, no INTx */
+    pci_write32(card.bus, card.device, card.function, 0x04, (command & 0xFFFF) | (1u << 10));   /* no INTx */
 
     /* All 128 KiB of registers: the packet rings and the MAC address are
        far past the first page (step 46). */
-    regs = pci_map_bar(&card, 0, 0, 0x20000);
+    regs = device_map_bar(d, 0, 0, 0x20000);
     if (regs == NULL) return false;
-    table = pci_map_bar(&card, (int)(table_info & 7), table_info & ~7u, entries * sizeof(struct msix_entry));
+    table = device_map_bar(d, (int)(table_info & 7), table_info & ~7u, entries * sizeof(struct msix_entry));
     if (table == NULL) return false;
 
     /* Reset the card: the firmware may have used it. */
@@ -133,10 +126,6 @@ bool msix_route(int queue, int cpu) {
 
 volatile uint32_t *msix_card_registers(void) {
     return table != NULL ? regs : NULL;
-}
-
-struct device_guard *msix_card_guard(void) {
-    return guard;
 }
 
 void msix_interrupt(int queue) {

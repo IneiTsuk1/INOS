@@ -1,15 +1,15 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "driver.h"
 
 /* A driver for QEMU's "edu" device (step 42): a small PCI card made for
    teaching. It can raise an interrupt whenever we ask, as an MSI, a message
    that goes straight to a CPU's local APIC; and it can copy memory to itself
    and back (DMA), at any address we say: for trying what the IOMMU stops. */
 
-/* Find the card, map its registers, and switch it to MSI on CPU 0.
-   False if there is no card (QEMU needs -device edu). */
-bool edu_init(void);
+/* For the first card (QEMU needs -device edu). It is switched to MSI on CPU 0. */
+extern const struct driver edu_driver;
 
 /* Is the card there and using MSI? */
 bool edu_present(void);

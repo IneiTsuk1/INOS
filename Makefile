@@ -501,7 +501,8 @@ TESTCPU := $(QEMUCPU)
 ifeq ($(KVM),1)
 TESTCPU := $(TESTCPU),+tsc-deadline -accel kvm
 endif
-TESTQEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -device edu \
+# (The first edu card is the kernel's, the second is for a driver in a module.)
+TESTQEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -device edu -device edu \
                  -nic user,model=e1000e -m 256M -cdrom $(BENCH_FROM)/$(TESTISO) -serial stdio \
                  -display none -no-reboot -boot d \
                  -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
@@ -655,12 +656,12 @@ abi:
 # computer with the address and undefined-behaviour sanitizers, and run. Two
 # programs, because the kernel and the C library both have a memcpy. Their
 # symbols get "inos_" in front, so they do not replace the host's own.
-UNIT_KERNEL := rsa path match vars string print partition manifest caps perm usercopy reserve klog log mix
+UNIT_KERNEL := rsa path match vars string print partition manifest caps perm usercopy reserve klog log mix driver devguard iommu
 UNIT_LIBC := printf strtod scanf malloc utf8 sha256 crypt string stdlib servicelist time inflate math getopt undo log
 UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Iinclude \
                -ffunction-sections -fdata-sections -fno-omit-frame-pointer \
                -fsanitize=address,undefined -fno-sanitize-recover=undefined
-UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_usercopy test_rsa test_reserve test_log test_mix)
+UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_usercopy test_rsa test_reserve test_log test_mix test_driver)
 UNIT_LIBC_OBJECTS := $(patsubst %,build/unit/libc/%.o,$(UNIT_LIBC) test_libc)
 UNIT_HEADERS := $(wildcard tests/unit/*.h src/*.h user/lib/*.h user/lib/sys/*.h include/inos/*.h) Makefile
 

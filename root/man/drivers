@@ -3,11 +3,13 @@ NAME
 
 USAGE
     drivers             list them
+    drivers known       the drivers there are, and the devices without one
     drivers cut DEV     cut one off, by its place (00:1f.2)
 
 DESCRIPTION
     One line per PCI device that a driver uses: where it is, its vendor and
-    device ID, the driver, and its strikes. A strike is something that no
+    device ID, the driver, its strikes, the memory it was given to read and
+    write by itself (DMA), and its interrupts. A strike is something that no
     working device does, such as finishing a request that nobody made, or
     reaching for memory it was not given (see iommu). The driver refused it,
     and went on.
@@ -16,6 +18,9 @@ DESCRIPTION
     reaches no memory any more. A disk is then gone as if it had been pulled
     out, and so is everything on USB. The IDE disks go on, but slower.
     drivers cut tests that, and loses what was not written yet: sync first.
+
+    drivers known says for each driver how many devices it has, and what it
+    needs: registers, ports, dma, interrupts. It is given nothing else.
 
 SEE ALSO
     disk, iommu

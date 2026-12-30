@@ -12,7 +12,7 @@ struct blockdev;
      /mnt/X  any other file system, on device X
      /tmp    a tmpfs, /proc the kernel's state
    and starts the block cache's flusher. */
-int storage_init(void);              /* how many disks */
+bool storage_init(void);             /* false: there is no disk */
 bool storage_mount_boot(void);       /* false if nothing could be mounted */
 
 /* mount SOURCE PATH [TYPE]: SOURCE is a block device name ("vda1"),

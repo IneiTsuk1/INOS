@@ -1,18 +1,17 @@
 #include "nvme.h"
 #include "blockdev.h"
 #include "cpu.h"
-#include "devguard.h"
+#include "driver.h"
 #include "dma.h"
 #include "lock.h"
 #include "memory.h"
-#include "msi.h"
-#include "pci.h"
 #include "print.h"
 #include "storage.h"
 #include "string.h"
 #include "thread.h"
 #include "timer.h"
 #include "vmm.h"
+#include "inos/errno.h"
 
 /* An NVMe controller takes commands through queues in memory: the driver
    writes 64-byte commands into a submission queue and rings its
@@ -286,17 +285,16 @@ static bool identify(struct nvme_disk *n, uint32_t cns, uint32_t nsid) {
     return submit(n, &n->admin, &c, NULL);
 }
 
-static bool setup(struct nvme_disk *n, const struct pci_device *pci) {
-    n->guard = guard_add(pci, "nvme");
-    if (n->guard == NULL) return false;
-    n->regs = pci_map_bar(pci, 0, 0, DOORBELLS);
+static bool setup(struct nvme_disk *n, struct device *device) {
+    n->guard = device->guard;
+    n->regs = device_map_bar(device, 0, 0, DOORBELLS);
     if (n->regs == NULL) return false;
-    pci_enable(pci);
+    device_enable(device);
     uint64_t cap = rd64(n, REG_CAP);
     uint32_t stride = 4u << ((cap >> 32) & 0xF);
     int wanted = cpu_count < MAX_QUEUES ? cpu_count : MAX_QUEUES;
     /* The controller says how far apart the doorbells are: up to 128 KiB. */
-    if (pci_map_bar(pci, 0, DOORBELLS, (uint64_t)(2 * wanted + 2) * stride) == NULL) return false;
+    if (device_map_bar(device, 0, DOORBELLS, (uint64_t)(2 * wanted + 2) * stride) == NULL) return false;
     if ((cap & 0xFFFF) + 1 < QUEUE_ENTRIES) return false;   /* its queues are smaller than ours */
     uint64_t timeout = ((cap >> 24) & 0xFF) * 50 + 100;     /* CAP.TO is in 500 ms units; ticks are 10 ms */
     if (((cap >> 48) & 0xF) != 0) return false;            /* the smallest page it takes is not 4 KiB */
@@ -355,7 +353,7 @@ static bool setup(struct nvme_disk *n, const struct pci_device *pci) {
         n->io[q].disk = n;
         if (!make_queue(n, &n->io[q], q + 1, stride)) return false;
     }
-    int vectors = msi_enable(pci, wanted, nvme_interrupt, contexts);
+    int vectors = device_interrupts(device, wanted, nvme_interrupt, contexts);
     if (vectors > 0 && vectors < wanted) wanted = vectors;
     for (int q = 0; q < wanted; q++) {
         /* The completion queue first, then its submission queue. */
@@ -388,24 +386,30 @@ static bool setup(struct nvme_disk *n, const struct pci_device *pci) {
     return true;
 }
 
-static void nvme_lost(void *disk) {
-    storage_disk_lost(&((struct nvme_disk *)disk)->dev);
+static void nvme_lost(struct device *device) {
+    storage_disk_lost(&((struct nvme_disk *)device->data)->dev);
 }
 
-int nvme_init(void) {
-    struct pci_device pci;
-    for (int c = 0; disk_count < MAX_DISKS && pci_find_nth(0x01, 0x08, 0x02, c, &pci); c++) {
-        struct nvme_disk *n = &disks[disk_count];
-        memset(n, 0, sizeof(*n));
-        if (!setup(n, &pci)) {
-            kprintf("NVMe: the controller at %u:%u.%u could not be set up\n",
-                    pci.bus, pci.device, pci.function);
-            pci_disable(&pci);              /* it may still know our memory, which stays taken */
-            continue;
-        }
-        disk_count++;
-        blockdev_add(&n->dev);
-        guard_on_cut(n->guard, nvme_lost, n);
+static int probe(struct device *device) {
+    if (disk_count == MAX_DISKS) return -ENOSPC;
+    struct nvme_disk *n = &disks[disk_count];
+    memset(n, 0, sizeof(*n));
+    device->data = n;
+    if (!setup(n, device)) {
+        device_interrupts_off(device);
+        /* After a reset it knows none of our memory. */
+        if (n->regs) wr32(n, REG_CC, 0);
+        if (n->regs == NULL || wait_ready(n, false, 100)) device_quiet(device);
+        return -EIO;
     }
-    return disk_count;
+    disk_count++;
+    blockdev_add(&n->dev);
+    return 0;
 }
+
+static const struct driver_match matches[] = { MATCH_CLASS(0x01, 0x08, 0x02), { 0 } };   /* storage, NVM, NVMe */
+
+const struct driver nvme_driver = {
+    .name = "nvme", .class = DRIVER_DISK, .needs = DRIVER_REGISTERS | DRIVER_DMA | DRIVER_INTERRUPTS,
+    .matches = matches, .probe = probe, .lost = nvme_lost,
+};

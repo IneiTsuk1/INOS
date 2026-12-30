@@ -72,7 +72,7 @@ struct net_config {
 extern struct net_config net;
 
 /* Start the threads that handle what arrives, on the card (after
-   e1000e_init) and on the loopback interface, which needs no card, and the
+   the drivers) and on the loopback interface, which needs no card, and the
    one that watches the clock for TCP, ARP and IPv6. */
 void net_init(void);
 

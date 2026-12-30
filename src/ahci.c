@@ -1,18 +1,17 @@
 #include "ahci.h"
 #include "blockdev.h"
-#include "devguard.h"
+#include "driver.h"
 #include "dma.h"
 #include "lock.h"
 #include "memory.h"
-#include "msi.h"
 #include "mutex.h"
-#include "pci.h"
 #include "print.h"
 #include "storage.h"
 #include "string.h"
 #include "thread.h"
 #include "timer.h"
 #include "vmm.h"
+#include "inos/errno.h"
 
 /* An AHCI controller has up to 32 ports, one disk each. Its registers are
    memory (BAR 5): a global part, then 128 bytes per port. To run a
@@ -129,6 +128,7 @@ struct controller {
     bool interrupts;
 };
 static struct controller controllers[MAX_CONTROLLERS];
+static int controller_count;
 
 static uint32_t rd(volatile uint8_t *base, uint32_t reg) {
     return *(volatile uint32_t *)(base + reg);
@@ -410,43 +410,50 @@ static bool setup_port(struct ahci_disk *a, const struct controller *c, int numb
     return true;
 }
 
-static void ahci_lost(void *controller) {
-    const struct controller *c = controller;
+static void ahci_lost(struct device *device) {
+    const struct controller *c = device->data;
     for (int i = 0; i < disk_count; i++) if (disks[i].hba == c->hba) storage_disk_lost(&disks[i].dev);
 }
 
-int ahci_init(void) {
-    struct pci_device pci;
-    for (int n = 0; n < MAX_CONTROLLERS && pci_find_nth(0x01, 0x06, 0x01, n, &pci); n++) {
-        struct controller *c = &controllers[n];
-        volatile uint8_t *hba = pci_map_bar(&pci, 5, 0, 0x100);
-        if (hba == NULL || (c->guard = guard_add(&pci, "ahci")) == NULL) continue;
-        pci_enable(&pci);
-        /* The registers of the ports there are: the last one's decide how many. */
-        uint32_t implemented = rd(hba, HBA_PI);
-        int ports = implemented ? 32 - __builtin_clz(implemented) : 0;
-        if (ports == 0 || pci_map_bar(&pci, 5, 0, 0x100 + (uint64_t)ports * 0x80) == NULL) continue;
-        void *context = c;
-        c->hba = hba;
-        wr(hba, HBA_GHC, rd(hba, HBA_GHC) | GHC_AE);
-        c->interrupts = msi_enable(&pci, 1, ahci_interrupt, &context) == 1;
-        if (c->interrupts) wr(hba, HBA_GHC, rd(hba, HBA_GHC) | GHC_IE);
-        for (int p = 0; p < ports && disk_count < MAX_DISKS; p++) {
-            if (!(implemented & (1u << p))) continue;
-            volatile uint8_t *port = hba + 0x100 + p * 0x80;
-            /* DET = 3: a device is there and talking; SIG: it is a disk. */
-            if ((rd(port, PORT_SSTS) & 0xF) != 3 || rd(port, PORT_SIG) != SIG_SATA) continue;
-            struct ahci_disk *a = &disks[disk_count];
-            if (!setup_port(a, c, p)) {
-                kprintf("AHCI: the disk on port %d did not answer\n", p);
-                memset(a, 0, sizeof(*a));
-                continue;
-            }
-            /* From here on its interrupts are looked at. */
-            __atomic_store_n(&disk_count, disk_count + 1, __ATOMIC_RELEASE);
-            blockdev_add(&a->dev);
+static int probe(struct device *device) {
+    if (controller_count == MAX_CONTROLLERS) return -ENOSPC;
+    struct controller *c = &controllers[controller_count];
+    volatile uint8_t *hba = device_map_bar(device, 5, 0, 0x100);
+    if (hba == NULL) return -EIO;
+    device_enable(device);
+    /* The registers of the ports there are: the last one's decide how many. */
+    uint32_t implemented = rd(hba, HBA_PI);
+    int ports = implemented ? 32 - __builtin_clz(implemented) : 0;
+    if (ports == 0 || device_map_bar(device, 5, 0, 0x100 + (uint64_t)ports * 0x80) == NULL) return -EIO;
+    controller_count++;
+    device->data = c;
+    void *context = c;
+    c->guard = device->guard;
+    c->hba = hba;
+    wr(hba, HBA_GHC, rd(hba, HBA_GHC) | GHC_AE);
+    c->interrupts = device_interrupts(device, 1, ahci_interrupt, &context) == 1;
+    if (c->interrupts) wr(hba, HBA_GHC, rd(hba, HBA_GHC) | GHC_IE);
+    for (int p = 0; p < ports && disk_count < MAX_DISKS; p++) {
+        if (!(implemented & (1u << p))) continue;
+        volatile uint8_t *port = hba + 0x100 + p * 0x80;
+        /* DET = 3: a device is there and talking; SIG: it is a disk. */
+        if ((rd(port, PORT_SSTS) & 0xF) != 3 || rd(port, PORT_SIG) != SIG_SATA) continue;
+        struct ahci_disk *a = &disks[disk_count];
+        if (!setup_port(a, c, p)) {
+            kprintf("AHCI: the disk on port %d did not answer\n", p);
+            memset(a, 0, sizeof(*a));
+            continue;
         }
-        guard_on_cut(c->guard, ahci_lost, c);
+        /* From here on its interrupts are looked at. */
+        __atomic_store_n(&disk_count, disk_count + 1, __ATOMIC_RELEASE);
+        blockdev_add(&a->dev);
     }
-    return disk_count;
+    return 0;                                           /* also without a disk */
 }
+
+static const struct driver_match matches[] = { MATCH_CLASS(0x01, 0x06, 0x01), { 0 } };   /* storage, SATA, AHCI */
+
+const struct driver ahci_driver = {
+    .name = "ahci", .class = DRIVER_DISK, .needs = DRIVER_REGISTERS | DRIVER_DMA | DRIVER_INTERRUPTS,
+    .matches = matches, .probe = probe, .lost = ahci_lost,
+};

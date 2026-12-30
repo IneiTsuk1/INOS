@@ -25,12 +25,6 @@ bool pci_nth(int index, struct pci_device *out);
 /* The bridge that has `bus` right behind it. False if it is behind none. */
 bool pci_bridge_to(uint8_t bus, struct pci_device *out);
 
-/* Find the first function with this class and subclass. Returns false if none. */
-bool pci_find(uint8_t class_code, uint8_t subclass, struct pci_device *out);
-
-/* Find the first function with this vendor and device ID (step 42). */
-bool pci_find_id(uint16_t vendor_id, uint16_t device_id, struct pci_device *out);
-
 /* The offset of the device's capability with this ID in its configuration
    space, or 0 if it has none (step 42). 0x05 is MSI, 0x11 is MSI-X. */
 uint8_t pci_find_capability(const struct pci_device *d, uint8_t id);
@@ -41,9 +35,12 @@ uint8_t pci_find_capability(const struct pci_device *d, uint8_t id);
 uint64_t pci_bar_address(const struct pci_device *d, int n);
 uint64_t pci_bar_size(const struct pci_device *d, int n);
 
-/* For drivers: switch on the device's I/O ports, memory BARs and bus
-   mastering (DMA), with interrupts left as they are. */
-void pci_enable(const struct pci_device *d);
+/* Switch on these, and off the others of the three, with interrupts left as they
+   are. Drivers call device_enable (driver.h). */
+#define PCI_PORTS      (1u << 0)        /* its I/O ports */
+#define PCI_MEMORY     (1u << 1)        /* its memory BARs */
+#define PCI_BUS_MASTER (1u << 2)        /* it may read and write memory: DMA, and MSIs */
+void pci_enable(const struct pci_device *d, uint32_t what);
 
 /* From now on the device reaches no memory: no DMA, and no MSIs either. */
 void pci_disable(const struct pci_device *d);
@@ -61,8 +58,3 @@ void *pci_map_bar(const struct pci_device *d, int n, uint64_t offset, uint64_t s
 
 /* The I/O port base in BAR n, or 0 if it is not an I/O BAR. */
 uint16_t pci_bar_port(const struct pci_device *d, int n);
-
-/* Find the `index`-th function (0, 1, ...) with this class, subclass and
-   programming interface. */
-bool pci_find_nth(uint8_t class_code, uint8_t subclass, uint8_t prog_if, int index,
-                  struct pci_device *out);

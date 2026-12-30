@@ -1,8 +1,4 @@
 #include "storage.h"
-#include "ata.h"
-#include "ahci.h"
-#include "nvme.h"
-#include "virtio_blk.h"
 #include "bcache.h"
 #include "blockdev.h"
 #include "ext2.h"
@@ -11,6 +7,7 @@
 #include "print.h"
 #include "procfs.h"
 #include "devfs.h"
+#include "driver.h"
 #include "string.h"
 #include "tmpfs.h"
 #include "vfs.h"
@@ -18,13 +15,9 @@
 
 #define TMPFS_LIMIT (16ull * 1024 * 1024)       /* /tmp holds at most 16 MiB */
 
-int storage_init(void) {
-    int disks = ata_init();
-    ata_register();                             /* "ata0", "ata1", and partitions */
-    disks += virtio_blk_init();                 /* "vda", ...  */
-    disks += ahci_init();                       /* "sda", ...  */
-    disks += nvme_init();                       /* "nvme0", ... */
-    return disks;
+bool storage_init(void) {
+    driver_start(DRIVER_DISK);
+    return blockdev_count() > 0;
 }
 
 /* Does a device have partitions (then it is not mounted itself)? */

@@ -33,7 +33,7 @@ struct sound_driver {
 void sound_register(const struct sound_driver *driver);
 
 /* The card was cut off (guard_on_cut): every stream ends with an error. */
-void sound_lost(void *unused);
+void sound_lost(void);
 
 /* Can we play, or record? And the card's name, or NULL. */
 bool sound_present(void);

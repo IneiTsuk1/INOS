@@ -1,15 +1,14 @@
 #include "virtio_blk.h"
 #include "blockdev.h"
-#include "devguard.h"
+#include "driver.h"
 #include "dma.h"
 #include "io.h"
 #include "lock.h"
 #include "memory.h"
-#include "msi.h"
-#include "pci.h"
 #include "print.h"
 #include "storage.h"
 #include "string.h"
+#include "inos/errno.h"
 
 /* A virtio device talks to the driver through "virtqueues" in memory:
    a table of descriptors (each one a piece of memory: address, length,
@@ -47,7 +46,6 @@
 #define STATUS_ACKNOWLEDGE  1
 #define STATUS_DRIVER       2
 #define STATUS_DRIVER_OK    4
-#define STATUS_FAILED       128
 
 #define FEATURE_RO          (1u << 5)   /* the disk is read-only */
 #define FEATURE_BLOCK_SIZE  (1u << 6)   /* it says how big its sectors are */
@@ -240,16 +238,17 @@ static const struct blockdev_ops vblk_ops = {
     .give_up = vblk_give_up,        /* no reset: a timeout marks the disk dead instead */
 };
 
-static void vblk_lost(void *disk) {
-    storage_disk_lost(&((struct virtio_disk *)disk)->dev);
+static void vblk_lost(struct device *device) {
+    storage_disk_lost(&((struct virtio_disk *)device->data)->dev);
 }
 
-static bool setup(struct virtio_disk *v, const struct pci_device *pci) {
+/* If it fails, probe resets the disk and driver.c takes the memory back. */
+static bool setup(struct virtio_disk *v, struct device *device) {
+    const struct pci_device *pci = &device->pci;
     v->io = pci_bar_port(pci, 0);
     if (v->io == 0) return false;
-    v->guard = guard_add(pci, "virtio-blk");
-    if (v->guard == NULL) return false;
-    pci_enable(pci);
+    v->guard = device->guard;
+    device_enable(device);
     outb(v->io + REG_STATUS, 0);                                    /* reset */
     outb(v->io + REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
     uint32_t features = inl(v->io + REG_DEVICE_FEATURES);
@@ -262,10 +261,7 @@ static bool setup(struct virtio_disk *v, const struct pci_device *pci) {
     v->queue_size = inw(v->io + REG_QUEUE_SIZE);
     int depth = v->indirect ? v->queue_size : v->queue_size / CHAIN_MAX;
     if (depth > MAX_REQUESTS) depth = MAX_REQUESTS;
-    if (depth < 2 || (v->queue_size & (v->queue_size - 1))) {
-        outb(v->io + REG_STATUS, STATUS_FAILED);
-        return false;
-    }
+    if (depth < 2 || (v->queue_size & (v->queue_size - 1))) return false;
     uint32_t used_offset;
     uint32_t bytes = queue_bytes(v->queue_size, &used_offset);
     uint64_t pages = bytes / PAGE_SIZE;
@@ -273,12 +269,7 @@ static bool setup(struct virtio_disk *v, const struct pci_device *pci) {
     uint64_t queue = 0, slots = 0;
     uint8_t *q = dma_alloc(v->guard, pages, PAGE_SIZE, &queue);
     v->slots = dma_alloc(v->guard, slot_pages, PAGE_SIZE, &slots);
-    if (!q || !v->slots || queue >> 44) {                   /* the address register holds a page number */
-        if (q) dma_free(v->guard, queue, pages);
-        if (v->slots) dma_free(v->guard, slots, slot_pages);
-        outb(v->io + REG_STATUS, STATUS_FAILED);
-        return false;
-    }
+    if (!q || !v->slots || queue >> 44) return false;       /* the address register holds a page number */
     v->desc = (struct vring_desc *)q;
     v->avail = (volatile uint16_t *)(q + 16u * v->queue_size);
     v->used = (volatile uint16_t *)(q + used_offset);
@@ -290,7 +281,7 @@ static bool setup(struct virtio_disk *v, const struct pci_device *pci) {
     void *context = v;
     uint16_t config = v->io + REG_CONFIG_VECTOR;
     bool interrupts = false;
-    if (pci_find_capability(pci, 0x11) && msi_enable(pci, 1, vblk_interrupt, &context) == 1) {
+    if (pci_find_capability(pci, 0x11) && device_interrupts(device, 1, vblk_interrupt, &context) == 1) {
         config += 4;                                        /* the two vector registers are there now */
         outw(v->io + REG_CONFIG_VECTOR, NO_VECTOR);
         outw(v->io + REG_QUEUE_VECTOR, 0);
@@ -305,12 +296,7 @@ static bool setup(struct virtio_disk *v, const struct pci_device *pci) {
     if (wanted & FEATURE_BLOCK_SIZE) sector = inl(config + CONFIG_BLOCK_SIZE);
     blockdev_set_model(d, "virtio-blk", 10);
     /* The capacity is in units of 512 bytes, whatever the sectors are. */
-    if (!blockdev_set_size(d, sector >= SECTOR_SIZE ? capacity / (sector / SECTOR_SIZE) : 0, sector)) {
-        outb(v->io + REG_STATUS, 0);                        /* it touches no memory any more */
-        dma_free(v->guard, queue, pages);
-        dma_free(v->guard, slots, slot_pages);
-        return false;
-    }
+    if (!blockdev_set_size(d, sector >= SECTOR_SIZE ? capacity / (sector / SECTOR_SIZE) : 0, sector)) return false;
     int index = (int)(v - disks);
     memcpy(d->name, "vd", 2);
     d->name[2] = (char)('a' + index);
@@ -325,21 +311,30 @@ static bool setup(struct virtio_disk *v, const struct pci_device *pci) {
     return true;
 }
 
-int virtio_blk_init(void) {
-    struct pci_device pci;
-    for (uint16_t i = 0; disk_count < MAX_DISKS; i++) {
-        /* pci_find_id finds the first only: walk by class instead
-           (mass storage, "other" subclass 0x00 for virtio-blk). */
-        if (!pci_find_nth(0x01, 0x00, 0x00, i, &pci)) break;
-        if (pci.vendor_id != VIRTIO_VENDOR || pci.device_id != VIRTIO_BLK_LEGACY) continue;
-        struct virtio_disk *v = &disks[disk_count];
-        if (!setup(v, &pci)) {
-            memset(v, 0, sizeof(*v));
-            continue;
-        }
-        disk_count++;
-        blockdev_add(&v->dev);
-        guard_on_cut(v->guard, vblk_lost, v);
+static int probe(struct device *device) {
+    if (disk_count == MAX_DISKS) return -ENOSPC;
+    struct virtio_disk *v = &disks[disk_count];
+    device->data = v;
+    if (!setup(v, device)) {
+        device_interrupts_off(device);
+        if (v->io) outb(v->io + REG_STATUS, 0);             /* a reset device touches no memory */
+        device_quiet(device);
+        memset(v, 0, sizeof(*v));
+        return -EIO;
     }
-    return disk_count;
+    disk_count++;
+    blockdev_add(&v->dev);
+    return 0;
 }
+
+static const struct driver_match matches[] = {
+    { VIRTIO_VENDOR, VIRTIO_BLK_LEGACY, 0x01, 0x00, 0x00 },     /* storage, "other" */
+    { 0 },
+};
+
+/* The registers are for its MSI-X table: its own are ports. */
+const struct driver virtio_blk_driver = {
+    .name = "virtio-blk", .class = DRIVER_DISK,
+    .needs = DRIVER_PORTS | DRIVER_REGISTERS | DRIVER_DMA | DRIVER_INTERRUPTS,
+    .matches = matches, .probe = probe, .lost = vblk_lost,
+};

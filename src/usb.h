@@ -130,7 +130,7 @@ const char *usb_speed_name(const struct usb_device *d);
    configuration descriptor (endpoints follow the interface in it).
    removed: the device was pulled out. The driver lets go of every interface
    of it that it took, and does not use it or its endpoints again. Both are
-   called by the port thread (at boot by usb_init), one at a time. */
+   called by the port thread (at boot by the probe of xhci.c), one at a time. */
 struct usb_class_driver {
     const char *name;
     bool (*probe)(struct usb_device *d, const struct usb_interface_descriptor *interface,
@@ -138,9 +138,10 @@ struct usb_class_driver {
     void (*removed)(struct usb_device *d);
 };
 
-/* Find the controller and every device on it, and hand the devices to
-   the class drivers. Returns the number of devices. */
-int usb_init(void);
+/* The controller's driver. It finds every device on it, and hands them to the
+   class drivers. */
+struct driver;
+extern const struct driver xhci_driver;
 
 /* From now on look for devices that come and go. After the disks are mounted
    (storage_mount_boot): what a stick holds then is mounted as it comes. */
@@ -193,6 +194,6 @@ struct usb_device *usb_attach(struct usb_device *hub, int port, int speed);
 /* It was pulled out (with everything behind it, if it is a hub). */
 void usb_detach(struct usb_device *d);
 
-/* Find the devices on every port (usb_init), and start the port thread. */
+/* Find the devices on every port (at boot), and start the port thread. */
 void usb_hub_scan(void);
 void usb_hub_start(void);

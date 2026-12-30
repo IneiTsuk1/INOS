@@ -3,6 +3,8 @@
    that it can change without breaking one. */
 #include "module.h"
 #include "devfs.h"
+#include "dma.h"
+#include "driver.h"
 #include "heap.h"
 #include "log.h"
 #include "mutex.h"
@@ -52,6 +54,19 @@ EXPORT(timer_ticks);
 EXPORT(random_u64);
 EXPORT(devfs_add);
 EXPORT(devfs_remove);
+
+/* For drivers (docs/drivers.md). */
+EXPORT(driver_register);
+EXPORT(driver_unregister);
+EXPORT(device_map_bar);
+EXPORT(device_enable);
+EXPORT(device_interrupts);
+EXPORT(device_interrupts_off);
+EXPORT(device_quiet);
+EXPORT(dma_alloc);
+EXPORT(dma_free);
+EXPORT(guard_strike);
+EXPORT(guard_is_cut);
 
 extern const struct kexport kexports_start[], kexports_end[];       /* linker.ld */
 

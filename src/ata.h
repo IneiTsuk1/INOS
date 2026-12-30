@@ -8,9 +8,12 @@
 #define ATA_MASTER 0
 #define ATA_SLAVE  1
 
-/* Find the IDE controller and the hard disks on its first channel.
-   Returns how many disks were found (0, 1 or 2). */
-int ata_init(void);
+/* It finds the hard disks on the first channel of the IDE controller, and adds them as
+   block devices "ata0" and "ata1". ata_blockdev gives one, or NULL. */
+struct driver;
+extern const struct driver ata_driver;
+struct blockdev;
+struct blockdev *ata_blockdev(int drive);
 
 /* Facts about a disk, from the IDENTIFY command. */
 bool ata_present(int drive);
@@ -21,12 +24,6 @@ uint64_t ata_sector_count(int drive);
    Returns false on error. These go through the block cache (bcache.h). */
 bool ata_read(int drive, uint32_t lba, uint8_t count, void *buffer);
 bool ata_write(int drive, uint32_t lba, uint8_t count, const void *buffer);
-
-/* Register the drives found as block devices "ata0" and "ata1" (after
-   the block cache is ready). ata_blockdev gives one, or NULL. */
-void ata_register(void);
-struct blockdev;
-struct blockdev *ata_blockdev(int drive);
 
 /* The same, straight to the disk: only the driver ops call these. */
 bool ata_read_disk(int drive, uint32_t lba, uint8_t count, void *buffer);

@@ -1,5 +1,5 @@
 #include "ipv6.h"
-#include "e1000e.h"
+#include "netdev.h"
 #include "ip.h"
 #include "lock.h"
 #include "loopback.h"
@@ -227,7 +227,7 @@ static void begin_check(struct own_address *own, struct net_addr address) {
     own->since = timer_ticks();
     lock_release(&ipv6_lock);
     multicast_mac(solicited_node(address), mac);
-    e1000e_accept_multicast(mac);
+    netdev_accept_multicast(mac);
     report_all();
     send_solicitation(nobody, address);
 }
@@ -260,7 +260,7 @@ void ipv6_init(void) {
     struct net_addr address = { .bytes = { 0xFE, 0x80 } };
     put_interface_id(&address);
     multicast_mac(all_nodes, mac);
-    e1000e_accept_multicast(mac);
+    netdev_accept_multicast(mac);
     begin_check(&link_local, address);
     ipv6_solicit();
 }

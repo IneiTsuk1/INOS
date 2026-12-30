@@ -1,10 +1,9 @@
 #include "ata.h"
 #include "io.h"
-#include "pci.h"
 #include "print.h"
 #include "mutex.h"
 #include "blockdev.h"
-#include "devguard.h"
+#include "driver.h"
 #include "dma.h"
 #include "irq.h"
 #include "memory.h"
@@ -13,6 +12,7 @@
 #include "vmm.h"
 #include "string.h"
 #include "tsc.h"
+#include "inos/errno.h"
 
 /* Registers of an ATA channel, as offsets from its I/O base. */
 #define REG_DATA        0   /* 16-bit: sector data goes through here   */
@@ -82,19 +82,10 @@ static bool wait_data_ready(void) {
 
 /* Choose the controller's ports. In "compatibility mode" the primary channel
    uses the old fixed ports; in "native mode" its BARs say where they are. */
-static bool find_controller(void) {
-    struct pci_device ide;
-    if (!pci_find(0x01, 0x01, &ide)) {
-        kprintf("ATA: no IDE controller found\n");
-        return false;
-    }
-    guard = guard_add(&ide, "ata");
-    if (guard == NULL) return false;
-    /* Bit 0 of the command register switches on I/O port access, and
-       bit 2 lets the controller move data to and from memory itself
-       ("bus mastering"), for DMA. */
-    uint32_t command = pci_read32(ide.bus, ide.device, ide.function, 0x04);
-    pci_write32(ide.bus, ide.device, ide.function, 0x04, command | 1 | 4);
+static bool find_ports(struct device *device) {
+    const struct pci_device ide = device->pci;
+    guard = device->guard;
+    device_enable(device);
 
     /* prog_if bit 7: the controller can do bus master DMA. BAR 4 holds
        its registers: 8 bytes for the primary channel, then the secondary. */
@@ -151,8 +142,11 @@ static bool identify(int drive) {
     return true;
 }
 
-int ata_init(void) {
-    if (!find_controller()) return 0;
+static void add_disks(void);
+
+static int probe(struct device *device) {
+    if (guard != NULL) return -ENODEV;             /* this file knows one controller */
+    if (!find_ports(device)) return -EIO;
     outb(control_base, 0x02);                      /* nIEN: no interrupts, we will poll */
     int found = 0;
     for (int drive = ATA_MASTER; drive <= ATA_SLAVE; drive++) {
@@ -160,7 +154,8 @@ int ata_init(void) {
     }
     if (found == 0) kprintf("ATA: no disks on the primary channel\n");
     else dma_init();
-    return found;
+    add_disks();
+    return 0;
 }
 
 bool ata_present(int drive) { return (drive == ATA_MASTER || drive == ATA_SLAVE) && drives[drive].present; }
@@ -360,8 +355,8 @@ static bool dma_transfer(int drive, uint32_t lba, uint8_t count, void *buffer, b
 
 /* The controller was cut off: it reaches no memory, but we can still fetch every
    word from its ports. */
-static void ata_lost(void *arg) {
-    (void)arg;
+static void ata_lost(struct device *device) {
+    (void)device;
     dma_ready = false;
     kprintf_error("ATA: going on without DMA\n");
 }
@@ -375,14 +370,13 @@ static void dma_init(void) {
     }
     uint64_t page = 0, a = pmm_alloc_page(), b = pmm_alloc_page();
     prdt = dma_alloc(guard, 1, PAGE_SIZE, &page);
-    if (!prdt || !a || !b || page >= 0x100000000ull) {
+    if (!prdt || !a || !b || page >= 0x100000000ull || !irq_register(14, ata_irq)) {
         if (prdt) dma_free(guard, page, 1);
         if (a) pmm_free_page(a);
         if (b) pmm_free_page(b);
         return;
     }
     prdt_phys = (uint32_t)page;
-    irq_register(14, ata_irq);
     int drive = ata_present(ATA_MASTER) ? ATA_MASTER : ATA_SLAVE;
     uint8_t *with_pio = phys_to_virt(a), *with_dma = phys_to_virt(b);
     memset(with_dma, 0xEE, PAGE_SIZE);
@@ -394,7 +388,6 @@ static void dma_init(void) {
     pmm_free_page(a);
     pmm_free_page(b);
     dma_ready = ok;
-    guard_on_cut(guard, ata_lost, NULL);
     kprintf("ATA: bus master DMA at port 0x%x: %s\n", busmaster_base,
             ok ? "works, using it" : "test read failed, using PIO");
 }
@@ -486,7 +479,7 @@ static const struct blockdev_ops ata_ops = {
     .reset = ata_dev_reset,
 };
 
-void ata_register(void) {
+static void add_disks(void) {
     for (int drive = ATA_MASTER; drive <= ATA_SLAVE; drive++) {
         if (!drives[drive].present) continue;
         struct blockdev *d = &ata_devices[drive];
@@ -503,6 +496,14 @@ void ata_register(void) {
         blockdev_add(d);
     }
 }
+
+static const struct driver_match matches[] = { MATCH_CLASS(0x01, 0x01, MATCH_ANY), { 0 } };  /* storage, IDE */
+
+/* Its interrupt is the old IRQ 14 (irq.h), not a message. */
+const struct driver ata_driver = {
+    .name = "ata", .class = DRIVER_DISK, .needs = DRIVER_PORTS | DRIVER_DMA,
+    .matches = matches, .probe = probe, .lost = ata_lost,
+};
 
 struct blockdev *ata_blockdev(int drive) {
     if (!ata_present(drive) || ata_devices[drive].ops == NULL) return NULL;

@@ -12,9 +12,10 @@
 
 #define MSIX_QUEUES 4
 
-/* Find the card, reset it, fill in its MSI-X table and switch MSI-X on.
-   False if there is no e1000e (QEMU's q35 machine has one by default). */
-bool msix_init(void);
+/* Reset the card, fill in its MSI-X table and switch MSI-X on. e1000e.c's probe
+   calls this. False if the card is not as it should be. */
+struct device;
+bool msix_init(struct device *d);
 
 bool msix_present(void);
 
@@ -35,9 +36,6 @@ const char *msix_queue_name(int queue);
 /* The card's registers (BAR 0), for the packet driver in e1000e.c
    (step 46), or NULL if there is no card. */
 volatile uint32_t *msix_card_registers(void);
-
-/* The card's guard (devguard.h). */
-struct device_guard *msix_card_guard(void);
 
 /* Called by interrupt_dispatch for MSIX_VECTOR_FIRST + queue. */
 void msix_interrupt(int queue);

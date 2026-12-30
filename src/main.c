@@ -17,7 +17,6 @@
 #include "refclock.h"
 #include "power.h"
 #include "fpu.h"
-#include "hda.h"
 #include "sound.h"
 #include "usb.h"
 #include "heap.h"
@@ -42,9 +41,8 @@
 #include "cmdline.h"
 #include "protect.h"
 #include "canary.h"
-#include "edu.h"
-#include "msix.h"
-#include "e1000e.h"
+#include "driver.h"
+#include "netdev.h"
 #include "net.h"
 #include "dhcp.h"
 #include "dns.h"
@@ -268,23 +266,24 @@ __attribute__((noreturn, no_stack_protector)) static void kmain_continue(void) {
     kprintf("PCI: found %d devices (type lspci to list them)\n", pci_scan());
     guard_init();                           /* cuts off devices that go wrong */
     iommu_init();                           /* before any driver: a device reaches only what it is given */
-    if (!edu_init()) kprintf("edu: no card (add -device edu to QEMU for the MSI demo)\n");
-    if (!msix_init()) kprintf("e1000e: no card with MSI-X\n");
-    bool have_card = e1000e_init();         /* send and receive frames (step 46) */
+    driver_init();                          /* driver_table.c has the drivers */
+    if (!driver_start(DRIVER_OTHER)) kprintf("edu: no card (add -device edu to QEMU for the MSI demo)\n");
+    bool have_card = driver_start(DRIVER_NETWORK) > 0;      /* send and receive frames (step 46) */
+    if (!have_card) kprintf("net: no network card that inos knows\n");
     net_init();                             /* and to ourselves, without a card too */
     udp_echo_init();                        /* answer on UDP port 7 */
     if (have_card) {
         char m[18];
-        kprintf("e1000e: MAC %s, link %s\n", mac_text(net.mac, m),
-                e1000e_link_up() ? "up" : "down");
+        kprintf("net: %s, MAC %s, link %s\n", netdev_model(), mac_text(net.mac, m),
+                netdev_link_up() ? "up" : "down");
         if (!dhcp_configure()) kprintf("dhcp: using the built-in address\n");   /* step 48 */
     }
-    if (hda_init()) sound_init();           /* Intel HD Audio, for /dev/audio (item 53) */
+    if (driver_start(DRIVER_SOUND)) sound_init();   /* Intel HD Audio, for /dev/audio (item 53) */
     balance_init();                         /* after every interrupt source (step 43) */
 
     /* Disks, their partitions, and the file systems on them (storage.c). */
-    bool have_disk = storage_init() > 0;
-    usb_init();                             /* USB keyboards, mice and sticks (item 52) */
+    bool have_disk = storage_init();
+    driver_start(DRIVER_USB);               /* USB keyboards, mice and sticks (item 52) */
     bool have_files = storage_mount_boot();
     devices_init();
     usb_watch();                            /* and those that are plugged in later */

@@ -1,5 +1,5 @@
 #include "net.h"
-#include "e1000e.h"
+#include "netdev.h"
 #include "thread.h"
 #include "timer.h"
 #include "string.h"
@@ -25,7 +25,7 @@ struct net_config net = {
 };
 
 const uint8_t broadcast_mac[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
-static struct thread *net_threads[E1000E_RX_QUEUES];     /* one for each receive queue */
+static struct thread *net_threads[NETDEV_MAX_QUEUES];     /* one for each receive queue */
 
 /* ---- Ethernet ------------------------------------------------------------ */
 
@@ -39,7 +39,7 @@ bool ethernet_send(const uint8_t mac[6], uint16_t type, struct packet *p) {
         size_t more = 60 - p->length;
         memset(packet_put(p, more), 0, more);
     }
-    return e1000e_send(p);
+    return netdev_send(p);
 }
 
 /* ---- ARP: which MAC address has this IP address? ------------------------- */
@@ -120,8 +120,8 @@ static void deliver(struct packet *p) {
 static void net_main(void *arg) {
     int queue = (int)(uintptr_t)arg;
     for (;;) {
-        while (e1000e_receive(queue, deliver) > 0) { }
-        if (e1000e_receive_done(queue)) thread_block();     /* until net_wake */
+        while (netdev_receive(queue, deliver) > 0) { }
+        if (netdev_receive_done(queue)) thread_block();     /* until net_wake */
     }
 }
 
@@ -155,10 +155,10 @@ static void net_clock_main(void *arg) {
 
 void net_init(void) {
     loopback_init();
-    if (e1000e_present()) {
-        e1000e_mac(net.mac);
-        static const char *const names[] = { "net", "net 2" };
-        for (int q = 0; q < E1000E_RX_QUEUES; q++) {
+    if (netdev_present()) {
+        netdev_mac(net.mac);
+        static const char *const names[NETDEV_MAX_QUEUES] = { "net", "net 2" };
+        for (int q = 0; q < NETDEV_MAX_QUEUES && q < netdev_queues(); q++) {
             struct thread *t = thread_create_paused(names[q], net_main, (void *)(uintptr_t)q);
             if (t == NULL) continue;
             __atomic_store_n(&net_threads[q], t, __ATOMIC_RELEASE);
@@ -201,7 +201,7 @@ static const char *next_word(const char *text, char *out, size_t size) {
 bool net_load_config(void) {
     struct vfs_node node;
     char text[256], word[32];
-    if (!e1000e_present() || !vfs_find("/etc/network", &node) || node.is_directory) return false;
+    if (!netdev_present() || !vfs_find("/etc/network", &node) || node.is_directory) return false;
     int64_t n = vfs_read(&node, 0, text, sizeof(text) - 1);
     if (n <= 0) return false;
     text[n] = '\0';
@@ -265,7 +265,7 @@ void net_checksum(struct packet *p, size_t offset, uint32_t pseudo) {
     while (pseudo >> 16) pseudo = (pseudo & 0xFFFF) + (pseudo >> 16);
     uint16_t sum = htons((uint16_t)pseudo);
     memcpy(p->data + offset, &sum, 2);
-    p->checksum_start = p->data;                /* e1000e_send, or packet_finish_checksum */
+    p->checksum_start = p->data;                /* netdev_send, or packet_finish_checksum */
     p->checksum_offset = (uint16_t)offset;
 }
 
