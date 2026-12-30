@@ -158,6 +158,27 @@ static void new_memory_is_filled(void) {
     check("new memory is not zeros", ok);
 }
 
+/* In the first-fit heap every thread takes the first hole that is large enough.
+   Between our two frees that must not be the block in question: the second one
+   would take it away from whoever has it now. So there is a larger hole before
+   it, and it does not merge with the free memory around it. */
+static void free_twice_first_fit(unsigned kinds) {
+    void *hole = kmalloc(4096), *before = kmalloc(16), *p = kmalloc(48), *after = kmalloc(16);
+    kfree(hole);
+    if (p == NULL || before == NULL || after == NULL) check("a double free (first-fit heap)", false);
+    else {
+        void *again = (void *)hidden(p);
+        uint64_t address = (uint64_t)p;
+        kfree(p);
+        p = NULL;
+        kfree(again);
+        expect("a double free (first-fit heap)", kinds, address);
+    }
+    kfree(p);
+    kfree(before);
+    kfree(after);
+}
+
 bool heap_selftest(void) {
     checks = failures = 0;
     static int not_from_kmalloc;
@@ -175,7 +196,7 @@ bool heap_selftest(void) {
 
     bool slabs = slab_enabled();
     slab_enable(false);
-    free_twice("a double free (first-fit heap)", 48, gone);
+    free_twice_first_fit(gone);
     free_inside("a free of the middle (first-fit heap)", 64);
     slab_enable(slabs);
 
