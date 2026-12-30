@@ -12,7 +12,7 @@ DESCRIPTION
     cpu_limit.
 
 EXAMPLES
-    cpulimit 25 spin
+    cpulimit 25 browser
 
 SEE ALSO
     nice, sched, top, ulimit

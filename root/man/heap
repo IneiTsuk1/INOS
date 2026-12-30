@@ -23,7 +23,7 @@ DESCRIPTION
     heap check reports each damaged allocation once.
 
 EXAMPLES
-    heap mark; run stress 10; heap leaks
+    heap mark; run app list; heap leaks
 
 SEE ALSO
     slabs, mem, pmm

@@ -127,7 +127,7 @@ Programs use the calls in `inos.h` (`window_create`, `window_map`,
 
 ## Try it
 
-`run displaytest` checks the display and channels, after leaving the desktop with
+Start inos with `make run TESTS=1`, which has the test programs. `run displaytest` checks the display and channels, after leaving the desktop with
 `desktop`. `run displaytest serve 30` is a very small display server with one
 client in a process of its own: click the blue rectangle, turn the wheel, and
 press Escape to end it. `tests/hwtest.py` does the same with QEMU's keyboard

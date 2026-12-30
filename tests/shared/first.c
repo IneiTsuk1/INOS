@@ -1,4 +1,4 @@
-/* A library that needs another one (see user/dltest.c). */
+/* A library that needs another one (see user/tests/dltest.c). */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>

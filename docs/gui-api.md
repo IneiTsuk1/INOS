@@ -47,7 +47,7 @@ Its icon is `/icons/greet-16.bmp` and `-32.bmp`, if there are such files
 (`tools/make_icons.py`).
 
 Without the toolkit: `window_create`, draw in what `window_map` gives,
-`window_update`, and wait with `window_event`. `user/sketch.c` does that. Such a
+`window_update`, and wait with `window_event`. `user/clock.c` does that. Such a
 program draws everything again when `EVENT_THEME` comes: the user chose other colours.
 
 To tell the user something while they do something else:
@@ -65,7 +65,7 @@ library is part of each program, so what must not change is the protocol:
   before it, and never sends an event that is newer than the program.
 - A program newer than the desktop gets no window, and `errno` is `EOPNOTSUPP`.
 
-`user/apitest.c` acts as a program of each version, with every number written out
+`user/tests/apitest.c` acts as a program of each version, with every number written out
 in it, and does not compile if one changes. The self-test runs it.
 
 **A program's source keeps compiling**, for everything in the headers above:

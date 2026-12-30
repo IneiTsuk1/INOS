@@ -52,7 +52,7 @@ In the kernel's shell: `echo guest > /etc/autologin`.
 
 `/etc/startup` lists the programs that start with everyone's desktop, one a
 line: `PROGRAM ARGUMENTS`. A user with a file `.startup` in their home directory
-gets that list instead.
+gets that list instead. As it comes, it opens no window.
 
 ## Services
 
