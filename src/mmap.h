@@ -31,6 +31,17 @@ bool vm_address_shared(struct thread *p, uint64_t address);
    False if not (a real fault: SIGSEGV). */
 bool vm_fault(uint64_t address, bool write, bool missing);
 
+/* Copy between `data` and the memory of another program t, or of one that has
+   not run yet: how many bytes, up to the first that it does not have. Writes also
+   where t may not write itself (its code), in a page of its own, but not to
+   memory that it shares. For a debugger: with t's memory taken
+   (thread_take_memory). */
+uint64_t vm_look(struct thread *t, uint64_t address, void *data, uint64_t length, bool write);
+
+/* The first region of t's memory that ends after `address`, or false: as vm_look. */
+struct ptrace_map;
+bool vm_describe(struct thread *t, uint64_t address, struct ptrace_map *out);
+
 /* Is `address` in the never-mapped gap just below t's stack? A fault
    there is a stack overflow. */
 bool vm_is_stack_guard(const struct thread *t, uint64_t address);

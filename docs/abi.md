@@ -119,3 +119,6 @@ build, on the compiler's own word.
 | 1.2 | `log_write` and `log_read`, with `struct log_message`, `struct log_query` and `struct log_record` |
 | 1.3 | `device_watch`, `audio_open` with `struct audio_format`, `audio_control` and `channel_app`; `DENY_MICROPHONE` |
 | 1.4 | `RB_SLEEP` for `reboot` |
+| 1.5 | `TIOCGPGRP`, `TIOCSPGRP` and `TOSTOP`; `nanosleep` ends for a handler |
+| 1.6 | `ptrace` with `struct ptrace_event`, `struct ptrace_map` and `struct ptrace_regs` |
+| 1.7 | The auxiliary vector (`AT_PHDR` ...) after a new program's environment |

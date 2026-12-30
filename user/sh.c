@@ -12,7 +12,8 @@
    and `command`, $((arithmetic)), quotes, wildcards, ~, if/elif/else,
    while, until, for, case, { }, ( ), functions, and the builtins
    cd pwd exit export unset set shift echo test [ true false read wait
-   eval . source exec return break continue type umask.
+   eval . source exec return break continue type umask jobs fg bg kill.
+   In a terminal window it has job control: Ctrl+Z, fg and bg.
 
    The work goes: read a complete command (more lines if it is not
    finished), parse it into a tree, run the tree. Words stay as written
@@ -146,6 +147,7 @@ struct node {
     struct node **stages;           /* N_PIPELINE */
     int stage_count;
     char *name;                     /* N_FOR: the variable; N_FUNCTION: the name */
+    char *text;                     /* a pipeline, or && || and &: how it was typed, for jobs */
     struct case_item *cases;
     int line;
 };
@@ -183,6 +185,7 @@ struct token {
 
 static struct token token;          /* the current one */
 static bool have_token;
+static size_t token_start;          /* where it is in the input */
 
 /* Here-documents wait for the end of their line. */
 struct pending_heredoc {
@@ -297,6 +300,7 @@ static bool next_token_raw(struct token *t) {
         }
         break;
     }
+    token_start = in.pos;
     if (at_end()) {
         t->type = T_EOF;
         return true;
@@ -797,8 +801,21 @@ static struct node *parse_command(void) {
     return in.error || in.incomplete ? NULL : n;
 }
 
+/* What was typed from `start` to the token that comes now, on one line. */
+static char *typed_text(size_t start) {
+    peek();
+    size_t end = token_start;
+    if (in.error || in.incomplete || end < start || end > in.buffer.length) return NULL;
+    while (end > start && isspace((unsigned char)in.buffer.s[end - 1])) end--;
+    char *text = arena_strndup(in.buffer.s + start, end - start < 200 ? end - start : 200);
+    for (char *p = text; *p; p++) if (*p == '\n') *p = ' ';
+    return text;
+}
+
 static struct node *parse_pipeline(void) {
     bool negate = false;
+    peek();
+    size_t start = token_start;
     while (is_word("!")) {
         consume();
         negate = !negate;
@@ -834,15 +851,19 @@ static struct node *parse_pipeline(void) {
             n->stages[n->stage_count++] = next;
         }
     }
+    n->text = typed_text(start);
     if (negate) {
         struct node *not = new_node(N_NOT, n->line);
         not->a = n;
+        not->text = n->text;
         n = not;
     }
     return n;
 }
 
 static struct node *parse_and_or(void) {
+    peek();
+    size_t start = token_start;
     struct node *left = parse_pipeline();
     if (left == NULL) return NULL;
     for (;;) {
@@ -859,6 +880,7 @@ static struct node *parse_and_or(void) {
         struct node *n = new_node(type == T_AND ? N_AND : N_OR, left->line);
         n->a = left;
         n->b = right;
+        n->text = typed_text(start);
         left = n;
     }
 }
@@ -1019,6 +1041,8 @@ static int positional_count;
 static char *script_name = "sh";    /* $0 */
 static int last_status;             /* $? */
 static pid_t last_background;       /* $! */
+static volatile sig_atomic_t interrupted;   /* Ctrl+C or Ctrl+Z: give up the whole line */
+static bool cannot_stop;            /* in $(...): Ctrl+Z would stop the shell with it */
 static bool interactive;
 static bool option_errexit, option_trace;
 static int condition_depth;         /* inside if/while conditions, && ||: no errexit */
@@ -1074,6 +1098,9 @@ static bool expand_into(struct expansion *e, const char *p, const char *end, boo
 
 /* Run `command` in a child and give what it printed, without the
    newlines at the end. */
+static bool job_control;            /* below, with the jobs */
+static void child_signals(void);
+
 static char *command_output(const char *command) {
     int fds[2];
     if (pipe(fds) < 0) {
@@ -1093,7 +1120,9 @@ static char *command_output(const char *command) {
         dup2(fds[1], 1);
         close(fds[1]);
         in_child = true;
-        interactive = false;
+        interactive = job_control = false;
+        cannot_stop = true;
+        child_signals();
         exit(run_string(command, script_name));
     }
     close(fds[1]);
@@ -1866,6 +1895,221 @@ static bool apply_redirects(struct redirect *r, struct saved *saved) {
     return true;
 }
 
+/* ---- Jobs ----
+
+   A job is a command that the shell started: its processes are one process
+   group. On a terminal that knows about groups (a terminal window), the job in
+   the foreground has the terminal: Ctrl+C and Ctrl+Z reach it and not the shell
+   (job_control). On the text console, and in a script, every command stays in
+   the shell's own group, and only & makes a job. */
+
+#define JOBS_MAX 32
+
+struct process {
+    pid_t pid;
+    bool done, stopped;
+    int status;                     /* as waitpid gave it, when done or stopped */
+};
+
+struct job {
+    bool used;
+    pid_t group;                    /* 0: it is in the shell's own */
+    struct process *processes;
+    int count;
+    char *command;                  /* as it was typed */
+    bool changed;                   /* something to say before the next prompt */
+    unsigned long turn;             /* when it last stopped or was started: the newest is "%+" */
+    bool has_modes;
+    struct termios modes;           /* how it had set the terminal when it stopped */
+};
+
+static struct job jobs[JOBS_MAX];   /* job N is jobs[N - 1] */
+static unsigned long job_turn;
+
+static bool job_control;
+static int terminal_fd = -1;
+static pid_t shell_group, group_before;     /* ours, and the one that had the terminal before us */
+static struct termios shell_modes;
+
+/* How the last processes that nobody asked for yet ended, for wait. */
+static struct process ended[64];
+static int ended_next;
+
+static bool job_done(const struct job *j) {
+    for (int i = 0; i < j->count; i++) if (!j->processes[i].done) return false;
+    return true;
+}
+
+/* Stopped: nothing in it runs, though it is not done. */
+static bool job_stopped(const struct job *j) {
+    bool stopped = false;
+    for (int i = 0; i < j->count; i++) {
+        if (j->processes[i].stopped) stopped = true;
+        else if (!j->processes[i].done) return false;
+    }
+    return stopped;
+}
+
+static void job_forget(struct job *j) {
+    j->used = false;                /* first: the SIGHUP handler looks at it */
+    for (int i = 0; i < j->count; i++) if (j->processes[i].done) ended[ended_next++ % 64] = j->processes[i];
+    free(j->processes);
+    free(j->command);
+    memset(j, 0, sizeof(*j));
+}
+
+/* waitpid said this about a child of ours. */
+static void note_child(pid_t pid, int status) {
+    for (int k = 0; k < JOBS_MAX; k++) {
+        struct job *j = &jobs[k];
+        for (int i = 0; j->used && i < j->count; i++) {
+            struct process *p = &j->processes[i];
+            if (p->pid != pid || p->done) continue;
+            bool was_stopped = job_stopped(j);
+            p->stopped = WIFSTOPPED(status);
+            p->done = !p->stopped && !WIFCONTINUED(status);
+            p->status = status;
+            if (job_done(j) || (!was_stopped && job_stopped(j))) {
+                j->changed = true;
+                j->turn = ++job_turn;
+            }
+            return;
+        }
+    }
+    if (!WIFSTOPPED(status) && !WIFCONTINUED(status)) {
+        ended[ended_next++ % 64] = (struct process){ .pid = pid, .done = true, .status = status };
+    }
+}
+
+/* What happened to our children meanwhile, without waiting for more. */
+static void check_jobs(void) {
+    int status;
+    pid_t pid;
+    while ((pid = waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED)) > 0) note_child(pid, status);
+}
+
+/* A new job, with no processes yet; NULL if there are too many. */
+static struct job *job_new(const char *command) {
+    for (int pass = 0; pass < 2; pass++) {
+        for (int k = 0; k < JOBS_MAX; k++) {
+            struct job *j = &jobs[k];
+            if (j->used) continue;
+            memset(j, 0, sizeof(*j));
+            j->command = xstrdup(command ? command : "?");
+            j->turn = ++job_turn;
+            j->used = true;
+            return j;
+        }
+        check_jobs();
+        for (int k = 0; k < JOBS_MAX; k++) if (jobs[k].used && job_done(&jobs[k])) job_forget(&jobs[k]);
+    }
+    return NULL;
+}
+
+/* The newest job, but for `but`; stopped ones come before those that run. */
+static struct job *newest_job(const struct job *but) {
+    struct job *best = NULL;
+    for (int k = 0; k < JOBS_MAX; k++) {
+        struct job *j = &jobs[k];
+        if (!j->used || j == but || job_done(j)) continue;
+        if (best == NULL || job_stopped(j) > job_stopped(best) ||
+            (job_stopped(j) == job_stopped(best) && j->turn > best->turn)) best = j;
+    }
+    return best;
+}
+
+static void print_job(const struct job *j, bool with_pids, FILE *to) {
+    const struct job *current = newest_job(NULL);
+    char state[32] = "Running";
+    int last = j->count ? j->processes[j->count - 1].status : 0;
+    if (job_done(j)) {
+        if (WIFSIGNALED(last)) snprintf(state, sizeof(state), "%s", strsignal(WTERMSIG(last)));
+        else if (WEXITSTATUS(last)) snprintf(state, sizeof(state), "Exit %d", WEXITSTATUS(last));
+        else snprintf(state, sizeof(state), "Done");
+    } else if (job_stopped(j)) {
+        snprintf(state, sizeof(state), "Stopped");
+    }
+    char mark = j == current ? '+' : j == newest_job(current) ? '-' : ' ';
+    fprintf(to, "[%d]%c ", (int)(j - jobs) + 1, mark);
+    if (with_pids) fprintf(to, "%d ", j->count ? j->processes[0].pid : 0);
+    fprintf(to, " %-10s %s\n", state, j->command);
+}
+
+/* Before a prompt: say which jobs ended or stopped since the last one. */
+static void report_jobs(void) {
+    check_jobs();
+    for (int k = 0; k < JOBS_MAX; k++) {
+        struct job *j = &jobs[k];
+        if (!j->used) continue;
+        if (j->changed) print_job(j, false, stderr);
+        j->changed = false;
+        if (job_done(j)) job_forget(j);
+    }
+}
+
+/* The terminal is ours again, in the state that we left it. */
+static void take_terminal(void) {
+    tcsetpgrp(terminal_fd, shell_group);
+}
+
+/* Give a job SIGCONT, in case it is stopped. */
+static void continue_job(struct job *j) {
+    for (int i = 0; i < j->count; i++) j->processes[i].stopped = false;
+    j->changed = false;
+    j->turn = ++job_turn;
+    if (j->group > 0) {
+        kill(-j->group, SIGCONT);
+    } else {
+        for (int i = 0; i < j->count; i++) if (!j->processes[i].done) kill(j->processes[i].pid, SIGCONT);
+    }
+}
+
+/* The terminal has gone, and so must we; but first our jobs hear of it. */
+static void on_hangup(int sig) {
+    for (int k = 0; k < JOBS_MAX; k++) {
+        if (!jobs[k].used || jobs[k].group <= 0) continue;
+        kill(-jobs[k].group, SIGHUP);
+        kill(-jobs[k].group, SIGCONT);
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);                                 /* it comes when this handler returns */
+}
+
+/* However the shell ends: stopped jobs do not stay behind, and whoever had the
+   terminal before gets it back. */
+static void leave_jobs(void) {
+    if (!job_control || in_child) return;
+    for (int k = 0; k < JOBS_MAX; k++) {
+        if (!jobs[k].used || jobs[k].group <= 0 || !job_stopped(&jobs[k])) continue;
+        kill(-jobs[k].group, SIGHUP);
+        kill(-jobs[k].group, SIGCONT);
+    }
+    if (group_before != shell_group) tcsetpgrp(terminal_fd, group_before);
+}
+
+/* Is standard input a terminal with process groups? Then use them. */
+static void start_job_control(void) {
+    pid_t front = tcgetpgrp(0);
+    if (front < 0 || (terminal_fd = fcntl(0, F_DUPFD, SAVE_FD_BASE)) < 0) return;
+    fcntl(terminal_fd, F_SETFD, FD_CLOEXEC);
+    /* Started in the background: wait until someone brings us forward. */
+    while (front >= 0 && front != getpgrp() && kill(0, SIGTTIN) == 0) front = tcgetpgrp(0);
+    signal(SIGTSTP, SIG_IGN);
+    signal(SIGTTIN, SIG_IGN);
+    signal(SIGTTOU, SIG_IGN);
+    setpgid(0, 0);                              /* fails for a session's leader, which has one */
+    shell_group = getpgrp();
+    group_before = front;
+    if (shell_group != getpid() || tcsetpgrp(terminal_fd, shell_group) < 0) {
+        close(terminal_fd);
+        return;
+    }
+    tcgetattr(terminal_fd, &shell_modes);
+    signal(SIGHUP, on_hangup);
+    atexit(leave_jobs);
+    job_control = true;
+}
+
 /* ---- Running commands ---- */
 
 static int status_of(int wait_status) {
@@ -1886,25 +2130,103 @@ static int wait_for(pid_t pid) {
     return status_of(status);
 }
 
-/* In a new child: signals back to normal (an interactive shell ignores
-   Ctrl+C itself, and ignored signals would stay ignored across exec). */
+/* In a new child: signals back to normal (an interactive shell takes or
+   ignores them itself, and ignored ones would stay ignored across exec). */
 static void child_signals(void) {
     signal(SIGINT, SIG_DFL);
     signal(SIGQUIT, SIG_DFL);
-    signal(SIGTSTP, SIG_DFL);
+    signal(SIGTSTP, cannot_stop ? SIG_IGN : SIG_DFL);
+    signal(SIGTTIN, SIG_DFL);
+    signal(SIGTTOU, SIG_DFL);
+    if (job_control) signal(SIGHUP, SIG_DFL);
 }
 
-static pid_t fork_child(void) {
+/* A new child, which is (another) process of job `j`, or of none if that is
+   NULL. With job control its group is the job's, and it has the terminal if the
+   job is in the `front`. Both we and the child see to that, because either may
+   be first. */
+static pid_t fork_job(struct job *j, bool front) {
+    struct process *more = j ? realloc(j->processes, sizeof(*more) * (size_t)(j->count + 1)) : NULL;
+    if (j && more == NULL) out_of_memory();
+    if (j) j->processes = more;
     fflush(NULL);
     pid_t pid = fork();
     if (pid < 0) {
         perror("sh: fork");
-    } else if (pid == 0) {
-        in_child = true;
-        interactive = false;
+        return pid;
+    }
+    if (j && job_control) {
+        pid_t group = j->group ? j->group : pid ? pid : getpid();
+        setpgid(pid, group);
+        if (front) tcsetpgrp(terminal_fd, group);   /* the child too: SIGTTOU is still ignored */
+        if (pid > 0) j->group = group;
+    }
+    if (pid == 0) {
         child_signals();
+        in_child = true;
+        interactive = job_control = false;
+    } else if (j) {
+        j->processes[j->count++] = (struct process){ .pid = pid };
     }
     return pid;
+}
+
+static pid_t fork_child(void) {
+    return fork_job(NULL, false);
+}
+
+/* Wait for a job in the foreground, until it is done or stopped. Its status is
+   the last process's. Then the terminal is ours again. */
+static int wait_for_job(struct job *j) {
+    while (!job_done(j) && !job_stopped(j)) {
+        int status;
+        pid_t pid = waitpid(-j->group, &status, WUNTRACED);
+        if (pid > 0) note_child(pid, status);
+        else if (errno != EINTR) break;
+    }
+    struct termios modes;
+    bool have_modes = tcgetattr(terminal_fd, &modes) == 0;
+    take_terminal();
+    if (job_stopped(j)) {
+        j->modes = modes;
+        j->has_modes = have_modes;
+        tcsetattr(terminal_fd, TCSADRAIN, &shell_modes);
+        print_job(j, false, stderr);
+        j->changed = false;
+        interrupted = 1;
+        return 128 + WSTOPSIG(j->processes[j->count - 1].status);
+    }
+    int last = j->count ? j->processes[j->count - 1].status : 127 << 8;
+    job_forget(j);
+    if (WIFSIGNALED(last)) {
+        /* It had no time to put the terminal back. */
+        tcsetattr(terminal_fd, TCSADRAIN, &shell_modes);
+        if (WTERMSIG(last) == SIGINT) interrupted = 1;
+    } else if (have_modes) {
+        shell_modes = modes;                    /* stty and the like: it stays */
+    }
+    return status_of(last);
+}
+
+/* Wait for one process of ours, as `wait PID` does. */
+static int wait_for_pid(pid_t pid) {
+    for (;;) {
+        for (int k = 0; k < JOBS_MAX; k++) {
+            struct job *j = &jobs[k];
+            for (int i = 0; j->used && i < j->count; i++) {
+                if (j->processes[i].pid != pid || !j->processes[i].done) continue;
+                int status = j->processes[i].status;
+                if (job_done(j)) job_forget(j);
+                return status_of(status);
+            }
+        }
+        for (int i = 0; i < 64; i++) if (ended[i].done && ended[i].pid == pid) return status_of(ended[i].status);
+        int status;
+        pid_t found = waitpid(pid, &status, 0);
+        if (found > 0) note_child(found, status);
+        else if (errno != EINTR) return 127;
+        else if (interrupted) return 130;
+    }
 }
 
 /* Where a command name leads: a path with '/', or the first in $PATH. */
@@ -2051,12 +2373,14 @@ static int run_simple(struct node *n) {
         }
         restore_fds(&saved);
     } else {
-        pid_t pid = fork_child();
+        struct job *job = job_control ? job_new(n->text) : NULL;
+        pid_t pid = fork_job(job, true);
         if (pid == 0) {
             if (!apply_redirects(n->redirects, NULL)) _exit(1);
             exec_program(argv);
         }
-        status = pid < 0 ? 127 : wait_for(pid);
+        if (pid < 0 && job) job_forget(job);
+        status = pid < 0 ? 127 : job ? wait_for_job(job) : wait_for(pid);
     }
 
     for (int i = temp_count - 1; i >= 0; i--) {
@@ -2078,13 +2402,14 @@ static int run_pipeline(struct node *n) {
     int count = n->stage_count < 64 ? n->stage_count : 64;
     int input = -1;
     int started = 0;
+    struct job *job = job_control ? job_new(n->text) : NULL;
     for (int i = 0; i < count; i++) {
         int fds[2] = { -1, -1 };
         if (i + 1 < count && pipe(fds) < 0) {
             perror("sh: pipe");
             break;
         }
-        pid_t pid = fork_child();
+        pid_t pid = fork_job(job, true);
         if (pid == 0) {
             if (input >= 0) {
                 dup2(input, 0);
@@ -2107,6 +2432,11 @@ static int run_pipeline(struct node *n) {
         pids[started++] = pid;
     }
     if (input >= 0) close(input);
+    if (job) {
+        if (started > 0) return wait_for_job(job);
+        job_forget(job);
+        return 127;
+    }
     int status = 127;
     for (int i = 0; i < started; i++) {
         int s = wait_for(pids[i]);
@@ -2116,7 +2446,7 @@ static int run_pipeline(struct node *n) {
 }
 
 static bool should_stop(void) {
-    return breaking || continuing || returning;
+    return breaking || continuing || returning || interrupted;
 }
 
 static int run_loop(struct node *n) {
@@ -2126,14 +2456,14 @@ static int run_loop(struct node *n) {
         condition_depth++;
         int test = run(n->a);
         condition_depth--;
-        if (returning || breaking) break;
+        if (returning || breaking || interrupted) break;
         if ((test == 0) != (n->type == N_WHILE)) break;
         status = run(n->b);
         if (continuing) {
             if (--continuing > 0) break;        /* continue 2: the outer loop's */
             continue;
         }
-        if (breaking || returning) break;
+        if (breaking || returning || interrupted) break;
     }
     loop_depth--;
     if (breaking) breaking--;
@@ -2159,7 +2489,7 @@ static int run_for(struct node *n) {
             if (--continuing > 0) break;
             continue;
         }
-        if (breaking || returning) break;
+        if (breaking || returning || interrupted) break;
     }
     loop_depth--;
     if (breaking) breaking--;
@@ -2209,10 +2539,13 @@ static int run_node(struct node *n) {
         status = run(n->b);
         break;
     case N_BACKGROUND: {
-        pid_t pid = fork_child();
+        bool groups = job_control;
+        struct job *job = job_new(n->a->text);
+        pid_t pid = fork_job(job, false);
         if (pid == 0) {
-            /* Not reading the terminal: its input is /dev/null. */
-            int null = open("/dev/null", O_RDONLY);
+            /* Not reading the terminal: its input is /dev/null. With job
+               control, SIGTTIN stops it if it tries. */
+            int null = groups ? -1 : open("/dev/null", O_RDONLY);
             if (null >= 0) {
                 dup2(null, 0);
                 close(null);
@@ -2221,7 +2554,9 @@ static int run_node(struct node *n) {
         }
         if (pid > 0) {
             last_background = pid;
-            if (interactive) fprintf(stderr, "[%d]\n", pid);
+            if (interactive && job) fprintf(stderr, "[%d] %d\n", (int)(job - jobs) + 1, pid);
+        } else if (job) {
+            job_forget(job);
         }
         status = pid < 0 ? 1 : 0;
         break;
@@ -2250,12 +2585,14 @@ static int run_node(struct node *n) {
         break;
     case N_GROUP: case N_SUBSHELL: {
         if (n->type == N_SUBSHELL) {
-            pid_t pid = fork_child();
+            struct job *job = job_control ? job_new(n->text) : NULL;
+            pid_t pid = fork_job(job, true);
             if (pid == 0) {
                 if (!apply_redirects(n->redirects, NULL)) _exit(1);
                 exit(run(n->a));
             }
-            status = pid < 0 ? 1 : wait_for(pid);
+            if (pid < 0 && job) job_forget(job);
+            status = pid < 0 ? 1 : job ? wait_for_job(job) : wait_for(pid);
             break;
         }
         status = run(n->a);
@@ -2336,8 +2673,20 @@ static int builtin_pwd(int argc, char **argv) {
     return 0;
 }
 
+/* The first exit with stopped jobs only says so; the second one ends them. */
+static bool warned_of_jobs;
+
+static bool jobs_hold_exit(void) {
+    struct job *j = job_control ? newest_job(NULL) : NULL;      /* a stopped one, if there is any */
+    if (warned_of_jobs || j == NULL || !job_stopped(j)) return false;
+    fprintf(stderr, "sh: there are stopped jobs (exit again to end them)\n");
+    warned_of_jobs = true;
+    return true;
+}
+
 static int builtin_exit(int argc, char **argv) {
     int status = argc > 1 ? atoi(argv[1]) & 255 : last_status;
+    if (jobs_hold_exit()) return 1;
     exit(status);
 }
 
@@ -2625,15 +2974,136 @@ static int builtin_read(int argc, char **argv) {
     return any ? 0 : 1;
 }
 
+/* The job that `name` stands for: %N, %+ and %% (the newest), %- (the one
+   before), %TEXT (how it begins), or N. NULL, with a message, if there is none. */
+static struct job *find_job(const char *who, const char *name) {
+    const char *what = name[0] == '%' ? name + 1 : name;
+    struct job *j = NULL;
+    if (*what == '\0' || strcmp(what, "+") == 0 || strcmp(what, "%") == 0) {
+        j = newest_job(NULL);
+    } else if (strcmp(what, "-") == 0) {
+        j = newest_job(newest_job(NULL));
+    } else if (is_number(what)) {
+        int number = atoi(what);
+        if (number >= 1 && number <= JOBS_MAX && jobs[number - 1].used) j = &jobs[number - 1];
+    } else {
+        for (int k = 0; k < JOBS_MAX && j == NULL; k++) {
+            if (jobs[k].used && strncmp(jobs[k].command, what, strlen(what)) == 0) j = &jobs[k];
+        }
+    }
+    if (j == NULL) fprintf(stderr, "%s: %s: no such job\n", who, name);
+    return j;
+}
+
 static int builtin_wait(int argc, char **argv) {
     if (argc > 1) {
         int status = 0;
-        for (int i = 1; i < argc; i++) status = wait_for(atoi(argv[i]));
+        for (int i = 1; i < argc && !interrupted; i++) {
+            struct job *j = argv[i][0] == '%' ? find_job(argv[0], argv[i]) : NULL;
+            if (argv[i][0] == '%' && j == NULL) status = 127;
+            else status = wait_for_pid(j ? j->processes[j->count - 1].pid : atoi(argv[i]));
+        }
         return status;
     }
     int status;
-    while (waitpid(-1, &status, 0) > 0 || errno == EINTR) { }
+    pid_t pid;
+    while (!interrupted && ((pid = waitpid(-1, &status, 0)) > 0 || errno == EINTR)) if (pid > 0) note_child(pid, status);
+    return interrupted ? 130 : 0;
+}
+
+/* jobs [-l | -p]: the jobs; with their first process's id; or only that. */
+static int builtin_jobs(int argc, char **argv) {
+    bool with_pids = argc > 1 && strcmp(argv[1], "-l") == 0, only_pids = argc > 1 && strcmp(argv[1], "-p") == 0;
+    check_jobs();
+    for (int k = 0; k < JOBS_MAX; k++) {
+        struct job *j = &jobs[k];
+        if (!j->used) continue;
+        if (only_pids) printf("%d\n", j->processes[0].pid);
+        else print_job(j, with_pids, stdout);
+        j->changed = false;
+        if (job_done(j)) job_forget(j);
+    }
     return 0;
+}
+
+/* fg [%N]: a job to the foreground, going on if it was stopped. */
+static int builtin_fg(int argc, char **argv) {
+    if (!job_control) {
+        fprintf(stderr, "fg: there is no job control here (open a terminal window)\n");
+        return 1;
+    }
+    check_jobs();
+    struct job *j = find_job("fg", argc > 1 ? argv[1] : "%+");
+    if (j == NULL) return 1;
+    fprintf(stderr, "%s\n", j->command);
+    if (job_done(j)) return wait_for_job(j);
+    if (j->has_modes) tcsetattr(terminal_fd, TCSADRAIN, &j->modes);
+    tcsetpgrp(terminal_fd, j->group);
+    continue_job(j);
+    return wait_for_job(j);
+}
+
+/* bg [%N...]: stopped jobs go on in the background. */
+static int builtin_bg(int argc, char **argv) {
+    if (!job_control) {
+        fprintf(stderr, "bg: there is no job control here (open a terminal window)\n");
+        return 1;
+    }
+    check_jobs();
+    int status = 0;
+    for (int i = 1; i < argc || i == 1; i++) {
+        struct job *j = find_job("bg", i < argc ? argv[i] : "%+");
+        if (j == NULL || job_done(j)) {
+            status = 1;
+            continue;
+        }
+        continue_job(j);
+        fprintf(stderr, "[%d]  %s &\n", (int)(j - jobs) + 1, j->command);
+    }
+    return status;
+}
+
+/* kill, as the program, but it also knows jobs: %N is the job's group. */
+static int builtin_kill(int argc, char **argv) {
+    char **args = xmalloc(sizeof(char *) * (size_t)(argc + 2));
+    char *numbers = xmalloc((size_t)argc * 16);
+    struct job *woken[JOBS_MAX];
+    int count = 0, woken_count = 0, i = 1;
+    bool stops = false;
+    args[count++] = "/bin/kill";
+    if (i < argc && argv[i][0] == '-') {
+        stops = strstr(argv[i], "STOP") || strstr(argv[i], "TSTP") || strcmp(argv[i], "-l") == 0;
+        args[count++] = argv[i++];
+    } else {
+        args[count++] = "-TERM";                /* or a group's "-123" would be the signal */
+    }
+    bool ok = true;
+    for (; i < argc; i++) {
+        args[count] = argv[i];
+        if (argv[i][0] == '%') {
+            struct job *j = find_job("kill", argv[i]);
+            if (j == NULL) {
+                ok = false;
+                continue;
+            }
+            args[count] = numbers + i * 16;
+            snprintf(args[count], 16, "%d", j->group ? -j->group : j->processes[0].pid);
+            if (job_stopped(j) && !stops && woken_count < JOBS_MAX) woken[woken_count++] = j;
+        }
+        count++;
+    }
+    args[count] = NULL;
+    int status = 1;
+    if (count > 2 || argc < 3) {
+        pid_t pid = fork_child();
+        if (pid == 0) exec_program(args);
+        status = pid < 0 ? 1 : wait_for(pid);
+    }
+    /* A stopped job takes the signal only when it goes on. */
+    for (int k = 0; k < woken_count; k++) continue_job(woken[k]);
+    free(args);
+    free(numbers);
+    return ok ? status : 1;
 }
 
 static int builtin_eval(int argc, char **argv) {
@@ -2743,6 +3213,7 @@ static const struct {
     { "eval", builtin_eval }, { ".", builtin_source }, { "source", builtin_source },
     { "exec", builtin_exec }, { "return", builtin_return }, { "break", builtin_break },
     { "continue", builtin_break }, { "type", builtin_type }, { "umask", builtin_umask },
+    { "jobs", builtin_jobs }, { "fg", builtin_fg }, { "bg", builtin_bg }, { "kill", builtin_kill },
 };
 
 static builtin_fn find_builtin(const char *name) {
@@ -2809,6 +3280,7 @@ static bool can_edit;               /* the terminal gives us single keys: line_e
 static bool read_command_line(const char *name, const char *fallback, bool *cancelled) {
     *cancelled = false;
     if (!interactive) return read_input_line();
+    report_jobs();
     const char *format = get_var(name);
     char *shown = expand_string(format ? format : fallback, NULL);
     bool ok;
@@ -2840,7 +3312,10 @@ static int run_input(void) {
             in.buffer.length = in.pos = 0;      /* all used: start the buffer again */
             if (in.buffer.s) in.buffer.s[0] = '\0';
             bool cancelled;
-            if (!read_command_line("PS1", "$ ", &cancelled)) break;
+            if (!read_command_line("PS1", "$ ", &cancelled)) {
+                if (interactive && jobs_hold_exit()) continue;
+                break;
+            }
         }
         size_t start = in.pos;
         int line = in.line;
@@ -2892,8 +3367,16 @@ static int run_input(void) {
             if (in.pos >= in.buffer.length && in.from_file) break;
             continue;
         }
+        bool exits = n->type == N_SIMPLE && n->word_count > 0 && strcmp(n->words[0], "exit") == 0;
         status = run(n);
+        if (!exits) warned_of_jobs = false;
+        if (interrupted && !in.from_file) {     /* the rest of the line goes too */
+            in.pos = in.buffer.length;
+            interrupted = 0;
+            if (last_status == 0) status = last_status = 130;
+        }
         arena_free(a);
+        if (interrupted) break;                 /* eval or source: give up all of it */
         if (returning || breaking || continuing) break;
     }
     return status;
@@ -2917,6 +3400,12 @@ static int run_string(const char *text, const char *name) {
     have_token = saved_have;
     arena = saved_arena;
     return status;
+}
+
+/* Ctrl+C while a builtin runs, or on the text console: loops end. */
+static void on_interrupt(int sig) {
+    (void)sig;
+    interrupted = 1;
 }
 
 int main(int argc, char **argv) {
@@ -2986,8 +3475,10 @@ int main(int argc, char **argv) {
     set_positional(0, argv);
     if (isatty(0)) interactive = true;
     if (interactive) {
-        signal(SIGINT, SIG_IGN);                /* Ctrl+C is for the command running */
+        struct sigaction act = { .sa_handler = on_interrupt };  /* no SA_RESTART: it ends `wait` */
+        sigaction(SIGINT, &act, NULL);          /* Ctrl+C is for the command running */
         signal(SIGQUIT, SIG_IGN);
+        start_job_control();
         can_edit = line_can_edit();
     }
     in.line = 1;

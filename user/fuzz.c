@@ -28,6 +28,7 @@
 #include "pthread.h"
 #include "pty.h"
 #include "sys/mman.h"
+#include "sys/ptrace.h"
 #include "sys/syscall.h"
 #include "sys/un.h"
 
@@ -69,6 +70,9 @@
      x  a futex operation               y  a socket type
      j  a struct sched_attr            E  a struct audio_format
      L  a struct log_message            Q  a struct log_query
+     T  a ptrace request               V  the program that we debug
+     W  an address in it               D  data for ptrace
+     H  options for waitpid: it must not wait for the program that we debug
      e  code for a thread, which ends at once
    and before them, ! for a call that would spoil the child for the others:
    it is made less often, and with !! hardly ever. */
@@ -90,7 +94,7 @@ static const struct call calls[] = {
     { SYS_FCHOWN, "fchown", "fuu" }, { SYS_SYNC, "sync", "!" }, { SYS_FCNTL, "fcntl", "fFO" },
     { SYS_FTRUNCATE, "ftruncate", "fs" }, { SYS_POLL, "poll", "vnw" }, { SYS_IOCTL, "ioctl", "fci" },
     { SYS_STATVFS, "statvfs", "pK" }, { SYS_MOUNT, "mount", "zpz" }, { SYS_UMOUNT, "umount", "p" },
-    { SYS_WAITPID, "waitpid", "dKn" }, { SYS_GETPID, "getpid", "" }, { SYS_GETPPID, "getppid", "" },
+    { SYS_WAITPID, "waitpid", "dKH" }, { SYS_GETPID, "getpid", "" }, { SYS_GETPPID, "getppid", "" },
     { SYS_KILL, "kill", "dS" }, { SYS_SCHED_YIELD, "sched_yield", "" }, { SYS_NANOSLEEP, "nanosleep", "to" },
     { SYS_GETPRIORITY, "getpriority", "nd" }, { SYS_SETPRIORITY, "setpriority", "ndn" },
     { SYS_GETRLIMIT, "getrlimit", "no" }, { SYS_SETRLIMIT, "setrlimit", "!ni" },
@@ -141,6 +145,7 @@ static const struct call calls[] = {
     { SYS_MODULE_LOAD, "module_load", "p" }, { SYS_MODULE_UNLOAD, "module_unload", "z" },
     { SYS_DEVICE_WATCH, "device_watch", "" }, { SYS_AUDIO_OPEN, "audio_open", "E" },
     { SYS_AUDIO_CONTROL, "audio_control", "fnn" }, { SYS_CHANNEL_APP, "channel_app", "CKs" },
+    { SYS_PTRACE, "ptrace", "TVWDs" },
     { SYS_LOG_WRITE, "log_write", "L" }, { SYS_LOG_READ, "log_read", "Q" },
 };
 #define CALL_COUNT ((int)(sizeof(calls) / sizeof(calls[0])))
@@ -218,6 +223,14 @@ static const char *paths[] = {
 };
 static const char *names[] = { "/fuzz0", "/fuzz1", "/fuzz2", "/fuzz3", "tmpfs", "" };
 #define PICK(f, array) ((array)[below(f, sizeof(array) / sizeof((array)[0]))])
+
+/* Another program, which the child debugs: a copy of it, at the same addresses. */
+static pid_t victim;
+
+static const int trace_requests[] = {
+    PTRACE_CONT, PTRACE_SINGLESTEP, PTRACE_GETREGS, PTRACE_SETREGS, PTRACE_ATTACH, PTRACE_READ, PTRACE_WRITE,
+    PTRACE_BREAK, PTRACE_UNBREAK, PTRACE_EVENT, PTRACE_INTERRUPT, PTRACE_INTERRUPT, PTRACE_THREADS, PTRACE_MAP, 99,
+};
 
 static char deep_path[2 * PATH_MAX];            /* one that is just short enough, or not */
 
@@ -346,6 +359,21 @@ static long shaped(struct fuzzer *f, char kind) {
         put(at, &ts, sizeof(ts));
         return (long)at;
     }
+    case 'H': return WNOHANG | (long)below(f, 8);
+    case 'T': return PICK(f, trace_requests);
+    case 'V': return below(f, 16) ? victim : (long)below(f, 3) - 1;
+    case 'W': return below(f, 3) == 0 ? (long)&usleep + (long)below(f, 256) :
+                     below(f, 2) ? (long)(buffer + below(f, BUFFER_SIZE)) : argument(f);
+    case 'D': {
+        /* A signal, or a structure, which begins with its size. */
+        static const uint32_t sizes[] = { sizeof(struct ptrace_regs), sizeof(struct ptrace_event),
+                                          sizeof(struct ptrace_map) };
+        if (below(f, 2)) return PICK(f, signals);
+        uint8_t *at = place(f, FILL);
+        uint32_t size = below(f, 8) ? PICK(f, sizes) : (uint32_t)below(f, 5000);
+        put(at, &size, sizeof(size));
+        return (long)at;
+    }
     case 'a': {
         struct net_address to;
         memset(&to, 0, sizeof(to));
@@ -453,6 +481,7 @@ static void wrong(const char *what, uint64_t value) {
 }
 
 static long make_call(struct fuzzer *f, long number, const long *a) {
+    if (number == SYS_PTRACE && a[0] == PTRACE_TRACEME) return -EINVAL;     /* our parent is no debugger */
     struct record *r = &shared->last[f->index][shared->next[f->index]++ % LAST_CALLS];
     r->number = number;
     memcpy(r->argument, a, sizeof(r->argument));
@@ -580,6 +609,23 @@ static void *beside(void *arg) {
     return NULL;
 }
 
+static void *waits(void *arg) {
+    for (;;) pause();
+    return arg;
+}
+
+/* What there is to debug: it changes its memory and its threads all the time. */
+static void be_victim(void) {
+    if (ptrace(PTRACE_TRACEME, 0, 0, 0, 0) < 0) _exit(1);       /* so it ends when the child does */
+    pthread_t thread;
+    pthread_create(&thread, NULL, waits, NULL);
+    for (int i = 0; ; i++) {
+        arena[PAGE * (i % ARENA_PAGES)]++;
+        if (i % 50 == 0) munmap(mmap(NULL, 3 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), 3 * PAGE);
+        if (i % 20 == 0) usleep(100);
+    }
+}
+
 /* The child: be nobody, then make the calls. */
 static void fuzz_child(uint64_t seed) {
     int null = open("/dev/null", O_RDWR);
@@ -611,6 +657,8 @@ static void fuzz_child(uint64_t seed) {
         sigaction(caught[i], &act, NULL);
     }
     scribbler.state = f[0].state ^ 0x5555;
+    victim = fork();
+    if (victim == 0) be_victim();
 
     if (seed % 4 == 0) {
         for (int i = 0; i < CALLS_PER_CHILD; i++) {

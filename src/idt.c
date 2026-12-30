@@ -11,9 +11,11 @@
 #include "backtrace.h"
 #include "irq.h"
 #include "thread.h"
+#include "trace.h"
 #include "syscall.h"
 #include "cpu.h"
 #include "msr.h"
+#include "nmi.h"
 #include "lapic.h"
 #include "smpcall.h"
 #include "protect.h"
@@ -100,6 +102,7 @@ void idt_init(void) {
     for (int i = 0; i < MSI_POOL_SIZE; i++) idt_set(MSI_POOL_FIRST + i, msi_stubs[i], 0, INTERRUPT_GATE);
     idt_set(SPURIOUS_VECTOR, (uint64_t)stub_255, 0, INTERRUPT_GATE);
     idt_set(0x80, (uint64_t)stub_128, 0, SYSCALL_GATE);   /* system calls */
+    idt_set(3, interrupt_stubs[3], 0, SYSCALL_GATE);      /* int3: a program may have breakpoints */
     idt_load();
 }
 
@@ -151,10 +154,13 @@ __attribute__((no_stack_protector)) void interrupt_dispatch(struct interrupt_fra
         panic_exception(frame, read_cr2());
     }
     if (frame->vector == 13 && msr_fault(frame)) return;
+    bool program = (frame->cs & 3) == 3;
+    if (program) thread_current()->user_frame = frame;
     dispatch(frame);
-    if ((frame->cs & 3) == 3 && frame->vector != 0x80) {
+    if (program && frame->vector != 0x80) {
         thread_check_limits();
         signal_deliver(frame);
+        trace_leave(frame, false);
     }
 }
 
@@ -253,6 +259,15 @@ static void dispatch(struct interrupt_frame *frame) {
        (item 66). It gets a clean state and the instruction runs again. */
     if (frame->vector == 7 && fpu_trap((frame->cs & 3) == 3)) return;
 
+    /* A debug exception in user mode: a debugger's single step, or the
+       program set the trap flag itself. */
+    if (frame->vector == 1 && (frame->cs & 3) == 3) {
+        debug_from_program(frame);
+        trace_stepped(frame);
+        return;
+    }
+    if (frame->vector == 3 && (frame->cs & 3) == 3 && trace_breakpoint(frame)) return;
+
     /* An exception in user mode is the program's fault, not the kernel's:
        report it and end that thread, but keep the kernel running. */
     if ((frame->cs & 3) == 3) {
@@ -261,6 +276,7 @@ static void dispatch(struct interrupt_frame *frame) {
         int sig = frame->vector == 0 || frame->vector == 16 || frame->vector == 19 ? SIGFPE :
                   frame->vector == 6 ? SIGILL :
                   frame->vector == 3 || frame->vector == 1 ? SIGTRAP : SIGSEGV;
+        if (trace_fault(sig, cr2)) return;
         if (signal_fault(sig)) return;
         /* As errors: if the program's output goes into a pipe, this
            message should still reach the screen. */

@@ -131,7 +131,31 @@ global %1.return                   ; the stack traces look for it (backtrace.c)
 %endmacro
 
 PARANOID nmi_entry, nmi_handler, 2
-PARANOID debug_entry, debug_handler, 1
+PARANOID debug_in_kernel, debug_handler, 1
+
+; A debug exception from user mode needs no paranoia: GS holds the program's
+; value. And it has to leave the IST stack, which belongs to the CPU: the thread
+; may sleep here, when a debugger steps it (trace.c). So put the same frame on the
+; thread's own kernel stack, as an interrupt without an IST stack would have, and
+; go on as one.
+CPU_SYSCALL_STACK equ 32           ; offsetof(struct cpu, syscall_stack), checked in cpu.c
+extern common_stub.on_thread_stack
+debug_entry:
+    test qword [rsp + 8], 3        ; the CS we came from
+    jz debug_in_kernel
+    swapgs
+    push rbx
+    mov rbx, rsp                   ; rbx, then RIP, CS, RFLAGS, RSP, SS
+    mov rsp, [gs:CPU_SYSCALL_STACK]
+    push qword [rbx + 40]          ; SS
+    push qword [rbx + 32]          ; RSP
+    push qword [rbx + 24]          ; RFLAGS
+    push qword [rbx + 16]          ; CS
+    push qword [rbx + 8]           ; RIP
+    push 0                         ; no error code
+    push 1                         ; the vector
+    mov rbx, [rbx]                 ; the program's own again
+    jmp common_stub.on_thread_stack
 PARANOID machine_check_entry, machine_check_handler, 1
 
 ; Return from an exception to code inside an NMI handler, WITHOUT iretq.

@@ -246,11 +246,19 @@ QEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(QEMUCPU) -smp 4 -device edu $(NIC) -m 2
 # the compiler's own, such as stdint.h and float.h).
 # Stack canaries (item 73): the guard is the global __stack_chk_guard in
 # user/lib/ssp.c, which _start fills with random bytes.
+# For the debugger (docs/debugger.md): which line each piece of code is from, in
+# the form that user/debug/symbols.c reads, and frame pointers, which show who
+# called whom. The compiler's folder stays out of the files.
+USER_DEBUG := -gline-tables-only -gdwarf-4 -fdebug-compilation-dir=. \
+              -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer
+# Code that the linker leaves out keeps its lines, at an address that says so.
+USER_LD = $(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
+          -z dead-reloc-in-nonalloc=.debug_line=0xffffffffffffffff
 USER_CFLAGS := --target=x86_64-unknown-none-elf -std=gnu11 -O2 -Wall -Wextra \
                -ffreestanding -fstack-protector-strong -mstack-protector-guard=global \
-               -fPIE -nostdlibinc \
+               -fPIE -nostdlibinc $(USER_DEBUG) \
                -ffunction-sections -fdata-sections -Iuser -Iuser/lib -Iuser/tls -Iinclude
-USER_PROGRAMS := $(filter-out start,$(basename $(notdir $(wildcard user/*.c))))
+USER_PROGRAMS := $(filter-out start start_dynamic,$(basename $(notdir $(wildcard user/*.c))))
 USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
 USER_HEADERS := src/font8x16.h src/font8x16_more.h user/tls/stream.h $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
 # A program too big for one file has a directory: user/desktop/*.c make /bin/desktop.
@@ -259,7 +267,12 @@ USER_ELFS += user/build/desktop.elf
 # The same for user/app/*.c, /bin/app.
 APP_PROGRAM_OBJECTS := $(patsubst user/app/%.c,user/build/app/%.o,$(wildcard user/app/*.c))
 USER_ELFS += user/build/app.elf
+# And user/debug/*.c, /bin/debug.
+DEBUG_OBJECTS := $(patsubst user/debug/%.c,user/build/debug/%.o,$(wildcard user/debug/*.c))
+USER_ELFS += user/build/debug.elf
 LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*.c)) user/build/lib/rsa.o
+# As an archive: a program gets the files that it needs, and their lines, not all.
+LIBC := user/build/libc.a
 
 # TLS, for https (docs/tls.md): Mbed TLS 4.1, whose branch gets fixes until March
 # 2029, as one archive with user/tls/*.c, which is all that programs see of it.
@@ -320,8 +333,76 @@ user/build/tls/%.o: user/tls/%.c $(MBEDTLS)/.fetched $(wildcard user/tls/*.h) $(
 	@mkdir -p $(dir $@)
 	$(CC) $(TLS_CFLAGS) -c $< -o $@
 
+$(LIBC): $(LIBC_OBJECTS)
+	ar rcs $@ $(LIBC_OBJECTS)
+
 $(TLS_LIBRARY): $(TLS_OBJECTS)
 	ar rcs $@ $(TLS_OBJECTS)
+
+# Shared libraries (docs/shared-libraries.md). /lib/ld-inos.so is the dynamic
+# linker and /lib/libinos.so the C library, from the same sources as libc.a. Only
+# the programs in DYNAMIC_PROGRAMS, and lua, use them; all others stay in one file.
+# They have the linker's own layout, with what a dynamic linker looks for.
+# Each segment gets pages of its own in the file, so that all programs share them.
+# -fno-plt: calls go straight to the library, which is also easier to debug.
+SHARED_CFLAGS = $(USER_CFLAGS) -fPIC -fno-plt -fno-asynchronous-unwind-tables
+SHARED_LD = $(LD) -nostdlib -z text -z now -z relro -z separate-loadable-segments --hash-style=gnu --gc-sections -T user/shared.ld \
+            -z dead-reloc-in-nonalloc=.debug_line=0xffffffffffffffff
+DYNAMIC_PROGRAMS := dltest
+DYNAMIC_ELFS := $(patsubst %,user/build/%.elf,$(DYNAMIC_PROGRAMS) lua)
+SHARED_LIBC_OBJECTS := $(patsubst user/build/lib/%,user/build/shared/lib/%,$(LIBC_OBJECTS))
+LD_OBJECTS := $(patsubst user/ld/%.c,user/build/ld/%.o,$(wildcard user/ld/*.c))
+
+user/build/shared/lib/%.o: user/lib/%.c $(USER_HEADERS) Makefile
+	@mkdir -p $(@D)
+	$(CC) $(SHARED_CFLAGS) -c $< -o $@
+
+user/build/shared/lib/rsa.o: src/rsa.c src/rsa.h src/string.h Makefile
+	@mkdir -p $(@D)
+	$(CC) $(SHARED_CFLAGS) -I src -c $< -o $@
+
+user/build/libinos.so: $(SHARED_LIBC_OBJECTS) user/shared.ld
+	$(SHARED_LD) -shared -Bsymbolic-functions -soname libinos.so $(SHARED_LIBC_OBJECTS) -o $@
+
+# Before it has relocated itself and set the canary, it can check none; its string
+# functions come from the C library and stay its own.
+user/build/ld/%.o: user/ld/%.c user/ld/ld.h $(USER_HEADERS) Makefile
+	@mkdir -p $(@D)
+	$(CC) $(SHARED_CFLAGS) -fno-stack-protector -fvisibility=hidden -c $< -o $@
+
+user/build/ld-inos.so: $(LD_OBJECTS) $(LIBC) user/shared.ld
+	$(SHARED_LD) -shared -Bsymbolic -e _start -soname ld-inos.so --exclude-libs ALL $(LD_OBJECTS) $(LIBC) -o $@
+
+user/build/start_dynamic.o: user/start_dynamic.c Makefile
+	@mkdir -p $(@D)
+	$(CC) $(SHARED_CFLAGS) -c $< -o $@
+
+# A program of its own rule, not the one for static programs below.
+DYNAMIC_LINK = $(SHARED_LD) -pie --dynamic-linker=/lib/ld-inos.so user/build/start_dynamic.o
+DYNAMIC_LIBRARIES := user/build/libinos.so user/build/ld-inos.so
+$(DYNAMIC_ELFS): user/build/%.elf: user/build/%.o user/build/start_dynamic.o $(DYNAMIC_LIBRARIES) user/shared.ld
+	$(DYNAMIC_LINK) $(DYNAMIC_FLAGS) $< $(DYNAMIC_LIBRARIES) -o $@
+$(patsubst %,user/build/%.o,$(DYNAMIC_PROGRAMS) lua): USER_CFLAGS += -fno-plt -fno-asynchronous-unwind-tables
+
+# Lua's C modules use the functions of the program that loads them, and so does a library of dltest's.
+user/build/lua.elf user/build/dltest.elf: DYNAMIC_FLAGS := --export-dynamic
+
+# Libraries that programs open with dlopen: Lua's modules (user/lua/NAME.c, which
+# becomes /lib/lua/NAME.so), and those of dltest (tests/shared, in /tests/lib).
+LUA_MODULES := $(patsubst user/lua/%.c,user/build/shared/lua/%.so,$(wildcard user/lua/*.c))
+TEST_LIBRARIES := $(patsubst tests/shared/%.c,user/build/shared/tests/%.so,$(wildcard tests/shared/*.c))
+user/build/shared/lua/%.o: user/lua/%.c $(USER_HEADERS) third_party/lua/.fetched Makefile
+	@mkdir -p $(@D)
+	$(CC) $(SHARED_CFLAGS) -Ithird_party/lua -c $< -o $@
+user/build/shared/tests/%.o: tests/shared/%.c $(USER_HEADERS) Makefile
+	@mkdir -p $(@D)
+	$(CC) $(SHARED_CFLAGS) -c $< -o $@
+# With all others that the rule needs: a library may need more libraries.
+user/build/shared/%.so: user/build/shared/%.o user/build/libinos.so user/shared.ld
+	$(SHARED_LD) -shared -soname $(@F) $< $(filter %.so,$^) -o $@
+user/build/shared/tests/first.so: user/build/shared/tests/second.so
+user/build/shared/tests/first.so: SHARED_LD += -rpath '$$ORIGIN'
+.SECONDARY: $(LUA_MODULES:.so=.o) $(TEST_LIBRARIES:.so=.o)
 
 user/build/start.o: user/start.c $(USER_HEADERS) Makefile
 	@mkdir -p user/build
@@ -340,17 +421,22 @@ user/build/desktop/%.o: user/desktop/%.c $(wildcard user/desktop/*.h) $(USER_HEA
 	@mkdir -p user/build/desktop
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/build/desktop.elf: $(DESKTOP_OBJECTS) user/build/start.o $(LIBC_OBJECTS) user/linker.ld
-	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
-	      user/build/start.o $(DESKTOP_OBJECTS) $(LIBC_OBJECTS) -o $@
+user/build/desktop.elf: $(DESKTOP_OBJECTS) user/build/start.o $(LIBC) user/linker.ld
+	$(USER_LD) user/build/start.o $(DESKTOP_OBJECTS) $(LIBC) -o $@
+
+user/build/debug/%.o: user/debug/%.c user/debug/debug.h $(USER_HEADERS) Makefile
+	@mkdir -p user/build/debug
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+user/build/debug.elf: $(DEBUG_OBJECTS) user/build/start.o $(LIBC) user/linker.ld
+	$(USER_LD) user/build/start.o $(DEBUG_OBJECTS) $(LIBC) -o $@
 
 user/build/app/%.o: user/app/%.c user/app/app.h $(USER_HEADERS) Makefile
 	@mkdir -p user/build/app
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/build/app.elf: $(APP_PROGRAM_OBJECTS) user/build/start.o $(LIBC_OBJECTS) $(TLS_LIBRARY) user/linker.ld
-	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
-	      user/build/start.o $(APP_PROGRAM_OBJECTS) $(LIBC_OBJECTS) $(TLS_LIBRARY) -o $@
+user/build/app.elf: $(APP_PROGRAM_OBJECTS) user/build/start.o $(LIBC) $(TLS_LIBRARY) user/linker.ld
+	$(USER_LD) user/build/start.o $(APP_PROGRAM_OBJECTS) $(LIBC) $(TLS_LIBRARY) -o $@
 
 # Apps (docs/apps.md): user/apps/NAME/*.c make user/build/apps/NAME.elf, which
 # goes on the disk as /apps/NAME/app.elf, with the manifest and an icon beside
@@ -372,9 +458,8 @@ user/build/packages/%.o: user/packages/%.c $(wildcard user/packages/*/*.h) $(USE
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 .SECONDEXPANSION:
-$(APP_ELFS) $(patsubst %,user/build/apps/%.elf,$(PACKAGES)): user/build/apps/%.elf: $$(call APP_OBJECTS,%) user/build/start.o $(LIBC_OBJECTS) $(TLS_LIBRARY) user/linker.ld
-	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
-	      user/build/start.o $(call APP_OBJECTS,$*) $(LIBC_OBJECTS) $(TLS_LIBRARY) -o $@
+$(APP_ELFS) $(patsubst %,user/build/apps/%.elf,$(PACKAGES)): user/build/apps/%.elf: $$(call APP_OBJECTS,%) user/build/start.o $(LIBC) $(TLS_LIBRARY) user/linker.ld
+	$(USER_LD) user/build/start.o $(call APP_OBJECTS,$*) $(LIBC) $(TLS_LIBRARY) -o $@
 
 build/packages/%.app: user/build/apps/%.elf build/icons/%.bmp user/packages/%/manifest
 	rm -rf build/packages/$* && mkdir -p build/packages/$*
@@ -434,13 +519,13 @@ third_party/lua/.fetched:
 
 # LUA_USE_POSIX: io.popen, os.tmpname with mkstemp, and so on, all of
 # which the C library has.
-user/build/lua.o: third_party/lua/.fetched $(USER_HEADERS)
+user/build/lua.o: third_party/lua/.fetched $(USER_HEADERS) Makefile
 	@mkdir -p user/build
-	$(CC) $(USER_CFLAGS) -Wno-unused-parameter -DLUA_USE_POSIX -c third_party/lua/onelua.c -o $@
+	$(CC) $(USER_CFLAGS) -Wno-unused-parameter -DLUA_USE_POSIX -DLUA_USE_DLOPEN \
+	    '-DLUA_CPATH_DEFAULT="/lib/lua/?.so;./?.so"' -c third_party/lua/onelua.c -o $@
 
-user/build/%.elf: user/build/%.o user/build/start.o $(LIBC_OBJECTS) $(TLS_LIBRARY) user/linker.ld
-	$(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections -T user/linker.ld \
-	      user/build/start.o $< $(LIBC_OBJECTS) $(TLS_LIBRARY) -o $@
+user/build/%.elf: user/build/%.o user/build/start.o $(LIBC) $(TLS_LIBRARY) user/linker.ld
+	$(USER_LD) user/build/start.o $< $(LIBC) $(TLS_LIBRARY) -o $@
 
 DISK_FILES := $(shell find disk -type f)
 ROOT_FILES := $(shell find root -type f)
@@ -468,12 +553,12 @@ build/wallpapers/%.bmp: tools/make_wallpaper.py
 	@mkdir -p build/wallpapers
 	python3 tools/make_wallpaper.py $* $@
 
-root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/index build/test-packages/done $(wildcard user/apps/*/manifest) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf $(CERTIFICATES)/mozilla.pem tools/make_icons.py $(WALLPAPERS) $(MODULES) $(TEST_MODULES)
+root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/index build/test-packages/done $(wildcard user/apps/*/manifest) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf $(CERTIFICATES)/mozilla.pem tools/make_icons.py $(WALLPAPERS) $(MODULES) $(TEST_MODULES) $(DYNAMIC_LIBRARIES) $(LUA_MODULES) $(TEST_LIBRARIES)
 	rm -rf build/root root.img
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
 	         build/root/root build/root/home/guest
 	cp -r root/. build/root/
-	for p in $(USER_PROGRAMS) app desktop lua; do cp user/build/$$p.elf build/root/bin/$$p; done
+	for p in $(USER_PROGRAMS) app debug desktop lua; do cp user/build/$$p.elf build/root/bin/$$p; done
 	mkdir -p $(addprefix build/root/apps/,$(APPS)) $(foreach home,root home/guest,$(addprefix build/root/$(home)/,Desktop Documents Downloads Music Pictures))
 	for a in $(APPS); do cp user/apps/$$a/manifest build/root/apps/$$a/; done
 	for a in $(patsubst user/build/apps/%.elf,%,$(APP_ELFS)); do \
@@ -487,6 +572,10 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/in
 	mkdir -p build/root/lib/modules build/root/tests/modules
 	cp $(MODULES) build/root/lib/modules/
 	cp $(TEST_MODULES) build/root/tests/modules/
+	mkdir -p build/root/lib/lua build/root/tests/lib
+	cp $(DYNAMIC_LIBRARIES) build/root/lib/
+	cp $(LUA_MODULES) build/root/lib/lua/
+	cp $(TEST_LIBRARIES) build/root/tests/lib/
 	mkdir -p build/root/etc/certificates
 	cp $(CERTIFICATES)/mozilla.pem build/root/etc/certificates/mozilla.pem
 	mkdir -p build/root/sounds build/root/fonts build/root/icons
@@ -771,7 +860,7 @@ unit: build/unit/test-kernel build/unit/test-libc
 	build/unit/test-libc
 
 # Static analysis (item 79): what is new in it is an error.
-analyze: src/font8x16.h src/font8x16_more.h src/module_key.h src/module_abi.h $(MBEDTLS)/.fetched
-	ANALYZE_CFLAGS="$(CFLAGS) -Isrc" ANALYZE_USER_CFLAGS="$(USER_CFLAGS)" ANALYZE_TLS_CFLAGS='$(subst ',,$(TLS_CFLAGS))' tests/analyze.sh $(ANALYZE_FILES)
+analyze: src/font8x16.h src/font8x16_more.h src/module_key.h src/module_abi.h $(MBEDTLS)/.fetched third_party/lua/.fetched
+	ANALYZE_CFLAGS="$(CFLAGS) -Isrc" ANALYZE_USER_CFLAGS="$(USER_CFLAGS) -Ithird_party/lua" ANALYZE_TLS_CFLAGS='$(subst ',,$(TLS_CFLAGS))' tests/analyze.sh $(ANALYZE_FILES)
 clean:
 	rm -rf build myos.iso test.iso secure.iso user/build src/module_key.h src/module_abi.h

@@ -58,6 +58,7 @@ int64_t sys_exit(struct interrupt_frame *f);
 int64_t sys_fork(struct interrupt_frame *f);
 int64_t sys_execve(struct interrupt_frame *f);
 int64_t sys_waitpid(struct interrupt_frame *f);
+int64_t sys_ptrace(struct interrupt_frame *f);                  /* sys_trace.c */
 int64_t sys_getpid(struct interrupt_frame *f);
 int64_t sys_getppid(struct interrupt_frame *f);
 int64_t sys_sched_yield(struct interrupt_frame *f);

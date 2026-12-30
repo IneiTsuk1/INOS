@@ -34,5 +34,7 @@ SECTIONS
     .dynamic : { *(.dynamic) } :data :dynamic
     .bss : { *(.bss .bss.*) *(COMMON) } :data
 
-    /DISCARD/ : { *(.eh_frame*) *(.note .note.*) *(.comment) *(.interp) }
+    /* Of what the compiler writes for debuggers, ours reads .debug_line only. */
+    /DISCARD/ : { *(.debug_info .debug_abbrev .debug_str* .debug_ranges .debug_aranges .debug_loc
+                    .debug_frame .debug_pub*) *(.eh_frame*) *(.note .note.*) *(.comment) *(.interp) }
 }

@@ -1,0 +1,46 @@
+    debug - look into a program while it runs
+
+USAGE
+    debug [-c "COMMAND; COMMAND..."] PROGRAM [ARGUMENTS]
+    debug [-c "COMMAND; COMMAND..."] -p ID
+
+DESCRIPTION
+    Starts PROGRAM and stops before its first instruction, or takes hold of
+    the program ID, which ps shows. Then it reads commands. With -c it takes
+    them from the argument, and ends after the last.
+
+    Ctrl+C stops the program. An empty line repeats step, next or continue.
+
+    PLACE is a function, FILE:LINE or *ADDRESS.
+
+        break PLACE       stop there            tbreak PLACE   only once
+        delete [NUMBER]   take breakpoints away
+        run [ARGUMENTS]   start from the beginning
+        continue          go on
+        next, step        to the next line, over or into calls
+        nexti, stepi      the same for one instruction
+        finish            to the end of this function
+        bt                who called whom
+        print WHAT        a global variable, $rdi, &NAME or *ADDRESS
+        set WHAT = VALUE  change it
+        x WHERE [BYTES]   show memory           string WHERE   show text
+        where ADDRESS     the function and line there
+        info WHAT         breakpoints, registers, threads or maps
+        thread ID         look at another thread
+        signal NUMBER     go on with a signal, 0 for none
+        attach ID, detach take hold of a program, let go
+        kill, quit        end the program, leave
+
+    What debug started ends with it. A program that it attached to goes on.
+
+    You may debug your own programs; root may debug those of others. Local
+    variables are not known: a function's arguments are in $rdi, $rsi, $rdx,
+    $rcx, $r8 and $r9 at its start.
+
+EXAMPLES
+    debug /bin/cat /etc/motd
+    debug -c "break write; continue; bt" /bin/echo hello
+    debug -p 42
+
+SEE ALSO
+    ps, kill

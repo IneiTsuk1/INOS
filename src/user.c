@@ -14,6 +14,10 @@
 #include "syscall.h"
 #include "random.h"
 #include "tlb.h"
+#include "trace.h"
+#include "gdt.h"
+#include "idt.h"
+#include "signal.h"
 #include "mmap.h"
 #include "vfs.h"
 #include "perm.h"
@@ -87,10 +91,16 @@ void program_args_free(struct program_args *pa) {
    stack pointer, argc; above it argv[0..argc-1], NULL, envp[...], NULL;
    the strings above those. Returns the stack pointer, or 0 if it does not
    fit. */
-static uint64_t place_args(uint64_t space, uint64_t stack_top, const struct program_args *pa) {
+static uint64_t place_args(uint64_t space, uint64_t stack_top, const struct program_args *pa,
+                           const struct elf_image *image, bool secure) {
+    const uint64_t facts[][2] = {               /* the auxiliary vector: for the dynamic linker */
+        { AT_PHDR, image->headers }, { AT_PHENT, sizeof(struct elf_program_header) },
+        { AT_PHNUM, image->header_count }, { AT_PAGESZ, PAGE_SIZE }, { AT_BASE, image->interpreter },
+        { AT_ENTRY, image->program_entry }, { AT_SECURE, secure }, { AT_NULL, 0 },
+    };
     uint64_t page = stack_top - PAGE_SIZE;
     uint8_t *base = phys_to_virt(vmm_translate_user(space, page));
-    uint64_t pointers = (uint64_t)(pa->argc + pa->envc + 3) * 8;
+    uint64_t pointers = (uint64_t)(pa->argc + pa->envc + 3) * 8 + sizeof(facts);
     uint64_t strings_at = (stack_top - pa->length) & ~7ull;
     uint64_t sp = (strings_at - pointers) & ~15ull;
     if (sp < page + 128) return 0;               /* E2BIG: leave room for the first call */
@@ -107,7 +117,8 @@ static uint64_t place_args(uint64_t space, uint64_t stack_top, const struct prog
         at += n;
     }
     if (pa->envc == 0) *slot++ = 0;
-    *slot = 0;                                   /* the end of envp */
+    *slot++ = 0;                                 /* the end of envp */
+    memcpy(slot, facts, sizeof(facts));
     return sp;
 }
 
@@ -180,8 +191,7 @@ static uint64_t pick_stack_top(void) {
 /* Load an ELF program into a new address space, with a stack and a PCID.
    False (and nothing kept) if it cannot be loaded. */
 static bool load_image(const struct vfs_node *file, uint64_t *space_out, int *pcid_out,
-                       uint64_t *entry, uint64_t *stack_top_out, struct vm_area **areas,
-                       uint64_t *loaded) {
+                       uint64_t *stack_top_out, struct elf_image *image) {
     /* Every program gets an address space of its own. */
     uint64_t space = vmm_create_address_space();
     if (space == 0) return false;
@@ -194,12 +204,11 @@ static bool load_image(const struct vfs_node *file, uint64_t *space_out, int *pc
     }
 
     uint64_t stack_top = pick_stack_top();
-    *areas = NULL;
-    if (!elf_load(space, file, entry, areas, loaded) ||
+    if (!elf_load(space, file, image) ||
         !map_user_memory(space, stack_top - PAGE_SIZE, PAGE_SIZE,
                          PTE_WRITABLE | PTE_NO_EXECUTE) ||
         !vdata_map(space)) {
-        vm_free_list(*areas);
+        vm_free_list(image->areas);
         vmm_free_address_space(space);
         if (pcid) pcid_free(pcid);
         return false;
@@ -212,14 +221,13 @@ static bool load_image(const struct vfs_node *file, uint64_t *space_out, int *pc
 
 int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct program_app *app,
                   struct program_args *pa, const char *name) {
-    uint64_t space, entry, stack_top;
+    uint64_t space, stack_top;
     int pcid;
-    struct vm_area *areas;
-    uint64_t loaded;
-    if (!load_image(file, &space, &pcid, &entry, &stack_top, &areas, &loaded)) return -ENOEXEC;
-    uint64_t sp = place_args(space, stack_top, pa);
+    struct elf_image image;
+    if (!load_image(file, &space, &pcid, &stack_top, &image)) return -ENOEXEC;
+    uint64_t sp = place_args(space, stack_top, pa, &image, caps_secure_start(t, file));
     if (sp == 0) {
-        vm_free_list(areas);
+        vm_free_list(image.areas);
         vmm_free_address_space(space);
         if (pcid) pcid_free(pcid);
         return -E2BIG;
@@ -232,6 +240,7 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
     /* Switch this thread to the new address space, with interrupts off so
        no switch comes in between; then the old one can go. */
     vm_sync_all(t);                             /* the old program's shared file mappings */
+    bool locked = vm_enter(t);                  /* a debugger may be looking */
     uint64_t old_space = t->address_space;
     int old_pcid = t->pcid;
     uint64_t flags = interrupts_off();
@@ -260,9 +269,11 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
     t->altstack_sp = t->altstack_size = 0;
     caps_new_program(t, file, app);
     user_exec_reset(t);
-    t->areas = areas;                           /* the new program's segments */
-    t->image_pages = loaded;
-    t->resident_pages = loaded + 1;             /* and the stack's top page */
+    t->areas = image.areas;                           /* the new program's segments */
+    t->image_pages = image.loaded;
+    t->resident_pages = image.loaded + 1;             /* and the stack's top page */
+    trace_exec(t);
+    vm_leave(t, locked);
     keep_args_text(t, pa);
     program_args_free(pa);                      /* nor to free these */
     syscall_put_borrowed(t);                    /* this call never returns to give them back */
@@ -274,7 +285,16 @@ int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct pr
     /* execve ends here, not in syscall_dispatch. Without this the program would
        count as inside a system call for good: never swapped, and slow to kill. */
     __atomic_sub_fetch(&t->in_syscall, 1, __ATOMIC_SEQ_CST);
-    enter_user_mode(entry, sp);                 /* interrupts go back on with its RFLAGS */
+    if (trace_active(t)) {                      /* the debugger sees it before its first instruction */
+        struct interrupt_frame first = { .rip = image.entry, .cs = USER_CODE | 3, .rflags = 0x202, .rsp = sp,
+                                         .ss = USER_DATA | 3 };
+        trace_exec_done(&first);
+        thread_check_limits();
+        signal_deliver(&first);
+        trace_leave(&first, false);
+        enter_user_frame(&first);
+    }
+    enter_user_mode(image.entry, sp);                 /* interrupts go back on with its RFLAGS */
 }
 
 int user_run_program(const char *name, const struct vfs_node *file, const struct program_app *app,
@@ -292,27 +312,26 @@ int user_run_program(const char *name, const struct vfs_node *file, const struct
         kfree(input);
         return -1;
     }
-    uint64_t space, entry, stack_top, sp = 0;
+    uint64_t space, stack_top, sp = 0;
     int pcid;
-    struct vm_area *areas;
-    uint64_t loaded;
-    if (!load_image(file, &space, &pcid, &entry, &stack_top, &areas, &loaded)) {
+    struct elf_image image;
+    if (!load_image(file, &space, &pcid, &stack_top, &image)) {
         program_args_free(&pa);
         kfree(input);
         return -1;
     }
-    sp = place_args(space, stack_top, &pa);
+    sp = place_args(space, stack_top, &pa, &image, false);
 
     /* Paused, so it cannot start on another CPU before it knows its
        address space. (Turning interrupts off here would only stop this CPU.) */
-    struct thread *t = sp ? thread_create_paused(name, user_thread_entry, (void *)entry) : NULL;
+    struct thread *t = sp ? thread_create_paused(name, user_thread_entry, (void *)image.entry) : NULL;
     if (t) {
         t->initial_rsp = sp;
         keep_args_text(t, &pa);
         t->address_space = space;
-        t->areas = areas;                       /* freed with the thread (vm_forget) */
-        t->image_pages = loaded;
-        t->resident_pages = loaded + 1;         /* and the stack's top page */
+        t->areas = image.areas;                       /* freed with the thread (vm_forget) */
+        t->image_pages = image.loaded;
+        t->resident_pages = image.loaded + 1;         /* and the stack's top page */
         t->user_stack_top = stack_top;
         t->pcid = pcid;
         size_t length = strlen(cwd);
@@ -329,7 +348,7 @@ int user_run_program(const char *name, const struct vfs_node *file, const struct
     program_args_free(&pa);
     if (t == NULL) {
         kfree(input);
-        vm_free_list(areas);
+        vm_free_list(image.areas);
         vmm_free_address_space(space);
         if (pcid) pcid_free(pcid);
         return -1;

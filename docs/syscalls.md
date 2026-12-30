@@ -65,6 +65,7 @@ it is still the one place that says which calls there are:
 | `src/sys_device.c` | the display, terminals (`ioctl`, `openpty`) |
 | `src/sys_security.c` | users, capabilities, `deny`, kernel modules |
 | `src/sys_log.c` | the system log |
+| `src/sys_trace.c` | `ptrace`, for debuggers |
 | `src/sys_time.c` | clocks and sleeping, `uname`, `sysinfo`, `getrandom`, `reboot` |
 
 `src/open_file.c` has what those on descriptors share: `struct open_file`, and
@@ -80,6 +81,7 @@ as the System V ABI says:
 rsp -> argc
        argv[0] ... argv[argc-1], NULL
        envp[0] ... NULL
+       the auxiliary vector: pairs of AT_ number and value, up to AT_NULL
        the strings
 ```
 
@@ -88,6 +90,10 @@ with `E2BIG`. `_start` (`user/start.c`) passes it to `__libc_start`, which
 gives the first thread its pthread block (FS points at it, and `errno`
 lives in it), sets `environ` and calls `main(argc, argv, envp)`. When
 `main` returns, its result goes to `exit`.
+
+The auxiliary vector is for the dynamic linker of programs with
+[shared libraries](shared-libraries.md), which starts before them. `AT_SECURE` is 1
+for a set-user-id program: it must not believe its environment.
 
 **The time page.** Every program also has one read-only page at
 `INOS_VDATA_ADDRESS` (`0x7FFFFFFFF000`, just above the highest stack):
@@ -137,7 +143,7 @@ entry, so it returns `ENOSYS`.
 | 29 | `fcntl(fd, cmd, arg)` | yes | `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL` (`O_APPEND`, `O_NONBLOCK`). For shared memory, `F_ADD_SEALS` with `F_SEAL_SHRINK` (it can never get smaller: `ftruncate` gives `EPERM`) and `F_SEAL_SEAL` (no more seals), and `F_GET_SEALS` |
 | 30 | `ftruncate(fd, len)` | partial | Shared memory: any size up to 256 MiB. A file: only 0 or its current size, else `ENOTSUP` |
 | 31 | `poll(fds, n, timeout)` | yes | Up to 64 descriptors. `POLLIN`, `POLLOUT`, and `POLLERR`, `POLLHUP`, `POLLNVAL` always. Timeout in ms: 0 just looks, -1 waits for ever. A signal gives `EINTR`. Pipes, channels (and so windows) and sockets wake a poll at once; the keyboard is looked at every 10 ms. A pipe has `POLLOUT` with room for `PIPE_BUF` bytes. Files are always ready |
-| 32 | `ioctl(fd, request, arg)` | partial | For terminals; anything else gives `ENOTTY`. `TCGETS` and `TCSETS` (`tcgetattr`, `tcsetattr`): on the text console only `ECHO` counts; a pseudo-terminal has `ICANON`, `ECHO`, `ECHONL`, `ISIG`, `ICRNL`, `OPOST` and `ONLCR`. `TIOCGWINSZ`: its size in characters. For pseudo-terminals also `TIOCSWINSZ` (sends `SIGWINCH`) and `TIOCSCTTY` (a session leader's group gets its signals) |
+| 32 | `ioctl(fd, request, arg)` | partial | For terminals; anything else gives `ENOTTY`. `TCGETS` and `TCSETS` (`tcgetattr`, `tcsetattr`): on the text console only `ECHO` counts; a pseudo-terminal has `ICANON`, `ECHO`, `ECHONL`, `ISIG`, `ICRNL`, `OPOST` and `ONLCR`. `TIOCGWINSZ`: its size in characters. For pseudo-terminals also `TIOCSWINSZ` (sends `SIGWINCH`) and `TIOCSCTTY` (a session leader's group gets its signals), `TIOCGPGRP` and `TIOCSPGRP` (`tcgetpgrp`, `tcsetpgrp`: the group in the foreground). A program of another group gets `SIGTTIN` when it reads, and `SIGTTOU` when it changes the terminal, or writes with `TOSTOP` |
 | 33 | `statvfs(path, st)` | yes | How full a file system is. `f_bavail` is `f_bfree`; `f_blocks` is 0 for one that does not count, such as `/proc`. FAT counts its free clusters the first time |
 | 34, 35 | `mount(source, path, type)`, `umount(path)` | inos's own | Needs `CAP_MOUNT`, as root has (`EPERM`). `source` is a disk's name (`vda1`) or `tmpfs`; `type` may be `NULL`. `EBUSY` for a disk that is mounted, a place that is taken, or an unmount while files are open; `ENODEV`, `EINVAL` for no known file system |
 
@@ -156,7 +162,7 @@ until it returns, so another thread's `close` takes effect then.
 | 44, 45 | `getpid`, `getppid` | yes | `getppid` is 0 for a program the kernel's shell started, and for an orphan once its parent has ended |
 | 46 | `kill(pid, sig)` | yes | `pid` 0 or < -1 sends to a process group. Signal 0 only checks that the process exists. Another user's process gives `EPERM` (root may signal any) |
 | 47 | `sched_yield()` | yes | |
-| 48 | `nanosleep(req, rem)` | partial | At least as long as asked, and woken on time: the CPU's local APIC timer is armed for the moment (one-shot, or TSC-deadline mode where the CPU has it), so 2 ms takes about 2.1 ms. Signals do not cut it short yet; they arrive when it ends |
+| 48 | `nanosleep(req, rem)` | yes | At least as long as asked, and woken on time: the CPU's local APIC timer is armed for the moment (one-shot, or TSC-deadline mode where the CPU has it), so 2 ms takes about 2.1 ms. A handler ends it: `EINTR`, and `rem` says how long was left. After a stop and `SIGCONT` it goes on until the time it had |
 | 49, 50 | `getpriority`, `setpriority` | partial | `PRIO_PROCESS` only. Nice values run from -10 to 10 (others are clamped). Only root may set a negative one, or another user's |
 | 51, 52 | `getrlimit`, `setrlimit` | partial | Kept for all limits. Enforced: `RLIMIT_CPU` (seconds: `SIGXCPU` each second over the soft limit, `SIGKILL` at the hard one), `RLIMIT_NOFILE`, `RLIMIT_DATA` (the heap) and `RLIMIT_AS` (all of `mmap` and the heap; the shell's `ulimit -v` sets it) |
 | 53, 54 | `setsid`, `getsid` | yes | |
@@ -267,7 +273,8 @@ Default actions are as POSIX says:
 
 - **Ignored:** `SIGCHLD`, `SIGURG`, `SIGWINCH`.
 - **Continue:** `SIGCONT`.
-- **Stop:** `SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`.
+- **Stop:** `SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`: all threads of the program. The last three do
+  nothing to a process group that no parent could continue (an orphaned one).
 - **End the process:** everything else.
 
 Faults become signals: a bad memory access is `SIGSEGV`, a division by zero
@@ -405,6 +412,7 @@ They give `ENOSYS`, and will not be used again.
 | 216 | `audio_open(&format)` | A stream of sound, for `write` (`AUDIO_PLAY`) or `read` (`AUDIO_RECORD`), at `rate` (4000 to 192000) frames a second of one or two 16-bit samples. `EACCES` for an app without the permission `sound` or `microphone`, `ENODEV` without a card or microphone, `EMFILE` after 8 in one program, `EBUSY` after 32 in all |
 | 217 | `audio_control(stream, command, value)` | `AUDIO_DRAIN`: wait until all was heard. `AUDIO_DROP`: forget what was not heard, or not read. `AUDIO_PAUSE`: 1 or 0. `AUDIO_VOLUME`: 0 to 100. `AUDIO_QUEUED`: gives the frames that wait. `AUDIO_LOST`: gives how often it ran dry, or how many frames nobody read. `EIO` if the card failed |
 | 218 | `channel_app(channel, buffer, size)` | For who accepted: the folder of the app (`/apps/calculator`) that connected, or an empty text if it was none. The length, or `ERANGE` |
+| 219 | `ptrace(request, id, address, data, length)` | Watch another program: its registers, memory, breakpoints and signals ([debugger.md](debugger.md)). `EPERM` without all of its rights, `ESRCH` for a program that the caller does not watch, `EBUSY` while it runs |
 | 204 | `vmstat` | Paging counters |
 | 205 | `syscall_stats` | Calls, errors and TSC time for each call number |
 | 240, 241 | `buggy_peek`, `buggy_call` | Deliberately unsafe calls, for the `exploit` demo (step 39). Only in a kernel built with `make DEMO_BUGS=1`; otherwise `-ENOSYS` |
@@ -415,6 +423,7 @@ They give `ENOSYS`, and will not be used again.
   ([syscall-audit.md](syscall-audit.md)).
 - `run posixtest` exercises the calls above through the library, and
   `run threadtest` the threads.
+- `debugtest` covers `ptrace` and `/bin/debug`.
 - `proctest`, `sigtest`, `mmaptest` and `fattest` cover files, pipes, signals
   and paging.
 - `run ipcstress [SECONDS [SEED]]` has many programs and threads use channels, pipes, signals and

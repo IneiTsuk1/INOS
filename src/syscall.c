@@ -9,6 +9,7 @@
 #include "string.h"
 #include "syscall.h"
 #include "thread.h"
+#include "trace.h"
 #include "tsc.h"
 
 /* The system call layer. A program puts a call number in rax and its
@@ -79,7 +80,7 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_CHDIR, sys_chdir, "chdir"),
     CALL(SYS_GETCWD, sys_getcwd, "getcwd"),
     CALL(SYS_UMASK, sys_umask, "umask"),
-    CALL(SYS_IOCTL, sys_ioctl, "ioctl"),
+    CALL_AGAIN(SYS_IOCTL, sys_ioctl, "ioctl"),
     CALL(SYS_CHMOD, sys_chmod, "chmod"),
     CALL(SYS_FCHMOD, sys_fchmod, "fchmod"),
     CALL(SYS_CHOWN, sys_chown, "chown"),
@@ -95,6 +96,7 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_EXIT, sys_exit, "exit"),
     CALL(SYS_FORK, sys_fork, "fork"),
     CALL(SYS_EXECVE, sys_execve, "execve"),
+    CALL_AGAIN(SYS_PTRACE, sys_ptrace, "ptrace"),
     CALL_AGAIN(SYS_WAITPID, sys_waitpid, "waitpid"),
     CALL(SYS_GETPID, sys_getpid, "getpid"),
     CALL(SYS_THREAD_SPAWN, sys_thread_spawn, "thread_spawn"),
@@ -105,7 +107,7 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_GETPPID, sys_getppid, "getppid"),
     CALL(SYS_KILL, sys_kill, "kill"),
     CALL(SYS_SCHED_YIELD, sys_sched_yield, "sched_yield"),
-    CALL(SYS_NANOSLEEP, sys_nanosleep, "nanosleep"),
+    CALL_WAITS(SYS_NANOSLEEP, sys_nanosleep, "nanosleep"),
     CALL(SYS_GETPRIORITY, sys_getpriority, "getpriority"),
     CALL(SYS_SETPRIORITY, sys_setpriority, "setpriority"),
     CALL(SYS_GETRLIMIT, sys_getrlimit, "getrlimit"),
@@ -152,7 +154,7 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_GETTIMEOFDAY, sys_gettimeofday, "gettimeofday"),
     CALL(SYS_CLOCK_GETTIME, sys_clock_gettime, "clock_gettime"),
     CALL(SYS_CLOCK_GETRES, sys_clock_getres, "clock_getres"),
-    CALL(SYS_CLOCK_NANOSLEEP, sys_clock_nanosleep, "clock_nanosleep"),
+    CALL_WAITS(SYS_CLOCK_NANOSLEEP, sys_clock_nanosleep, "clock_nanosleep"),
     CALL(SYS_SYSINFO, sys_sysinfo, "sysinfo"),
     CALL(SYS_GETRANDOM, sys_getrandom, "getrandom"),
     CALL(SYS_REBOOT, sys_reboot, "reboot"),
@@ -272,9 +274,13 @@ bool syscall_irqs(void) {
    the way back (syscall_iretq), run with interrupts off again. */
 void syscall_dispatch(struct interrupt_frame *frame) {
     uint64_t number = frame->rax;
+    struct thread *me = thread_current();
+    me->user_frame = frame;
+    bool stepped = me->trace_step;  /* by a debugger, over this call */
     if (number == SYS_SIGRETURN) {
         signal_return(frame);       /* every register as before the handler */
         signal_deliver(frame);      /* and the next signal, if one waits */
+        trace_leave(frame, stepped);
         /* After signal_deliver, which may have stopped us and let us go
            on another CPU: RCX and R11 came back too, so not sysret. */
         cpu_current()->syscall_iretq = 1;
@@ -284,7 +290,6 @@ void syscall_dispatch(struct interrupt_frame *frame) {
     enum call_restart restart = RESTART_NEVER;
     uint64_t start = tsc_now();
     if (number < SYS_COUNT) stats[cpu_current()->index][number].calls++;
-    struct thread *me = thread_current();
     if (number < SYS_COUNT && table[number].fn) {
         __atomic_add_fetch(&me->in_syscall, 1, __ATOMIC_SEQ_CST);
         if (irqs_in_syscalls) __asm__ volatile ("sti" ::: "memory");
@@ -318,6 +323,7 @@ void syscall_dispatch(struct interrupt_frame *frame) {
         me->signal_mask = me->saved_mask;
         me->saved_mask_valid = false;
     }
+    trace_leave(frame, stepped);
 }
 
 /* ---- The syscall instruction ------------------------------------------- */

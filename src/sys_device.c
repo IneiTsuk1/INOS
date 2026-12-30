@@ -122,16 +122,19 @@ int64_t sys_openpty(struct interrupt_frame *f) {
 }
 
 /* The same for a pseudo-terminal, from either end. */
-static int64_t pty_ioctl(struct pty *pty, uint64_t request, uint64_t arg) {
+static int64_t pty_ioctl(struct pty *pty, bool master, uint64_t request, uint64_t arg) {
     struct thread *p = process_current();
     struct termios t;
     struct winsize size;
+    int group;
+    int64_t error;
     switch (request) {
     case TCGETS:
         pty_get_settings(pty, &t);
         return copy_to_user(arg, &t, sizeof(t)) ? 0 : -EFAULT;
     case TCSETS: case TCSETSW: case TCSETSF:
         if (!copy_from_user(&t, arg, sizeof(t))) return -EFAULT;
+        if (!master && (error = pty_may_use(pty, PTY_CHANGE))) return error;
         pty_set_settings(pty, &t, request == TCSETSF);
         return 0;
     case TIOCGWINSZ:
@@ -143,8 +146,16 @@ static int64_t pty_ioctl(struct pty *pty, uint64_t request, uint64_t arg) {
         return 0;
     case TIOCSCTTY:
         if (p->sid != p->id) return -EPERM;     /* only a session's leader, after setsid */
-        pty_set_group(pty, p->group);
+        pty_take(pty, p->sid, p->group);
         return 0;
+    case TIOCGPGRP:
+        if ((group = pty_group(pty)) == 0) return -ENOTTY;      /* no session has it */
+        return copy_to_user(arg, &group, sizeof(group)) ? 0 : -EFAULT;
+    case TIOCSPGRP:
+        if (!copy_from_user(&group, arg, sizeof(group))) return -EFAULT;
+        if (group <= 0) return -EINVAL;
+        if (!master && (error = pty_may_use(pty, PTY_CHANGE))) return error;
+        return pty_set_group(pty, p->sid, group);
     default:
         return -ENOTTY;
     }
@@ -156,7 +167,7 @@ static int64_t pty_ioctl(struct pty *pty, uint64_t request, uint64_t arg) {
 int64_t sys_ioctl(struct interrupt_frame *f) {
     struct open_file *file = get_file(ARG1);
     if (file == NULL) return -EBADF;
-    if (is_pty(file)) return pty_ioctl(file->pty, ARG2, ARG3);
+    if (is_pty(file)) return pty_ioctl(file->pty, file->kind == FILE_PTY_MASTER, ARG2, ARG3);
     if (file->kind != FILE_INPUT && file->kind != FILE_OUTPUT && file->kind != FILE_ERRORS) return -ENOTTY;
     struct thread *p = process_current();
     struct termios t;

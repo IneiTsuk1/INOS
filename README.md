@@ -21,7 +21,7 @@ part of it is explained step by step there.
 | Memory | Buddy page allocator with per-CPU page caches, its own 4-level page tables, kernel heap with slab caches, guarded kernel stacks, SMEP/SMAP, PCIDs, TLB shootdowns, demand paging and `mmap` for programs |
 | Interrupts and time | Local APIC timer on each CPU, calibrated against the HPET or the ACPI PM timer, I/O APIC routing, MSI and MSI-X, interrupt balancing, RTC clock |
 | Tasks | Kernel threads, preemptive scheduling with a run queue per CPU, sleep, spinlocks and mutexes |
-| Programs | User mode, ELF programs loaded from disk, each with its own address space; a table-driven system call layer with POSIX-style calls and error numbers ([docs/syscalls.md](docs/syscalls.md)): `fork` with copy-on-write, `execve` with `argv` and `envp`, `waitpid`, `mmap`/`mprotect`/`brk`, pipes, `poll`, `sigaction` with masks, stop and continue, threads with futexes, floating point (each thread's x87, SSE and AVX state is saved); a C library with the standard and POSIX headers, buffered `FILE`s, exact floating-point `printf`, `strtod`, `scanf` and maths; a POSIX-style `/bin/sh` whose pipelines really run at once; the usual tools (`ls`, `grep`, `sort`, `cp` ...) as programs; and Lua 5.4 ([docs/userland.md](docs/userland.md)) |
+| Programs | User mode, ELF programs loaded from disk, each with its own address space; a table-driven system call layer with POSIX-style calls and error numbers ([docs/syscalls.md](docs/syscalls.md)): `fork` with copy-on-write, `execve` with `argv` and `envp`, `waitpid`, `mmap`/`mprotect`/`brk`, pipes, `poll`, `sigaction` with masks, stop and continue, job control in terminal windows, `/bin/debug` with breakpoints and line-by-line steps ([docs/debugger.md](docs/debugger.md)), threads with futexes, floating point (each thread's x87, SSE and AVX state is saved); a C library with the standard and POSIX headers, buffered `FILE`s, exact floating-point `printf`, `strtod`, `scanf` and maths; a POSIX-style `/bin/sh` whose pipelines really run at once; the usual tools (`ls`, `grep`, `sort`, `cp` ...) as programs; Lua 5.4 ([docs/userland.md](docs/userland.md)); and shared libraries with `dlopen` for programs that want them ([docs/shared-libraries.md](docs/shared-libraries.md)) |
 | Storage | Block devices for IDE (DMA), virtio-blk, AHCI (NCQ) and NVMe (a queue per CPU) disks with queued requests and MSI-X, sectors of 512 bytes to 4 KiB, MBR and GPT partitions, retries and read-only after disk errors; a block cache with read-ahead and write-back, whose pages mapped files share; read/write ext2 (with ext3's journal) and FAT32 (long names), tmpfs at `/tmp`, `/proc`; a virtual file system with a lock per mount and per file, `mount`/`umount`, clean/dirty marks checked at boot ([docs/storage.md](docs/storage.md)); file descriptors, tar |
 | Shell | Line editing and history, pipes whose commands run at once, redirection, variables, `man`, a full-screen text editor |
 | Security | Users and groups with ext2 permissions checked on every path, `login`, `su` and `passwd` with SHA-256-crypt hashes in `/etc/shadow`, set-user-id programs, capabilities that split root's power into parts, a versioned system call ABI ([docs/abi.md](docs/abi.md)), an audit of every way into the kernel ([docs/syscall-audit.md](docs/syscall-audit.md)) and a system call fuzzer in the self-test, stack canaries in the kernel and in programs, SMEP/SMAP, ASLR for programs and for the kernel itself (KASLR) ([docs/security.md](docs/security.md)); kernel modules that load only if they are signed ([docs/modules.md](docs/modules.md)), and an image for UEFI Secure Boot ([docs/secure-boot.md](docs/secure-boot.md)); no page both writable and executable, an owner for every page, a guard page under every kernel stack ([docs/memory.md](docs/memory.md)) |
@@ -155,7 +155,7 @@ made each call and what it cost.
 [docs/gui.md](docs/gui.md) is the plan for the desktop: a display server and
 a desktop environment that are programs, not part of the kernel.
 
-`posixtest`, `ipctest`, `ipcstress`, `threadtest`, `proctest`, `sigtest`, `libctest`, `stdiotest`, `fputest`, `mmaptest` and `fattest` show them in use
+`posixtest`, `ipctest`, `ipcstress`, `threadtest`, `proctest`, `sigtest`, `debugtest`, `dltest`, `libctest`, `stdiotest`, `fputest`, `mmaptest` and `fattest` show them in use
 (the self-test runs them all). [docs/userland.md](docs/userland.md) describes the C library's
 choices (stdout stays unbuffered unless a program asks), the shell and the tools.
 
@@ -335,6 +335,9 @@ Actions runs too:
 | `keys/` | Your private keys, made by `make` the first time. Not in git |
 | `user/` | User programs; each `user/NAME.c` becomes `/bin/NAME` |
 | `user/apps/` | Apps; each `user/apps/NAME/` becomes `/apps/NAME` ([docs/apps.md](docs/apps.md)) |
+| `user/debug/` | `/bin/debug`, the debugger ([docs/debugger.md](docs/debugger.md)) |
+| `user/ld/` | `/lib/ld-inos.so`, the dynamic linker ([docs/shared-libraries.md](docs/shared-libraries.md)) |
+| `user/lua/` | Modules for Lua; each `user/lua/NAME.c` becomes `/lib/lua/NAME.so` |
 | `user/tls/` | Safe connections for `https`, on top of Mbed TLS ([docs/tls.md](docs/tls.md)) |
 | `user/app/` | `/bin/app`, which installs, updates and starts apps ([docs/packages.md](docs/packages.md)) |
 | `user/packages/` | Apps that come as signed packages to install, in `/packages` |

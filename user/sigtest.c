@@ -78,6 +78,23 @@ int main(void) {
     int code = -1;
     check(wait_code(id, &code) == id && code == 42, "a signal interrupts a blocked read");
 
+    /* A sleep: the handler ends it, and it says what was left. */
+    struct timespec nap = { 5, 0 }, left = { 0, 0 };
+    signal(SIGALRM, handler);
+    alarm(1);
+    check(nanosleep(&nap, &left) < 0 && errno == EINTR && left.tv_sec >= 3 && left.tv_sec < 5,
+          "a handler ends a sleep, which says how long was left");
+    /* But being stopped does not: it lasts as long as was asked. */
+    id = spawn_simple("sleep", "0.5");
+    uint64_t from = uptime();
+    usleep(100 * 1000);
+    kill(id, SIGSTOP);
+    int stopped = 0;
+    waitpid(id, &stopped, WUNTRACED);
+    kill(id, SIGCONT);
+    check(WIFSTOPPED(stopped) && wait_code(id, &code) == id && code == 0 && uptime() - from >= 490 &&
+          uptime() - from < 4000, "a stopped sleep goes on, and ends on time");
+
     /* The default action ends the program, even a busy one. */
     id = spawn_simple("spin", "");
     usleep(50 * 1000);

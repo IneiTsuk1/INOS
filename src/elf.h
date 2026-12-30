@@ -74,19 +74,30 @@ struct elf_rela {
 
 #define PT_LOAD    1
 #define PT_DYNAMIC 2
-#define PT_INTERP  3            /* wants a dynamic linker: we have none */
+#define PT_INTERP  3            /* the path of its dynamic linker      */
 #define ET_REL     1            /* a linker's input, and a kernel module */
 #define ET_EXEC    2            /* fixed addresses                      */
 #define ET_DYN     3            /* position independent (PIE): any base */
 #define PF_X    1
 #define PF_W    2
 
-/* Check the ELF program `file` and set up its segments in the user half
-   of the address space `space`, as regions of *areas (mmap.c) whose pages
-   are read from the file when first touched. Only the headers are read
-   here ("loader eager" reads every page now, and *loaded counts them).
-   Sets *entry to the program's start. False if invalid. */
 struct vfs_node;
 struct vm_area;
-bool elf_load(uint64_t space, const struct vfs_node *file, uint64_t *entry,
-              struct vm_area **areas, uint64_t *loaded);
+
+/* A program that is ready to run. */
+struct elf_image {
+    uint64_t entry;             /* where to begin: in the dynamic linker, if it has one  */
+    uint64_t program_entry;     /* where the program itself begins                       */
+    uint64_t headers;           /* its program headers in its memory, or 0               */
+    uint64_t header_count;
+    uint64_t interpreter;       /* where the dynamic linker is, or 0                     */
+    struct vm_area *areas;
+    uint64_t loaded;            /* pages read already ("loader eager")                   */
+};
+
+/* Check the ELF program `file`, and the dynamic linker that it asks for
+   (PT_INTERP), and set up their segments in the user half of the address
+   space `space`, as regions in out->areas (mmap.c) whose pages are read from
+   the file when first touched. Only the headers are read here ("loader eager"
+   reads every page now). False, with nothing kept, if it is invalid. */
+bool elf_load(uint64_t space, const struct vfs_node *file, struct elf_image *out);

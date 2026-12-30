@@ -34,6 +34,10 @@ void nmi_nested_test(bool safe);
 
 /* On every CPU: switch machine checks on (CR4.MCE) and enable every
    error-reporting bank. */
+/* A debug exception that came from a program (idt.c): only written down. */
+struct interrupt_frame;
+void debug_from_program(struct interrupt_frame *frame);
+
 void mce_init_cpu(void);
 
 /* The lockup watchdog. Every timer interrupt notes that interrupts got

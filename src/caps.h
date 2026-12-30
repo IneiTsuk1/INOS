@@ -39,6 +39,10 @@ void caps_deny(struct thread *p, uint32_t denied);
 /* A child starts with its parent's user, group and rights, and is of its app. */
 void caps_inherit(const struct thread *parent, struct thread *child);
 
+/* Will the program in `file` have other rights than who starts it? It gets
+   AT_SECURE then: it must not believe what its environment says. */
+bool caps_secure_start(const struct thread *t, const struct vfs_node *file);
+
 /* `t` becomes the program in `file`: what was to be given up now goes, with
    what its app may not do (manifest.h), and only then does a set-user-id
    file count. */

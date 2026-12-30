@@ -17,12 +17,13 @@ again, or it does not count. A program can always skip the library and make the
 | Page faults | The address, and when | `vm_fault`: only an address in one of the program's areas, with a right that this area has, gets a page. Else `SIGSEGV` |
 | Other exceptions | When: division, bad instruction, breakpoint | A signal, or the end of the program. None is taken as the kernel's own fault, because `cs` says where it came from |
 | The end of a signal handler (`sigreturn`) | Every byte of the saved registers and FPU state | `signal_return`: the segments are never taken from the frame, of the flags only the harmless ones; `rip` and `rsp` must be in the program's half; the FPU's reserved bits are cleared; only while a handler is running. The way out is `iretq`, never `sysret` |
-| Starting a program (`execve`, `spawn`) | The whole file | `elf_load`: every offset, size and address in it, for overflow, overlap and range; no segment writable and executable; at most 16 of them. Set-user-id only where the mount allows it |
+| Starting a program (`execve`, `spawn`) | The whole file | `elf_load`: every offset, size and address in it, for overflow, overlap and range; no segment writable and executable; at most 16 of them. The same for the dynamic linker that it names, which the caller must be allowed to run ([shared-libraries.md](shared-libraries.md)). Set-user-id only where the mount allows it |
 | An app's manifest | The text | `manifest.c`, in the kernel: what it does not understand gives no rights |
 | `ioctl` | The request and what it points at | Only the terminal's requests; the structure is copied first |
 | Files in `/dev` | What is written | `/dev/audio` and `/dev/volume` copy at most 64 KiB, and look at `DENY_SOUND`. No device gives a program the hardware's registers |
 | Streams of sound | Samples, and a rate | At most 64 KiB is copied at once; the rate has limits, so no sum can overflow; the mixer reads only the kernel's copy. `DENY_SOUND` and `DENY_MICROPHONE` count when a stream is opened |
 | Files in `/proc` | Nothing: they cannot be written | A user sees which programs run, as on most systems, but no addresses |
+| A debugger (`ptrace`) | Another program's registers, memory and breakpoints | Only who has every right of that program already ([debugger.md](debugger.md#who-may)). Registers go through the same checks as in `sigreturn`; memory is reached through the program's own areas, never the kernel's half |
 | A mapped file or shared memory | The bytes, at any time | The kernel copies before it looks, and never puts anything of its own in such pages |
 | A descriptor from another program (channels, Unix sockets) | Which open file | It keeps the rights it was opened with. Channels and sockets cannot be passed on, so no two can keep each other alive |
 | `futex` | The address | The word is read through `copy_from_user`; the queue is found by address space or physical page, so no program can wake another that it shares no memory with |
@@ -30,7 +31,7 @@ again, or it does not count. A program can always skip the library and make the
 
 | A kernel module (`module_load`) | The file, and when | `CAP_MODULES`; then the signature over the whole file, checked on the kernel's own copy, before a byte of it is believed ([modules.md](modules.md)). It becomes part of the kernel, so whoever has the key is trusted with everything |
 
-There is no other: no shared page that the kernel reads from, and no debugger interface.
+There is no other: no shared page that the kernel reads from.
 
 ## What every call checks
 
@@ -61,7 +62,8 @@ counts in `kernel_faults` in `/proc/stat`.
 | `setpgid` | Oneself or a child, in the same session, into a group of that session |
 | `setuid` and its kind | Back to one's real id, or `CAP_USERS` |
 | `mount`, `umount`, `net_configure`, `net_renew`, `reboot`, `display_open`, `module_load`, `module_unload` | One capability each |
-| Memory calls | Only one's own memory; no call takes another process's |
+| Memory calls | Only one's own memory |
+| `ptrace` | Who has all the rights of the other program already: the same user, or root with every capability; no app on another app ([debugger.md](debugger.md#who-may)) |
 | Shared memory, channels and Unix sockets by name | The object's mode; for a channel anyone, and the server asks `channel_peer` who it is, and `channel_app` which app |
 | `deny`, `capabilities` | Anyone, but only downwards |
 | `log_write` | Anyone, but only as themselves |
@@ -129,7 +131,6 @@ its own.
   process's memory map locked. Over a few TiB of reserved memory that is seconds. Kills and other programs
   still get their turn.
 - **Any user may bind any port**, also below 1024.
-- **A signal does not end `nanosleep`** (a kill does).
 - **A mistake in a driver is a mistake in the kernel.** Drivers share its memory.
 - Random calls and hostile arguments find what they reach. They prove nothing about what they do not:
   `fuzz` prints the calls that never worked in a run, which are those for root.

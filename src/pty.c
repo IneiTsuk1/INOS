@@ -18,7 +18,8 @@ struct pty {
     bool master_open, slave_open;
     struct termios settings;
     struct winsize size;
-    int group;                      /* gets SIGINT, SIGQUIT, SIGHUP, SIGWINCH; 0: nobody */
+    int session;                    /* whose terminal it is; 0: nobody's */
+    int group;                      /* in the foreground: gets SIGINT, SIGQUIT, SIGTSTP, SIGHUP, SIGWINCH */
     uint8_t line[LINE_SIZE];        /* being typed: the slave sees it after Enter */
     uint32_t line_length;
     uint16_t input[INPUT_SIZE];     /* a ring: bytes, and END_MARKs */
@@ -121,8 +122,8 @@ static void forget_input(struct pty *p) {
 static bool typed(struct pty *p, uint8_t c, int *sig) {
     uint32_t local = p->settings.c_lflag;
     if (c == '\r' && (p->settings.c_iflag & ICRNL)) c = '\n';
-    if ((local & ISIG) && (c == CTRL_KEY('C') || c == CTRL_KEY('\\'))) {
-        *sig = c == CTRL_KEY('C') ? SIGINT : SIGQUIT;
+    if ((local & ISIG) && (c == CTRL_KEY('C') || c == CTRL_KEY('\\') || c == CTRL_KEY('Z'))) {
+        *sig = c == CTRL_KEY('C') ? SIGINT : c == CTRL_KEY('Z') ? SIGTSTP : SIGQUIT;
         forget_input(p);
         echo(p, c);
         if (local & ECHO) show(p, '\n');
@@ -262,7 +263,7 @@ void pty_close(struct pty *p, bool master) {
     lock_acquire(&p->lock);
     if (master) p->master_open = false;
     else p->slave_open = false;
-    int group = master ? p->group : 0;
+    int group = master ? p->group : 0, session = master ? p->session : 0;
     bool unused = !p->master_open && !p->slave_open;
     wait_queue_wake_all(&p->slave_readers);
     wait_queue_wake_all(&p->slave_writers);
@@ -270,7 +271,9 @@ void pty_close(struct pty *p, bool master) {
     wait_queue_wake_all(&p->master_writers);
     lock_release(&p->lock);
     if (unused) kfree(p);
-    else if (group) thread_signal_group(group, SIGHUP);
+    if (!unused && group) thread_signal_group(group, SIGHUP);
+    /* The shell too, while something else is in the foreground: it tells its jobs. */
+    if (!unused && session && session != group) thread_signal(session, SIGHUP);
     poll_notify();
 }
 
@@ -327,8 +330,45 @@ void pty_set_size(struct pty *p, const struct winsize *size) {
     if (group) thread_signal_group(group, SIGWINCH);
 }
 
-void pty_set_group(struct pty *p, int group) {
+/* ---- Job control ------------------------------------------------------------------ */
+
+void pty_take(struct pty *p, int sid, int group) {
     lock_acquire(&p->lock);
+    p->session = sid;
     p->group = group;
     lock_release(&p->lock);
+}
+
+int pty_group(struct pty *p) {
+    lock_acquire(&p->lock);
+    int group = p->group;
+    lock_release(&p->lock);
+    return group;
+}
+
+int64_t pty_set_group(struct pty *p, int sid, int group) {
+    if (!thread_group_in_session(group, sid)) return -EPERM;
+    lock_acquire(&p->lock);
+    bool ours = p->session == sid;
+    if (ours) p->group = group;
+    lock_release(&p->lock);
+    return ours ? 0 : -ENOTTY;
+}
+
+int64_t pty_may_use(struct pty *p, enum pty_use use) {
+    struct thread *me = thread_current(), *process = thread_process(me);
+    lock_acquire(&p->lock);
+    bool background = p->session == process->sid && p->group != process->group;
+    if (use == PTY_WRITE && !(p->settings.c_lflag & TOSTOP)) background = false;
+    lock_release(&p->lock);
+    if (!background) return 0;
+    int sig = use == PTY_READ ? SIGTTIN : SIGTTOU;
+    /* POSIX: who does not take the signal may write and change, but not read. */
+    if ((me->signal_mask & SIG_BIT(sig)) || process->signal_actions[sig].handler == SIG_IGN) {
+        return use == PTY_READ ? -EIO : 0;
+    }
+    /* Nobody could let the group go on: an error, instead of stopping for good. */
+    if (thread_group_orphaned(process->group, process->sid)) return -EIO;
+    thread_signal_group(process->group, sig);
+    return -EINTR;
 }

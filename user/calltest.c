@@ -7,7 +7,9 @@
 #include "libc.h"
 #include "pthread.h"
 #include "sys/mman.h"
+#include "sys/ptrace.h"
 #include "sys/syscall.h"
+#include "sys/wait.h"
 
 #define PAGE 4096
 #define NOBODY 65534
@@ -55,7 +57,7 @@ static long free_kb(void) {
 
 /* Every call that takes a pointer: `at` is the argument it is, `size` what the
    kernel moves there. The others are such that only the pointer is wrong. */
-enum { RW_FILE = -100, A_PIPE_IN, A_PIPE_OUT, A_DIR, A_UDP, A_TCP, A_UNIX, A_EVENT, A_CHANNEL, A_SERVER, A_AUDIO_OUT, A_AUDIO_IN, A_DEVICES, A_PTY, A_PATH, A_BUFFER };
+enum { RW_FILE = -100, A_PIPE_IN, A_PIPE_OUT, A_DIR, A_UDP, A_TCP, A_UNIX, A_EVENT, A_CHANNEL, A_SERVER, A_AUDIO_OUT, A_AUDIO_IN, A_DEVICES, A_PTY, A_WATCHED, A_PATH, A_BUFFER };
 
 static const struct pointer {
     short nr;
@@ -161,6 +163,14 @@ static const struct pointer {
     { SYS_UNIX_RECEIVE, "unix_receive", 1, OUT, 64, { A_UNIX, 0, 64, MSG_DONTWAIT, 0 } },
     { SYS_UNIX_PEER, "unix_peer", 1, OUT, 16, { A_UNIX, 0 } },
     { SYS_SYSCALL_STATS, "syscall_stats", 0, OUT, 256 * 24, { 0, 256 } },
+    { SYS_PTRACE, "ptrace GETREGS", 3, OUT | SIZED, sizeof(struct ptrace_regs), { PTRACE_GETREGS, A_WATCHED, 0, 0 } },
+    { SYS_PTRACE, "ptrace SETREGS", 3, IN | SIZED, sizeof(struct ptrace_regs), { PTRACE_SETREGS, A_WATCHED, 0, 0 } },
+    { SYS_PTRACE, "ptrace EVENT", 3, OUT | SIZED, sizeof(struct ptrace_event), { PTRACE_EVENT, A_WATCHED, 0, 0 } },
+    { SYS_PTRACE, "ptrace MAP", 3, OUT | SIZED, sizeof(struct ptrace_map), { PTRACE_MAP, A_WATCHED, 0, 0 } },
+    { SYS_PTRACE, "ptrace READ", 3, OUT, 64, { PTRACE_READ, A_WATCHED, A_BUFFER, 0, 64 } },
+    { SYS_PTRACE, "ptrace WRITE", 3, IN, 64, { PTRACE_WRITE, A_WATCHED, A_BUFFER, 0, 64 } },
+    { SYS_PTRACE, "ptrace READ's address", 2, IN, 8, { PTRACE_READ, A_WATCHED, 0, A_BUFFER, 8 } },
+    { SYS_PTRACE, "ptrace THREADS", 3, OUT, 4, { PTRACE_THREADS, A_WATCHED, 0, 0, 4 } },
     { SYS_LOG_WRITE, "log_write", 0, IN | SIZED, sizeof(struct log_message), { 0 } },
     { SYS_LOG_READ, "log_read", 0, IN | SIZED, sizeof(struct log_query), { 0 } },
 };
@@ -199,6 +209,13 @@ static void open_stand_ins(void) {
     SET(A_DEVICES, watch);
     CALL(SYS_OPENPTY, two, 0, 0, 0, 0);
     SET(A_PTY, two[0]);
+    pid_t watched = fork();                      /* it ends when we do */
+    if (watched == 0) {
+        ptrace(PTRACE_TRACEME, 0, 0, 0, 0);
+        for (;;) raise(SIGSTOP);
+    }
+    waitpid(watched, NULL, 0);
+    SET(A_WATCHED, watched);
     SET(A_PATH, "/tmp/calltest");
     SET(A_BUFFER, buffer);
 #undef SET
