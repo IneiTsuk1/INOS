@@ -2533,6 +2533,16 @@ def test_settings_people(args):
         m.keys("root\n")
         check("a person is removed", said("run ls -l /home", "ann.old"), m)
         check("and cannot log in", not m.command("cat /etc/passwd", "\nann:", 2), m)
+
+        # The tests after this one use the same disk, and log in as guest.
+        m.command("run rm -r -f /home/ann.old", "root:")
+        search("your pass")
+        card(0, 60)
+        m.keys("second\tguest\tguest\n")
+        time.sleep(2)
+        check("guest's password is as it was", m.window("Change your password", 1) is None, m)
+        m.launch("log o")
+        check("and works", m.window("Log in", 10) is not None and m.log_in("guest"), m)
     finally:
         m.stop()
 
@@ -2637,6 +2647,7 @@ def test_apps(args):
         check("as a double click does from then on", m.window("a.html", 8) is not None, m)
         m.combo("alt", "f4")
         m.command("rm /home/guest/Documents/a.html", "root:")
+        m.command("rm /home/guest/.defaults", "root:")
 
         # The text editor: a file opens in it from Files.
         write("b.txt", "one two one")
