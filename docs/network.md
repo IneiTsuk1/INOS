@@ -4,6 +4,8 @@ From the bottom up:
 
 ```
  card                 e1000e.c (+ msix.c)          loopback.c (127.0.0.0/8, ::1)
+                             |                      |
+                        netdev.c                    |
                              \                      /
  packets                      packet.c  (2 KiB buffers that every layer shares)
                                          |
@@ -36,8 +38,10 @@ lies. When it is sent, the driver frees it.
   `packet_finish_checksum` for a card that cannot. The loopback interface does
   not need one.
 
-## The card (`e1000e.c`)
+## The card (`netdev.h`, `e1000e.c`)
 
+- The stack does not know which card there is: a driver fills in a `struct netdev` with its
+  operations and calls `netdev_add` ([drivers.md](drivers.md)). There can be one card.
 - Two receive queues, each with an MSI-X interrupt and a thread. The card picks
   the queue from the addresses and ports (RSS), so one connection stays in order.
 - An interrupt masks itself; its thread takes frames until there are none, and

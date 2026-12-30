@@ -132,26 +132,6 @@ bool pci_bridge_to(uint8_t bus, struct pci_device *out) {
     return false;
 }
 
-bool pci_find(uint8_t class_code, uint8_t subclass, struct pci_device *out) {
-    for (int i = 0; i < device_count; i++) {
-        if (devices[i].class_code == class_code && devices[i].subclass == subclass) {
-            *out = devices[i];
-            return true;
-        }
-    }
-    return false;
-}
-
-bool pci_find_id(uint16_t vendor_id, uint16_t device_id, struct pci_device *out) {
-    for (int i = 0; i < device_count; i++) {
-        if (devices[i].vendor_id == vendor_id && devices[i].device_id == device_id) {
-            *out = devices[i];
-            return true;
-        }
-    }
-    return false;
-}
-
 #define PCI_STATUS_HAS_CAPABILITIES (1u << 20)  /* bit 4 of the status register at 0x06 */
 #define PCI_CAPABILITIES_POINTER    0x34
 
@@ -210,15 +190,15 @@ uint64_t pci_bar_size(const struct pci_device *d, int n) {
     return ~mask + 1;                               /* 0 if the device kept no bit at all */
 }
 
-void pci_enable(const struct pci_device *d) {
-    uint32_t command = pci_read32(d->bus, d->device, d->function, 0x04);
-    /* bit 0: I/O ports, bit 1: memory BARs, bit 2: bus master (DMA) */
-    pci_write32(d->bus, d->device, d->function, 0x04, (command & 0xFFFF) | 0x7);
+void pci_enable(const struct pci_device *d, uint32_t what) {
+    const uint32_t all = PCI_PORTS | PCI_MEMORY | PCI_BUS_MASTER;       /* as in the command register */
+    uint32_t command = pci_read32(d->bus, d->device, d->function, 0x04) & 0xFFFF;
+    pci_write32(d->bus, d->device, d->function, 0x04, (command & ~all) | (what & all));
 }
 
 void pci_disable(const struct pci_device *d) {
     uint32_t command = pci_read32(d->bus, d->device, d->function, 0x04);
-    pci_write32(d->bus, d->device, d->function, 0x04, command & 0xFFFF & ~4u);
+    pci_write32(d->bus, d->device, d->function, 0x04, command & 0xFFFF & ~PCI_BUS_MASTER);
 }
 
 /* No PC has anything past 2^46 (64 TiB), and up to there the direct map runs into
@@ -254,16 +234,4 @@ void *pci_map_bar(const struct pci_device *d, int n, uint64_t offset, uint64_t s
 uint16_t pci_bar_port(const struct pci_device *d, int n) {
     uint32_t bar = pci_read32(d->bus, d->device, d->function, 0x10 + 4 * n);
     return (bar & 1) ? (uint16_t)(bar & 0xFFFC) : 0;
-}
-
-bool pci_find_nth(uint8_t class_code, uint8_t subclass, uint8_t prog_if, int index,
-                  struct pci_device *out) {
-    for (int i = 0; i < device_count; i++) {
-        if (devices[i].class_code == class_code && devices[i].subclass == subclass &&
-            devices[i].prog_if == prog_if && index-- == 0) {
-            *out = devices[i];
-            return true;
-        }
-    }
-    return false;
 }

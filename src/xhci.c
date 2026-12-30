@@ -1,17 +1,17 @@
 #include <stddef.h>
 #include "usb.h"
-#include "devguard.h"
+#include "driver.h"
 #include "dma.h"
 #include "heap.h"
 #include "memory.h"
 #include "mutex.h"
-#include "pci.h"
 #include "pmm.h"
 #include "print.h"
 #include "string.h"
 #include "thread.h"
 #include "timer.h"
 #include "tsc.h"
+#include "inos/errno.h"
 
 /* ---- How an xHCI controller works -----------------------------------------
    Everything goes through rings of 16-byte "TRBs" in memory:
@@ -959,12 +959,12 @@ static bool controller_init(void) {
 
 /* Map its registers, and find the four groups of them. False if one is not
    where registers are. */
-static bool find_registers(void) {
+static bool find_registers(struct device *device) {
     registers = pci_bar_size(&pci, 0);
     if (registers > MOST_REGISTERS) registers = MOST_REGISTERS;
-    cap = pci_map_bar(&pci, 0, 0, registers);
+    cap = device_map_bar(device, 0, 0, registers);
     if (cap == NULL) return false;
-    pci_enable(&pci);
+    device_enable(device);
     if (!have_registers(0, 0x20)) return false;
     uint32_t params1 = cap32(HCSPARAMS1);
     int slots = (int)(params1 & 0xFF), ports = (int)(params1 >> 24);
@@ -984,8 +984,8 @@ static bool find_registers(void) {
 
 /* The controller was cut off: as if everything had been pulled out. The hub
    thread takes it from there. */
-static void controller_lost(void *arg) {
-    (void)arg;
+static void controller_lost(struct device *device) {
+    (void)device;
     mutex_lock(&usb_lock);
     lost = true;
     op_write32(USBCMD, op32(USBCMD) & ~CMD_RUN);
@@ -995,27 +995,32 @@ static void controller_lost(void *arg) {
     kprintf_error("xHCI: going on without USB\n");
 }
 
-int usb_init(void) {
-    if (!pci_find_nth(0x0C, 0x03, 0x30, 0, &pci)) return 0;     /* serial bus, USB, xHCI */
-    guard = guard_add(&pci, "xhci");
-    if (guard == NULL) return 0;
-    if (!find_registers() || !controller_init()) {
+static int probe(struct device *device) {
+    if (guard != NULL) return -ENODEV;                           /* this file knows one controller */
+    pci = device->pci;
+    guard = device->guard;
+    if (!find_registers(device) || !controller_init()) {
         kprintf("xHCI: the controller did not start\n");
-        pci_disable(&pci);
         max_ports = 0;                                           /* nobody looks after them */
-        return 0;
+        if (op) op_write32(USBCMD, op32(USBCMD) & ~CMD_RUN);
+        if (op == NULL || wait_op(USBSTS, STS_HALTED, STS_HALTED, 100)) device_quiet(device);
+        return -EIO;
     }
     kprintf("xHCI: %d ports, %d slots, %u-byte contexts\n", max_ports, max_slots, ctx_size);
-    guard_on_cut(guard, controller_lost, NULL);
     for (int port = 1; port <= max_ports; port++) {
         if (!(op32(PORTSC(port)) & PORT_POWER)) op_write32(PORTSC(port), PORT_POWER);
     }
     timer_sleep(50);                                             /* let ports see their devices */
     usb_hub_scan();
-    int count = 0;
-    for (int s = 1; s <= MAX_SLOTS; s++) count += devices[s] != NULL;
-    return count;
+    return 0;
 }
+
+static const struct driver_match matches[] = { MATCH_CLASS(0x0C, 0x03, 0x30), { 0 } };   /* serial bus, USB, xHCI */
+
+const struct driver xhci_driver = {
+    .name = "xhci", .class = DRIVER_USB, .needs = DRIVER_REGISTERS | DRIVER_DMA,
+    .matches = matches, .probe = probe, .lost = controller_lost,
+};
 
 void usb_watch(void) {
     if (max_ports > 0) usb_hub_start();

@@ -1,7 +1,7 @@
 #include <stddef.h>
 #include "devices.h"
 #include "blockdev.h"
-#include "e1000e.h"
+#include "netdev.h"
 #include "gfx.h"
 #include "keyboard.h"
 #include "lock.h"
@@ -48,17 +48,17 @@ void device_line(const char *class, const char *name, const char *parent, const 
 
 static void watch_cable(void *arg) {
     (void)arg;
-    bool was = e1000e_link_up();
+    bool was = netdev_link_up();
     for (;;) {
         thread_sleep(1000);
-        bool now = e1000e_link_up();
+        bool now = netdev_link_up();
         if (now != was) devices_changed();
         was = now;
     }
 }
 
 void devices_init(void) {
-    if (e1000e_present()) thread_create("devices", watch_cable, NULL);
+    if (netdev_present()) thread_create("devices", watch_cable, NULL);
 }
 
 static void show_disks(void) {
@@ -79,7 +79,7 @@ void devices_show(void) {
     }
     if (sound_present()) device_line("speaker", "sound0", NULL, "ready", false, sound_name());
     if (sound_can_record()) device_line("microphone", "sound0", NULL, "ready", false, sound_name());
-    if (e1000e_present()) device_line("network", "net0", NULL, e1000e_link_up() ? "ready" : "unplugged", false, "Intel 82574L");
+    if (netdev_present()) device_line("network", "net0", NULL, netdev_link_up() ? "ready" : "unplugged", false, netdev_model());
     show_disks();
     if (keyboard_present()) device_line("keyboard", "ps2", NULL, "ready", false, "PS/2 keyboard");
     if (mouse_present()) device_line("mouse", "ps2", NULL, "ready", false, "PS/2 mouse");

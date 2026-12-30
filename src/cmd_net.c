@@ -1,6 +1,6 @@
 #include "shell.h"
 #include "net.h"
-#include "e1000e.h"
+#include "netdev.h"
 #include "print.h"
 #include "ip.h"
 #include "thread.h"
@@ -22,15 +22,14 @@
 
 /* What the card and the packets are doing. */
 static void show_card(void) {
-    struct e1000e_stats card;
-    uint64_t sent, received, dropped, total, unused, failed, looped, lost, overtook;
-    e1000e_counts(&sent, &received, &dropped);
-    e1000e_stats(&card);
+    struct netdev_stats card;
+    uint64_t total, unused, failed, looped, lost, overtook;
+    netdev_stats(&card);
     packet_counts(&total, &unused, &failed);
     loopback_counts(&looped, &lost, &overtook);
-    kprintf("      %lu frames sent, %lu received, %lu dropped\n", sent, received, dropped);
+    kprintf("      %lu frames sent, %lu received, %lu dropped\n", card.sent, card.received, card.dropped);
     kprintf("      %lu checksums left to the card, %lu frames waited for room\n", card.checksums, card.waited);
-    for (int i = 0; i < E1000E_RX_QUEUES; i++) {
+    for (int i = 0; i < NETDEV_MAX_QUEUES && i < netdev_queues(); i++) {
         kprintf("      receive queue %d: %lu frames in %lu interrupts\n", i, card.queue_frames[i],
                 card.queue_interrupts[i]);
     }
@@ -43,7 +42,7 @@ static void show_card(void) {
    ifconfig IP [NETMASK [GATEWAY [DNS]]]: use this address (step 47); what is
    left out stays as it is. ifconfig dhcp: ask for one again. */
 static void cmd_ifconfig(int argc, char **argv) {
-    if (!e1000e_present()) {
+    if (!netdev_present()) {
         shell_error("ifconfig: no network card\n");
         return;
     }
@@ -110,7 +109,7 @@ static void cmd_arp(int argc, char **argv) {
     }
     uint8_t mac[6];
     char m[18];
-    if (e1000e_present() && neighbour_resolve(ip, mac, 2000)) {
+    if (netdev_present() && neighbour_resolve(ip, mac, 2000)) {
         kprintf("%s is at %s\n", argv[1], mac_text(mac, m));
     } else {
         shell_error("arp: no answer from %s\n", argv[1]);
@@ -186,7 +185,7 @@ static void cmd_dhcp(int argc, char **argv) {
         shell_usage("dhcp");
         return;
     }
-    if (!e1000e_present() || !dhcp_configure()) shell_error("dhcp: failed\n");
+    if (!netdev_present() || !dhcp_configure()) shell_error("dhcp: failed\n");
     else dns_save_config();                       /* user programs read it (step 51) */
 }
 

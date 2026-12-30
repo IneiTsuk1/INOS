@@ -1,15 +1,15 @@
 #include <stddef.h>
 #include "hda.h"
-#include "devguard.h"
+#include "driver.h"
 #include "dma.h"
 #include "sound.h"
 #include "memory.h"
-#include "pci.h"
 #include "pmm.h"
 #include "print.h"
 #include "string.h"
 #include "timer.h"
 #include "tsc.h"
+#include "inos/errno.h"
 
 /* ---- Controller registers (BAR 0) ------------------------------------------ */
 #define GCAP       0x00     /* 16: stream counts; bit 0: 64-bit addresses */
@@ -110,6 +110,7 @@ static volatile uint64_t *rirb;     /* 256 responses: low 32 bits the answer */
 static uint16_t corb_wp, rirb_rp;
 static struct device_guard *guard;
 static uint64_t corb_phys;
+static bool found;                  /* one controller plays: this file knows no more */
 static int codec = -1;              /* the one that command() talks to */
 
 /* A way through a codec, and the stream that feeds it or that it feeds:
@@ -433,7 +434,7 @@ static void hda_list_driver(void) {
     }
 }
 
-static struct sound_driver driver = {
+static struct sound_driver card = {
     .name = "Intel HD Audio",
     .play = { .start = play_start, .stop = play_stop, .position = play_position },
     .record = { .start = record_start, .stop = record_stop, .position = record_position },
@@ -495,11 +496,12 @@ static bool make_ring(struct path *p, struct sound_ring *ring) {
     return true;
 }
 
-bool hda_init(void) {
-    if (!pci_find(0x04, 0x03, &pci)) return false;          /* multimedia: HD audio */
-    regs = pci_map_bar(&pci, 0, 0, 0x80 + 0x20 * 30);       /* up to the last stream there can be */
-    if (regs == NULL || (guard = guard_add(&pci, "hda")) == NULL) return false;
-    pci_enable(&pci);
+static bool setup(struct device *device) {
+    pci = device->pci;
+    guard = device->guard;
+    regs = device_map_bar(device, 0, 0, 0x80 + 0x20 * 30);  /* up to the last stream there can be */
+    if (regs == NULL) return false;
+    device_enable(device);
     if (!controller_init()) {
         kprintf("HDA: the controller did not come out of reset\n");
         return false;
@@ -529,15 +531,38 @@ bool hda_init(void) {
 
     record.stream = regs + 0x80;                            /* input streams come first */
     play.stream = regs + 0x80 + 0x20 * inputs;
-    if (play.codec >= 0 && !make_ring(&play, &driver.play)) return false;
-    if (record.codec >= 0 && !make_ring(&record, &driver.record)) return false;
+    if (play.codec >= 0 && !make_ring(&play, &card.play)) return false;
+    if (record.codec >= 0 && !make_ring(&record, &card.record)) return false;
     if (play.codec < 0 && record.codec < 0) {
         kprintf("HDA: no codec with an output or an input\n");
         return false;
     }
-    sound_register(&driver);
-    guard_on_cut(guard, sound_lost, NULL);
+    sound_register(&card);
     if (play.codec >= 0) kprintf("HDA: plays through codec %d, DAC %d to pin %d\n", play.codec, play.converter, play.pin);
     if (record.codec >= 0) kprintf("HDA: records from codec %d, pin %d to ADC %d\n", record.codec, record.pin, record.converter);
     return true;
 }
+
+/* A PC can have several, and the first is often the screen's, with nothing that this
+   driver can play on: then the next one has its turn. */
+static int probe(struct device *device) {
+    if (found) return -ENODEV;
+    found = setup(device);
+    if (found) return 0;
+    play.codec = record.codec = -1;
+    if (regs) w32(GCTL, r32(GCTL) & ~1u);                   /* in reset it uses no memory */
+    if (regs == NULL || wait_bits(regs, GCTL, 4, 1, 0)) device_quiet(device);
+    return -EIO;
+}
+
+static void lost(struct device *device) {
+    (void)device;
+    sound_lost();
+}
+
+static const struct driver_match matches[] = { MATCH_CLASS(0x04, 0x03, MATCH_ANY), { 0 } };  /* multimedia, HD audio */
+
+const struct driver hda_driver = {
+    .name = "hda", .class = DRIVER_SOUND, .needs = DRIVER_REGISTERS | DRIVER_DMA,
+    .matches = matches, .probe = probe, .lost = lost,
+};

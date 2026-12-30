@@ -1,7 +1,5 @@
 #include <stddef.h>
 #include "edu.h"
-#include "devguard.h"
-#include "pci.h"
 #include "cpu.h"
 #include "lapic.h"
 #include "lock.h"
@@ -10,6 +8,7 @@
 #include "thread.h"
 #include "timer.h"
 #include "print.h"
+#include "inos/errno.h"
 
 #define EDU_VENDOR 0x1234
 #define EDU_DEVICE 0x11e8
@@ -32,8 +31,6 @@
 #define MSI_CONTROL_64BIT  (1u << 23)   /* bit 7: the address has a high half */
 
 /* The PCI command register (offset 0x04, the low 16 bits). */
-#define PCI_COMMAND_MEMORY     (1u << 1)    /* answer to memory accesses (its BAR) */
-#define PCI_COMMAND_BUS_MASTER (1u << 2)    /* may write to memory: an MSI is a write */
 #define PCI_COMMAND_NO_INTX    (1u << 10)   /* do not use the old interrupt pin */
 
 static struct pci_device card;
@@ -77,32 +74,35 @@ static void program_msi(int cpu) {
     target = cpu;
 }
 
-bool edu_init(void) {
-    if (!pci_find_id(EDU_VENDOR, EDU_DEVICE, &card)) return false;
+static int probe(struct device *d) {
+    if (regs != NULL) return -ENODEV;                       /* this file knows one card */
+    card = d->pci;
     uint64_t bar = pci_bar_address(&card, 0);
     msi = pci_find_capability(&card, PCI_CAP_MSI);
-    if (bar == 0 || msi == 0) return false;
+    if (bar == 0 || msi == 0) return -EIO;
 
     /* Map the first page of its registers, uncached: they are a device. */
-    regs = pci_map_bar(&card, 0, 0, PAGE_SIZE);
-    if (regs == NULL) return false;
+    regs = device_map_bar(d, 0, 0, PAGE_SIZE);
+    if (regs == NULL) return -EIO;
 
-    guard = guard_add(&card, "edu");
-    if (guard == NULL) {
-        regs = NULL;
-        return false;
-    }
-    uint32_t command = config_read(0x04);
-    config_write(0x04, command | PCI_COMMAND_MEMORY | PCI_COMMAND_BUS_MASTER |
-                       PCI_COMMAND_NO_INTX);
+    guard = d->guard;
+    device_enable(d);
+    config_write(0x04, (config_read(0x04) & 0xFFFF) | PCI_COMMAND_NO_INTX);
     is_64bit = config_read(msi) & MSI_CONTROL_64BIT;
     program_msi(0);
 
     uint32_t id = regs[EDU_ID / 4];
     kprintf("edu: version %u.%u at %p, MSI capability at 0x%x (%s addresses)\n",
             id >> 24, (id >> 16) & 0xFF, (void *)bar, msi, is_64bit ? "64-bit" : "32-bit");
-    return true;
+    return 0;
 }
+
+static const struct driver_match matches[] = { MATCH_ID(EDU_VENDOR, EDU_DEVICE), { 0 } };
+
+const struct driver edu_driver = {
+    .name = "edu", .class = DRIVER_OTHER, .needs = DRIVER_REGISTERS | DRIVER_DMA | DRIVER_INTERRUPTS,
+    .matches = matches, .probe = probe,
+};
 
 bool edu_present(void) {
     return regs != NULL;

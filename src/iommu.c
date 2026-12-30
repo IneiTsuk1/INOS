@@ -59,7 +59,12 @@ void *dma_alloc(struct device_guard *g, uint64_t pages, uint64_t alignment, uint
     uint64_t at = take_pages(pages, alignment);
     if (at == 0) return NULL;
     memset(phys_to_virt(at), 0, pages * PAGE_SIZE);
+    if (!guard_note(g, at, pages)) {
+        give_pages(at, pages);
+        return NULL;
+    }
     if (!dma_allow(g, at, pages * PAGE_SIZE, true)) {
+        guard_forget(g, at, pages);
         give_pages(at, pages);
         return NULL;
     }
@@ -68,13 +73,32 @@ void *dma_alloc(struct device_guard *g, uint64_t pages, uint64_t alignment, uint
 }
 
 void dma_free(struct device_guard *g, uint64_t phys, uint64_t pages) {
+    if (!guard_forget(g, phys, pages)) {
+        kprintf_error("dma: %s frees %lu pages at %p that it does not have\n", guard_driver(g), pages, (void *)phys);
+        return;
+    }
     dma_forbid(g, phys, pages * PAGE_SIZE);
     dma_flush(g);
     give_pages(phys, pages);
 }
 
+uint64_t dma_release(struct device_guard *g, bool quiet) {
+    uint64_t phys, pages, kept = 0;
+    while (guard_any_noted(g, &phys, &pages)) {
+        if (quiet) {
+            dma_free(g, phys, pages);
+            continue;
+        }
+        guard_forget(g, phys, pages);
+        dma_forbid(g, phys, pages * PAGE_SIZE);
+        dma_flush(g);
+        kept += pages;
+    }
+    return kept;
+}
+
 bool dma_allow(struct device_guard *g, uint64_t phys, uint64_t bytes, bool device_writes) {
-    if (guard_is_cut(g)) return false;
+    if (guard_is_cut(g) || !guard_dma(g)) return false;
     struct dma_space *s = guard_space(g);
     return s == NULL || ops->allow(s, align_down(phys), pages_of(phys, bytes), device_writes);
 }

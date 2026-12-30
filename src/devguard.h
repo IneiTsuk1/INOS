@@ -18,11 +18,15 @@ struct device_guard;
 
 struct dma_space;
 
-/* `driver` is going to use the device: before pci_enable. From here on it
-   reaches the memory it is given (dma.h) and, with an IOMMU, no other. NULL if
-   that cannot be; then leave the device alone. The same device again gives the
-   same guard. */
-struct device_guard *guard_add(const struct pci_device *pci, const char *driver);
+/* `driver` is going to use the device: before it is switched on. From here on it
+   reaches the memory it is given (dma.h) and, with an IOMMU, no other; without
+   `dma` it can be given none. NULL if that cannot be; then leave the device alone.
+   driver.c does this for each driver. */
+struct device_guard *guard_add(const struct pci_device *pci, const char *driver, bool dma);
+
+/* The driver is done with the device. The guard stays, for the next driver: with
+   its strikes, and cut off if it was. */
+void guard_release(struct device_guard *g);
 
 /* The device did what no working one does. `what` goes after its name:
    "finished a request that nobody made". From anywhere, interrupts too. Too
@@ -51,6 +55,13 @@ const char *guard_driver(const struct device_guard *g);
    it), and the other way round. */
 struct dma_space *guard_space(const struct device_guard *g);
 struct device_guard *guard_of_space(const struct dma_space *s);
+
+/* For dma.h: may it be given memory at all? And the memory that it has from
+   dma_alloc, piece by piece. */
+bool guard_dma(const struct device_guard *g);
+bool guard_note(struct device_guard *g, uint64_t phys, uint64_t pages);     /* false: out of memory */
+bool guard_forget(struct device_guard *g, uint64_t phys, uint64_t pages);   /* false: that is not its */
+bool guard_any_noted(struct device_guard *g, uint64_t *phys, uint64_t *pages);
 
 /* The `drivers` command. */
 void guard_list(void);

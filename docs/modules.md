@@ -41,6 +41,8 @@ MODULE("hello", "Says hello", hello_init, hello_exit);
   more, add a line there. The rest of the kernel stays private, so that it can change.
 - `devfs_add` gives it a file in `/dev`. `devfs_remove` waits until nobody is in the
   device's calls, so it is safe to go after it.
+- `driver_register` makes it a driver of a PCI device ([drivers.md](drivers.md)).
+  `driver_unregister` returns when none of its code is in use.
 - After `exit` nothing may use the module's code or data any more: no
   callback, timer, interrupt or thread. A module that cannot promise that has no `exit`
   (`NULL`), and stays until the machine is switched off.

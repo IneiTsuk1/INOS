@@ -270,8 +270,7 @@ static void wake(void) {
     thread_unblock(worker);
 }
 
-void sound_lost(void *unused) {
-    (void)unused;
+void sound_lost(void) {
     lost = true;
     lock_acquire(&lock);
     fail_streams(false);

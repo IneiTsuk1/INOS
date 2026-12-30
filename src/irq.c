@@ -63,18 +63,23 @@ void irq_init(void) {
     }
 }
 
-void irq_register(uint8_t irq, irq_handler handler) {
+bool irq_register(uint8_t irq, irq_handler handler) {
+    if (irq >= 16 || (handlers[irq] && handlers[irq] != handler)) {
+        kprintf_error("irq: IRQ %u is taken\n", irq);
+        return false;
+    }
     handlers[irq] = handler;
     if (using_ioapic) {
         target_cpu[irq] = 0;                       /* start on the BSP */
         ioapic_route(irq, IRQ_BASE_VECTOR + irq, cpus[0].lapic_id);
-        return;
+        return true;
     }
     if (irq < 8) {
         outb(PIC1_DATA, inb(PIC1_DATA) & ~(1 << irq));
     } else {
         outb(PIC2_DATA, inb(PIC2_DATA) & ~(1 << (irq - 8)));
     }
+    return true;
 }
 
 /* Is the PIC really servicing this IRQ? (bit set in its In-Service Register) */

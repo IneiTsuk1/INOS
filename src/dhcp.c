@@ -1,7 +1,7 @@
 #include "dhcp.h"
 #include "udp.h"
 #include "dns.h"
-#include "e1000e.h"
+#include "netdev.h"
 #include "mutex.h"
 #include "packet.h"
 #include "print.h"
@@ -289,7 +289,7 @@ static void lease_main(void *arg) {
         }
         if (lease == 0) {                           /* no server yet, or it took the address back */
             wait = pause;
-            if (!e1000e_link_up()) continue;
+            if (!netdev_link_up()) continue;
             mutex_lock(&dhcp_lock);
             bool found = !net.fixed && net.lease_seconds == 0 && configure(true);
             mutex_unlock(&dhcp_lock);

@@ -396,6 +396,8 @@ acpi | grep "power button"
 drivers | grep "virtio-blk: 0 strikes"
 drivers | grep "xhci: 0 strikes"
 drivers | grep "e1000e: 0 strikes"
+drivers known | grep "nvme (disk): 2 devices, needs registers dma interrupts"
+drivers known | grep "ata (disk): 1 device, needs ports dma"
 iommu
 # A card that tries to reach what is not for it (make IOMMU=1 selftest)
 iommu test | grep "as it should be"
@@ -554,6 +556,13 @@ module unload uuid
 pmm owners | grep " 0 KiB  modules"
 module load /tests/modules/otherkey.ko 2> /tmp/e.txt; grep "no good signature" /tmp/e.txt
 run moduletest
+# A driver in a module: it takes the second edu card, and gives all of it back
+drivers known | grep "1234:11e8  no driver"
+module load /tests/modules/edudriver.ko
+drivers | grep "edudriver: 0 strikes; 8 KiB for DMA; 1 interrupt"
+drivers known | grep "edudriver (other): 1 device"
+module unload edudriver
+drivers known | grep "1234:11e8  no driver"
 
 # Speed: memory copies and disk reads, cold and warm cache
 bench

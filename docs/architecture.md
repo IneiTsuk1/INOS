@@ -13,6 +13,7 @@ Each part has a page of its own with the details:
 | [network.md](network.md) | From the card to the sockets |
 | [app-api.md](app-api.md) | What an app can ask of the system: sound, notifications, files, devices, settings, power, system information |
 | [hardware.md](hardware.md) | Timers, power, serial port, USB, sound |
+| [drivers.md](drivers.md) | What drivers have in common: matching, starting, stopping, what a device was given |
 | [memory.md](memory.md) | What each page may be and whom it belongs to, kernel stacks |
 | [security.md](security.md) | Users, permissions, capabilities, address randomisation, canaries |
 | [modules.md](modules.md), [secure-boot.md](secure-boot.md) | Signed kernel modules; a boot where each step checks the next |
@@ -46,7 +47,7 @@ Each part has a page of its own with the details:
 
 A layer calls the one below it. The other way it goes through function
 pointers that the upper layer gives (`struct blockdev_ops`, the file systems'
-operations, `usb.h`'s class drivers), so a new disk driver or file system is a
+operations, `netdev.h`, `usb.h`'s class drivers), so a new disk driver or file system is a
 new file and one line where the others are registered.
 
 The kernel's shell (`shell.c` and `cmd_*.c`) stands beside this: it is the

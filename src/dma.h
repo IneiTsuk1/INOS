@@ -18,8 +18,13 @@
    (pmm.h), so no program can have it in its address space. NULL if there is none. */
 void *dma_alloc(struct device_guard *g, uint64_t pages, uint64_t alignment, uint64_t *phys);
 
-/* Take it back, when the device is done with it. */
+/* Take it back, when the device is done with it: all of what one dma_alloc gave. */
 void dma_free(struct device_guard *g, uint64_t phys, uint64_t pages);
+
+/* Take back all that is left. If the device is not `quiet`, so that it may still
+   write there, the memory is only put out of its reach and never used again.
+   Returns how many pages that were. For driver.c. */
+uint64_t dma_release(struct device_guard *g, bool quiet);
 
 /* Let the device read (`device_writes`: and write) memory that is somebody
    else's, until dma_forbid. The same page may be allowed several times: it is

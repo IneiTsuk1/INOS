@@ -15,9 +15,9 @@ the hardware below; `make test` checks all of it.
 The rule throughout: the hardware-specific file talks to the device and
 offers a small interface; the generic file (the sound ring, the block
 device, the keyboard buffer, power off and reboot) does not know which
-device is behind it. The new drivers poll (spinning briefly, then
-sleeping) rather than take interrupts, like the AHCI and NVMe drivers:
-the kernel has no MSI vector allocator for them yet.
+device is behind it. What the drivers of PCI devices have in common is in
+[drivers.md](drivers.md). The sound and USB drivers poll (spinning briefly, then
+sleeping) rather than take interrupts.
 
 ## Write-combining framebuffer (item 48)
 
@@ -103,7 +103,7 @@ transfers, waited for or started and checked later.
 controller's ports and those of every hub. The controller reports a change
 with an event, a hub through its interrupt endpoint. What is new must sit still
 for 100 ms; then the port is reset and `usb_attach` called. At boot
-`usb_init` does the same once, so that a stick is there when the disks are
+The driver's `probe` does the same once, so that a stick is there when the disks are
 mounted; the thread starts after that (`usb_watch`).
 
 A device that is pulled out is marked `gone`, with everything behind it if it
@@ -214,7 +214,7 @@ inos uses Intel's (VT-d) if the machine has one. `make IOMMU=1 run` gives QEMU's
 ```
 
 - **What is closed:** everything, from `iommu_init` on, which runs before any driver.
-  A device without a driver reaches nothing. `guard_add` makes the device's own page
+  A device without a driver reaches nothing. `guard_add` (called by `driver.c`) makes the device's own page
   tables, and if that fails the device is not used.
 - **What is open:** memory from `dma_alloc`, until `dma_free`. It belongs to `devices` in
   `pmm owners`, and programs cannot map it ([Memory](memory.md)). The pages of a disk request
@@ -254,7 +254,7 @@ After 16 strikes in a minute (`devguard.c`) a device is cut off until the next b
 
 1. **At once**, from wherever the last strike was noticed, even an interrupt: bus mastering
    goes off, and the IOMMU sends the device's accesses nowhere.
-2. **Then** the thread `devices` calls what the driver gave to `guard_on_cut`. That ends
+2. **Then** the thread `devices` calls the driver's `lost` ([drivers.md](drivers.md)). That ends
    the requests under way with an error, and has the rest of the kernel go on:
 
 | Device | What happens |

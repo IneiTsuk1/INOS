@@ -1,5 +1,4 @@
 #pragma once
-#include <stdbool.h>
 
 /* Intel High Definition Audio (item 53): the sound hardware of most PCs
    since 2004, and QEMU's ich9-intel-hda / intel-hda devices. The
@@ -12,7 +11,7 @@
    interrupts: sound.c checks how far the controller got. It registers itself
    with sound.c, which mixes what programs play into the ring. */
 
-/* Find a controller, reset it, find a codec with an output or an input, and
-   register with sound.c. False if there is none (QEMU: add
-   -device ich9-intel-hda -device hda-duplex). */
-bool hda_init(void);
+/* It takes the first controller that has a codec with an output or an input
+   (QEMU: add -device ich9-intel-hda -device hda-duplex). */
+struct driver;
+extern const struct driver hda_driver;

@@ -10,6 +10,7 @@
 #include "pmm.h"
 #include "io.h"
 #include "devguard.h"
+#include "driver.h"
 #include "dma.h"
 #include "iommu.h"
 #include "pci.h"
@@ -1022,6 +1023,8 @@ static void cmd_drivers(int argc, char **argv) {
         struct device_guard *g = parse_device(argv[2]);
         if (g) guard_cut(g, "somebody asked for it");
         else shell_error("drivers: no driver uses %s\n", argv[2]);
+    } else if (argc == 2 && strcmp(argv[1], "known") == 0) {
+        driver_list();
     } else {
         shell_usage("drivers");
     }
@@ -1167,7 +1170,7 @@ const struct command system_commands[] = {
     { "uptime", "uptime",            "how long since the kernel started",        NEEDS_NOTHING, cmd_uptime },
     { "mem",    "mem",               "how much RAM is free",                     NEEDS_NOTHING, cmd_mem },
     { "lspci",  "lspci",             "list the PCI devices",                     NEEDS_NOTHING, cmd_lspci },
-    { "drivers", "drivers [cut BB:DD.F]", "the devices that drivers use, and what they did wrong", NEEDS_NOTHING, cmd_drivers },
+    { "drivers", "drivers [known|cut BB:DD.F]", "the devices that drivers use, and what they did wrong", NEEDS_NOTHING, cmd_drivers },
     { "iommu",  "iommu [test]",      "how much memory each device can reach, or try to break out", NEEDS_NOTHING, cmd_iommu },
     { "random", "random",            "where the random numbers come from",       NEEDS_NOTHING, cmd_random },
     { "serial", "serial [test]",     "bytes typed on the serial port, or test its receive interrupt", NEEDS_NOTHING, cmd_serial },
