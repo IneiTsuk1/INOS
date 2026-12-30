@@ -98,6 +98,8 @@ for an address and a port. For IPv6, `family` is `NET_IPV6` and `ip6` has the ad
 
 ## Programs
 
+`httpload`, `netbench` and `nettest` are only on the test disk (`make run TESTS=1`).
+
 | Program | What it does |
 | --- | --- |
 | `httpd` | Serves `/www` on port 80 to 48 clients at once, with keep-alive; small files stay in memory. `service start httpd` |

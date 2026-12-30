@@ -41,7 +41,7 @@ Programs are built for any x86-64 CPU, so the compiler does not use AVX by
 itself. A program that wants it marks a function with
 `__attribute__((target("avx2")))`, and calls it only after checking that the
 CPU has it (`cpuid`) and the kernel turned it on (`OSXSAVE`, then `xgetbv`),
-as `kernel_has_avx` in `user/fputest.c` does.
+as `kernel_has_avx` in `user/tests/fputest.c` does.
 
 `USER_CFLAGS` no longer has `-mno-sse`, and `-nostdlibinc` keeps the host's
 `/usr/include` out of program builds. `fputest` checks threads computing at
@@ -207,7 +207,7 @@ holds a stream's lock, which needs the lock to be recursive.
 ## Trying it in QEMU
 
 ```
-make run
+make run TESTS=1
 run sh                          # the shell; try the lines below, then exit
 ls /bin | sort -r | head -n 3
 seq 1 1000000000 | head -n 3    # ends at once: the pipe is real

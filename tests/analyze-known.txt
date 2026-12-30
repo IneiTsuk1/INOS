@@ -20,7 +20,7 @@ user/apps/texteditor/main.c: The right operand of '<' is a garbage value [core.U
 # The window is in the list it is taken from.
 user/desktop/windows.c: Dereference of null pointer (loaded from variable 'p') [core.NullDereference]
 # clock_gettime(CLOCK_MONOTONIC) does not fail.
-user/fuzz.c: The left operand of '-' is a garbage value [core.UndefinedBinaryOperatorResult]
+user/tests/fuzz.c: The left operand of '-' is a garbage value [core.UndefinedBinaryOperatorResult]
 # strtok's first call has a string; later ones start where it left off.
 user/lib/string.c: Array access (from variable 's') results in a null pointer dereference [core.NullDereference]
 # A text with a size has memory; an empty one gets it first.

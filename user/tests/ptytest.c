@@ -163,8 +163,8 @@ static void test_shell(void) {
     check("Ctrl+R finds one", shows("\nabc\r\n"));
     type("ech\t$((6*7))\r");
     check("Tab completes a command", shows("\n42\r\n"));
-    type("cat /etc/desktop.m\t\r");
-    check("Tab completes a file", shows("bounce"));
+    type("cat /etc/startu\t\r");
+    check("Tab completes a file", shows("app recover"));
     type("forget me\x03" "echo kept\r");
     check("Ctrl+C forgets a line", shows("\nkept\r\n"));
     type("sleep 1000\r");

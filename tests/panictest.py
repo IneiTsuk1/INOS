@@ -49,7 +49,7 @@ def missing(text, patterns):
 
 
 def one_panic(kind):
-    m = Machine(flags("root.img"))
+    m = Machine(flags("testroot.img"))
     try:
         if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
             return ["it did not boot"]
@@ -78,7 +78,7 @@ def one_panic(kind):
 
 def one_thread():
     """Bugs that the kernel survives: the trace names the function, and the shell goes on."""
-    m = Machine(flags("root.img"))
+    m = Machine(flags("testroot.img"))
     try:
         if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
             return ["it did not boot"]
@@ -101,7 +101,7 @@ def selftest():
     """A panic ends the self-test at once, as a failure."""
     root = os.path.join(FOLDER, "panic-root.img")
     script = os.path.join(FOLDER, "panic-selftest.sh")
-    shutil.copy("root.img", root)
+    shutil.copy("testroot.img", root)
     with open(script, "w") as f:
         f.write("panic call\n")
     debugfs = re.sub("mke2fs$", "debugfs", MKE2FS)
