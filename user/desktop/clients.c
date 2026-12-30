@@ -484,8 +484,10 @@ bool clients_have_room(void) {
     return place_for(true) != NULL;
 }
 
+/* So many at a time: a program whose place somebody else got may be back at the door
+   before we look again, so until nobody is there could be for ever. */
 static void accept_clients(void) {
-    while (clients_have_room()) {               /* else they wait at the door for a turn */
+    for (int i = 0; i < MAX_CLIENTS && clients_have_room(); i++) {   /* the rest wait at the door */
         int channel = channel_accept(listener);
         if (channel < 0) return;
         bool trusted = is_trusted(channel);
