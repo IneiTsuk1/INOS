@@ -243,6 +243,7 @@ def test_crypt(folder, args, disks):
     # An ext3 file system, encrypted where it is by cryptsetup.
     run("mke2fs", "-q", "-F", "-t", "ext3", "-b", 4096, "-L", "theirs", "-d", disks.path("files"), theirs, "50M")
     run("cryptsetup", "reencrypt", "--encrypt", "-q", "--type", "luks2", "--reduce-device-size", "8M", "--key-file", secret,
+        "--disable-locks",                              # they are in a folder of root's; nobody else has this disk
         "--pbkdf", "argon2id", "--pbkdf-memory", 32768, "--pbkdf-parallel", 2, "--pbkdf-force-iterations", 4, theirs)
     before = digest(theirs)
     args = args + ["-blockdev", "driver=raw,node-name=stick,file.driver=file,file.filename=" + theirs]
