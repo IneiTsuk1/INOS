@@ -5,7 +5,7 @@ and assembly. It boots with [Limine](https://github.com/Limine-Bootloader/Limine
 runs on every CPU, has its own file systems, network stack and shell, and ends
 in a graphical desktop where user programs can open windows.
 
-![The inos desktop in QEMU: the top bar, the dock, a drawing program, a terminal, a clock and a picture](docs/desktop.png)
+![The inos desktop in QEMU: the top bar, the dock, Files, the calculator and a terminal](docs/desktop.png)
 
 This is the finished code of the last step (step 56, "Let programs open
 windows") of the **Build your own OS** guide on the OSDev learning site. Every
@@ -83,8 +83,6 @@ On the desktop:
   home and your trash. Double-click it, drag it, or use the right button.
 - The button at the top right (or Windows+A) opens quick settings: dark colours,
   quiet, the volume and the notifications. Windows+I opens Settings.
-- In the terminal, `sketch &` and `bounce &` start programs that open their
-  own windows.
 
 The kernel has a shell too, with many more commands. It is on the screen in
 recovery mode, and always on the serial port, which is the terminal
@@ -98,7 +96,7 @@ that you started QEMU from. At its `root:/home>` prompt:
 - `view /pictures/sunset.bmp` shows a picture, `paint` lets you draw with the
   mouse, `gfx balls` measures the frame rate.
 - `ping 10.0.2.2`, `host` and `fetch` use the network, and so do the programs `run nslookup` and `run get`. `run netstat`, `run ifconfig` and `run arp` show how it is, and
-  `run netbench` how fast. After `service start httpd` the web
+  `run netbench` (on the test disk, below) how fast. After `service start httpd` the web
   server on port 80 is reachable from your PC at <http://localhost:8080>.
 - `ls`, `cat`, `edit`, `tar` and friends work on the ext2 disk at `/`, the
   FAT32 disk at `/fat` (long names too), the RAM disk at `/tmp`, and other
@@ -107,7 +105,9 @@ that you started QEMU from. At its `root:/home>` prompt:
   systems; `mount vda1 /mnt/x` and `umount /mnt/x` add and take them
   away, and `sync` puts every change on the disks now. Disks that are not
   marked as inos's can only be read, unless you ask for more ([docs/storage.md](docs/storage.md#whose-disk-it-is)).
-- `run spin` and Ctrl+C: Ctrl+C sends SIGINT to the program and everything
+- Tests and benchmarks (`run sysbench`, `run mmaptest` and other programs of `user/tests`) are on a disk of
+  their own: `make run TESTS=1` starts inos with it.
+- With that disk, `run spin` and Ctrl+C: Ctrl+C sends SIGINT to the program and everything
   it started. `run sigtest catch` catches it; the fourth Ctrl+C sends
   SIGKILL. `kill -15 ID` sends a signal by number.
 - `run sh` starts the user-space shell: pipelines such as
@@ -337,6 +337,7 @@ Actions runs too:
 | `modules/` | Kernel modules; each `modules/NAME.c` becomes `/lib/modules/NAME.ko`, signed ([docs/modules.md](docs/modules.md)) |
 | `keys/` | Your private keys, made by `make` the first time. Not in git |
 | `user/` | User programs; each `user/NAME.c` becomes `/bin/NAME` |
+| `user/tests/` | Tests, benchmarks and the toolkit's example; `/bin/NAME` on the test disk only ([docs/testing.md](docs/testing.md)) |
 | `user/apps/` | Apps; each `user/apps/NAME/` becomes `/apps/NAME` ([docs/apps.md](docs/apps.md)) |
 | `user/debug/` | `/bin/debug`, the debugger ([docs/debugger.md](docs/debugger.md)) |
 | `user/ld/` | `/lib/ld-inos.so`, the dynamic linker ([docs/shared-libraries.md](docs/shared-libraries.md)) |
@@ -344,7 +345,7 @@ Actions runs too:
 | `user/tls/` | Safe connections for `https`, on top of Mbed TLS ([docs/tls.md](docs/tls.md)) |
 | `user/app/` | `/bin/app`, which installs, updates and starts apps ([docs/packages.md](docs/packages.md)) |
 | `user/packages/` | Apps that come as signed packages to install, in `/packages` |
-| `root/` | Files copied onto the ext2 disk (`root.img`, disk 0) |
+| `root/` | Files copied onto the ext2 disk (`root.img`, disk 0); `root/tests/` only onto the one with the tests (`testroot.img`) |
 | `disk/` | Files copied onto the FAT32 disk (`disk.img`, disk 1) |
 | `tools/make_keys.sh`, `tools/sign_module.py`, `tools/make_secure_iso.sh` | Make the keys, sign the modules, and build `secure.iso` |
 | `tools/make_pictures.py` | Makes the BMP pictures in `root/pictures` |

@@ -18,7 +18,7 @@ DESCRIPTION
 
 EXAMPLES
     sched reserve 5 20 play
-    sched idle spin
+    sched idle lua
 
 SEE ALSO
     cpulimit, cpus, inversion, nice, top

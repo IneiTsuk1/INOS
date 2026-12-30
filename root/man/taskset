@@ -10,7 +10,7 @@ DESCRIPTION
     get the same. Programs can do it themselves with sched_setaffinity.
 
 EXAMPLES
-    taskset 0-1 spin
+    taskset 0-1 browser
 
 SEE ALSO
     balance, cpus, nice, sched

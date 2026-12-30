@@ -491,7 +491,7 @@ static void test_debugger(void) {
     check("a program runs in it", SAYS("continue", "", 0, "/bin/debugtest", "_start", "target: 22 good day",
                                        "ended with 0"));
     check("break at a function, and who called it",
-          SAYS("break inner; continue; bt; print $rdi", "", 0, "Breakpoint 1, inner", "(user/debugtest.c:", "#0", "inner",
+          SAYS("break inner; continue; bt; print $rdi", "", 0, "Breakpoint 1, inner", "(user/tests/debugtest.c:", "#0", "inner",
                "#1", "outer", "#2", "main", "__libc_start", "$rdi = 5"));
     check("next goes over a line, step into a call, finish out of it",
           SAYS("break outer; c; step; next; x pair 8; finish; next; info b", "", 0, "Breakpoint 1, outer", "inner",

@@ -13,7 +13,7 @@
    This is version 4 (1 had no DISPLAY_ICON and DISPLAY_FRAME, 2 no
    DISPLAY_NOTIFY and EVENT_THEME, 3 no DISPLAY_SETTING), and programs that are already built
    speak it, so what is here never changes: not a number, not the place of a field, not the
-   size of the message (user/apitest.c checks that). What is new gets a new
+   size of the message (user/tests/apitest.c checks that). What is new gets a new
    number or one of the spare fields, and a new DISPLAY_VERSION. A program
    says its version when it opens a window; the server speaks every version
    up to its own, sends no program an event newer than that, and refuses a

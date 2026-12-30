@@ -1,4 +1,4 @@
-/* What first.so needs (see user/dltest.c). */
+/* What first.so needs (see user/tests/dltest.c). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -401,6 +401,8 @@ is pulled out, `/` stays, and every call for it fails.
 | `run filestress DIR [ROUNDS [WRITERS]]` | several programs write, rename, read back and delete files at once; `filestress verify DIR` checks what is there |
 | `run mmaptest file DIR` | a mapped file, and the same file read and written, must be one |
 
+`diskbench`, `filestress` and `mmaptest` are only on the test disk (`make run TESTS=1`).
+
 Programs have `/bin/mount` (with `-w` and `-r`), `/bin/umount`, `/bin/mkfs` and `/bin/cryptdisk` (system calls 34 to 39),
 and people the Disks app ([apps.md](apps.md#disks)).
 

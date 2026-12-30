@@ -45,10 +45,15 @@ the kernel's shell. A line passes when its exit status is 0, so
 `COMMAND | grep TEXT` checks what it printed. The log is `build/test.log`:
 look for `FAILED`.
 
-Big tests are programs of their own (`user/*test.c`), which print a line per
+Big tests are programs of their own (`user/tests/*test.c`), which print a line per
 check and end with 1 if one failed. To run only yours while you work on it, boot
-`make run` and type `run NAME`, or put it in a script of its own as
+`make run TESTS=1` and type `run NAME`, or put it in a script of its own as
 `make stress` does.
+
+**The tests are on a disk of their own.** `root.img` is what people get: no test programs, no
+`/tests`. `testroot.img` is the same with `root/tests` as `/tests` and the programs of `user/tests`
+(tests, benchmarks, and the example `widgets`) in `/bin`. The tests boot that one, and so does `make run TESTS=1`.
+A new `user/tests/NAME.c` is there without another change.
 
 The two lines that need a second CPU ask `/tests/onecpu.sh` first.
 

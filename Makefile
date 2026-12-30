@@ -218,8 +218,10 @@ test-heapdebug.iso: build/kernel build/test-heapdebug.conf
 # Two disks on one IDE channel:
 #   disk 0 (master): root.img, a 64 MiB ext2 image of root/ plus the programs
 #   disk 1 (slave):  disk.img, the 64 MiB FAT32 image of disk/ from step 12
+# TESTS=1 runs inos with testroot.img, which also has the test programs.
+ROOTIMG := $(if $(filter 1,$(TESTS)),testroot.img,root.img)
 DISKFLAGS := -device piix3-ide,id=piix \
-             -drive id=root,file=root.img,format=raw,if=none \
+             -drive id=root,file=$(ROOTIMG),format=raw,if=none \
              -device ide-hd,drive=root,bus=piix.0,unit=0 \
              -drive id=disk,file=disk.img,format=raw,if=none \
              -device ide-hd,drive=disk,bus=piix.0,unit=1
@@ -260,6 +262,10 @@ USER_CFLAGS := --target=x86_64-unknown-none-elf -std=gnu11 -O2 -Wall -Wextra \
                -ffunction-sections -fdata-sections -Iuser -Iuser/lib -Iuser/tls -Iinclude
 USER_PROGRAMS := $(filter-out start start_dynamic,$(basename $(notdir $(wildcard user/*.c))))
 USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
+# Tests, benchmarks and examples: user/tests/NAME.c. They are in /bin of
+# testroot.img, and not of root.img.
+TEST_PROGRAMS := $(basename $(notdir $(wildcard user/tests/*.c)))
+TEST_ELFS := $(patsubst %,user/build/tests/%.elf,$(TEST_PROGRAMS))
 USER_HEADERS := src/font8x16.h src/font8x16_more.h user/tls/stream.h $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
 # A program too big for one file has a directory: user/desktop/*.c make /bin/desktop.
 DESKTOP_OBJECTS := $(patsubst user/desktop/%.c,user/build/desktop/%.o,$(wildcard user/desktop/*.c))
@@ -351,7 +357,7 @@ $(TLS_LIBRARY): $(TLS_OBJECTS)
 SHARED_CFLAGS = $(USER_CFLAGS) -fPIC -fno-plt -fno-asynchronous-unwind-tables
 SHARED_LD = $(LD) -nostdlib -z text -z now -z relro -z separate-loadable-segments --hash-style=gnu --gc-sections -T user/shared.ld \
             -z dead-reloc-in-nonalloc=.debug_line=0xffffffffffffffff
-DYNAMIC_PROGRAMS := dltest
+DYNAMIC_PROGRAMS := tests/dltest
 DYNAMIC_ELFS := $(patsubst %,user/build/%.elf,$(DYNAMIC_PROGRAMS) lua)
 SHARED_LIBC_OBJECTS := $(patsubst user/build/lib/%,user/build/shared/lib/%,$(LIBC_OBJECTS))
 LD_OBJECTS := $(patsubst user/ld/%.c,user/build/ld/%.o,$(wildcard user/ld/*.c))
@@ -388,7 +394,7 @@ $(DYNAMIC_ELFS): user/build/%.elf: user/build/%.o user/build/start_dynamic.o $(D
 $(patsubst %,user/build/%.o,$(DYNAMIC_PROGRAMS) lua): USER_CFLAGS += -fno-plt -fno-asynchronous-unwind-tables
 
 # Lua's C modules use the functions of the program that loads them, and so does a library of dltest's.
-user/build/lua.elf user/build/dltest.elf: DYNAMIC_FLAGS := --export-dynamic
+user/build/lua.elf user/build/tests/dltest.elf: DYNAMIC_FLAGS := --export-dynamic
 
 # Libraries that programs open with dlopen: Lua's modules (user/lua/NAME.c, which
 # becomes /lib/lua/NAME.so), and those of dltest (tests/shared, in /tests/lib).
@@ -504,7 +510,7 @@ build/icons/%.bmp: tools/make_icons.py
 	python3 tools/make_icons.py --app $* $@
 
 user/build/%.o: user/%.c $(USER_HEADERS) Makefile
-	@mkdir -p user/build
+	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 # Lua 5.4 (item 70): a real program on this C library, as /bin/lua. Its
@@ -542,7 +548,8 @@ user/build/%.elf: user/build/%.o user/build/start.o $(LIBC) $(TLS_LIBRARY) user/
 	$(USER_LD) user/build/start.o $< $(LIBC) $(TLS_LIBRARY) -o $@
 
 DISK_FILES := $(shell find disk -type f)
-ROOT_FILES := $(shell find root -type f)
+ROOT_FILES := $(shell find root -path root/tests -prune -o -type f -print)
+TEST_ROOT_FILES := $(shell find root/tests -type f)
 
 # inos changes only disks with a label of its own (docs/storage.md). Those that this
 # Makefile made before it had one get it here, once; what is on them stays.
@@ -576,29 +583,34 @@ build/wallpapers/%.bmp: tools/make_wallpaper.py
 	@mkdir -p build/wallpapers
 	python3 tools/make_wallpaper.py $* $@
 
-root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/index build/test-packages/done $(wildcard user/apps/*/manifest) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf $(CERTIFICATES)/mozilla.pem tools/make_icons.py $(WALLPAPERS) $(MODULES) $(TEST_MODULES) $(DYNAMIC_LIBRARIES) $(LUA_MODULES) $(TEST_LIBRARIES)
+# $(call make_root,FOLDER): the folder as the ext2 image that the rule makes.
+define make_root
+$(MKE2FS) -q -t ext2 -b 4096 -J size=4 -O ^dir_index -L inos-root -d $(1) $@ 64M
+	python3 tools/disk_owners.py $(1) > $(1).debugfs
+	$(DEBUGFS) -w -f $(1).debugfs $@ > $(1).log 2>&1
+	@if grep -q -i "error\|not found\|usage" $(1).log; then cat $(1).log; rm -f $@; exit 1; fi
+endef
+
+root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/index $(wildcard user/apps/*/manifest) user/build/lua.elf third_party/dejavu/DejaVuSans.ttf $(CERTIFICATES)/mozilla.pem tools/make_icons.py $(WALLPAPERS) $(MODULES) $(DYNAMIC_LIBRARIES) $(LUA_MODULES)
 	rm -rf build/root root.img
 	mkdir -p build/root/bin build/root/tmp build/root/proc build/root/mnt build/root/dev \
 	         build/root/root build/root/home/guest
 	cp -r root/. build/root/
+	rm -r build/root/tests
 	for p in $(USER_PROGRAMS) app debug desktop cryptdisk lua; do cp user/build/$$p.elf build/root/bin/$$p; done
 	mkdir -p $(addprefix build/root/apps/,$(APPS)) $(foreach home,root home/guest,$(addprefix build/root/$(home)/,Desktop Documents Downloads Music Pictures))
 	for a in $(APPS); do cp user/apps/$$a/manifest build/root/apps/$$a/; done
 	for a in $(patsubst user/build/apps/%.elf,%,$(APP_ELFS)); do \
 	    cp user/build/apps/$$a.elf build/root/apps/$$a/app.elf; cp build/icons/$$a.bmp build/root/apps/$$a/icon.bmp; done
-	mkdir -p build/root/etc/app-keys build/root/tests/packages
+	mkdir -p build/root/etc/app-keys
 	cp -r build/catalogue build/root/packages
-	cp -r build/test-packages/. build/root/tests/packages/
-	rm build/root/tests/packages/done
 	tools/app_repository.py public $(KEYS)/apps.key > build/root/etc/app-keys/inos.pub
 	for a in $(APPS); do tools/app_repository.py id $(KEYS)/apps.key > build/root/apps/$$a/.signer; done
-	mkdir -p build/root/lib/modules build/root/tests/modules
+	mkdir -p build/root/lib/modules
 	cp $(MODULES) build/root/lib/modules/
-	cp $(TEST_MODULES) build/root/tests/modules/
-	mkdir -p build/root/lib/lua build/root/tests/lib
+	mkdir -p build/root/lib/lua
 	cp $(DYNAMIC_LIBRARIES) build/root/lib/
 	cp $(LUA_MODULES) build/root/lib/lua/
-	cp $(TEST_LIBRARIES) build/root/tests/lib/
 	mkdir -p build/root/etc/certificates
 	cp $(CERTIFICATES)/mozilla.pem build/root/etc/certificates/mozilla.pem
 	mkdir -p build/root/sounds build/root/fonts build/root/icons
@@ -608,18 +620,30 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/in
 	cp third_party/dejavu/DejaVuSans.ttf third_party/dejavu/LICENSE build/root/fonts/
 	python3 tools/make_wav.py build/root/sounds/tone.wav 440 0.5 44100 2
 	python3 tools/make_wav.py build/root/sounds/mono.wav 660 0.3 22050 1
-	$(MKE2FS) -q -t ext2 -b 4096 -J size=4 -O ^dir_index -L inos-root -d build/root root.img 64M
-	python3 tools/disk_owners.py build/root > build/owners.debugfs
-	$(DEBUGFS) -w -f build/owners.debugfs root.img > build/owners.log 2>&1
-	@if grep -q -i "error\|not found\|usage" build/owners.log; then cat build/owners.log; rm -f root.img; exit 1; fi
+	$(call make_root,build/root)
 
-run: $(ISO) root.img disk.img
+# The same with the tests: root/tests as /tests, and user/tests in /bin.
+testroot.img: root.img $(TEST_ROOT_FILES) $(TEST_ELFS) $(TEST_MODULES) $(TEST_LIBRARIES) build/test-packages/done
+	rm -rf build/testroot $@
+	cp -r build/root build/testroot
+	cp -r root/tests build/testroot/tests
+	mv build/testroot/tests/man/* build/testroot/man/
+	rmdir build/testroot/tests/man
+	for p in $(TEST_PROGRAMS); do cp user/build/tests/$$p.elf build/testroot/bin/$$p || exit 1; done
+	mkdir -p build/testroot/tests/modules build/testroot/tests/lib
+	cp -r build/test-packages build/testroot/tests/packages
+	rm build/testroot/tests/packages/done
+	cp $(TEST_MODULES) build/testroot/tests/modules/
+	cp $(TEST_LIBRARIES) build/testroot/tests/lib/
+	$(call make_root,build/testroot)
+
+run: $(ISO) $(ROOTIMG) disk.img
 	qemu-system-x86_64 $(QEMUFLAGS)
 
 # The same, plus the hardware docs/hardware.md describes: a USB keyboard,
 # mouse and stick (build/usb.img, made once) on an xHCI controller, and an
 # Intel HD Audio card playing through QEMU's default audio output.
-run-hw: $(ISO) root.img disk.img build/part.img | build/disks-marked
+run-hw: $(ISO) $(ROOTIMG) disk.img build/part.img | build/disks-marked
 	test -f build/usb.img || python3 tools/make_disk.py build/usb.img 8 mbr build/part.img
 	qemu-system-x86_64 $(QEMUFLAGS) -device qemu-xhci,id=xhci \
 		-device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0 \
@@ -627,7 +651,7 @@ run-hw: $(ISO) root.img disk.img build/part.img | build/disks-marked
 		-device usb-storage,bus=xhci.0,drive=usbstick \
 		-device ich9-intel-hda -device hda-duplex
 
-debug: $(ISO) root.img disk.img
+debug: $(ISO) $(ROOTIMG) disk.img
 	qemu-system-x86_64 $(QEMUFLAGS) -d int,cpu_reset -no-shutdown
 
 # ---- Self-test --------------------------------------------------------------
@@ -719,7 +743,7 @@ TESTDISKIMAGES := build/part.img build/part4k.img build/fat4k.img
 # file is the self-test's script on them, instead of root/tests/selftest.sh.
 define test_disks
 	@mkdir -p $(TESTDIR)
-	cp $(BENCH_FROM)/root.img $(TESTDIR)/test-root.img
+	cp $(firstword $(wildcard $(BENCH_FROM)/testroot.img $(BENCH_FROM)/root.img)) $(TESTDIR)/test-root.img
 	cp $(BENCH_FROM)/disk.img $(TESTDIR)/test-disk.img
 	python3 tools/make_disk.py $(TESTDIR)/test-vdisk.img 8 mbr build/part.img
 	python3 tools/make_disk.py $(TESTDIR)/test-sdisk.img 8 gpt build/part.img
@@ -732,13 +756,13 @@ define test_disks
 	$(if $(1),$(DEBUGFS) -w -R "write $(1) /tests/selftest.sh" $(TESTDIR)/test-root.img > /dev/null 2>&1)
 endef
 
-testdisks: root.img disk.img $(TESTDISKIMAGES)
+testdisks: testroot.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 
 test: selftest hwtest
 
 # The tests inside the machine, with no help from outside.
-selftest: $(TESTISO) root.img disk.img $(TESTDISKIMAGES)
+selftest: $(TESTISO) testroot.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 	./tests/run-selftest.sh $(TESTDIR)/test.log $(TESTQEMUFLAGS)
 	@echo "Checking the FAT32 disk the test wrote to:"
@@ -750,9 +774,9 @@ selftest: $(TESTISO) root.img disk.img $(TESTDISKIMAGES)
 	python3 tests/check_audio.py $(TESTDIR)/test-audio.wav 440 660 1000+1540
 
 # After the self-test, which leaves its disks for this one to find.
-hwtest: myos.iso root.img disk.img $(TESTDISKIMAGES) | selftest
+hwtest: myos.iso testroot.img disk.img $(TESTDISKIMAGES) | selftest
 	@echo "Hardware tests with the host's help (serial, USB input, power button, reset):"
-	cp root.img $(TESTDIR)/test-root.img
+	cp testroot.img $(TESTDIR)/test-root.img
 	python3 tests/hwtest.py $(HWQEMUFLAGS)
 
 # Does secure.iso boot with Secure Boot on, and nothing else? Needs OVMF,
@@ -763,7 +787,7 @@ secureboottest: secure.iso myos.iso root.img
 # Every kind of program at once for a minute, on every CPU, then no memory may
 # be missing (item 76).
 STRESS_SECONDS ?= 60
-stress: $(TESTISO) root.img disk.img $(TESTDISKIMAGES)
+stress: $(TESTISO) testroot.img disk.img $(TESTDISKIMAGES)
 	@mkdir -p $(TESTDIR)
 	echo "run stress $(STRESS_SECONDS)" > $(TESTDIR)/stress.sh
 	$(call test_disks,$(TESTDIR)/stress.sh)
@@ -772,7 +796,7 @@ stress: $(TESTISO) root.img disk.img $(TESTDISKIMAGES)
 # How fast it is, and next to another version if BASE names a checkout of one
 # that is built (item 77): make bench BASE=../inos-main
 BENCH_RUNS ?= 5
-bench: test.iso root.img disk.img $(TESTDISKIMAGES)
+bench: test.iso testroot.img disk.img $(TESTDISKIMAGES)
 	python3 tests/benchmark.py build/bench $(BENCH_RUNS) $(BASE)
 
 # One run, for tests/benchmark.py.
@@ -781,7 +805,7 @@ bench-once:
 	./tests/run-selftest.sh $(TESTDIR)/bench.log $(TESTQEMUFLAGS)
 
 # Disks under load, after crashes, and damaged (item 92).
-storagetest: myos.iso root.img disk.img $(TESTDISKIMAGES)
+storagetest: myos.iso testroot.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 	python3 tests/storagetest.py $(TESTDIR) $(HWQEMUFLAGS)
 
@@ -791,7 +815,7 @@ NOON := -rtc base=2026-12-25T12:00:00
 
 # USB devices that are plugged in and pulled out, and hubs (item 52). ONLY="stick
 # hubs" in the environment runs only those parts.
-usbtest: myos.iso root.img disk.img $(TESTDISKIMAGES)
+usbtest: myos.iso testroot.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 	for i in 1 2; do python3 tools/make_disk.py $(TESTDIR)/test-stick$$i.img 8 mbr build/part.img; done
 	python3 tests/usbtest.py $(TESTDIR) $(HWQEMUFLAGS) $(NOON)
@@ -805,27 +829,27 @@ build/root-name.conf: limine.conf Makefile
 build/root-name.iso: build/kernel build/root-name.conf
 	$(call make_iso,build/root-name.conf,$@)
 
-disktest: myos.iso build/root-name.iso root.img build/unit/lukstool
+disktest: myos.iso build/root-name.iso testroot.img build/unit/lukstool
 	@mkdir -p $(TESTDIR)
 	python3 tests/disktest.py $(TESTDIR) -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -m 256M \
 	    -no-reboot -boot d -device piix3-ide,id=piix -device qemu-xhci,id=xhci
 
 # Devices that lie: USB devices and disks played by a script (tests/faultytest.py).
-faultytest: myos.iso root.img disk.img $(TESTDISKIMAGES)
+faultytest: myos.iso testroot.img disk.img $(TESTDISKIMAGES)
 	$(call test_disks)
 	for i in 1 2; do python3 tools/make_disk.py $(TESTDIR)/test-stick$$i.img 8 mbr build/part.img; done
 	python3 tests/faultytest.py $(TESTDIR) $(HWQEMUFLAGS) $(NOON)
 
 # Every way the kernel can panic, and whether its last report is right (docs/panics.md).
-panictest: myos.iso test.iso root.img
+panictest: myos.iso test.iso testroot.img
 	python3 tests/panictest.py $(TESTDIR) $(MKE2FS) "$(TESTCPU)"
 
 # Cuts the power at many moments and checks what is left (tests/crash.py).
-crashtest: test.iso root.img
+crashtest: test.iso testroot.img
 	MKE2FS=$(MKE2FS) python3 tests/crash.py build/crash $(CRASHES)
 
 # The same in the middle of an upgrade of two apps (tests/upgradecrash.py).
-upgradecrashtest: test.iso root.img
+upgradecrashtest: test.iso testroot.img
 	python3 tests/upgradecrash.py build/upgradecrash $(CRASHES)
 
 # ---- Checks that need no QEMU -------------------------------------------------

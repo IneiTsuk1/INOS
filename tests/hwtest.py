@@ -209,6 +209,12 @@ class Machine:
             time.sleep(1)
         return None
 
+    def number(self, title):
+        """What the windows command calls it by, for a title of several words."""
+        self.window(title)
+        found = re.findall(r"(\d+)  %s: at " % re.escape(title), self.out.decode(errors="replace"))
+        return found[-1] if found else "0"
+
     def panel(self, name):
         """(x, y, width, height) of the bar, the dock or another panel, or None:
         it does not show."""
@@ -221,7 +227,7 @@ class Machine:
         return tuple(int(v) for v in m.groups()) if m else None
 
     def dock_cell(self, i):
-        """Where to click for it: 0 is the launcher, then come the 6 programs in
+        """Where to click for it: 0 is the launcher, then come the 3 programs in
         /etc/dock, a line, and the other windows."""
         for _ in range(20):                          # after a login it comes a little later than the windows
             dock = self.panel("dock")
@@ -229,7 +235,15 @@ class Machine:
                 break
             time.sleep(0.3)
         x, y, w, h = dock
-        return x + 6 + 46 * i + (11 if i > 6 else 0) + 23, y + h // 2
+        return x + 6 + 46 * i + (11 if i > 3 else 0) + 23, y + h // 2
+
+    def desktop_shows(self, tries=20):
+        """Is a user's desktop there, or within some seconds? Its dock says so."""
+        for _ in range(tries):
+            if self.panel("dock"):
+                return True
+            time.sleep(0.5)
+        return False
 
     def process(self, name):
         """Its number, or None if there is none."""
@@ -266,7 +280,7 @@ class Machine:
         if self.window("Log in") is None:
             return False
         self.keys("%s\t%s\n" % (name, password or name))
-        return self.window("Clock", 10) is not None
+        return self.desktop_shows()
 
     def wait_exit(self, timeout=STEP_TIMEOUT):
         deadline = time.time() + timeout
@@ -394,21 +408,20 @@ def test_boot_to_desktop(args):
         m.command("gfx info", "Caching")
         size = re.search(r"Screen: (\d+)x(\d+)", m.out[start:].decode(errors="replace"))
         screen = (int(size.group(1)), int(size.group(2)))
-        check("with only its window", m.window("Log in") is not None and m.window("Clock", 1) is None, m)
+        check("with only its window", m.window("Log in") is not None and not m.desktop_shows(1), m)
         m.keys("guest\twrong\n")
         time.sleep(2.5)
-        check("a wrong password does not log in", m.window("Log in", 1) is not None and m.window("Clock", 1) is None, m)
+        check("a wrong password does not log in", m.window("Log in", 1) is not None and not m.desktop_shows(1), m)
         m.keys("guest\n")                            # the name is still there, and the password has the keys
-        check("the right one does", m.window("Clock", 10) is not None and m.window("Log in", 1) is None, m)
+        check("the right one does", m.desktop_shows() and m.window("Log in", 1) is None, m)
         start = len(m.out)
         m.command("windows", "\nroot:")
         listing = m.out[start:].decode(errors="replace")
-        check("with its clock and picture", re.search(r"Clock: at", listing) is not None
-              and re.search(r"Picture: at", listing) is not None, m)
+        check("without any window that nobody asked for", re.search(r"\d+  [^\n]*: at ", listing) is None, m)
 
         # The launcher: 4 programs in a row (Applications, Calculator, Disks, Files,
         # Image Viewer, Log Viewer, Network, Settings, System Monitor, Terminal, Text
-        # Editor, Web Browser, Sketch, Bouncing balls, Widgets, Clock), and at the left how to end.
+        # Editor, Web Browser, Clock), and at the left how to end.
         def program(i):
             x, y, w, h = m.panel("launcher")
             return x + 192 + 118 * (i % 4) + 59, y + 64 + 104 * (i // 4) + 40
@@ -431,10 +444,10 @@ def test_boot_to_desktop(args):
         click(700, 600)
         check("clicking elsewhere closes it", not menu_shows(), m)
         click(30, 14)
-        m.keys("sket")                               # it is on the second page
+        m.keys("calc")
         time.sleep(0.3)
         click(*program(0))
-        check("choosing a program starts it", m.window("Sketch") is not None, m)
+        check("choosing a program starts it", m.window("Calculator") is not None, m)
         check("choosing it closes the menu", not menu_shows(), m)
         m.key("meta_l")
         check("the Windows key opens the menu", menu_shows(), m)
@@ -444,15 +457,14 @@ def test_boot_to_desktop(args):
         m.key("down")
         m.key("down")
         m.key("down")
-        m.key("down")
-        m.key("right")
+        m.key("down")                                # the Clock is alone in the last row, on the second page
         m.key("ret")
-        check("the arrow keys and Enter start a program", m.window("Bounce") is not None, m)
+        check("the arrow keys and Enter start a program", m.window("Clock") is not None, m)
         m.key("meta_l")
-        m.keys("wid")
+        m.keys("text ed")
         time.sleep(0.3)
         m.key("ret")
-        check("typing searches, and Enter starts what is found", m.window("Widgets") is not None, m)
+        check("typing searches, and Enter starts what is found", m.window("New text", 8) is not None, m)
         click(30, 14)
         click(*program(9))
         m.window("Terminal")                         # wait until it is there
@@ -463,28 +475,28 @@ def test_boot_to_desktop(args):
         check("and what is typed goes to its shell", m.command("ls /tmp", "typed"), m)
         check("which is the user's, not root's", m.command("run ls -l /tmp", "guest"), m)
         # The dock: a click starts a program, and the next ones hide and show it.
-        def widgets():
+        def editor():
             start = len(m.out)
             time.sleep(0.7)
             m.command("windows", "root:")
             m.read_until("\nroot:", 5, start + 8)
-            found = re.search(r"Widgets: at [^\n]*", m.out[start:].decode(errors="replace"))
+            found = re.search(r"New text: at [^\n]*", m.out[start:].decode(errors="replace"))
             return found.group(0) if found else ""
 
-        m.command("windows raise Widgets", "root:")
+        m.command("windows raise " + m.number("New text"), "root:")
         time.sleep(0.5)
-        click(*m.dock_cell(6))
-        check("the dock minimises the window with the keys", "minimised" in widgets(), m)
-        click(*m.dock_cell(6))
-        check("and brings it back", "(focus)" in widgets(), m)
+        click(*m.dock_cell(2))
+        check("the dock minimises the window with the keys", "minimised" in editor(), m)
+        click(*m.dock_cell(2))
+        check("and brings it back", "(focus)" in editor(), m)
         m.command("windows workspace 2", "root:")
         time.sleep(0.5)
-        click(*m.dock_cell(6))
+        click(*m.dock_cell(2))
         time.sleep(1.5)
         start = len(m.out)
         m.command("windows", "root:")
         m.read_until("\nroot:", 5, start + 8)
-        check("where there is none it starts one", m.out[start:].count(b"Widgets: at") == 2, m)
+        check("where there is none it starts one", m.out[start:].count(b"New text: at") == 2, m)
         click(30, 14)
         m.pointer(*ending(3), screen, True)            # no letting go: the machine is off by then
         check("Shut down in the launcher switches the machine off", m.wait_exit() == 0, m)
@@ -545,7 +557,7 @@ def test_user_display_server(args):
         time.sleep(1)
         check("a killed display server gives it back too",
               m.screen_pixel(screen[0] - 3, screen[1] - 3) == (30, 58, 138), m)
-        check("and the desktop can start again", m.command("desktop root", "root:") and m.window("Clock") is not None, m)
+        check("and the desktop can start again", m.command("desktop root", "root:") and m.desktop_shows(), m)
     finally:
         m.stop()
 
@@ -575,6 +587,8 @@ def test_desktop(args):
         size = re.search(r"Screen: (\d+)x(\d+)", m.out[start:].decode(errors="replace"))
         screen = (int(size.group(1)), int(size.group(2)))
         check("root can log in", m.log_in("root"), m)
+        m.command("start clock", "Started clock")
+        m.window("Clock")
         m.command("start wintest ui 60", "Started wintest")
         time.sleep(2)
         win = m.window("wintest ui")
@@ -647,9 +661,7 @@ def test_desktop(args):
         m.pointer(cx + cw + 6 - 16 - 5 - 16 - 5 + 8, cy + 12, screen, False)
         time.sleep(0.5)
         check("the minimise box minimises", m.command("windows", "Clock: at %d,%d, %d x %d pixels, minimised" % (cx, cy, cw, ch)), m)
-        # The dock: windows in the order they opened; the clock and the picture start together.
-        clock = 0 if re.search(r"1  Clock: at", m.out.decode(errors="replace")) else 1
-        cell = m.dock_cell(7 + clock)
+        cell = m.dock_cell(4)                        # the first window that opened, after the programs
         m.pointer(*cell, screen, True)
         m.pointer(*cell, screen, False)
         time.sleep(0.5)
@@ -928,7 +940,7 @@ def test_windows(args):
         screen = (1280, 800)
         name, own = "wintest ui", (300, 200, 360, 120)
         full, left, right = (0, 28, 1274, 671), (0, 28, 634, 671), (640, 28, 634, 671)     # the dock is below
-        m.command('windows move 4 300 200', "root:")
+        m.command("windows move %s 300 200" % m.number(name), "root:")
 
         def now():
             time.sleep(1)
@@ -980,7 +992,7 @@ def test_windows(args):
         m.combo("meta_l", "down")
         check("and back again", now() == at, m)
         check("the launcher did not open meanwhile", m.screen_pixel(*BAR_LINE) != ACCENT, m)
-        m.command('windows move 4 300 200', "root:")
+        m.command("windows move %s 300 200" % m.number(name), "root:")
         check("the windows command moves it", now() == own, m)      # before the mouse goes there
         m.pointer(300 + 366 - 2, 200 + 153 - 2, screen, True)
         m.pointer(300 + 366 + 58, 200 + 153 + 38, screen)
@@ -1226,6 +1238,8 @@ def test_small_apps(args):
         check("the arrows show the others in the folder", m.window("badge.bmp") is not None, m)
 
         # The system monitor ends a program.
+        m.launch("clock")
+        check("the clock opens", m.window("Clock", 8) is not None, m)
         m.launch("system")
         at = m.window("System Monitor", 8)
         check("the system monitor opens", at is not None, m)
@@ -1233,7 +1247,7 @@ def test_small_apps(args):
             return
         time.sleep(2.5)
         x, y = at[0] + 3, at[1] + TITLE
-        picture = m.process("picture")
+        clock = m.process("clock")
         click(x + 660, y + 28 + 116 + 8 + 13)        # the drop-down,
         time.sleep(0.5)
         click(x + 660, y + 28 + 116 + 8 + 26 + 2 + 2 + 18 * 2 + 9)      # by name
@@ -1246,21 +1260,21 @@ def test_small_apps(args):
               m.screen_part(x + 20, y + 190, 120, 200) != rows and text_at(x + 620, y + 190, 100, 24), m)
         click(x + 54, y + 28 + 116 + 8 + 13)             # the programs again
         time.sleep(1.5)
-        # Guest may end picture, which is after these by name.
+        # Guest may end the clock, which started as their program.
         start = len(m.out)
         m.command("cat /proc/tasks", "root:")
         m.read_until("\nroot:", 5, start + 20)
         names = sorted({(f[-1].lower(), int(f[1])) for f in (line.split() for line in
                         m.out[start:].decode(errors="replace").split("\n")) if len(f) == 10 and f[1] != "0"})
-        line = [name for name, _ in names].index("picture")
+        line = [name for name, _ in names].index("clock")
         click(x + 100, y + 28 + 116 + 8 + 28 + 6 + 22 + 4 + 26 * line + 13)
         m.key("delete")
         time.sleep(0.7)
-        check("Delete asks before it ends a program", m.window("End a program") is not None and picture is not None, m)
+        check("Delete asks before it ends a program", m.window("End a program") is not None and clock is not None, m)
         m.key("tab")
         m.key("ret")
         time.sleep(1)
-        check("and then ends the chosen one", m.process("picture") is None and m.process("clock") is not None, m)
+        check("and then ends the chosen one", m.process("clock") is None and m.process("calculator") is not None, m)
         for _ in range(4):
             m.combo("ctrl", "tab")
             time.sleep(0.3)
@@ -1978,6 +1992,9 @@ def test_settings(args):
         if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT) or not m.log_in("guest"):
             check("guest logs in (settings test)", False, m)
             return
+        m.launch("calc")                                # another program's window, beside Settings
+        m.window("Calculator", 8)
+        m.command("windows move Calculator 940 60", "root:")
         m.combo("meta_l", "i")
         check("Windows+I opens Settings", m.window("Settings") is not None, m)
         for _ in range(20):                             # it may be there before the dock
@@ -1990,8 +2007,8 @@ def test_settings(args):
         if place is None:
             return
         x, y = place[0] + 3, place[1] + TITLE
-        cx, cy, cw, ch = m.window("Picture")
-        beside = (cx + 3 + 8, cy + TITLE + 30)          # the picture's edge, in the window colour
+        cx, cy, cw, ch = m.window("Calculator")
+        beside = (cx + 3 + 5, cy + TITLE + 300)         # its edge, in the window colour
         check("the windows are light", m.screen_pixel(*beside) == FROST, m)
         click(x + 182 + 190 + 8, y + 59)
         dark = (24, 34, 54)
@@ -2050,9 +2067,9 @@ def test_settings(args):
         def moves():
             """Frames drawn while a window goes and comes back."""
             before = frames()
-            m.command("windows minimise Picture", "root:")
+            m.command("windows minimise Calculator", "root:")
             time.sleep(0.5)
-            m.command("windows raise Picture", "root:")
+            m.command("windows raise Calculator", "root:")
             time.sleep(0.5)
             return frames() - before
         fading = moves()
@@ -2098,7 +2115,7 @@ def test_session(args):
         # The desktop is a program: if it dies, it starts again.
         old = m.process("desktop")
         m.command("kill %s" % old, "the desktop crashed")
-        check("a killed desktop starts again, with its programs", m.window("Clock", 10) is not None, m)
+        check("a killed desktop starts again, with its panels", m.desktop_shows(), m)
         check("as a new process", m.process("desktop") not in (None, old), m)
         check("and the same user's", m.window("Log in", 1) is None, m)
         for _ in range(2):
@@ -2110,10 +2127,12 @@ def test_session(args):
         check("a login screen that keeps crashing: not after two", all([
             m.command("kill %s" % m.process("greeter"), "the login screen crashed") and time.sleep(2.5) is None
             for _ in range(2)]) and m.window("Log in", 10) is not None, m)
-        m.command("run su -c sketch guest", "root:")
+        m.command("run su -c clock guest", "root:")
         time.sleep(1)
-        check("where another user's program gets no window", m.window("Sketch", 1) is None, m)
+        check("where another user's program gets no window", m.window("Clock", 1) is None, m)
         check("root logs in", m.log_in("root"), m)
+        m.launch("clock")
+        check("and opens a program", m.window("Clock", 8) is not None, m)
         m.launch("log o")
         check("Log out goes back to the login screen", m.window("Log in", 10) is not None, m)
         check("and the programs have ended", m.process("clock") is None, m)
@@ -2215,7 +2234,7 @@ def test_sleep(args):
         check("the serial port wakes it", wakes(start, "something came on the serial port"), m)
         m.settle()
         check("what came is not typed", m.command("echo right", "\nright"), m)
-        check("the desktop goes on", m.window("Terminal") is not None and m.window("Clock") is not None, m)
+        check("the desktop goes on", m.window("Terminal") is not None and m.desktop_shows(), m)
         check("and so does the network", m.command("ping 10.0.2.2", "time"), m)
         m.qmp_command("system_powerdown")
         check("awake, the power button switches it off again", m.wait_exit() == 0, m)

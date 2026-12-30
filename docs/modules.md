@@ -96,7 +96,7 @@ all that the old key signed. There is one key and no list of revoked ones.
 ## Testing it
 
 ```
-make run
+make run TESTS=1
 module                      # uuid, from /etc/modules
 cat /dev/uuid
 run moduletest              # changed, unsigned, foreign and broken modules, and who may

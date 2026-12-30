@@ -301,7 +301,7 @@ jobs:
           cp -r limine-binary third_party ../base/
           cp src/limine.h src/font8x16.h src/font8x16_more.h ../base/src/
           cd ../base
-          make -j"$(nproc)" MKE2FS=$MKE2FS test.iso root.img disk.img
+          make -j"$(nproc)" MKE2FS=$MKE2FS test.iso root.img disk.img $(grep -o '^testroot.img' Makefile)
 
       - name: Benchmarks
         run: make MKE2FS=$MKE2FS bench BASE=../base

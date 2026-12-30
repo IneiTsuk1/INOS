@@ -44,7 +44,7 @@ def tool(*command, ok=(0,)):
 def boot(work, script, drives):
     """Boot the self-test kernel with `script` as its self-test."""
     root = f"{work}/root.img"
-    shutil.copyfile("root.img", root)
+    shutil.copyfile("testroot.img", root)
     with open(f"{work}/script", "w") as f:
         f.write(script)
     tool("debugfs", "-w", "-R", "rm /tests/selftest.sh", root)

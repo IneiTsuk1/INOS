@@ -146,7 +146,7 @@ class DiskMachine(Machine):
 
 def own_root(folder):
     root = os.path.join(folder, "disktest-root.img")
-    shutil.copyfile("root.img", root)
+    shutil.copyfile("testroot.img", root)
     return root
 
 

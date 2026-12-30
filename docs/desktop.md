@@ -6,7 +6,7 @@ The session manager starts it for each user who logs in, and as that user
 ([session.md](session.md)). [gui.md](gui.md) says why, and what comes next.
 
 ```
- programs         terminal, clock, sketch ...  +  user/lib/ui.c (toolkit)
+ programs         terminal, clock, files ...   +  user/lib/ui.c (toolkit)
                         |  window_create, window_map, window_update, window_event
  library          user/lib/window.c
                         |  one channel for each window (display_protocol.h),
@@ -322,7 +322,7 @@ Programs never get these, nor any other key pressed with the Windows key.
 A program that animates calls `window_frame` after drawing each picture, and
 draws the next when `EVENT_FRAME` comes. It then draws exactly as often as the
 desktop does (60 times a second at most), and once a second while its window is
-hidden. `user/bounce.c` does this. The screen has no signal for when it is
+hidden. The screen has no signal for when it is
 refreshed, so pictures can still tear.
 
 ## Text and fonts
@@ -401,8 +401,8 @@ once; after one by hand, start programs again, or log out and in. The login scre
 ## The toolkit (item 65)
 
 `user/lib/ui.h` draws widgets into the window's shared pixels, and each change
-shows only that widget. `/bin/widgets` ("Widgets" in the launcher) has every
-one of them, and its source is the example to copy from.
+shows only that widget. `user/tests/widgets.c` has every
+one of them, and is the example to copy from; to see it, `make run TESTS=1` and type `widgets` in a terminal.
 
 | Widget | What it does |
 | --- | --- |
