@@ -144,7 +144,7 @@ struct thread {
     /* A program started by another one (spawn): where its exit code and
        end are reported, for the parent's wait. And that parent's children. */
     struct child_status *status;
-    struct child_status *children[16];
+    struct child_status *children;  /* a list, the oldest first (process.c) */
     /* POSIX process facts: its parent, process group and session, ids,
        and limits. fork copies them; spawn and the shell start them fresh. */
     int parent_id;              /* 0: started by the kernel's shell */

@@ -432,6 +432,46 @@ static void test_files(void) {
     close(d);
 }
 
+/* ---- Many children ---- */
+
+#define MANY 100
+
+/* A process group of MANY children that wait, and one signal for all. */
+static void test_many(void) {
+    printf("Many children at once:\n");
+    static pid_t child[MANY];
+    int made = 0, status;
+    for (; made < MANY; made++) {
+        child[made] = fork();
+        if (child[made] < 0) break;
+        if (child[made] == 0) {
+            setpgid(0, made ? child[0] : 0);
+            for (;;) pause();
+        }
+        setpgid(child[made], child[0]);         /* both do it: whoever is first */
+    }
+    check(made == MANY, "fork makes 100, all running");
+    check(waitpid(-1, &status, WNOHANG) == 0, "none has ended yet");
+    check(made > 0 && kill(-child[0], SIGTERM) == 0, "one signal for their process group");
+    bool each = true;
+    for (int i = made - 1; i > 0; i -= 2) {     /* by number, the youngest first */
+        each = each && waitpid(child[i], &status, 0) == child[i] && WTERMSIG(status) == SIGTERM;
+        child[i] = 0;
+    }
+    int left = 0;
+    for (pid_t pid; (pid = waitpid(-1, &status, 0)) > 0; left++) {
+        bool ours = false;
+        for (int i = 0; i < made; i++) {
+            if (child[i] != pid) continue;
+            child[i] = 0;
+            ours = true;
+        }
+        each = each && ours && WTERMSIG(status) == SIGTERM;
+    }
+    check(each && left == made / 2, "it reaches all of them, and each is waited for once");
+    check(errno == ECHILD, "then there are no more: ECHILD");
+}
+
 /* ---- Ids, time, the system ---- */
 
 static int become_nobody(void) {
@@ -790,6 +830,7 @@ int main(int argc, char **argv) {
         return fcntl(fd, F_GETFD) < 0 && errno == EBADF ? 0 : 1;
     }
     test_fork();
+    test_many();
     test_cow();
     test_exec();
     test_memory();

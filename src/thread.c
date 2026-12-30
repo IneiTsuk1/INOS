@@ -1644,23 +1644,42 @@ bool thread_may_act_on(int id) {
     return ok;
 }
 
-int thread_signal_group_checked(int group, int sig, bool *denied) {
-    struct thread *me = process_current();
-    int ids[64], count = 0;
-    *denied = false;
+/* Signal a whole process group, however big. The list of threads is in the
+   order of their ids: so a few at a time, each time from where the last ones
+   ended. `most` keeps a group that goes on growing from holding us here.
+   With `me`, only those that it may signal; *denied: there were others. */
+static int signal_group(int group, int sig, const struct thread *me, bool *denied) {
+    int ids[64], count, after = 0, sent = 0;
     lock_acquire(&threads_lock);
-    struct thread *t = first;
-    do {
-        if (t->group == group && t->address_space != 0 && t->state != THREAD_DEAD && count < 64) {
-            if (me == NULL || may_act_on_locked(me, t)) ids[count++] = t->id;
-            else *denied = true;
-        }
-        t = t->next;
-    } while (t != first);
+    int most = next_id;
     lock_release(&threads_lock);
-    int sent = 0;
-    for (int i = 0; i < count; i++) sent += sig == 0 ? 1 : thread_signal(ids[i], sig);
+    do {
+        count = 0;
+        lock_acquire(&threads_lock);
+        struct thread *t = first;
+        do {
+            if (t->group == group && t->address_space != 0 && t->state != THREAD_DEAD && t->id > after &&
+                t->id < most && count < 64) {
+                if (me == NULL || may_act_on_locked(me, t)) ids[count++] = t->id;
+                else *denied = true;
+            }
+            t = t->next;
+        } while (t != first);
+        lock_release(&threads_lock);
+        for (int i = 0; i < count; i++) sent += sig == 0 ? 1 : thread_signal(ids[i], sig);
+        if (count > 0) after = ids[count - 1];
+    } while (count == 64);
     return sent;
+}
+
+int thread_signal_group_checked(int group, int sig, bool *denied) {
+    *denied = false;
+    return signal_group(group, sig, process_current(), denied);
+}
+
+int thread_signal_group(int group, int sig) {
+    bool denied;
+    return signal_group(group, sig, NULL, &denied);
 }
 
 bool thread_kill(int id) {
@@ -1889,22 +1908,6 @@ int thread_get_nice(int id) {
     if (t && t->state != THREAD_DEAD) nice = t->nice;
     lock_release(&threads_lock);
     return nice;
-}
-
-int thread_signal_group(int group, int sig) {
-    int ids[64], count = 0;
-    lock_acquire(&threads_lock);
-    struct thread *t = first;
-    do {
-        if (t->group == group && t->address_space != 0 && t->state != THREAD_DEAD && count < 64) {
-            ids[count++] = t->id;
-        }
-        t = t->next;
-    } while (t != first);
-    lock_release(&threads_lock);
-    int sent = 0;
-    for (int i = 0; i < count; i++) sent += thread_signal(ids[i], sig);
-    return sent;
 }
 
 int threads_alive(void) {

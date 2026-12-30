@@ -18,6 +18,7 @@ struct child_status {
     int stop_signal;
     bool done;
     int refs;
+    struct child_status *next;      /* the parent's next younger child */
 };
 
 #define CHILD_STOPPED   1
