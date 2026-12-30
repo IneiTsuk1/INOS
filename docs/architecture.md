@@ -221,9 +221,9 @@ boot. `cpuid` and `/proc/cpuinfo` show the list.
 
 | To add | Do this |
 | --- | --- |
-| A system call | A number in `include/inos/syscalls.h`, `sys_x` and a `CALL` line in `src/`, a wrapper in `user/lib`, a line in [syscalls.md](syscalls.md), then `make syscall-docs` and `make abi`. Reach the program's memory only through `usercopy.h`, and follow the rules in [abi.md](abi.md). Test it in `posixtest` or `ipctest`; give it a line in `user/fuzz.c` and, if it takes an address, in `user/calltest.c` |
+| A system call | A number in `include/inos/syscalls.h`, `sys_x` and a `CALL` line in `src/`, a wrapper in `user/lib`, a line in [syscalls.md](syscalls.md), then `make syscall-docs` and `make abi`. Reach the program's memory only through `usercopy.h`, and follow the rules in [abi.md](abi.md). Test it in `posixtest` or `ipctest`; give it a line in `user/tests/fuzz.c` and, if it takes an address, in `user/tests/calltest.c` |
 | A command of the kernel's shell | A function and a line in its table in a `cmd_*.c` (with `READS_INPUT` if it reads what is piped into it: see `shell.h`); a page in `root/man/` if one line does not explain it |
-| A program | `user/NAME.c`; it becomes `/bin/NAME` |
+| A program | `user/NAME.c`; it becomes `/bin/NAME`. One that only tests or measures goes in `user/tests/`, and is on the test disk only ([testing.md](testing.md)) |
 | A kernel module | `modules/NAME.c`; it becomes `/lib/modules/NAME.ko`, signed ([modules.md](modules.md)) |
 | A disk driver | A file that fills in `struct blockdev` and calls `blockdev_add`, and its line in `storage.c` |
 | A file system | A file that fills in `struct vfs_ops` (`vfs.h`), and its line in `storage.c` |

@@ -320,7 +320,7 @@ UEFI Secure Boot checks from the first step on ([secure-boot.md](secure-boot.md)
 ## Trying it in QEMU
 
 ```
-make run
+make run TESTS=1
 run permtest                    # what the guest user may and may not do
 login guest                     # password: guest
 id                              # uid=1000(guest) gid=1000(guest)

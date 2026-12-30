@@ -25,4 +25,4 @@ runs:
 
     - name: Build
       shell: bash
-      run: make -j"$(nproc)" MKE2FS=/sbin/mke2fs ${{ inputs.make-arguments }} myos.iso test.iso root.img disk.img
+      run: make -j"$(nproc)" MKE2FS=/sbin/mke2fs ${{ inputs.make-arguments }} myos.iso test.iso root.img testroot.img disk.img

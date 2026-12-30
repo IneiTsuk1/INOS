@@ -145,5 +145,5 @@ its own.
 | `make check-docs` | No file but `usercopy.c` follows a program's address; the ABI is as recorded |
 | `make UBSAN=1 selftest` | All of it in a kernel that reports undefined behaviour |
 
-A new call belongs in the table of `user/fuzz.c` (a letter for each argument), and in
-that of `user/calltest.c` if it takes an address.
+A new call belongs in the table of `user/tests/fuzz.c` (a letter for each argument), and in
+that of `user/tests/calltest.c` if it takes an address.

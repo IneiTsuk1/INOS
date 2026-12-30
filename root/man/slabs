@@ -18,7 +18,7 @@ DESCRIPTION
     leak.
 
 EXAMPLES
-    slabs flush; mem; run stress 10; slabs flush; mem
+    slabs flush; mem; run app list; slabs flush; mem
 
 SEE ALSO
     heap, mem, pmm, bench

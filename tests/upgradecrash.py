@@ -92,7 +92,7 @@ def main():
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
     base, disk, log, crashed = (f"{work}/{name}" for name in ("base.img", "disk.img", "writes", "crash.img"))
-    shutil.copyfile("root.img", base)
+    shutil.copyfile("testroot.img", base)
     set_script(work, base, SETUP)
     ok, text = boot(f"{work}/setup.log", *plain(base))
     if not ok:

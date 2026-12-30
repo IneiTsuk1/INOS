@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The packages and catalogues that packagetest (user/packagetest.c) and
+"""The packages and catalogues that packagetest (user/tests/packagetest.c) and
 tests/upgradecrash.py install.
 
     make_packages.py OUT KEYS PROGRAM

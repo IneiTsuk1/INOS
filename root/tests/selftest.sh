@@ -471,6 +471,7 @@ run servicetest
 service nosuch 2> /tmp/e.txt; grep "service reload" /tmp/e.txt
 run desktop 2> /tmp/e.txt; grep "the session manager starts this" /tmp/e.txt
 desktop root
+start clock
 start terminal
 run apptest desktop
 sleep 1
