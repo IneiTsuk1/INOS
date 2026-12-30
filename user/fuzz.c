@@ -474,6 +474,9 @@ static void look(const uint8_t *at) {
     for (int i = 0; i + 8 <= FILL && at + i + 8 <= buffer + BUFFER_SIZE; i += 4) {
         uint64_t value;
         memcpy(&value, at + i, sizeof(value));
+        /* Across two counters: the high half of one, which is small, and the low
+           half of the next, which may be anything (syscall_stats' times). */
+        if (i % 8 != 0 && (uint32_t)value < 1024) continue;
         if (is_kernel_address(value)) wrong("the kernel gave away an address", value);
     }
 }

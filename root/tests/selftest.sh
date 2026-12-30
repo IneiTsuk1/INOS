@@ -135,14 +135,16 @@ cat /mnt/stick/new.txt | grep "over USB"
 umount /mnt/stick
 
 # Disk errors: a failed transfer is tried again (the cache is off, so
-# the read goes to the disk); then three failures in a row fail the read
+# the read goes to the disk); then three failures in a row fail the read.
+# That is on a disk of its own: on ata0, logd could get one of the three.
 cache off
 disk fail ata0 2
 cat /home/welcome.txt | grep "home directory"
 disk | grep "retries 2  failed 0"
-disk fail ata0 3
-cat /home/welcome.txt 2> /tmp/e.txt; disk | grep "retries 4  failed 1"
 disk fail ata0 0
+disk fail sda 3
+cat /mnt/sda1/hello.txt 2> /tmp/e.txt; disk | grep "retries 2  failed 1"
+disk fail sda 0
 cache on
 
 # A big file written and read in 4 KiB pieces, every byte checked

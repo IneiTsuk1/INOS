@@ -43,6 +43,7 @@ struct lockup {
     volatile bool done;         /* answered by the NMI handler            */
     bool reported;              /* printed: wait for it to recover first  */
     uint64_t since;             /* its last heartbeat when it was asked   */
+    uint64_t until;             /* when it was last seen to be stuck      */
     uint64_t rip;
     bool user_mode;
     int thread_id;
@@ -392,38 +393,42 @@ bool watchdog_enabled(void) {
 
 /* In a timer interrupt (interrupts off). Cheap: one compare, and at most
    every 100 ms a look at each CPU. */
-void watchdog_poll(void) {
+static void poll(bool may_print) {
     if (!watchdog_on || tsc_per_ms == 0) return;
     uint64_t now = tsc_now();
     uint64_t last = __atomic_load_n(&last_poll, __ATOMIC_RELAXED);
-    if (now - last < WATCHDOG_EVERY_MS * tsc_per_ms) return;
+    /* Who may not print leaves it to who may, as long as there is one. */
+    if (now - last < (may_print ? 1 : 2) * WATCHDOG_EVERY_MS * tsc_per_ms) return;
     /* One CPU polls at a time: whoever moves last_poll on. */
     if (!__atomic_compare_exchange_n(&last_poll, &last, now, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
     struct cpu *me = cpu_current();
     for (int i = 0; i < cpu_count; i++) {
         struct cpu *c = &cpus[i];
         struct lockup *l = &lockups[i];
-        if (c == me || !c->online) continue;
+        /* This CPU itself is fine, but may have to print that it was not: it
+           can be the one that looks each time. */
+        if (!c->online || (c == me && !l->done)) continue;
         uint64_t beat = __atomic_load_n(&c->heartbeat_tsc, __ATOMIC_ACQUIRE);
-        bool stuck = !c->timer_stopped && beat != 0 && now > beat &&
+        bool stuck = c != me && !c->timer_stopped && beat != 0 && now > beat &&
                      now - beat > WATCHDOG_LIMIT_MS * tsc_per_ms;
-        if (!stuck) {
-            l->reported = false;                /* (again) fine */
-            continue;
-        }
-        if (l->reported) continue;
-        if (!l->wanted && !l->done) {
-            l->since = beat;
-            l->wanted = true;
-            lapic_send_nmi(c->lapic_id);        /* its answer comes at once */
+        if (stuck) l->until = now;
+        if (!l->done) {
+            if (!stuck) {
+                l->reported = false;            /* (again) fine */
+            } else if (!l->reported && !l->wanted) {
+                l->since = beat;
+                l->wanted = true;
+                lapic_send_nmi(c->lapic_id);    /* its answer comes at once */
+            }
             continue;                           /* printed at a later poll */
         }
-        if (l->done && !print_busy()) {
+        /* Also if it is fine again by now: maybe nobody could print until then. */
+        if (may_print && !print_busy()) {
             l->done = false;
-            l->reported = true;
+            l->reported = stuck;
             c->lockups++;
             kprintf_error("\nwatchdog: CPU %d has had interrupts off for %lu ms: ", i,
-                          tsc_to_us(now - l->since) / 1000);
+                          tsc_to_us(l->until - l->since) / 1000);
             if (l->user_mode) kprintf_error("in user mode at %p", (void *)l->rip);
             else kprintf_error("in the kernel");
             if (l->thread_id < 0) kprintf_error(" (idle)\n");
@@ -431,6 +436,14 @@ void watchdog_poll(void) {
             if (!l->user_mode) backtrace_print(&l->trace, kprintf_error);
         }
     }
+}
+
+void watchdog_poll(void) {
+    poll(true);
+}
+
+void watchdog_poll_quietly(void) {
+    poll(false);
 }
 
 /* watchdog test: spin with interrupts off for 1.5 s on another CPU, and

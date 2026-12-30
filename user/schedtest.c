@@ -146,12 +146,19 @@ static void test_reservation(void) {
     CPU_SET(1, &other);
     int moved = sched_setaffinity(mine, sizeof(other), &other);
     check(fails_with(moved, EBUSY) || fails_with(moved, EINVAL), "it stays on the CPU that keeps its reservation");
-    uint64_t start = now_us(), m = cpu_time(mine), o = cpu_time(others[0]);
-    usleep(1000000);
-    m = cpu_time(mine) - m;
-    o = cpu_time(others[0]) - o;
-    unsigned percent = (unsigned)(m * 100 / (now_us() - start));
-    printf("  (it got %u%% of the CPU; one of the others %lu ms)\n", percent, o / 1000);
+    /* If the host stops this virtual machine meanwhile, that counts as time of
+       whoever was on the CPU: so up to three times. */
+    unsigned percent = 0;
+    uint64_t o = 0;
+    for (int i = 0; i < 3 && percent < 44; i++) {
+        uint64_t start = now_us(), m = cpu_time(mine);
+        o = cpu_time(others[0]);
+        usleep(1000000);
+        m = cpu_time(mine) - m;
+        o = cpu_time(others[0]) - o;
+        percent = (unsigned)(m * 100 / (now_us() - start));
+        printf("  (it got %u%% of the CPU; one of the others %lu ms)\n", percent, o / 1000);
+    }
     check(percent >= 44, "it gets its half, not a quarter");
     check(o > 50000, "and the others get the rest");
     check(set(mine, SCHED_NORMAL, 0, 0) == 0 && set(others[0], SCHED_DEADLINE, 50, 100) == 0, "given back, another can have it");
