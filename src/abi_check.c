@@ -6,7 +6,7 @@
 #include <inos/errno.h>
 #include <inos/syscalls.h>
 
-/* Version 1.8 */
+/* Version 1.9 */
 _Static_assert(SYS_READ == 0, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_WRITE == 1, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_OPEN == 2, "the ABI changed (docs/abi.md)");
@@ -923,3 +923,14 @@ _Static_assert(offsetof(struct disk_crypt, reserved) == 76, "the ABI changed (do
 _Static_assert(sizeof(((struct disk_crypt *)0)->reserved) == 4, "the ABI changed (docs/abi.md)");
 _Static_assert(offsetof(struct disk_crypt, key) == 80, "the ABI changed (docs/abi.md)");
 _Static_assert(sizeof(((struct disk_crypt *)0)->key) == 64, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_DISPLAY_SHOW == 220, "the ABI changed (docs/abi.md)");
+_Static_assert(DISPLAY_SHOW_MAX == 64, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(struct display_rect) == 16, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_rect, x) == 0, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_rect *)0)->x) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_rect, y) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_rect *)0)->y) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_rect, width) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_rect *)0)->width) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_rect, height) == 12, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_rect *)0)->height) == 4, "the ABI changed (docs/abi.md)");

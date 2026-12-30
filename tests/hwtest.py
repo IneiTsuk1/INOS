@@ -562,6 +562,98 @@ def test_user_display_server(args):
         m.stop()
 
 
+def test_graphics_card(args):
+    """The same desktop on a graphics card (docs/graphics.md): it gives the screen
+    back to the text console, sleeps, and may go wrong."""
+    m = Machine(args + ["-vga", "virtio"])
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (graphics card test)", False, m)
+            return
+        def info(expect):
+            m.settle()
+            start = len(m.out)
+            m.command("gfx info", "root:")
+            return expect in m.out[start:].decode(errors="replace")
+        def size():                                      # of what the monitor shows
+            path = os.path.join(m.dir, "size.ppm")
+            m.qmp_command("screendump", {"filename": path})
+            with open(path, "rb") as f:
+                return tuple(int(n) for n in f.read(20).split()[1:3])
+        def bar():                                       # its button, before the title of a window
+            return m.screen_part(0, 0, 60, 28)
+        found = re.search(r"Screen: (\d+) x (\d+) pixels", m.out.decode(errors="replace"))
+        plain = (int(found.group(1)), int(found.group(2)))
+        screen = (1280, 800)                             # what QEMU says its monitor likes
+        def console_shows():
+            return size() == plain and m.screen_pixel(plain[0] - 3, plain[1] - 3) == (30, 58, 138)
+        check("root can log in, with a graphics card", m.log_in("root") and m.desktop_shows(), m)
+        check("the card shows the desktop, in the monitor's size", info("virtio-gpu, showing 1280 x 800") and size() == screen, m)
+        check("programs hear that size", m.command("cat /proc/devices", "1280 x 800"), m)
+        m.command("start clock", "Started clock")
+        m.window("Clock")
+        time.sleep(1)
+        x, y, w, h = m.window("Clock")
+        there = m.screen_part(x - 280, y + 200 + TITLE, 100, 40)
+        m.pointer(x + 60, y + 12, screen, True)
+        m.pointer(x - 40, y + 90, screen)
+        m.pointer(x - 240, y + 212, screen)
+        m.pointer(x - 240, y + 212, screen, False)
+        time.sleep(1)
+        check("the mouse moves a window", m.window("Clock") == (x - 300, y + 200, w, h), m)
+        check("which is drawn there", m.screen_part(x - 280, y + 200 + TITLE, 100, 40) != there, m)
+
+        before = bar()
+        m.settle()
+        m.type("suspend 4\r")
+        time.sleep(2)
+        dark = m.screen_pixel(100, 10) == (0, 0, 0)      # QEMU says in the middle that it is off
+        time.sleep(4)
+        check("the monitor is off while the machine sleeps", dark and before[10][:6] != bytes(6), m)
+        check("and then shows the desktop again", size() == screen and bar() == before, m)
+
+        m.command("desktop", "The desktop has ended.")
+        time.sleep(1)
+        check("the text console gets the screen back", console_shows() and info("virtio-gpu, off"), m)
+        m.command("start displaytest serve 60", "displaytest: serving")
+        time.sleep(0.5)
+        check("a program becomes the display server, on the card", size() == screen and
+              m.screen_pixel(480, 300) == (37, 99, 235), m)
+        started = re.findall(r"Started displaytest as thread (\d+)", m.out.decode(errors="replace"))
+        m.command("kill %s" % started[-1], "ended by signal 9")
+        time.sleep(1)
+        check("killed, it gives the screen back too", console_shows(), m)
+
+        # The card goes wrong: the CPU draws from then on.
+        m.command("desktop root", "root:")
+        check("the desktop starts again", m.desktop_shows() and size() == screen, m)
+        listed = len(m.out)
+        m.command("drivers", "virtio-gpu: 0 strikes")
+        where = re.search(r"(\w\w:\w\w\.\w)  1af4:1050", m.out[listed:].decode(errors="replace")).group(1)
+        check("cut the card off", m.command("drivers cut " + where, "going on without the graphics card"), m)
+        time.sleep(1)
+        check("the desktop still shows", size() == plain and bar() == before, m)
+        m.command("desktop", "The desktop has ended.")
+        m.command("desktop root", "root:")
+        check("and starts without it", m.desktop_shows() and info("Graphics card: none") and size() == plain, m)
+    finally:
+        m.stop()
+
+    # The last thing a kernel says must be on the screen, whoever had it.
+    m = Machine(args + ["-vga", "virtio"])
+    try:
+        check("boots with a graphics card", m.read_until("Type help and press Enter.", BOOT_TIMEOUT), m)
+        time.sleep(2)
+        m.settle()
+        m.type("panic call\r")
+        m.read_until("System halted.", 30)
+        time.sleep(0.5)
+        check("a panic takes the screen from the card", m.screen_pixel(1020, 5) == MIDNIGHT and
+              m.screen_pixel(500, 380) in (MIDNIGHT, FROST), m)
+    finally:
+        m.stop()
+
+
 def test_acpi_reset(args):
     m = Machine(args)
     try:
@@ -2708,6 +2800,7 @@ def main():
     test_pipelines(args)
     test_boot_to_desktop(args)
     test_user_display_server(args)
+    test_graphics_card(args)
     test_acpi_reset(args)
     test_desktop(args)
     test_terminal(args)

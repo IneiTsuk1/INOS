@@ -407,6 +407,7 @@ They give `ENOSYS`, and will not be used again.
 | 208 | `display_open` | Take the screen, keyboard and mouse, for a display server ([gui.md](gui.md)). Needs `CAP_DISPLAY`, as root has; `EBUSY` while another program, such as the desktop, has them. `mmap(MAP_SHARED)` the descriptor to draw, `read` or `poll` it for `struct input_event`, close it (or end) to bring the console back |
 | 211 | `display_info` | A display's size and where the pointer is, for a program that was given the descriptor |
 | 209 | `display_present` | Show part of the display's picture (x, y, width, height; cut to the screen) |
+| 220 | `display_show` | Show several parts of it at once (`struct display_rect`, 1 to `DISPLAY_SHOW_MAX`): a whole frame, which a graphics card shows in one piece ([graphics.md](graphics.md)). `EINVAL` for another number |
 | 210 | `display_cursor` | Move the pointer, or hide it |
 | 212 | `deny(what, flags)` | Give up rights for good (`DENY_` bits in `abi.h`): this program and all that it starts, or with `DENY_AT_EXEC` only from the next `execve` or `spawn` on. A program in an app's folder starts without what its manifest does not ask for. Returns all that is given up by now, so `deny(0, 0)` asks ([apps.md](apps.md#permissions)) |
 | 213 | `module_load(path)` | Add a signed module to the kernel ([modules.md](modules.md)). Needs `CAP_MODULES`. `EKEYREJECTED` without a good signature, `ENOEXEC` if it was built for another kernel, `EEXIST` if it is loaded |

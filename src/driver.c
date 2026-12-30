@@ -189,7 +189,7 @@ void driver_unregister(const struct driver *driver) {
 void driver_list(void) {
     static const char *const classes[] = {
         [DRIVER_DISK] = "disk", [DRIVER_NETWORK] = "network", [DRIVER_SOUND] = "sound",
-        [DRIVER_USB] = "usb", [DRIVER_OTHER] = "other",
+        [DRIVER_USB] = "usb", [DRIVER_DISPLAY] = "display", [DRIVER_OTHER] = "other",
     };
     mutex_lock(&drivers_lock);
     for (int i = 0; i < driver_count; i++) {

@@ -11,7 +11,7 @@
    when something that programs use changes or goes: then those built for the
    old one do not start. */
 #define INOS_ABI_MAJOR 1
-#define INOS_ABI_MINOR 8
+#define INOS_ABI_MINOR 9
 #define INOS_ABI_VERSION ((INOS_ABI_MAJOR << 16) | INOS_ABI_MINOR)
 
 /* ---- open, fcntl, access, lseek -------------------------------------------- */
@@ -535,6 +535,12 @@ struct display_info {
     uint32_t pitch;             /* bytes from one row to the next */
     int32_t mouse_x, mouse_y;   /* where the pointer is now */
 };
+
+/* A part of its picture, for display_show, which takes so many at once. */
+struct display_rect {
+    int32_t x, y, width, height;
+};
+#define DISPLAY_SHOW_MAX 64
 
 /* What read gives on a display: whole events, as many as fit. */
 #define INPUT_KEY   1           /* a key went down or up: code, state, modifiers, key */

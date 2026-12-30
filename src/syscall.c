@@ -191,6 +191,7 @@ static const struct syscall_entry table[SYS_COUNT] = {
     CALL(SYS_DISPLAY_INFO, sys_display_info, "display_info"),
     CALL(SYS_DISPLAY_PRESENT, sys_display_present, "display_present"),
     CALL(SYS_DISPLAY_CURSOR, sys_display_cursor, "display_cursor"),
+    CALL(SYS_DISPLAY_SHOW, sys_display_show, "display_show"),
     CALL(SYS_CHANNEL_LISTEN, sys_channel_listen, "channel_listen"),
     CALL(SYS_CHANNEL_CONNECT, sys_channel_connect, "channel_connect"),
     CALL_AGAIN(SYS_CHANNEL_ACCEPT, sys_channel_accept, "channel_accept"),

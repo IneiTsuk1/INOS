@@ -164,6 +164,18 @@ static void check_display(void) {
         us = (uint64_t)((to.tv_sec - from.tv_sec) * 1000000 + (to.tv_nsec - from.tv_nsec) / 1000) / 10;
         fast = us < 100000;
     }
+    /* Several parts at once: some of them are not on the screen, one is empty. */
+    struct display_rect parts[DISPLAY_SHOW_MAX + 1] = { { 0, 0, 40, 40 }, { -30, -30, 50, 50 }, { 100000, 7, 9, 9 },
+        { 5, 5, 0, 0 }, { (int)info.width - 10, (int)info.height - 10, 1 << 30, 1 << 30 } };
+    for (int i = 5; i < DISPLAY_SHOW_MAX; i++) parts[i] = (struct display_rect){ i * 8, i * 4, 8, 4 };
+    bool several = display_show(display, parts, 5) == 0 && display_show(display, parts, DISPLAY_SHOW_MAX) == 0;
+    bool limits = display_show(display, parts, 0) == -1 && errno == EINVAL &&
+                  display_show(display, parts, DISPLAY_SHOW_MAX + 1) == -1 && errno == EINVAL &&
+                  display_show(display, (const struct display_rect *)8, 1) == -1 && errno == EFAULT &&
+                  display_show(0, parts, 1) == -1 && errno == EBADF;
+    /* The pointer moves faster than any card can follow, and nothing is lost. */
+    bool moves = true;
+    for (int i = 0; i < 200; i++) moves = display_cursor(display, i, i, i % 50 != 0) == 0 && moves;
     bool cut = display_present(display, -50, 100000, 1 << 30, 1 << 30) == 0;
     bool pointer = display_cursor(display, -5, 3, true) == 0;
     struct input_event e;
@@ -178,6 +190,9 @@ static void check_display(void) {
     check("show it", drawn && fast);
     printf("displaytest: %u x %u pixels, a whole screen shown in %lu us\n", info.width, info.height, us);
     check("a rectangle off the screen is cut", cut && pointer);
+    check("show many parts at once", several);
+    check("but not none, too many, or from memory that is not ours", limits);
+    check("move the pointer 200 times", moves);
     check("no input waiting gives EAGAIN, half an event EINVAL", no_input && small);
     display = display_open(&info);
     check("closing it gives it back", display >= 0);

@@ -260,6 +260,15 @@ bool mouse_init(int width, int height) {
     return true;
 }
 
+void mouse_set_screen(int width, int height) {
+    lock_acquire(&mouse_lock);
+    screen_width = width;
+    screen_height = height;
+    if (x >= width) x = width - 1;
+    if (y >= height) y = height - 1;
+    lock_release(&mouse_lock);
+}
+
 void mouse_move(int dx, int dy, int wheel, uint8_t new_buttons) {
     lock_acquire(&mouse_lock);
     x += dx;

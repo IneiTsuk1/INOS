@@ -13,6 +13,7 @@ Each part has a page of its own with the details:
 | [network.md](network.md) | From the card to the sockets |
 | [app-api.md](app-api.md) | What an app can ask of the system: sound, notifications, files, devices, settings, power, system information |
 | [hardware.md](hardware.md) | Timers, power, serial port, USB, sound |
+| [graphics.md](graphics.md) | The graphics card: who has the screen, and what a driver must do |
 | [drivers.md](drivers.md) | What drivers have in common: matching, starting, stopping, what a device was given |
 | [memory.md](memory.md) | What each page may be and whom it belongs to, kernel stacks |
 | [security.md](security.md) | Users, permissions, capabilities, address randomisation, canaries |

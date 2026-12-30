@@ -19,6 +19,10 @@ struct mouse_event {
    if no mouse answered. */
 bool mouse_init(int width, int height);
 
+/* The screen has another size from now on. The pointer stays where it is, if that
+   is still on it. */
+void mouse_set_screen(int width, int height);
+
 /* Did one answer then? */
 bool mouse_present(void);
 
