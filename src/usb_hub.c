@@ -214,6 +214,10 @@ void usb_hub_scan(void) {
     while (scan()) { }
 }
 
+void usb_hub_scan_changes(void) {
+    while (scan()) { }
+}
+
 static void hub_thread(void *arg) {
     (void)arg;
     for (;;) {

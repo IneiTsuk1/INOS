@@ -29,6 +29,7 @@
 #define CSW_SIGNATURE 0x53425355u   /* "USBS" */
 #define MAX_STICKS    8
 #define MAX_SECTORS   128           /* 64 KiB: one transfer */
+#define READY_TRIES   50            /* about 5 seconds */
 
 struct __attribute__((packed)) cbw {
     uint32_t signature, tag, length;
@@ -48,11 +49,20 @@ struct stick {
     struct usb_endpoint *in, *out;
     uint8_t in_address, out_address, interface;
     uint32_t tag;
+    bool no_flush;              /* it does not know SYNCHRONIZE CACHE */
     struct mutex lock;
     uint64_t commands, failures;
 };
 
 static struct stick *sticks[MAX_STICKS];    /* made when they are needed, and kept */
+
+/* Did a command fail because the stick is not there? Then the block layer need
+   not try again, or complain. s->lock held. */
+static bool is_out(struct stick *s) {
+    if (s->device && !usb_gone(s->device)) return false;
+    s->dev.gone = true;
+    return true;
+}
 
 static void clear_halt(struct stick *s, uint8_t address) {
     usb_control(s->device, USB_REQ_OUT | USB_REQ_STANDARD | USB_REQ_ENDPOINT, USB_CLEAR_FEATURE,
@@ -64,14 +74,10 @@ static void reset_recovery(struct stick *s) {
     usb_control(s->device, USB_REQ_OUT | USB_REQ_CLASS | USB_REQ_INTERFACE, MSC_RESET, 0, s->interface, NULL, 0);
     clear_halt(s, s->in_address);
     clear_halt(s, s->out_address);
-}
-
-/* Did a command fail because the stick is not there? Then the block layer need
-   not try again, or complain. s->lock held. */
-static bool is_out(struct stick *s) {
-    if (s->device && !usb_gone(s->device)) return false;
-    s->dev.gone = true;
-    return true;
+    /* The stick now numbers its packets from 0 again: so must the controller. */
+    if (is_out(s)) return;
+    usb_restart_endpoint(s->in);
+    usb_restart_endpoint(s->out);
 }
 
 /* One SCSI command, with `length` bytes of data to or from `data`.
@@ -139,11 +145,26 @@ static bool stick_write(struct blockdev *d, uint64_t lba, uint32_t count, const 
     return rw(d->driver, 0x2A, lba, count, (void *)buffer);       /* WRITE(10): only read from */
 }
 
+/* What was wrong with the last command? The "sense key", and the additional
+   code that says more. 0: nothing, or it does not say. */
+static uint8_t sense_of(struct stick *s, uint8_t *code) {
+    uint8_t c[6] = { 0x03, 0, 0, 0, 18, 0 }, sense[18] = { 0 };   /* REQUEST SENSE */
+    *code = 0;
+    if (!scsi(s, c, 6, sense, sizeof(sense), true)) return 0;
+    *code = sense[12];
+    return sense[2] & 0x0F;
+}
+#define SENSE_ILLEGAL   5       /* it does not know the command */
+#define CODE_NO_MEDIUM  0x3A    /* a card reader without a card */
+
+/* Many sticks have no cache, and do not know the command that empties one. What
+   they were given to write is written when they say so. */
 static bool stick_flush(struct blockdev *d) {
     struct stick *s = d->driver;
-    uint8_t c[10] = { 0x35 };                                     /* SYNCHRONIZE CACHE(10) */
+    uint8_t c[10] = { 0x35 }, code;                               /* SYNCHRONIZE CACHE(10) */
     mutex_lock(&s->lock);
-    bool ok = scsi(s, c, 10, NULL, 0, false);
+    bool ok = s->no_flush ? !is_out(s) : scsi(s, c, 10, NULL, 0, false);
+    if (!ok && !is_out(s) && sense_of(s, &code) == SENSE_ILLEGAL) ok = s->no_flush = true;
     mutex_unlock(&s->lock);
     return ok;
 }
@@ -181,15 +202,15 @@ static bool stick_start(struct stick *s) {
     blockdev_set_model(&s->dev, model, n);
 
     /* A fresh device often answers its first commands with "unit
-       attention" (it was just reset): ask what is wrong, and try again. */
-    uint8_t c_ready[6] = { 0x00 }, c_sense[6] = { 0x03, 0, 0, 0, 18, 0 }, sense[18];
+       attention" (it was just reset): ask what is wrong, and try again. A
+       disk that has to start turning takes seconds. */
+    uint8_t c_ready[6] = { 0x00 }, code = 0;
     bool ready = false;
-    for (int i = 0; i < 5 && !ready; i++) {
+    for (int i = 0; i < READY_TRIES && !ready && code != CODE_NO_MEDIUM && !is_out(s); i++) {
         ready = scsi(s, c_ready, 6, NULL, 0, false);
-        if (!ready) {
-            scsi(s, c_sense, 6, sense, sizeof(sense), true);
-            thread_sleep(20);
-        }
+        if (ready) break;
+        sense_of(s, &code);
+        thread_sleep(i < 5 ? 20 : 100);
     }
     if (!ready) return false;
 
@@ -227,6 +248,7 @@ static bool storage_probe(struct usb_device *d, const struct usb_interface_descr
     s->in_address = in->address;
     s->out_address = out->address;
     s->commands = s->failures = 0;
+    s->no_flush = false;
     mutex_unlock(&s->lock);
     mutex_lock(&s->lock);
     bool started = stick_start(s);

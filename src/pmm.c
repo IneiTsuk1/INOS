@@ -597,6 +597,22 @@ void pmm_free_contiguous(uint64_t phys, uint64_t count) {
     __atomic_add_fetch(&free_frames, count, __ATOMIC_RELAXED);
 }
 
+uint64_t pmm_release_reserved(uint64_t start, uint64_t end) {
+    uint64_t given = 0, last = end / PAGE_SIZE < total_frames ? end / PAGE_SIZE : total_frames;
+    for (uint64_t f = start / PAGE_SIZE; f < last; f++) {
+        if (f == 0 || !is_reserved(f)) continue;
+        /* One at a time: each is in use until it is freed, as any page. */
+        lock_acquire(&zone.lock);
+        clear_reserved(f);
+        state[f] = STATE_IN_USE;
+        reserved_frames--;
+        lock_release(&zone.lock);
+        pmm_free_page(f * PAGE_SIZE);
+        given++;
+    }
+    return given;
+}
+
 uint64_t pmm_free_frames(void) {
     return free_frames;
 }

@@ -211,6 +211,7 @@ Actions runs too:
 | `make faultytest` | USB devices and disks that lie to the kernel |
 | `make storagetest` | Disks under load, crashes, and damaged disks |
 | `make fstest` | ext4, NTFS, exFAT and encrypted disks, against Linux's own tools |
+| `make usbboottest` | That `usb.img`, the image for a USB stick, starts as a PC would start it ([docs/real-pc.md](docs/real-pc.md)) |
 | `make disktest` | That inos changes nothing on other systems' disks |
 | `make panictest` | Every way the kernel can panic, and what it says then |
 | `make crashtest` | The ext2 journal after a power cut at many moments |

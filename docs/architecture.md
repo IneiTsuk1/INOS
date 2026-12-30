@@ -67,7 +67,8 @@ machine's root console, and calls the kernel's functions directly.
 3. `smp_init` starts the other CPUs. Each takes our page tables and its own
    stack in `smp.asm`, and then runs threads as the first one does.
 4. PCI, the network, sound, disks and USB. `storage_mount_boot` mounts the
-   root file system at `/` and the rest. Then `usb_watch` starts to look for
+   root file system at `/` and the rest. If no disk has one, that is the copy that
+   Limine loaded, if there is one (`ramdisk.c`). Then `usb_watch` starts to look for
    USB devices that come and go.
 5. `/bin/init` starts what `/etc/services` lists, above all the session manager, which
    shows the login screen ([session.md](session.md)). Thread 0 ends up in the

@@ -15,6 +15,7 @@
 #include "dma.h"
 #include "iommu.h"
 #include "pci.h"
+#include "report.h"
 #include "ata.h"
 #include "blockdev.h"
 #include "storage.h"
@@ -145,6 +146,14 @@ static void cmd_swapon(int argc, char **argv) {
 static void cmd_lspci(int argc, char **argv) {
     (void)argc; (void)argv;
     pci_list();
+}
+
+/* report [FILE]: for finding out why something does not work on this PC. */
+static void cmd_report(int argc, char **argv) {
+    char path[PATH_MAX];
+    if (argc == 1) report_print();
+    else if (argc != 2) shell_usage(argv[0]);
+    else if (!shell_path(argv[1], path) || !report_save(path)) shell_failed();
 }
 
 /* disk [fail DEVICE N]: every block device, its size and error counts.
@@ -1193,6 +1202,7 @@ const struct command system_commands[] = {
     { "uptime", "uptime",            "how long since the kernel started",        NEEDS_NOTHING, cmd_uptime },
     { "mem",    "mem",               "how much RAM is free",                     NEEDS_NOTHING, cmd_mem },
     { "lspci",  "lspci",             "list the PCI devices",                     NEEDS_NOTHING, cmd_lspci },
+    { "report", "report [FILE]",     "all about this PC, and the messages since the start: to read, or in a file", NEEDS_NOTHING, cmd_report },
     { "drivers", "drivers [known|cut BB:DD.F]", "the devices that drivers use, and what they did wrong", NEEDS_NOTHING, cmd_drivers },
     { "iommu",  "iommu [test]",      "how much memory each device can reach, or try to break out", NEEDS_NOTHING, cmd_iommu },
     { "random", "random",            "where the random numbers come from",       NEEDS_NOTHING, cmd_random },

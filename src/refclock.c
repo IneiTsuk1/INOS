@@ -15,6 +15,7 @@
 #define HPET_COUNTER       0x0F0
 #define HPET_64BIT         (1ull << 13)
 #define HPET_ENABLE        1ull
+#define HPET_LEGACY        2ull    /* it raises the PIT's interrupt, and the PIT does not */
 #define FEMTOSECONDS       1000000000000000ull
 
 static volatile uint64_t *hpet;
@@ -42,7 +43,7 @@ static bool hpet_init(void) {
     }
     hpet_hz = FEMTOSECONDS / period;
     hpet_64bit = (caps & HPET_64BIT) != 0;
-    hpet[HPET_CONFIG / 8] = hpet_reg(HPET_CONFIG) | HPET_ENABLE;   /* the counter runs */
+    hpet[HPET_CONFIG / 8] = (hpet_reg(HPET_CONFIG) & ~HPET_LEGACY) | HPET_ENABLE;   /* the counter runs */
     return true;
 }
 
@@ -85,10 +86,23 @@ static uint64_t raw_read(uint64_t *mask) {
     return inl(pm_port) & *mask;
 }
 
+/* Does it count at all? Who waits for a clock that stands still waits for ever.
+   Both take less than a microsecond for a count, and a read about as long. */
+static bool counts(void) {
+    uint64_t mask, first = raw_read(&mask);
+    for (int i = 0; i < 100000; i++) {
+        if (raw_read(&mask) != first) return true;
+    }
+    return false;
+}
+
 void refclock_init(void) {
     bool have_hpet = hpet_init();
     bool have_pm = pm_timer_init();
-    reference = have_hpet ? HPET : have_pm ? PM_TIMER : NONE;
+    reference = have_hpet ? HPET : NONE;
+    if (reference == HPET && !counts()) reference = NONE;
+    if (reference == NONE && have_pm) reference = PM_TIMER;
+    if (reference == PM_TIMER && !counts()) reference = NONE;
     if (reference != NONE) {
         uint64_t mask;
         last_raw = raw_read(&mask);

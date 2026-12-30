@@ -244,6 +244,7 @@ void lapic_timer_start(void) {
 void lapic_timer_stop(void) {
     struct cpu *c = cpu_current();
     if (c->timer_stopped) return;
+    if (c->index == 0 && timer_missing()) return;   /* there is no IRQ 0: this timer keeps the clock */
     c->timer_stopped = true;
     c->tickless_sleeps++;
     lapic_timer_arm();                          /* only for sleepers now, if any */
@@ -282,6 +283,7 @@ void lapic_timer_tick(void) {
         if (++c->timer_subtick >= c->timer_speedup) {
             c->timer_subtick = 0;
             c->timer_ticks++;
+            if (c->index == 0) timer_poll();
             scheduler_tick_cpu();   /* this CPU's time slice (thread.c) */
         }
     }
