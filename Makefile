@@ -235,7 +235,10 @@ NIC := -nic user,model=e1000e,hostfwd=udp::5555-:7,hostfwd=tcp::8080-:80
 # the instruction that sets CR4.OSXSAVE.
 AVX ?= 1
 QEMUCPU := qemu64,+smep,+smap,+rdrand,+fsgsbase$(if $(filter 1,$(AVX)),$(comma)+xsave$(comma)+xsaveopt$(comma)+avx$(comma)+avx2)
-QEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(QEMUCPU) -smp 4 -device edu $(NIC) -m 256M -cdrom $(ISO) -serial stdio -no-reboot -boot d $(DISKFLAGS)
+# The graphics card: virtio, which inos has a driver for (docs/graphics.md), or
+# std, a plain framebuffer that the CPU draws on.
+VGA ?= virtio
+QEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(QEMUCPU) -smp 4 -vga $(VGA) -device edu $(NIC) -m 256M -cdrom $(ISO) -serial stdio -no-reboot -boot d $(DISKFLAGS)
 
 # ---- User programs ----------------------------------------------------------
 # Each user/NAME.c becomes a separate program, user/build/NAME.elf, linked
@@ -728,7 +731,7 @@ ifeq ($(KVM),1)
 TESTCPU := $(TESTCPU),+tsc-deadline -accel kvm
 endif
 # (The first edu card is the kernel's, the second is for a driver in a module.)
-TESTQEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -device edu -device edu \
+TESTQEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -vga $(VGA) -device edu -device edu \
                  -nic user,model=e1000e -m 256M -cdrom $(BENCH_FROM)/$(TESTISO) -serial stdio \
                  -display none -no-reboot -boot d \
                  -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
@@ -740,6 +743,7 @@ TESTQEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -device e
                  $(TESTDISKFLAGS) $(TESTHWFLAGS) \
                  -audiodev wav,id=snd0,path=$(TESTDIR)/test-audio.wav
 # The hardware tests boot myos.iso (the normal shell) on the same disks.
+# Most of them have the plain framebuffer; test_graphics_card adds the card.
 HWQEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(TESTCPU) -smp $(TESTCPUS) -m 256M -cdrom myos.iso \
                -no-reboot -boot d -device piix3-ide,id=piix \
                -drive id=root,file=$(TESTDIR)/test-root.img,format=raw,if=none \

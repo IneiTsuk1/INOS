@@ -113,6 +113,10 @@ int display_present(int display, int x, int y, int width, int height) {
     return (int)__syscall_ret(__syscall6(SYS_DISPLAY_PRESENT, display, x, y, width, height, 0));
 }
 
+int display_show(int display, const struct display_rect *parts, int count) {
+    return (int)__syscall_ret(__syscall3(SYS_DISPLAY_SHOW, display, (long)parts, count));
+}
+
 int display_cursor(int display, int x, int y, bool visible) {
     return (int)__syscall_ret(__syscall4(SYS_DISPLAY_CURSOR, display, x, y, visible));
 }

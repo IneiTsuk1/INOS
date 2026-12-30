@@ -115,7 +115,24 @@ static void draw_outline(struct canvas *on, int ox, int oy) {
     }
 }
 
-/* Draw the rectangle r again, and show it. The wallpaper and the windows
+/* What was drawn in this frame, to show all of it at once: nobody sees half a frame. */
+static struct display_rect drawn_parts[DISPLAY_SHOW_MAX];
+static int part_count;
+
+static void drawn(struct rect r) {
+    if (part_count == DISPLAY_SHOW_MAX) {       /* so many: then one that has them all */
+        struct rect all = r;
+        for (int i = 0; i < part_count; i++) {
+            const struct display_rect *p = &drawn_parts[i];
+            all = rect_union(all, (struct rect){ p->x, p->y, p->width, p->height });
+        }
+        part_count = 0;
+        r = all;
+    }
+    drawn_parts[part_count++] = (struct display_rect){ r.x, r.y, r.w, r.h };
+}
+
+/* Draw the rectangle r again. The wallpaper and the windows
    wholly below a drawing area that covers r are skipped: a program that
    redraws its own window costs one copy. */
 static void compose(struct rect r) {
@@ -152,7 +169,7 @@ static void compose(struct rect r) {
     draw_panels(&view, r.x, r.y, r);
     draw_switcher(&view, r.x, r.y, r);
     draw_drag(&view, r.x, r.y, r);
-    display_present(display_fd, r.x, r.y, r.w, r.h);
+    drawn(r);
 }
 
 /* The glass that shows now, and which of it has to be drawn again. */
@@ -239,6 +256,8 @@ void compose_all(void) {
     drawn_pixels = 0;
     for (int i = 0; i < damage_count; i++) compose_around(damage[i]);
     for (int i = 0; i < glass_count; i++) if (glass_due[i]) compose(glass[i]);
+    if (part_count) display_show(display_fd, drawn_parts, part_count);
+    part_count = 0;
     uint64_t took = (uint64_t)(now_us() - start);
     count(&total, drawn_rects, drawn_pixels, took);
     count(&this_second, drawn_rects, drawn_pixels, took);

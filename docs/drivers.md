@@ -6,10 +6,10 @@ and stops the driver, and keeps account of what each device was given. Drivers r
 kernel, with all its rights: this is order, not isolation.
 
 ```
- the kernel       blockdev.h (disks)   netdev.h (network)   sound.h   usb.h (class drivers)
-                        |                    |                 |        |
- drivers          ata virtio_blk ahci nvme   e1000e           hda      xhci       edu, modules
-                        \____________________|_________________|________/___________/
+ the kernel       blockdev.h (disks)   netdev.h (network)   gpu.h (graphics)   sound.h   usb.h
+                        |                    |                    |               |        |
+ drivers          ata virtio_blk ahci nvme   e1000e            virtio_gpu         hda      xhci   edu, modules
+                        \____________________|____________________|_______________|________|_______/
  driver.c         matching, starting, stopping, what a device was given
                         |                    |                      |
                   devguard.c, dma.h       msi.c                   pci.c

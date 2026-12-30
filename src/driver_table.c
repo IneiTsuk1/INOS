@@ -11,9 +11,11 @@
 #include "nvme.h"
 #include "usb.h"
 #include "virtio_blk.h"
+#include "virtio_gpu.h"
 
 const struct driver *const driver_table[] = {
     &edu_driver,
+    &virtio_gpu_driver,
     &e1000e_driver,
     &hda_driver,
     &ata_driver,                        /* "ata0", "ata1" */

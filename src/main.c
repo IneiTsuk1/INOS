@@ -279,6 +279,7 @@ __attribute__((noreturn, no_stack_protector)) static void kmain_continue(void) {
     iommu_init();                           /* before any driver: a device reaches only what it is given */
     driver_init();                          /* driver_table.c has the drivers */
     if (!driver_start(DRIVER_OTHER)) kprintf("edu: no card (add -device edu to QEMU for the MSI demo)\n");
+    if (!driver_start(DRIVER_DISPLAY)) kprintf("gfx: no graphics card that inos knows: the CPU copies every picture\n");
     bool have_card = driver_start(DRIVER_NETWORK) > 0;      /* send and receive frames (step 46) */
     if (!have_card) kprintf("net: no network card that inos knows\n");
     net_init();                             /* and to ourselves, without a card too */

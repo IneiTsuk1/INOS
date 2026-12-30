@@ -60,6 +60,21 @@ int64_t sys_display_present(struct interrupt_frame *f) {
     return 0;
 }
 
+/* display_show(display, rects, count): a whole frame at once. */
+int64_t sys_display_show(struct interrupt_frame *f) {
+    struct display_rect parts[DISPLAY_SHOW_MAX];
+    if (!is_display(ARG1)) return -EBADF;
+    if (ARG3 < 1 || ARG3 > DISPLAY_SHOW_MAX) return -EINVAL;
+    if (!copy_from_user(parts, ARG2, ARG3 * sizeof(parts[0]))) return -EFAULT;
+    int count = (int)ARG3;
+    for (int i = 0; i < count; i++) {
+        parts[i] = (struct display_rect){ small((uint64_t)(int64_t)parts[i].x), small((uint64_t)(int64_t)parts[i].y),
+                                          small((uint64_t)(int64_t)parts[i].width), small((uint64_t)(int64_t)parts[i].height) };
+    }
+    display_show(parts, count);
+    return 0;
+}
+
 int64_t sys_display_cursor(struct interrupt_frame *f) {
     if (!is_display(ARG1)) return -EBADF;
     display_cursor(small(ARG2), small(ARG3), ARG4 != 0);

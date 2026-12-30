@@ -29,6 +29,8 @@ struct mem_object *display_object(void);
 
 /* Show part of the picture (cut to the screen), and move the pointer. */
 void display_present(int x, int y, int width, int height);
+/* Several parts, 1 to DISPLAY_SHOW_MAX: all at the same moment, if there is a graphics card. */
+void display_show(const struct display_rect *parts, int count);
 void display_cursor(int x, int y, bool visible);
 
 /* Take up to `count` waiting events. Waits for the first, unless `nonblock`
