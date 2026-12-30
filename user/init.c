@@ -117,25 +117,6 @@ static int hopeless_need(int i) {
     return -1;
 }
 
-/* One that `i` has to wait for before it starts, or -1. What it only comes
-   after gets one try: if that fails, `i` does not wait for the next. */
-static int waits_for(int i) {
-    const struct service_line *line = &list.lines[i];
-    for (int n = 0; n < list.count; n++) {
-        if ((line->needs & bit(n)) && !is_ready(n)) return n;
-    }
-    for (int n = 0; n < list.count; n++) {
-        const struct service *s = &services[n];
-        if (!(line->after & bit(n)) || !s->wanted || s->ends > 0) continue;
-        if (s->state == STARTING || s->state == STOPPING || (s->state == WAITING && hopeless_need(n) < 0)) return n;
-    }
-    /* What needs `i` and still runs has to end first: it belongs to the `i` that is gone. */
-    for (int n = 0; n < list.count; n++) {
-        if ((list.lines[n].needs_all & bit(i)) && services[n].pid) return n;
-    }
-    return -1;
-}
-
 /* Those that run and must not: nobody wants them, or what they need is not
    ready, or is about to stop. */
 static uint32_t must_stop(void) {
@@ -152,6 +133,26 @@ static uint32_t must_stop(void) {
         }
     } while (set != old);
     return set;
+}
+
+/* One that `i` has to wait for before it starts, or -1. What it only comes
+   after gets one try: if that fails, `i` does not wait for the next. */
+static int waits_for(int i) {
+    const struct service_line *line = &list.lines[i];
+    uint32_t stop = must_stop();                /* ready still, but not for long */
+    for (int n = 0; n < list.count; n++) {
+        if ((line->needs & bit(n)) && (!is_ready(n) || (stop & bit(n)))) return n;
+    }
+    for (int n = 0; n < list.count; n++) {
+        const struct service *s = &services[n];
+        if (!(line->after & bit(n)) || !s->wanted || s->ends > 0) continue;
+        if (s->state == STARTING || s->state == STOPPING || (s->state == WAITING && hopeless_need(n) < 0)) return n;
+    }
+    /* What needs `i` and still runs has to end first: it belongs to the `i` that is gone. */
+    for (int n = 0; n < list.count; n++) {
+        if ((list.lines[n].needs_all & bit(i)) && services[n].pid) return n;
+    }
+    return -1;
 }
 
 /* ---- Starting and stopping ------------------------------------------------------------ */
