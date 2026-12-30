@@ -240,6 +240,9 @@ static void check_abi(const char *name) {
    main, and exit with what it returns. */
 int main(int argc, char **argv, char **envp);
 
+/* Those of shared libraries: user/ld has them. A program in one file has none. */
+__attribute__((weak)) void __run_constructors(void);
+
 __attribute__((noreturn)) void __libc_start(int argc, char **argv, char **envp) {
     __pthread_init();                           /* the first thread's block: errno lives there */
     __argc = argc;
@@ -247,5 +250,6 @@ __attribute__((noreturn)) void __libc_start(int argc, char **argv, char **envp) 
     environ = envp;
     check_abi(argc > 0 ? argv[0] : NULL);
     heap_start = (uintptr_t)sbrk(0);
+    if (__run_constructors) __run_constructors();
     exit(main(argc, argv, envp));
 }

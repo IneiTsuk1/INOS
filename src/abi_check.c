@@ -6,7 +6,7 @@
 #include <inos/errno.h>
 #include <inos/syscalls.h>
 
-/* Version 1.6 */
+/* Version 1.7 */
 _Static_assert(SYS_READ == 0, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_WRITE == 1, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_OPEN == 2, "the ABI changed (docs/abi.md)");
@@ -880,3 +880,11 @@ _Static_assert(offsetof(struct ptrace_regs, rflags) == 144, "the ABI changed (do
 _Static_assert(sizeof(((struct ptrace_regs *)0)->rflags) == 8, "the ABI changed (docs/abi.md)");
 _Static_assert(offsetof(struct ptrace_regs, fs_base) == 152, "the ABI changed (docs/abi.md)");
 _Static_assert(sizeof(((struct ptrace_regs *)0)->fs_base) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(AT_NULL == 0, "the ABI changed (docs/abi.md)");
+_Static_assert(AT_PHDR == 3, "the ABI changed (docs/abi.md)");
+_Static_assert(AT_PHENT == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(AT_PHNUM == 5, "the ABI changed (docs/abi.md)");
+_Static_assert(AT_PAGESZ == 6, "the ABI changed (docs/abi.md)");
+_Static_assert(AT_BASE == 7, "the ABI changed (docs/abi.md)");
+_Static_assert(AT_ENTRY == 9, "the ABI changed (docs/abi.md)");
+_Static_assert(AT_SECURE == 23, "the ABI changed (docs/abi.md)");

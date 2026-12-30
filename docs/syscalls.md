@@ -81,6 +81,7 @@ as the System V ABI says:
 rsp -> argc
        argv[0] ... argv[argc-1], NULL
        envp[0] ... NULL
+       the auxiliary vector: pairs of AT_ number and value, up to AT_NULL
        the strings
 ```
 
@@ -89,6 +90,10 @@ with `E2BIG`. `_start` (`user/start.c`) passes it to `__libc_start`, which
 gives the first thread its pthread block (FS points at it, and `errno`
 lives in it), sets `environ` and calls `main(argc, argv, envp)`. When
 `main` returns, its result goes to `exit`.
+
+The auxiliary vector is for the dynamic linker of programs with
+[shared libraries](shared-libraries.md), which starts before them. `AT_SECURE` is 1
+for a set-user-id program: it must not believe its environment.
 
 **The time page.** Every program also has one read-only page at
 `INOS_VDATA_ADDRESS` (`0x7FFFFFFFF000`, just above the highest stack):

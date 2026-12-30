@@ -260,7 +260,8 @@ time run seq 5 | grep "program ended"
 cd /tmp | cat
 pwd | grep /tmp
 cd
-# Lua 5.4, built on the C library
+# Shared libraries and dlopen; Lua 5.4, which uses them
+run dltest
 run lua /tests/luatest.lua
 # Security (items 71 to 75). Users and permissions: what the guest user may
 # not do, and login, su and passwd

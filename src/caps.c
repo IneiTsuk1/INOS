@@ -43,6 +43,12 @@ void caps_inherit(const struct thread *parent, struct thread *child) {
     memcpy(child->program, parent->program, sizeof(child->program));
 }
 
+/* Not looking at the debugger, which may go away before the program starts. */
+bool caps_secure_start(const struct thread *t, const struct vfs_node *file) {
+    bool sets_ids = !t->denied && !t->caps_dropped && (file->mode & (PERM_SETUID | PERM_SETGID)) != 0;
+    return sets_ids || t->euid != t->uid || t->egid != t->gid;
+}
+
 /* A set-user-id program runs as its file's owner, a set-group-id one as
    its group (item 71): how /bin/su and /bin/passwd may do what their
    users may not, under the rules those programs keep. */

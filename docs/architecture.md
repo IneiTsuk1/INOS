@@ -21,6 +21,8 @@ Each part has a page of its own with the details:
 | [gui.md](gui.md), [desktop.md](desktop.md), [gui-api.md](gui-api.md) | The desktop, and programs with windows |
 | [apps.md](apps.md) | Application packages |
 | [userland.md](userland.md) | The C library, the shell, the tools |
+| [shared-libraries.md](shared-libraries.md) | `dlopen`, the dynamic linker, modules for Lua |
+| [debugger.md](debugger.md) | `/bin/debug` and `ptrace` |
 | [logging.md](logging.md) | The system log: how programs and the kernel say what happens, and who reads it |
 | [panics.md](panics.md) | What happens when the kernel breaks, and which call to use when |
 | [testing.md](testing.md) | How all of it is tested |

@@ -114,6 +114,13 @@ local x = 0
 for i = 1, 200000 do x = x + i end
 check(os.clock() >= start, "os.clock")
 
+-- A module in C, from a shared library.
+local sys = require "sys"
+local before = sys.now()
+sys.sleep(0.02)
+check(sys.now() - before >= 0.02 and sys.pid() > 0 and (sys.uname()) == "inos", "require loads a module written in C")
+check(not pcall(sys.sleep, -1) and not pcall(require, "no-such-module"), "and its errors are Lua's")
+
 collectgarbage()
 check(collectgarbage("count") > 0, "the garbage collector")
 

@@ -11,7 +11,7 @@
    when something that programs use changes or goes: then those built for the
    old one do not start. */
 #define INOS_ABI_MAJOR 1
-#define INOS_ABI_MINOR 6
+#define INOS_ABI_MINOR 7
 #define INOS_ABI_VERSION ((INOS_ABI_MAJOR << 16) | INOS_ABI_MINOR)
 
 /* ---- open, fcntl, access, lseek -------------------------------------------- */
@@ -607,6 +607,17 @@ struct audio_format {
                                    start; gives what is left                         */
 #define CAPS_KEEP        2      /* still have `caps` when I am no longer root; I must
                                    have them now                                     */
+
+/* The auxiliary vector: pairs of a number and a value on a new program's stack, after
+   the environment's NULL. It is for the dynamic linker (docs/shared-libraries.md). */
+#define AT_NULL    0            /* the end                                           */
+#define AT_PHDR    3            /* where the program's own headers are, or 0         */
+#define AT_PHENT   4            /* the size of one                                   */
+#define AT_PHNUM   5            /* how many there are                                */
+#define AT_PAGESZ  6
+#define AT_BASE    7            /* where the dynamic linker is, or 0                 */
+#define AT_ENTRY   9            /* where the program itself begins                   */
+#define AT_SECURE 23            /* 1: it has other rights than who started it (set-user-id) */
 
 /* ptrace(request, id, address, data, length): a debugger looks into another
    program, stops it and lets it go on (docs/debugger.md). `id` is the program's,

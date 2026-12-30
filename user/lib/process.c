@@ -86,8 +86,11 @@ int atexit(void (*function)(void)) {
     return 0;
 }
 
+__attribute__((weak)) void __run_destructors(void);     /* shared libraries' (user/ld) */
+
 void exit(int code) {
     while (at_exit_count > 0) at_exit[--at_exit_count]();
+    if (__run_destructors) __run_destructors();
     fflush(NULL);
     _exit(code);
 }

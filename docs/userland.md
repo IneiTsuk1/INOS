@@ -195,6 +195,10 @@ Lua 5.4.7 builds as `/bin/lua`, unchanged, as a test of the C library.
 maths library, patterns, coroutines, errors (`setjmp`/`longjmp`), files,
 `io.popen` through `/bin/sh`, environment variables and time.
 
+It uses the C library as a shared one, so that `require` can load modules written
+in C from `/lib/lua`. `require "sys"` gives `sleep`, `now`, `pid` and `uname`
+([shared-libraries.md](shared-libraries.md#a-module-for-lua)).
+
 Building it found two library bugs that a simpler program would not have:
 `read_line` in `stdio.h` clashed with Lua's own function of that name (it
 is inos's own, so it moved to `inos.h`), and Lua calls `ungetc` while it

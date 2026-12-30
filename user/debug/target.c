@@ -84,9 +84,11 @@ static const char *file_of(const char *name, char *path, size_t size) {
     return access(path, R_OK) == 0 ? path : NULL;
 }
 
+#define FILES_MAX (2 * MODULES_MAX)
+
 /* Which files does the program run now, and where are they? True if that changed. */
 static bool find_modules(void) {
-    struct { char path[128]; uint64_t start, end; } found[MODULES_MAX];
+    struct { char path[128]; uint64_t start, end; bool code; } found[FILES_MAX];
     int count = 0;
     struct ptrace_map map = { .size = sizeof(map) };
     for (uint64_t at = 0; ptrace(PTRACE_MAP, target, at, number_of(&map), 0) == 0; at = map.end) {
@@ -97,13 +99,18 @@ static bool find_modules(void) {
         int i = 0;
         while (i < count && strcmp(found[i].path, path) != 0) i++;
         if (i == count) {
-            /* Data files are mapped too: only what has code in it counts. */
-            if (count == MODULES_MAX || !(map.prot & PROT_EXEC)) continue;
+            if (count == FILES_MAX) continue;
             snprintf(found[count].path, sizeof(found[count].path), "%s", path);
+            found[count].code = false;
             found[count++].start = map.start;
         }
         found[i].end = map.end;
+        if (map.prot & PROT_EXEC) found[i].code = true;
     }
+    /* Data files are mapped too: only what has code in it counts. */
+    int files = count;
+    count = 0;
+    for (int i = 0; i < files; i++) if (found[i].code && count < MODULES_MAX) found[count++] = found[i];
     bool same = count == module_count;
     for (int i = 0; i < count && same; i++) {
         same = strcmp(modules[i].path, found[i].path) == 0 && modules[i].base == found[i].start;
@@ -112,7 +119,7 @@ static bool find_modules(void) {
     modules_forget();
     for (int i = 0; i < count; i++) {
         symbols_load(&modules[i], found[i].path);        /* one that it cannot read has no symbols */
-        modules[i].base = found[i].start;               /* linked at 0, with the code first */
+        modules[i].base = found[i].start;               /* linked at 0 */
         modules[i].end = found[i].end;
         module_count++;
     }

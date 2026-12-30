@@ -2,6 +2,7 @@
    .debug_line, made by -gline-tables-only, says which line each piece of its code
    is from (DWARF, version 4: "6.2 Line Number Information"). */
 #include "debug.h"
+#include <elf.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,33 +13,6 @@
 
 struct module modules[MODULES_MAX];
 int module_count;
-
-struct elf_header {
-    uint8_t ident[16];
-    uint16_t type, machine;
-    uint32_t version;
-    uint64_t entry, phoff, shoff;
-    uint32_t flags;
-    uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
-};
-struct elf_section {
-    uint32_t name, type;
-    uint64_t flags, address, offset, size;
-    uint32_t link, info;
-    uint64_t alignment, entry_size;
-};
-struct elf_symbol {
-    uint32_t name;
-    uint8_t info, other;
-    uint16_t section;
-    uint64_t value, size;
-};
-#define SHT_SYMTAB 2
-#define SHT_NOBITS 8
-#define SHT_DYNSYM 11
-#define STT_NOTYPE 0
-#define STT_OBJECT 1
-#define STT_FUNC   2
 
 /* ---- Reading with care: the file may be anything ----------------------------- */
 
