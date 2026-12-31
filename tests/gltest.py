@@ -14,7 +14,7 @@ the pictures here come from. The host's processor does the drawing.
     tests/gltest.py DIRECTORY QEMU-ARGUMENTS...
 
 ONLY="rounds cut" in the environment runs only those. They run side by side. Needs the
-packages xvfb, qemu-system-gui, qemu-system-modules-opengl and libgl1-mesa-dri."""
+packages xvfb, qemu-system-gui, qemu-system-modules-opengl, libegl1 and libgl1-mesa-dri."""
 import collections, concurrent.futures, os, re, shutil, struct, subprocess, sys, time
 
 from hwtest import BOOT_TIMEOUT, Machine
