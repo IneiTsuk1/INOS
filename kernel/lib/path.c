@@ -117,3 +117,11 @@ int name_to_utf16(const char *name, size_t length, uint16_t *out, int most) {
     }
     return n;
 }
+
+void parent_of(const char *path, char *parent) {
+    size_t length = strlen(path), cut = 0;
+    for (size_t i = 0; i < length; i++) if (path[i] == '/') cut = i;
+    memcpy(parent, path, cut);
+    parent[cut] = '\0';
+    if (cut == 0) memcpy(parent, "/", 2);
+}

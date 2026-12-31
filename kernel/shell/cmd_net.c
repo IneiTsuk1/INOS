@@ -215,18 +215,6 @@ static void cmd_udpsend(int argc, char **argv) {
     kprintf("sent %lu bytes to %s port %u\n", length, argv[1], port);
 }
 
-/* The UDP ports that something listens on. */
-static void list_udp(void) {
-    uint16_t ports[64];
-    int count = udp_ports(ports, 64);
-    for (int i = 0; i < count; i++) kprintf("udp *:%u *:* - 0 0\n", ports[i]);
-}
-
-void net_list_connections(bool details) {
-    tcp_list(details);
-    list_udp();
-}
-
 /* netstat: every TCP connection and the state it is in (step 49), with how
    many bytes wait to be read and to be acknowledged, and the UDP ports. */
 static void cmd_netstat(int argc, char **argv) {

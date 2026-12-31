@@ -37,13 +37,6 @@ typedef int64_t (*syscall_fn)(struct interrupt_frame *f);
    directory, into `path` (PATH_MAX bytes). 0 or -errno. */
 int64_t user_path(uint64_t address, char *path);
 
-/* Why a path could not be found: -ENOENT, or -ENOTDIR if a directory on
-   the way is a file. */
-int64_t path_error(const char *path);
-
-/* `path` without its last name, in `parent` (PATH_MAX bytes). */
-void parent_of(const char *path, char *parent);
-
 /* May the caller add an entry to, or (with `entry`) take `entry` out of, the
    directory that holds `path`? 0, or why not. */
 struct vfs_node;

@@ -52,3 +52,7 @@ bool perm_sticky_ok(const struct vfs_node *dir, const struct vfs_node *entry);
 /* Has the calling process given up any of `what` (DENY_ bits, inos/abi.h)?
    The calls above count that in. */
 bool perm_denied(uint32_t what);
+
+/* Why a path could not be found: -ENOENT, or -ENOTDIR if a directory on
+   the way is a file, or -EACCES if the caller may not look in there. */
+int64_t path_error(const char *path);

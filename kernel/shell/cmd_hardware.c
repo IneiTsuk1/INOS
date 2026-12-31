@@ -168,7 +168,7 @@ static void cmd_nmi(int argc, char **argv) {
             shell_usage(argv[0]);
             return;
         }
-        nmi_nested_test(!unsafe);
+        if (!nmi_nested_test(!unsafe)) shell_error("nmi: nested needs a second CPU\n");
         return;
     }
     bool hang = argc == 2 && strcmp(argv[1], "hang") == 0;

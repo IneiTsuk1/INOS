@@ -7,6 +7,7 @@
 #include "ip.h"
 #include "ipv6.h"
 #include "tcp.h"
+#include "udp.h"
 #include "loopback.h"
 #include "neighbour.h"
 #include "packet.h"
@@ -308,4 +309,16 @@ const char *mac_text(const uint8_t mac[6], char buffer[18]) {
         buffer[3 * i + 2] = i < 5 ? ':' : '\0';
     }
     return buffer;
+}
+
+/* The UDP ports that something listens on. */
+static void list_udp(void) {
+    uint16_t ports[64];
+    int count = udp_ports(ports, 64);
+    for (int i = 0; i < count; i++) kprintf("udp *:%u *:* - 0 0\n", ports[i]);
+}
+
+void net_list_connections(bool details) {
+    tcp_list(details);
+    list_udp();
 }
