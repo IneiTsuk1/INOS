@@ -19,9 +19,8 @@ if [ ! -d limine-binary ]; then
 fi
 make -C limine-binary
 
-[ -f src/limine.h ] || curl -fL --retry 5 -o src/limine.h \
-    https://raw.githubusercontent.com/Limine-Bootloader/limine-protocol/trunk/include/limine.h
-[ -f src/font8x16.h ] || make src/font8x16.h      # the Makefile knows where it comes from
+[ -f src/limine.h ] || make src/limine.h          # the Makefile knows where they come from
+[ -f src/font8x16.h ] || make src/font8x16.h
 [ -f src/font8x16_more.h ] || make src/font8x16_more.h
 [ -f third_party/dejavu/DejaVuSans.ttf ] || make third_party/dejavu/DejaVuSans.ttf
 [ -f third_party/lua/.fetched ] || make third_party/lua/.fetched

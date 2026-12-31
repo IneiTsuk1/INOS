@@ -3,8 +3,17 @@ CC     := clang
 LD     := ld.lld
 AS     := nasm
 
+# ---- The kernel's directories -------------------------------------------------
+# Every directory below kernel/ that has a source file or a header, at most three
+# deep: a new one is found by itself. A header is included by its name alone,
+# whatever directory it is in, so no two may have the same name.
+KERNEL_DIRS := $(patsubst %/,%,$(sort $(dir $(wildcard src/*.[ch] kernel/*/*.[ch] kernel/*/*/*.[ch] kernel/*/*/*/*.[ch]))))
+KERNEL_SOURCES := $(wildcard $(addsuffix /*.c,$(KERNEL_DIRS)) $(addsuffix /*.asm,$(KERNEL_DIRS)))
+KERNEL_HEADERS := $(wildcard $(addsuffix /*.h,$(KERNEL_DIRS)))
+KERNEL_INCLUDES := $(addprefix -iquote ,$(KERNEL_DIRS))
+
 # ---- Flags ------------------------------------------------------------------
-CFLAGS := --target=x86_64-unknown-linux-gnu -std=gnu11 -O2 -g -Iinclude \
+CFLAGS := --target=x86_64-unknown-linux-gnu -std=gnu11 -O2 -g $(KERNEL_INCLUDES) -Iinclude \
           -Wall -Wextra \
           -ffreestanding -fstack-protector-strong \
           -mstack-protector-guard=tls -mstack-protector-guard-reg=gs \
@@ -34,17 +43,22 @@ LDFLAGS := -nostdlib -pie --no-dynamic-linker -z text -z max-page-size=0x1000 -T
 ASFLAGS := -f elf64 -g -F dwarf
 
 # ---- Files ------------------------------------------------------------------
-SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
-OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES)) build/sha256.c.o
+# kernel/lib/string.c becomes build/obj/kernel/lib/string.c.o. The last one is the
+# C library's SHA-256, for the kernel too (modsig.c).
+OBJECTS := $(patsubst %,build/obj/%.o,$(KERNEL_SOURCES) user/lib/sha256.c)
 
 .PHONY: run-hw all run debug test testdisks crashtest upgradecrashtest usbtest usbboottest gltest disktest fstest faultytest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs abi unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
 # KASLR) must not leave old objects behind that no longer link.
-build/%.c.o: src/%.c $(wildcard src/*.h) $(wildcard include/inos/*.h) Makefile build/ubsan.flag
-	@mkdir -p build
+build/obj/%.c.o: %.c $(KERNEL_HEADERS) user/lib/sha256.h $(wildcard include/inos/*.h) Makefile build/ubsan.flag | src/limine.h
+	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# The Limine boot protocol, downloaded too (get-deps.sh).
+src/limine.h:
+	curl -fL --retry 5 -o $@ https://raw.githubusercontent.com/Limine-Bootloader/limine-protocol/trunk/include/limine.h
 
 # The 8x16 font (item 64) is downloaded, not kept in git: made here when
 # it is missing, so an older checkout builds without running get-deps.sh.
@@ -73,13 +87,13 @@ third_party/dejavu/DejaVuSans.ttf:
 	python3 -c "import zipfile; z = zipfile.ZipFile('build/dejavu.zip'); [open('third_party/dejavu/' + n.split('/')[-1], 'wb').write(z.read(n)) for n in z.namelist() if n.endswith(('LICENSE', 'DejaVuSans.ttf'))]"
 	rm -f build/dejavu.zip
 
-build/font.c.o build/console.c.o build/gfx.c.o: src/font8x16.h
+build/obj/src/font.c.o build/obj/src/console.c.o build/obj/src/gfx.c.o: src/font8x16.h
 
 build/demo_bugs.flag: FORCE
 	@mkdir -p build
 	@echo $(DEMO_BUGS) | cmp -s - $@ || echo $(DEMO_BUGS) > $@
 
-build/syscall.c.o: build/demo_bugs.flag
+build/obj/src/syscall.c.o: build/demo_bugs.flag
 
 # The same for the UBSan kernel, which every object is part of.
 build/ubsan.flag: FORCE
@@ -88,11 +102,6 @@ build/ubsan.flag: FORCE
 
 .PHONY: FORCE
 FORCE:
-
-# The C library's SHA-256, for the kernel too (modsig.c).
-build/sha256.c.o: user/lib/sha256.c user/lib/sha256.h Makefile build/ubsan.flag
-	@mkdir -p build
-	$(CC) $(CFLAGS) -c $< -o $@
 
 # ---- Keys and kernel modules (docs/modules.md, docs/secure-boot.md) ----------
 # Private keys, which are not in git: made here the first time.
@@ -112,9 +121,9 @@ src/module_key.h: $(KEYS)/module.key FORCE
 
 # A module works with one kernel only: it knows the kernel's structs. So both
 # get a number made of the headers and the flags, and it has to be the same.
-MODULE_CFLAGS := $(filter-out -g -fsanitize=% -fno-sanitize=%,$(CFLAGS)) -Isrc \
+MODULE_CFLAGS := $(filter-out -g -fsanitize=% -fno-sanitize=%,$(CFLAGS)) \
                  -fno-asynchronous-unwind-tables -include src/module_hidden.h
-MODULE_HEADERS := $(sort $(filter-out src/module_key.h src/module_abi.h src/font%.h src/limine.h,$(wildcard src/*.h)) \
+MODULE_HEADERS := $(sort $(filter-out src/module_key.h src/module_abi.h src/font8x16.h src/font8x16_more.h src/limine.h,$(KERNEL_HEADERS)) \
                   $(wildcard include/inos/*.h))
 src/module_abi.h: $(MODULE_HEADERS) Makefile FORCE
 	@mkdir -p build
@@ -122,8 +131,8 @@ src/module_abi.h: $(MODULE_HEADERS) Makefile FORCE
 	printf '/* Made by the Makefile from the kernel headers and flags (module.h). */\n#pragma once\n#define MODULE_ABI "inos-%s"\n' $$abi > build/module_abi.h
 	@cmp -s build/module_abi.h $@ || cp build/module_abi.h $@
 
-build/module.c.o build/kexports.c.o build/procfs.c.o build/sys_security.c.o build/main.c.o: src/module_abi.h
-build/modsig.c.o: src/module_key.h
+build/obj/src/module.c.o build/obj/src/kexports.c.o build/obj/src/procfs.c.o build/obj/src/sys_security.c.o build/obj/src/main.c.o: src/module_abi.h
+build/obj/src/modsig.c.o: src/module_key.h
 
 # modules/NAME.c becomes /lib/modules/NAME.ko, and tests/modules/ is for moduletest.
 MODULES := $(patsubst modules/%.c,build/modules/%.ko,$(wildcard modules/*.c))
@@ -150,8 +159,8 @@ build/modules/tests/otherkey.ko: build/modules/uuid.o tools/sign_module.py
 
 .SECONDARY: $(MODULES:.ko=.o) $(TEST_MODULES:.ko=.o)
 
-build/%.asm.o: src/%.asm Makefile
-	@mkdir -p build
+build/obj/%.asm.o: %.asm Makefile
+	@mkdir -p $(@D)
 	$(AS) $(ASFLAGS) $< -o $@
 
 build/kernel: $(OBJECTS) linker.ld
@@ -374,9 +383,9 @@ user/build/shared/lib/%.o: user/lib/%.c $(USER_HEADERS) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(SHARED_CFLAGS) -c $< -o $@
 
-user/build/shared/lib/rsa.o: src/rsa.c src/rsa.h src/string.h Makefile
+user/build/shared/lib/rsa.o: src/rsa.c src/rsa.h $(USER_HEADERS) Makefile
 	@mkdir -p $(@D)
-	$(CC) $(SHARED_CFLAGS) -I src -c $< -o $@
+	$(CC) $(SHARED_CFLAGS) -c $< -o $@
 
 user/build/libinos.so: $(SHARED_LIBC_OBJECTS) user/shared.ld
 	$(SHARED_LD) -shared -Bsymbolic-functions -soname libinos.so $(SHARED_LIBC_OBJECTS) -o $@
@@ -430,7 +439,7 @@ user/build/lib/%.o: user/lib/%.c $(USER_HEADERS) Makefile
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 # The kernel's RSA, for programs too (user/lib/appsign.c).
-user/build/lib/rsa.o: src/rsa.c src/rsa.h src/string.h Makefile
+user/build/lib/rsa.o: src/rsa.c src/rsa.h $(USER_HEADERS) Makefile
 	@mkdir -p user/build/lib
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
@@ -921,15 +930,20 @@ UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Ii
                -fsanitize=address,undefined -fno-sanitize-recover=undefined
 UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_usercopy test_rsa test_reserve test_log test_mix test_random test_driver test_cpupower test_aes test_intel_gpu)
 UNIT_LIBC_OBJECTS := $(patsubst %,build/unit/libc/%.o,$(UNIT_LIBC) test_libc test_url)
-UNIT_HEADERS := $(wildcard tests/unit/*.h src/*.h user/lib/*.h user/lib/sys/*.h include/inos/*.h) Makefile
+UNIT_HEADERS := $(wildcard tests/unit/*.h user/lib/*.h user/lib/sys/*.h include/inos/*.h) $(KERNEL_HEADERS) Makefile
 
-build/unit/kernel/%.o: src/%.c $(UNIT_HEADERS)
-	@mkdir -p $(dir $@)
-	$(CC) $(UNIT_CFLAGS) -ffreestanding -c $< -o $@
+# $(call unit_kernel,DIRECTORY): how the kernel's files in it are built for this computer.
+define unit_kernel
+build/unit/kernel/%.o: $(1)/%.c $$(UNIT_HEADERS)
+	@mkdir -p $$(dir $$@)
+	$$(CC) $$(UNIT_CFLAGS) -ffreestanding $$(KERNEL_INCLUDES) -c $$< -o $$@
+
+endef
+$(foreach d,$(KERNEL_DIRS),$(eval $(call unit_kernel,$(d))))
 
 build/unit/kernel/%.o: tests/unit/%.c src/fat.c $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
-	$(CC) $(UNIT_CFLAGS) -ffreestanding -iquote src -c $< -o $@
+	$(CC) $(UNIT_CFLAGS) -ffreestanding $(KERNEL_INCLUDES) -c $< -o $@
 
 build/unit/libc/%.o: user/lib/%.c $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
@@ -970,7 +984,7 @@ FSTOOL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,fstool ext4 ntfs exfat fspr
 
 build/unit/kernel/fstool.o: tests/fs/fstool.c tests/fs/fstool.h src/rtc.c $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
-	$(CC) $(UNIT_CFLAGS) -ffreestanding -iquote src -c $< -o $@
+	$(CC) $(UNIT_CFLAGS) -ffreestanding $(KERNEL_INCLUDES) -c $< -o $@
 
 build/unit/fstool-host.o: tests/fs/host.c tests/fs/fstool.h Makefile
 	@mkdir -p $(dir $@)
@@ -994,6 +1008,6 @@ fstest: build/unit/fstool build/unit/lukstool
 
 # Static analysis (item 79): what is new in it is an error.
 analyze: src/font8x16.h src/font8x16_more.h src/module_key.h src/module_abi.h $(MBEDTLS)/.fetched third_party/lua/.fetched
-	ANALYZE_CFLAGS="$(CFLAGS) -Isrc" ANALYZE_USER_CFLAGS="$(USER_CFLAGS) -Ithird_party/lua" ANALYZE_TLS_CFLAGS='$(subst ',,$(TLS_CFLAGS))' tests/analyze.sh $(ANALYZE_FILES)
+	ANALYZE_CFLAGS="$(CFLAGS)" ANALYZE_USER_CFLAGS="$(USER_CFLAGS) -Ithird_party/lua" ANALYZE_TLS_CFLAGS='$(subst ',,$(TLS_CFLAGS))' tests/analyze.sh $(ANALYZE_FILES)
 clean:
 	rm -rf build myos.iso test.iso secure.iso usb.img usb.zip user/build src/module_key.h src/module_abi.h
