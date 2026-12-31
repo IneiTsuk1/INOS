@@ -189,9 +189,9 @@ def keys(c):
     m = c.start(args, "q35,vmport=off")             # no absolute pointer
     c.check("the kernel starts", m.read_until("Hello from my kernel", START))
     # Keys that nobody takes yet: their bytes lie in the controller when the mouse is asked.
-    while b"Mouse ready" not in m.out and b"No PS/2 mouse" not in m.out and b"Login screen" not in m.out:
+    while b"Mouse ready." not in m.out and b"No PS/2 mouse" not in m.out and b"Login screen" not in m.out:
         m.key("shift")
-        m.read_until("Mouse ready", 0.05)
+        m.read_until("Mouse ready.", 0.05)
     c.check("the mouse is found all the same", b"Mouse ready." in m.out)
     if not c.boot():
         return
