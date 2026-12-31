@@ -10,7 +10,6 @@
 #include "string.h"
 #include "thread.h"
 #include "timer.h"
-#include "vmm.h"
 #include "inos/errno.h"
 
 /* An AHCI controller has up to 32 ports, one disk each. Its registers are

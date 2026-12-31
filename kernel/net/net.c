@@ -7,13 +7,10 @@
 #include "ip.h"
 #include "ipv6.h"
 #include "tcp.h"
-#include "udp.h"
-#include "dhcp.h"
 #include "loopback.h"
 #include "neighbour.h"
 #include "packet.h"
 #include "vfs.h"
-#include "heap.h"
 
 /* QEMU's "user" network: QEMU itself plays a router at 10.0.2.2, and
    hands out 10.0.2.15 to the first machine that asks. Since step 48 we

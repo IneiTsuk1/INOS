@@ -16,7 +16,6 @@
 #include "ipv6.h"
 #include "irq.h"
 #include "kstack.h"
-#include "mutex.h"
 #include "neighbour.h"
 #include "net.h"
 #include "pmm.h"

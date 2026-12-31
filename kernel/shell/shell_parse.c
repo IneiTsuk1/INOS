@@ -3,7 +3,6 @@
 #include "line.h"
 #include "match.h"
 #include "path.h"
-#include "print.h"
 #include "string.h"
 #include "vars.h"
 #include "vfs.h"

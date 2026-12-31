@@ -1,7 +1,6 @@
 #include <stddef.h>
 #include "usb.h"
 #include "devices.h"
-#include "heap.h"
 #include "keyboard.h"
 #include "inos/abi.h"
 #include "mouse.h"

@@ -1,5 +1,4 @@
 #pragma once
-#include "path.h"
 #include "thread.h"
 #include <stdbool.h>
 #include <stddef.h>

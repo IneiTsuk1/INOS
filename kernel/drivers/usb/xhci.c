@@ -5,7 +5,6 @@
 #include "heap.h"
 #include "memory.h"
 #include "mutex.h"
-#include "pmm.h"
 #include "print.h"
 #include "string.h"
 #include "thread.h"

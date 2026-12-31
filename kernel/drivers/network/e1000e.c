@@ -1,13 +1,11 @@
 #include "e1000e.h"
 #include "dma.h"
-#include "ip.h"
 #include "msix.h"
 #include "net.h"
 #include "netdev.h"
 #include "memory.h"
 #include "print.h"
 #include "random.h"
-#include "string.h"
 #include "lock.h"
 #include "inos/errno.h"
 

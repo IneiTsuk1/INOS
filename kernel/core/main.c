@@ -21,7 +21,6 @@
 #include "sound.h"
 #include "usb.h"
 #include "heap.h"
-#include "string.h"
 #include "irq.h"
 #include "timer.h"
 #include "keyboard.h"

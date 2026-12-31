@@ -4,8 +4,6 @@
 #include "idt.h"
 #include "mmap.h"
 #include "process.h"
-#include "string.h"
-#include "user.h"
 #include "inos/errno.h"
 
 #define FLAG_TF 0x100ull                /* RFLAGS: a debug exception after the next instruction */

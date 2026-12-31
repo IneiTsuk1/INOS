@@ -2,7 +2,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "limine.h"
-#include "gfx.h"
 
 /* `quiet`: start paused (console_pause), so what is printed while booting is
    kept but not shown. */

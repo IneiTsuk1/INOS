@@ -8,7 +8,6 @@
 #include "pmm.h"
 #include "vmm.h"
 #include "string.h"
-#include "print.h"
 #include "lock.h"
 #include "heap.h"
 #include "syscall.h"
@@ -20,7 +19,6 @@
 #include "signal.h"
 #include "mmap.h"
 #include "vfs.h"
-#include "perm.h"
 #include "vdata.h"
 #include "inos/errno.h"
 

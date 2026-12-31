@@ -5,7 +5,6 @@
 #include "ip.h"
 #include "thread.h"
 #include "string.h"
-#include "keyboard.h"
 #include "udp.h"
 #include "dhcp.h"
 #include "dns.h"
