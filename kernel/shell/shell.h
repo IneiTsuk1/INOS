@@ -22,6 +22,10 @@ struct command {
 
 /* The command tables, each ending with an entry whose name is NULL. */
 extern const struct command system_commands[];   /* cmd_system.c */
+extern const struct command process_commands[];  /* cmd_process.c */
+extern const struct command disk_commands[];     /* cmd_disk.c */
+extern const struct command hardware_commands[]; /* cmd_hardware.c */
+extern const struct command demo_commands[];     /* cmd_demo.c */
 extern const struct command file_commands[];     /* cmd_files.c  */
 extern const struct command text_commands[];     /* cmd_text.c   */
 extern const struct command edit_commands[];     /* edit.c       */
@@ -55,6 +59,10 @@ void shell_failed(void);
 /* Parse a whole number, maybe negative (up to about 100000). False if
    `text` is not one. */
 bool shell_parse_int(const char *text, int *out);
+
+/* The same without a sign, and for a hexadecimal address, with or without 0x. */
+bool shell_parse_number(const char *text, uint32_t *out);
+bool shell_parse_address(const char *text, uint64_t *out);
 
 /* Run fn(id, arg) for every live thread whose id or name is `who`. Returns
    for how many it was true. */
