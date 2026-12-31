@@ -1,4 +1,4 @@
-/* The block function behind the kernel's random numbers (src/chacha.c), with
+/* The block function behind the kernel's random numbers (kernel/security/crypto/chacha.c), with
    the example of RFC 8439, 2.3.2. */
 #include "unit.h"
 #include "chacha.h"

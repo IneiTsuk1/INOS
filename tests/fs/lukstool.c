@@ -3,7 +3,7 @@
 #include "libc.h"
 #include "mkext.h"
 #include "../../user/cryptdisk/luks.h"
-#include "../../src/aes.h"
+#include "../../kernel/security/crypto/aes.h"
 #include "fstool.h"
 
 static uint8_t *image;
@@ -28,7 +28,7 @@ static bool transfer(void *context, bool write, uint64_t at, uint32_t count, voi
     return true;
 }
 
-/* The encrypted part, as src/crypt.c would write it. */
+/* The encrypted part, as kernel/block/crypt.c would write it. */
 static struct luks_opened opened;
 static struct aes_xts keys;
 static bool write_inside(void *context, uint64_t at, uint32_t count, const void *data) {

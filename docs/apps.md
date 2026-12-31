@@ -63,13 +63,13 @@ An app may never do more than the user who starts it. It also has to ask for the
 
 **How it works.** The kernel enforces this, not the app, the library or the launcher.
 Whenever a program in an app's folder starts, the kernel reads the manifest there and takes the rest away
-(`src/manifest.c`). It makes no difference who starts it, or whether by its path, through a link, or with `app run`.
+(`kernel/security/manifest.c`). It makes no difference who starts it, or whether by its path, through a link, or with `app run`.
 If the manifest is missing or longer than 4096 bytes, the program has no permissions.
 `deny(what, flags)` (system call 212) gives rights up for good: for the program, and for all
 that it starts. `app run` calls it too, with `DENY_AT_EXEC`, for apps whose program is elsewhere. Set-user-id programs give no new rights to a program that
 gave some up. `init` and the desktop see on the channel (`channel_peer`) what a program gave up,
 and take no requests to manage windows or services from it: otherwise an app could have
-the desktop start a program for it. The checks are in `src/perm.c`.
+the desktop start a program for it. The checks are in `kernel/security/perm.c`.
 
 **What it does not do.**
 

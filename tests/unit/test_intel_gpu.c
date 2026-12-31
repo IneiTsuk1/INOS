@@ -1,4 +1,4 @@
-/* The driver for Intel's Bay Trail graphics (src/intel_gpu.c). QEMU has no such card, so
+/* The driver for Intel's Bay Trail graphics (kernel/drivers/graphics/intel_gpu.c). QEMU has no such card, so
    this file is one, as far as the driver uses it: registers, the card's own page table,
    a blitter that carries out its ring, and a display engine that reads the picture it
    was told to show. It checks what a real card would only answer with a hang or a black

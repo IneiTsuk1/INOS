@@ -102,7 +102,7 @@ shows it at work.
 The list only says what there is. To use a device a program goes through the interface for its kind:
 sound streams, files and mounts, sockets, windows. None of them gives a program the hardware itself.
 
-In the kernel, `src/devices.c` makes the list (`/proc/devices`) by asking the parts that know: the block devices, the sound
+In the kernel, `kernel/drivers/core/devices.c` makes the list (`/proc/devices`) by asking the parts that know: the block devices, the sound
 card, the network card and so on. A driver for a new kind adds its line there and calls
 `devices_changed` when something happens. A driver for a new disk or sound card needs nothing: it shows
 up through the interface that it registers with.
@@ -181,7 +181,7 @@ Read these things through the headers and not from `/proc`: the files there may 
 | `run audiotest` | Streams: mixing, waiting, pausing, recording, permissions, WAV files. `tests/check_audio.py` then looks for two tones at once in what QEMU's sound card played |
 | `run devicetest` | Devices, disks, the network, the machine; loading and saving files |
 | `run apptest desktop` | Settings and notifications of an app without permissions, and a false one |
-| `make unit` | The arithmetic of mixing (`src/mix.c`) |
+| `make unit` | The arithmetic of mixing (`kernel/drivers/audio/mix.c`) |
 | `make usbtest` | `devices -w` sees a stick come and go |
 | `make hwtest` | The same for the network cable |
 | `run fuzz`, `run calltest` | The new system calls, with wrong arguments |

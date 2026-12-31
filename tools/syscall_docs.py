@@ -5,13 +5,13 @@
     tools/syscall_docs.py check    is it up to date, and is docs/syscalls.md?
                                    And does every call go through usercopy.c?
 
-The table is made from include/inos/syscalls.h (the numbers) and src/ (which
+The table is made from include/inos/syscalls.h (the numbers) and kernel/ (which
 function answers each, and what the comment above it says). docs/syscalls.md
 is written by hand: the check makes sure that it has every call that the
 kernel answers, once, under its right number, and calls none of them missing.
 
 The check also looks for code that touches a program's memory by itself: only
-src/usercopy.c may, because it alone checks the address (docs/syscall-audit.md).
+kernel/mm/virtual/usercopy.c may, because it alone checks the address (docs/syscall-audit.md).
 
 Python's standard library only."""
 import glob, re, sys
@@ -36,7 +36,7 @@ def numbers():
 
 def answered():
     """{ "SYS_READ": ("sys_read", "read"), ... } from the kernel's table."""
-    text = read("src/syscall.c")
+    text = read("kernel/syscall/syscall.c")
     found = {n: (fn, name) for n, fn, name in
              re.findall(r"^\s+CALL\w*\((SYS_\w+), (\w+), \"(\w+)\"\)", text, flags=re.M)}
     return {**found, **DISPATCHER}
@@ -44,8 +44,8 @@ def answered():
 
 def functions():
     """{ "sys_read": (file, how many arguments it looks at) }"""
-    found = {"syscall_dispatch": ("src/syscall.c", 0)}
-    for path in sorted(glob.glob("src/*.c")):
+    found = {"syscall_dispatch": ("kernel/syscall/syscall.c", 0)}
+    for path in sorted(glob.glob("kernel/**/*.c", recursive=True)):
         for m in re.finditer(FUNCTION, read(path), flags=re.S | re.M):
             used = [int(n) for n in re.findall(r"\bARG(\d)\b", m[2])]
             found[m[1]] = (path, max(used, default=0))
@@ -76,7 +76,7 @@ def documented():
 def table(nr, calls, where, docs):
     lines = ["# System calls by number", "",
              "Made by `tools/syscall_docs.py` from `include/inos/syscalls.h`, the table in",
-             "`src/syscall.c` and [syscalls.md](syscalls.md), which says what each one does.",
+             "`kernel/syscall/syscall.c` and [syscalls.md](syscalls.md), which says what each one does.",
              "Do not edit it: run `make syscall-docs` after a change. `make check-docs`, and so",
              "GitHub Actions, fails when it is out of date.", "",
              "| # | Name in the header | Call | Arguments | Kernel function | In | Status |",
@@ -96,16 +96,16 @@ def table(nr, calls, where, docs):
 def user_pointers():
     """What is wrong with how the kernel reaches programs' memory: a list."""
     wrong = []
-    for path in sorted(glob.glob("src/*.[ch]")):
+    for path in sorted(glob.glob("kernel/**/*.[ch]", recursive=True)):
         # Without comments, and without the calls that are wrong on purpose
         # (make DEMO_BUGS=1). Line numbers stay.
         blank = lambda m: re.sub(r"[^\n]", " ", m[0])
         text = re.sub(r"/\*.*?\*/", blank, read(path), flags=re.S)
         text = re.sub(r"^#ifdef INOS_DEMO_BUGS$.*?^#endif", blank, text, flags=re.S | re.M)
         line = lambda at: "%s:%d: " % (path, text.count("\n", 0, at) + 1)
-        if path not in ("src/usercopy.c", "src/protect.h"):
+        if path not in ("kernel/mm/virtual/usercopy.c", "kernel/arch/x86_64/cpu/protect.h"):
             for m in re.finditer(r"\buser_access_begin\b|\bstac\b", text):
-                wrong.append(line(m.start()) + "only src/usercopy.c may open user memory")
+                wrong.append(line(m.start()) + "only kernel/mm/virtual/usercopy.c may open user memory")
         for f in re.finditer(r"^(?:static )?\w[\w ]*\*?\w+\(struct interrupt_frame \*\w+\) \{(.*?)(?:\}$|^\})", text,
                              flags=re.S | re.M):
             # The arguments, and the variables that hold one.

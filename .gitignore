@@ -1,9 +1,8 @@
 # Downloaded by get-deps.sh
 limine-binary/
-src/limine.h
-src/font8x8_basic.h
-src/font8x16.h
-src/font8x16_more.h
+kernel/core/limine.h
+kernel/drivers/console/font8x16.h
+kernel/drivers/console/font8x16_more.h
 third_party/
 
 # Private keys: never in git (docs/secure-boot.md)
@@ -11,8 +10,8 @@ third_party/
 *.key
 
 # Built by make
-src/module_key.h
-src/module_abi.h
+kernel/module/module_key.h
+kernel/module/module_abi.h
 build/
 user/build/
 *.iso

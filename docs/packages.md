@@ -19,7 +19,7 @@ app info notes              what it is, what it may do, and who signed it
 A package (`NAME.app`) is still a tar archive of one folder. Behind it come a
 signature and a trailer of 24 bytes (`struct appsign_trailer` in `user/lib/appsign.h`).
 `tar` stops at the archive's end, so it does not notice them. The signature is
-RSA-3072 with SHA-256, over the archive and the trailer. The kernel's `src/rsa.c`
+RSA-3072 with SHA-256, over the archive and the trailer. The kernel's `kernel/security/crypto/rsa.c`
 checks it, as it does for [modules](modules.md).
 
 The machine trusts whoever has a public key in `/etc/app-keys/NAME.pub`, where only root can put

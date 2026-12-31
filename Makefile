@@ -3,8 +3,17 @@ CC     := clang
 LD     := ld.lld
 AS     := nasm
 
+# ---- The kernel's directories -------------------------------------------------
+# Every directory below kernel/ that has a source file or a header, at most three
+# deep: a new one is found by itself. A header is included by its name alone,
+# whatever directory it is in, so no two may have the same name.
+KERNEL_DIRS := $(patsubst %/,%,$(sort $(dir $(wildcard kernel/*/*.[ch] kernel/*/*/*.[ch] kernel/*/*/*/*.[ch]))))
+KERNEL_SOURCES := $(wildcard $(addsuffix /*.c,$(KERNEL_DIRS)) $(addsuffix /*.asm,$(KERNEL_DIRS)))
+KERNEL_HEADERS := $(wildcard $(addsuffix /*.h,$(KERNEL_DIRS)))
+KERNEL_INCLUDES := $(addprefix -iquote ,$(KERNEL_DIRS))
+
 # ---- Flags ------------------------------------------------------------------
-CFLAGS := --target=x86_64-unknown-linux-gnu -std=gnu11 -O2 -g -Iinclude \
+CFLAGS := --target=x86_64-unknown-linux-gnu -std=gnu11 -O2 -g $(KERNEL_INCLUDES) -Iinclude \
           -Wall -Wextra \
           -ffreestanding -fstack-protector-strong \
           -mstack-protector-guard=tls -mstack-protector-guard-reg=gs \
@@ -22,7 +31,7 @@ CFLAGS += -DINOS_DEMO_BUGS
 endif
 
 # `make UBSAN=1` builds a debug kernel that reports undefined behaviour
-# while it runs (item 79; src/ubsan.c). The self-test then fails if there
+# while it runs (item 79; kernel/debug/ubsan.c). The self-test then fails if there
 # was any. "function" is left out: it needs data in front of every function,
 # which those written in assembly do not have.
 UBSAN ?= 0
@@ -34,29 +43,34 @@ LDFLAGS := -nostdlib -pie --no-dynamic-linker -z text -z max-page-size=0x1000 -T
 ASFLAGS := -f elf64 -g -F dwarf
 
 # ---- Files ------------------------------------------------------------------
-SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
-OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES)) build/sha256.c.o
+# kernel/lib/string.c becomes build/obj/kernel/lib/string.c.o. The last one is the
+# C library's SHA-256, for the kernel too (modsig.c).
+OBJECTS := $(patsubst %,build/obj/%.o,$(KERNEL_SOURCES) user/lib/sha256.c)
 
 .PHONY: run-hw all run debug test testdisks crashtest upgradecrashtest usbtest usbboottest gltest disktest fstest faultytest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs abi unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
 # KASLR) must not leave old objects behind that no longer link.
-build/%.c.o: src/%.c $(wildcard src/*.h) $(wildcard include/inos/*.h) Makefile build/ubsan.flag
-	@mkdir -p build
+build/obj/%.c.o: %.c $(KERNEL_HEADERS) user/lib/sha256.h $(wildcard include/inos/*.h) Makefile build/ubsan.flag | kernel/core/limine.h
+	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# The Limine boot protocol, downloaded too (get-deps.sh).
+kernel/core/limine.h:
+	curl -fL --retry 5 -o $@ https://raw.githubusercontent.com/Limine-Bootloader/limine-protocol/trunk/include/limine.h
 
 # The 8x16 font (item 64) is downloaded, not kept in git: made here when
 # it is missing, so an older checkout builds without running get-deps.sh.
 FONT_URL := https://raw.githubusercontent.com/fcambus/spleen/2.1.0/spleen-8x16.bdf
-src/font8x16.h:
+kernel/drivers/console/font8x16.h:
 	@mkdir -p build
 	curl -fL -o build/spleen-8x16.bdf $(FONT_URL)
 	python3 tools/bdf_to_c.py build/spleen-8x16.bdf $@ font8x16
 	rm -f build/spleen-8x16.bdf
 
 # The same font's other characters (é, ─, Ж ...), for programs.
-src/font8x16_more.h:
+kernel/drivers/console/font8x16_more.h:
 	@mkdir -p build
 	curl -fL -o build/spleen-more.bdf $(FONT_URL)
 	python3 tools/bdf_to_c.py build/spleen-more.bdf $@ font8x16_more more
@@ -73,13 +87,13 @@ third_party/dejavu/DejaVuSans.ttf:
 	python3 -c "import zipfile; z = zipfile.ZipFile('build/dejavu.zip'); [open('third_party/dejavu/' + n.split('/')[-1], 'wb').write(z.read(n)) for n in z.namelist() if n.endswith(('LICENSE', 'DejaVuSans.ttf'))]"
 	rm -f build/dejavu.zip
 
-build/font.c.o build/console.c.o build/gfx.c.o: src/font8x16.h
+build/obj/kernel/drivers/console/font.c.o build/obj/kernel/drivers/console/console.c.o build/obj/kernel/drivers/graphics/gfx.c.o: kernel/drivers/console/font8x16.h
 
 build/demo_bugs.flag: FORCE
 	@mkdir -p build
 	@echo $(DEMO_BUGS) | cmp -s - $@ || echo $(DEMO_BUGS) > $@
 
-build/syscall.c.o: build/demo_bugs.flag
+build/obj/kernel/syscall/syscall.c.o: build/demo_bugs.flag
 
 # The same for the UBSan kernel, which every object is part of.
 build/ubsan.flag: FORCE
@@ -88,11 +102,6 @@ build/ubsan.flag: FORCE
 
 .PHONY: FORCE
 FORCE:
-
-# The C library's SHA-256, for the kernel too (modsig.c).
-build/sha256.c.o: user/lib/sha256.c user/lib/sha256.h Makefile build/ubsan.flag
-	@mkdir -p build
-	$(CC) $(CFLAGS) -c $< -o $@
 
 # ---- Keys and kernel modules (docs/modules.md, docs/secure-boot.md) ----------
 # Private keys, which are not in git: made here the first time.
@@ -105,41 +114,41 @@ $(KEYS)/db.key:
 
 # The public key that modules are checked with. Only written when it is
 # another one (KEYS=DIR), as the flag files above.
-src/module_key.h: $(KEYS)/module.key FORCE
+kernel/module/module_key.h: $(KEYS)/module.key FORCE
 	@mkdir -p build
 	@tools/sign_module.py header $< > build/module_key.h
 	@cmp -s build/module_key.h $@ || cp build/module_key.h $@
 
 # A module works with one kernel only: it knows the kernel's structs. So both
 # get a number made of the headers and the flags, and it has to be the same.
-MODULE_CFLAGS := $(filter-out -g -fsanitize=% -fno-sanitize=%,$(CFLAGS)) -Isrc \
-                 -fno-asynchronous-unwind-tables -include src/module_hidden.h
-MODULE_HEADERS := $(sort $(filter-out src/module_key.h src/module_abi.h src/font%.h src/limine.h,$(wildcard src/*.h)) \
+MODULE_CFLAGS := $(filter-out -g -fsanitize=% -fno-sanitize=%,$(CFLAGS)) \
+                 -fno-asynchronous-unwind-tables -include kernel/module/module_hidden.h
+MODULE_HEADERS := $(sort $(filter-out kernel/module/module_key.h kernel/module/module_abi.h kernel/drivers/console/font8x16.h kernel/drivers/console/font8x16_more.h kernel/core/limine.h,$(KERNEL_HEADERS)) \
                   $(wildcard include/inos/*.h))
-src/module_abi.h: $(MODULE_HEADERS) Makefile FORCE
+kernel/module/module_abi.h: $(MODULE_HEADERS) Makefile FORCE
 	@mkdir -p build
 	@abi=$$( (echo "$(MODULE_CFLAGS)"; $(CC) --version | head -n 1; cat $(MODULE_HEADERS)) | sha256sum | cut -c1-16); \
 	printf '/* Made by the Makefile from the kernel headers and flags (module.h). */\n#pragma once\n#define MODULE_ABI "inos-%s"\n' $$abi > build/module_abi.h
 	@cmp -s build/module_abi.h $@ || cp build/module_abi.h $@
 
-build/module.c.o build/kexports.c.o build/procfs.c.o build/sys_security.c.o build/main.c.o: src/module_abi.h
-build/modsig.c.o: src/module_key.h
+build/obj/kernel/module/module.c.o build/obj/kernel/module/kexports.c.o build/obj/kernel/fs/devfs/procfs.c.o build/obj/kernel/syscall/sys_security.c.o build/obj/kernel/core/main.c.o: kernel/module/module_abi.h
+build/obj/kernel/module/modsig.c.o: kernel/module/module_key.h
 
 # modules/NAME.c becomes /lib/modules/NAME.ko, and tests/modules/ is for moduletest.
 MODULES := $(patsubst modules/%.c,build/modules/%.ko,$(wildcard modules/*.c))
 TEST_MODULES := $(patsubst tests/modules/%.c,build/modules/tests/%.ko,$(wildcard tests/modules/*.c)) \
                 build/modules/tests/otherkey.ko
 
-build/modules/%.o: modules/%.c $(MODULE_HEADERS) src/module_abi.h Makefile
+build/modules/%.o: modules/%.c $(MODULE_HEADERS) kernel/module/module_abi.h Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(MODULE_CFLAGS) -c $< -o $@
 
-build/modules/tests/%.o: tests/modules/%.c $(MODULE_HEADERS) src/module_abi.h Makefile
+build/modules/tests/%.o: tests/modules/%.c $(MODULE_HEADERS) kernel/module/module_abi.h Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(MODULE_CFLAGS) -c $< -o $@
 
-# (src/module_key.h changes when the key is another one.)
-build/modules/%.ko: build/modules/%.o src/module_key.h tools/sign_module.py
+# (kernel/module/module_key.h changes when the key is another one.)
+build/modules/%.ko: build/modules/%.o kernel/module/module_key.h tools/sign_module.py
 	tools/sign_module.py sign $(KEYS)/module.key $< $@
 
 # The same module, signed by a stranger.
@@ -150,8 +159,8 @@ build/modules/tests/otherkey.ko: build/modules/uuid.o tools/sign_module.py
 
 .SECONDARY: $(MODULES:.ko=.o) $(TEST_MODULES:.ko=.o)
 
-build/%.asm.o: src/%.asm Makefile
-	@mkdir -p build
+build/obj/%.asm.o: %.asm Makefile
+	@mkdir -p $(@D)
 	$(AS) $(ASFLAGS) $< -o $@
 
 build/kernel: $(OBJECTS) linker.ld
@@ -188,7 +197,7 @@ secure.iso: build/kernel limine.conf tools/make_secure_iso.sh $(KEYS)/db.key
 test.iso: build/kernel tests/limine.conf
 	$(call make_iso,tests/limine.conf,$@)
 
-# IOMMU=1 gives the machine an IOMMU (src/vtd.c): devices then reach only the
+# IOMMU=1 gives the machine an IOMMU (kernel/drivers/iommu/vtd.c): devices then reach only the
 # memory that drivers give them. More of its options: IOMMU=aw-bits=48,caching-mode=on
 IOMMU ?=
 comma := ,
@@ -196,7 +205,7 @@ IOMMUFLAGS := $(if $(IOMMU),-device intel-iommu$(if $(filter-out 1,$(IOMMU)),$(c
 
 # HEAPDEBUG=1 with run, selftest or stress boots the same kernel with
 # "heapdebug" on its command line: every kernel allocation is watched
-# (src/heapdebug.h).
+# (kernel/mm/heap/heapdebug.h).
 HEAPDEBUG ?= 0
 ISO := $(if $(filter 1,$(HEAPDEBUG)),myos-heapdebug.iso,myos.iso)
 TESTISO := $(if $(filter 1,$(HEAPDEBUG)),test-heapdebug.iso,test.iso)
@@ -271,7 +280,7 @@ USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
 # testroot.img, and not of root.img.
 TEST_PROGRAMS := $(basename $(notdir $(wildcard user/tests/*.c)))
 TEST_ELFS := $(patsubst %,user/build/tests/%.elf,$(TEST_PROGRAMS))
-USER_HEADERS := src/font8x16.h src/font8x16_more.h user/tls/stream.h $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
+USER_HEADERS := kernel/drivers/console/font8x16.h kernel/drivers/console/font8x16_more.h user/tls/stream.h $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
 # A program too big for one file has a directory: user/desktop/*.c make /bin/desktop.
 DESKTOP_OBJECTS := $(patsubst user/desktop/%.c,user/build/desktop/%.o,$(wildcard user/desktop/*.c))
 USER_ELFS += user/build/desktop.elf
@@ -374,9 +383,9 @@ user/build/shared/lib/%.o: user/lib/%.c $(USER_HEADERS) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(SHARED_CFLAGS) -c $< -o $@
 
-user/build/shared/lib/rsa.o: src/rsa.c src/rsa.h src/string.h Makefile
+user/build/shared/lib/rsa.o: kernel/security/crypto/rsa.c kernel/security/crypto/rsa.h $(USER_HEADERS) Makefile
 	@mkdir -p $(@D)
-	$(CC) $(SHARED_CFLAGS) -I src -c $< -o $@
+	$(CC) $(SHARED_CFLAGS) -c $< -o $@
 
 user/build/libinos.so: $(SHARED_LIBC_OBJECTS) user/shared.ld
 	$(SHARED_LD) -shared -Bsymbolic-functions -soname libinos.so $(SHARED_LIBC_OBJECTS) -o $@
@@ -430,11 +439,11 @@ user/build/lib/%.o: user/lib/%.c $(USER_HEADERS) Makefile
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 # The kernel's RSA, for programs too (user/lib/appsign.c).
-user/build/lib/rsa.o: src/rsa.c src/rsa.h src/string.h Makefile
+user/build/lib/rsa.o: kernel/security/crypto/rsa.c kernel/security/crypto/rsa.h $(USER_HEADERS) Makefile
 	@mkdir -p user/build/lib
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/build/cryptdisk/aes.o: src/aes.c src/aes.h Makefile
+user/build/cryptdisk/aes.o: kernel/security/crypto/aes.c kernel/security/crypto/aes.h Makefile
 	@mkdir -p user/build/cryptdisk
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
@@ -449,7 +458,7 @@ user/build/debug/%.o: user/debug/%.c user/debug/debug.h $(USER_HEADERS) Makefile
 	@mkdir -p user/build/debug
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/build/cryptdisk/%.o: user/cryptdisk/%.c $(wildcard user/cryptdisk/*.h) src/aes.h $(USER_HEADERS) Makefile
+user/build/cryptdisk/%.o: user/cryptdisk/%.c $(wildcard user/cryptdisk/*.h) kernel/security/crypto/aes.h $(USER_HEADERS) Makefile
 	@mkdir -p user/build/cryptdisk
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
@@ -906,7 +915,7 @@ check-docs:
 	python3 tools/syscall_docs.py check
 	python3 tools/abi.py check
 
-# Record what is new in the system call ABI (docs/abi.md), in src/abi_check.c.
+# Record what is new in the system call ABI (docs/abi.md), in kernel/syscall/abi_check.c.
 abi:
 	python3 tools/abi.py
 
@@ -921,15 +930,20 @@ UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Ii
                -fsanitize=address,undefined -fno-sanitize-recover=undefined
 UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_usercopy test_rsa test_reserve test_log test_mix test_random test_driver test_cpupower test_aes test_intel_gpu)
 UNIT_LIBC_OBJECTS := $(patsubst %,build/unit/libc/%.o,$(UNIT_LIBC) test_libc test_url)
-UNIT_HEADERS := $(wildcard tests/unit/*.h src/*.h user/lib/*.h user/lib/sys/*.h include/inos/*.h) Makefile
+UNIT_HEADERS := $(wildcard tests/unit/*.h user/lib/*.h user/lib/sys/*.h include/inos/*.h) $(KERNEL_HEADERS) Makefile
 
-build/unit/kernel/%.o: src/%.c $(UNIT_HEADERS)
-	@mkdir -p $(dir $@)
-	$(CC) $(UNIT_CFLAGS) -ffreestanding -c $< -o $@
+# $(call unit_kernel,DIRECTORY): how the kernel's files in it are built for this computer.
+define unit_kernel
+build/unit/kernel/%.o: $(1)/%.c $$(UNIT_HEADERS)
+	@mkdir -p $$(dir $$@)
+	$$(CC) $$(UNIT_CFLAGS) -ffreestanding $$(KERNEL_INCLUDES) -c $$< -o $$@
 
-build/unit/kernel/%.o: tests/unit/%.c src/fat.c $(UNIT_HEADERS)
+endef
+$(foreach d,$(KERNEL_DIRS),$(eval $(call unit_kernel,$(d))))
+
+build/unit/kernel/%.o: tests/unit/%.c kernel/fs/fat/fat.c $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
-	$(CC) $(UNIT_CFLAGS) -ffreestanding -iquote src -c $< -o $@
+	$(CC) $(UNIT_CFLAGS) -ffreestanding $(KERNEL_INCLUDES) -c $< -o $@
 
 build/unit/libc/%.o: user/lib/%.c $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
@@ -968,9 +982,9 @@ unit: build/unit/test-kernel build/unit/test-libc
 # (tests/fstest.py). It mounts those, so it asks for root's rights with sudo.
 FSTOOL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,fstool ext4 ntfs exfat fsprobe path string)
 
-build/unit/kernel/fstool.o: tests/fs/fstool.c tests/fs/fstool.h src/rtc.c $(UNIT_HEADERS)
+build/unit/kernel/fstool.o: tests/fs/fstool.c tests/fs/fstool.h kernel/arch/x86_64/platform/rtc.c $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
-	$(CC) $(UNIT_CFLAGS) -ffreestanding -iquote src -c $< -o $@
+	$(CC) $(UNIT_CFLAGS) -ffreestanding $(KERNEL_INCLUDES) -c $< -o $@
 
 build/unit/fstool-host.o: tests/fs/host.c tests/fs/fstool.h Makefile
 	@mkdir -p $(dir $@)
@@ -980,9 +994,9 @@ build/unit/fstool: $(FSTOOL_OBJECTS) build/unit/fstool-host.o
 	$(call link_unit,$(FSTOOL_OBJECTS),$@,build/unit/fstool-host.o)
 
 LUKSTOOL_OBJECTS := $(patsubst %,build/unit/luks/%.o,tests/fs/lukstool user/cryptdisk/luks user/cryptdisk/hash \
-                    user/cryptdisk/argon2 user/cryptdisk/json user/lib/mkext user/lib/sha256 src/aes)
+                    user/cryptdisk/argon2 user/cryptdisk/json user/lib/mkext user/lib/sha256 kernel/security/crypto/aes)
 
-build/unit/luks/%.o: %.c tests/fs/fstool.h src/aes.h $(wildcard user/cryptdisk/*.h) $(UNIT_HEADERS)
+build/unit/luks/%.o: %.c tests/fs/fstool.h kernel/security/crypto/aes.h $(wildcard user/cryptdisk/*.h) $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc -Iuser -Iuser/lib -c $< -o $@
 
@@ -993,7 +1007,7 @@ fstest: build/unit/fstool build/unit/lukstool
 	python3 tests/fstest.py $(FSTESTFLAGS)
 
 # Static analysis (item 79): what is new in it is an error.
-analyze: src/font8x16.h src/font8x16_more.h src/module_key.h src/module_abi.h $(MBEDTLS)/.fetched third_party/lua/.fetched
-	ANALYZE_CFLAGS="$(CFLAGS) -Isrc" ANALYZE_USER_CFLAGS="$(USER_CFLAGS) -Ithird_party/lua" ANALYZE_TLS_CFLAGS='$(subst ',,$(TLS_CFLAGS))' tests/analyze.sh $(ANALYZE_FILES)
+analyze: kernel/drivers/console/font8x16.h kernel/drivers/console/font8x16_more.h kernel/module/module_key.h kernel/module/module_abi.h $(MBEDTLS)/.fetched third_party/lua/.fetched
+	ANALYZE_CFLAGS="$(CFLAGS)" ANALYZE_USER_CFLAGS="$(USER_CFLAGS) -Ithird_party/lua" ANALYZE_TLS_CFLAGS='$(subst ',,$(TLS_CFLAGS))' tests/analyze.sh $(ANALYZE_FILES)
 clean:
-	rm -rf build myos.iso test.iso secure.iso usb.img usb.zip user/build src/module_key.h src/module_abi.h
+	rm -rf build myos.iso test.iso secure.iso usb.img usb.zip user/build kernel/module/module_key.h kernel/module/module_abi.h

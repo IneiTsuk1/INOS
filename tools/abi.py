@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The system call ABI, as it was published: nothing in it may change.
 
-    tools/abi.py          record what is new in the headers, in src/abi_check.c
+    tools/abi.py          record what is new in the headers, in kernel/syscall/abi_check.c
     tools/abi.py check    is everything recorded, and still as it was?
 
 The headers are include/inos/syscalls.h, errno.h and abi.h. The record is C: a
@@ -17,7 +17,7 @@ import re, sys
 
 HEADERS = ["include/inos/syscalls.h", "include/inos/errno.h", "include/inos/abi.h"]
 ABI = "include/inos/abi.h"
-RECORD = "src/abi_check.c"
+RECORD = "kernel/syscall/abi_check.c"
 # Calls that went away. Their numbers are never used again.
 RETIRED = [201, 202, 203, 206, 207]
 # All flags of a kind, together: they may gain bits, and lose none.

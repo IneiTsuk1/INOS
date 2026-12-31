@@ -1,4 +1,4 @@
-/* See device.h. The lines of /proc/devices are described in src/devices.h. */
+/* See device.h. The lines of /proc/devices are described in kernel/drivers/core/devices.h. */
 #include "device.h"
 #include "libc.h"
 #include "sys/syscall.h"

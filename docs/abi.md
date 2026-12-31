@@ -79,7 +79,7 @@ program sets to `sizeof` it. Then:
    touches nothing after that.
 5. A `reserved` field that is not 0 gives `EINVAL`. So it can get a meaning later.
 
-`copy_struct_from_user` and `copy_struct_to_user` (`src/usercopy.h`) do rules 3 and 4.
+`copy_struct_from_user` and `copy_struct_to_user` (`kernel/mm/virtual/usercopy.h`) do rules 3 and 4.
 
 **The time page** may grow at its end. What a kernel does not know is 0 there, because the rest of the page is.
 
@@ -96,7 +96,7 @@ program sets to `sizeof` it. Then:
 
 ## How it is kept
 
-`src/abi_check.c` has a `_Static_assert` for every number, constant, structure, and field: what it is, how
+`kernel/syscall/abi_check.c` has a `_Static_assert` for every number, constant, structure, and field: what it is, how
 big it is, and where. The kernel is compiled with it. So a changed layout stops the
 build, on the compiler's own word.
 
@@ -108,7 +108,7 @@ build, on the compiler's own word.
 | Add a field to a structure that starts with `size` | The same |
 | See "was 88 and is now 96" | Do not touch the record. Put it back, and add a new structure or call |
 | Must break it | Raise `INOS_ABI_MAJOR`, set `INOS_ABI_MINOR` to 0, write here what broke, then run `make abi`: the record starts again |
-| Merge two branches that both added something | Take either `src/abi_check.c` and minor version, and run `make abi` |
+| Merge two branches that both added something | Take either `kernel/syscall/abi_check.c` and minor version, and run `make abi` |
 
 ## What each version brought
 

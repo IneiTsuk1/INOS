@@ -7,7 +7,7 @@ it. The review items it covers are 1, 11 and 66 to 70.
 ## Floating point in programs (item 66)
 
 The kernel is built with `-mno-sse`, so the x87, SSE and AVX registers belong to
-user programs only. `src/fpu.c` keeps them per thread:
+user programs only. `kernel/arch/x86_64/cpu/fpu.c` keeps them per thread:
 
 - Every CPU sets `CR4.OSFXSR` and `CR4.OSXMMEXCPT`, clears `CR0.EM` and
   sets `CR0.MP` and `CR0.NE` (`fpu_init_cpu`, from `main` and `ap_main`).
@@ -155,11 +155,11 @@ split at `IFS`, matched against files, and their quotes removed.
   job too, and the shell says when a background job is done. A program in the
   background that reads the terminal is stopped (`SIGTTIN`) until `fg`. All the
   threads of a stopped program stand still. The text console has no job
-  control: it is not a pseudo-terminal (`src/pty.c`).
+  control: it is not a pseudo-terminal (`kernel/ipc/pty.c`).
 - Not there yet: aliases, arrays, `printf`
   as a builtin, `trap`, `getopts`, tilde forms other than `~` and `~/`.
 
-The kernel shell (`src/shell.c`) has real pipes too, for its built-in
+The kernel shell (`kernel/shell/shell.c`) has real pipes too, for its built-in
 commands as well as for programs (`run PROGRAM ...`), in any mix. All the
 commands of `a | b | c` run at once, joined by kernel pipes (`run_stages`):
 

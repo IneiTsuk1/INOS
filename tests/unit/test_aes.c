@@ -1,4 +1,4 @@
-/* AES and XTS (src/aes.c): the examples of FIPS 197, and sectors that OpenSSL
+/* AES and XTS (kernel/security/crypto/aes.c): the examples of FIPS 197, and sectors that OpenSSL
    encrypted. */
 #include "unit.h"
 #include "aes.h"

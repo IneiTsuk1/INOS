@@ -38,7 +38,7 @@ There is no other: no shared page that the kernel reads from.
 
 | What | How |
 | --- | --- |
-| **Addresses** | A program's address is a `uint64_t` in the kernel, never a pointer. Only `src/usercopy.c` turns one into a pointer: `copy_from_user`, `copy_to_user`, `copy_string_from_user`, `copy_in`, and the two for structures that grow. `make check-docs` fails when another file does |
+| **Addresses** | A program's address is a `uint64_t` in the kernel, never a pointer. Only `kernel/mm/virtual/usercopy.c` turns one into a pointer: `copy_from_user`, `copy_to_user`, `copy_string_from_user`, `copy_in`, and the two for structures that grow. `make check-docs` fails when another file does |
 | **Ranges** | `user_buffer_ok`: no wrap round, no end past the program's half, every page there and, for writing, writable. The memory map is locked until the copy is done, so no other thread can take the page away in between |
 | **Lengths** | `read`, `write` and their kind do at most 64 KiB at once; everything else has a limit of its own (`PATH_MAX`, `ARG_MAX`, 64 descriptors for `poll`, 4096 bytes in a channel's message). A length is compared before it is added to anything |
 | **Overflow** | Offsets and sums use `__builtin_add_overflow`, or a comparison with what is left |

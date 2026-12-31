@@ -91,7 +91,7 @@ fails if a number or structure that programs know has changed ([abi.md](abi.md))
 
 ## Undefined behaviour in the kernel
 
-`make UBSAN=1` builds the kernel with `-fsanitize=undefined`, and `src/ubsan.c`
+`make UBSAN=1` builds the kernel with `-fsanitize=undefined`, and `kernel/debug/ubsan.c`
 prints what the checks find: overflow, bad shifts, misaligned pointers, array
 bounds. Each place is reported once, on the serial port. The self-test fails if there
 was one. The next `make` without it builds the ordinary kernel again.
@@ -100,7 +100,7 @@ was one. The next `make` without it builds the ordinary kernel again.
 
 `HEAPDEBUG=1` with `run`, `debug`, `selftest` or `stress` boots the same kernel
 with `heapdebug` on its command line. (Or add the word to `cmdline:` in
-`limine.conf`.) `src/heapdebug.c` then watches every `kmalloc`:
+`limine.conf`.) `kernel/mm/heap/heapdebug.c` then watches every `kmalloc`:
 
 | Mistake | How it is found |
 | --- | --- |

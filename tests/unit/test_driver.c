@@ -1,4 +1,4 @@
-/* Drivers and their devices (src/driver.c, with the real devguard.c and iommu.c
+/* Drivers and their devices (kernel/drivers/core/driver.c, with the real devguard.c and iommu.c
    below it): who gets which device, and what comes back when a driver fails or
    goes. The machine is a list of made-up PCI functions. */
 #include "unit.h"

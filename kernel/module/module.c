@@ -247,7 +247,7 @@ static bool symbol_address(const struct image *im, uint64_t index, uint64_t *out
         if (s->name >= im->names_size) return false;
         const char *name = im->names + s->name;
         *out = kexport_find(name);
-        if (*out == 0) klog(LOG_ERROR, "module", "it needs %s, which the kernel does not offer (src/kexports.c)", name);
+        if (*out == 0) klog(LOG_ERROR, "module", "it needs %s, which the kernel does not offer (kernel/module/kexports.c)", name);
         return *out != 0;
     }
     if (s->shndx >= im->count || im->where[s->shndx] == 0 || s->value > im->sections[s->shndx].size) return false;

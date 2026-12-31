@@ -11,7 +11,7 @@ and the server has proved that it is the one that was asked for. The browser,
        |            \
  user/tls/trust.c    Mbed TLS 4.1      the protocol and the cryptography
        |                  |
- /etc/certificates     getrandom  ->  src/random.c in the kernel
+ /etc/certificates     getrandom  ->  kernel/security/random.c in the kernel
 ```
 
 All of TLS is in the programs; the kernel only carries the bytes. So a mistake in it is
@@ -87,7 +87,7 @@ stream_close(s);
 
 ## Random numbers
 
-Keys are only as good as the random numbers that they are made of. `src/random.c` makes all of
+Keys are only as good as the random numbers that they are made of. `kernel/security/random.c` makes all of
 inos's; [security.md](security.md#random-numbers) says how.
 
 ## Tests

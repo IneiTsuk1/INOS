@@ -1,6 +1,6 @@
 # How inos fits together
 
-inos is a monolithic kernel (`src/`), a C library and programs that run on it
+inos is a monolithic kernel (`kernel/`), a C library and programs that run on it
 (`user/`), and the files that go on its disk (`root/`). This page says which
 part does what, how the parts meet, and the rules that code in them must keep.
 Each part has a page of its own with the details:
@@ -55,6 +55,30 @@ new file and one line where the others are registered.
 
 The kernel's shell (`shell.c` and `cmd_*.c`) stands beside this: it is the
 machine's root console, and calls the kernel's functions directly.
+
+## Where the kernel's files are
+
+| Directory in `kernel/` | What is in it |
+| --- | --- |
+| `core` | `kmain`, printing, the log, panics, the command line, switching off and sleep |
+| `arch/x86_64` | What is about this processor: `cpu`, `interrupts`, `paging`, `smp`, and `platform` (ACPI, timers, the clock chip) |
+| `mm` | Memory: `physical` pages, `virtual` areas and swap, the `heap` |
+| `process` | Threads and the scheduler, locks, programs, signals |
+| `ipc` | What programs talk to each other with: pipes, channels, Unix sockets, shared memory, futexes, terminals |
+| `syscall` | The table of system calls and a `sys_*.c` for each subsystem |
+| `security` | Permissions, capabilities, app manifests, canaries, random numbers; `crypto` |
+| `block` | Every disk as a `struct blockdev`: the cache, partitions, encryption. No hardware |
+| `fs` | `vfs`, with the mounts at boot, and the file systems. `ext2` has ext4 and the journal, `fat` has exFAT, `devfs` has `/proc` and tmpfs |
+| `drivers` | A directory for each kind of device; `core` has what all drivers share, `pci` and `iommu` what is between them and the machine |
+| `net` | From frames to sockets. The cards are in `drivers/network` |
+| `module` | Loading signed modules, and what they may use |
+| `shell` | The kernel's shell and its commands |
+| `debug` | Stack traces, symbols, the profiler, UBSan |
+| `lib` | Strings, paths, wildcards |
+
+The Makefile finds a new file, and a new directory, by itself. A header is included by
+its name alone (`#include "vfs.h"`), so two headers may not have the same name. Objects
+are in `build/obj/`, with the same directories.
 
 ## From power-on to the desktop
 
@@ -223,7 +247,7 @@ boot. `cpuid` and `/proc/cpuinfo` show the list.
 
 | To add | Do this |
 | --- | --- |
-| A system call | A number in `include/inos/syscalls.h`, `sys_x` and a `CALL` line in `src/`, a wrapper in `user/lib`, a line in [syscalls.md](syscalls.md), then `make syscall-docs` and `make abi`. Reach the program's memory only through `usercopy.h`, and follow the rules in [abi.md](abi.md). Test it in `posixtest` or `ipctest`; give it a line in `user/tests/fuzz.c` and, if it takes an address, in `user/tests/calltest.c` |
+| A system call | A number in `include/inos/syscalls.h`, `sys_x` and a `CALL` line in `kernel/syscall/`, a wrapper in `user/lib`, a line in [syscalls.md](syscalls.md), then `make syscall-docs` and `make abi`. Reach the program's memory only through `usercopy.h`, and follow the rules in [abi.md](abi.md). Test it in `posixtest` or `ipctest`; give it a line in `user/tests/fuzz.c` and, if it takes an address, in `user/tests/calltest.c` |
 | A command of the kernel's shell | A function and a line in its table in a `cmd_*.c` (with `READS_INPUT` if it reads what is piped into it: see `shell.h`); a page in `root/man/` if one line does not explain it |
 | A program | `user/NAME.c`; it becomes `/bin/NAME`. One that only tests or measures goes in `user/tests/`, and is on the test disk only ([testing.md](testing.md)) |
 | A kernel module | `modules/NAME.c`; it becomes `/lib/modules/NAME.ko`, signed ([modules.md](modules.md)) |

@@ -5,7 +5,7 @@ and what to call when you write kernel code.
 
 ## A panic
 
-`panic(format, ...)` (`src/panic.h`) stops the whole machine, and so does an
+`panic(format, ...)` (`kernel/core/panic.h`) stops the whole machine, and so does an
 exception in the kernel that has no better answer. The other CPUs stop, and this
 goes to the serial port and the screen, whoever has the screen:
 
@@ -99,7 +99,7 @@ may belong to the desktop.
 ## Trying it
 
 `panic KIND` in the kernel's shell breaks the kernel in one of these ways
-(`src/panic_test.c`): `call`, `read`, `write`, `jump` (to NULL), `stack`, `smash`,
+(`kernel/debug/panic_test.c`): `call`, `read`, `write`, `jump` (to NULL), `stack`, `smash`,
 `printing` (with the print lock held), `gs`, `all` (the other CPUs at once), `stuck` (another
 CPU has interrupts off), `report` (the report itself faults). `make panictest` runs
 each in a machine of its own and checks the report.

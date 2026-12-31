@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Kernel panics (make panictest). Each one gets a machine of its own, breaks its
-kernel with the shell's panic command (src/panic_test.c), and reads the report
+kernel with the shell's panic command (kernel/debug/panic_test.c), and reads the report
 on the serial port. Then the bugs that end only one thread, which leave a stack
 trace too, and what a panic does to the self-test.
 

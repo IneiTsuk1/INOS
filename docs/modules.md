@@ -37,7 +37,7 @@ static void hello_exit(void) { }            /* undoes init */
 MODULE("hello", "Says hello", hello_init, hello_exit);
 ```
 
-- A module may call what [`src/kexports.c`](../src/kexports.c) lists. If it needs
+- A module may call what [`kernel/module/kexports.c`](../kernel/module/kexports.c) lists. If it needs
   more, add a line there. The rest of the kernel stays private, so that it can change.
 - `devfs_add` gives it a file in `/dev`. `devfs_remove` waits until nobody is in the
   device's calls, so it is safe to go after it.
@@ -50,12 +50,12 @@ MODULE("hello", "Says hello", hello_init, hello_exit);
 
 ## What the kernel checks
 
-`module_load` (`src/module.c`), in this order:
+`module_load` (`kernel/module/module.c`), in this order:
 
 1. **Who asks.** It needs the capability `CAP_MODULES`
    ([security.md](security.md#capabilities)), which root has, but never an app with
    limits (`EPERM`). It also has to be allowed to read the file (`EACCES`).
-2. **The signature** (`src/modsig.c`), over a copy in the kernel's own memory. Only that
+2. **The signature** (`kernel/module/modsig.c`), over a copy in the kernel's own memory. Only that
    copy is used from here on, so changing the file meanwhile does nothing
    (`EKEYREJECTED`).
 3. **The build.** `MODULE_ABI` is a hash of the kernel's headers, the compiler and its
@@ -78,13 +78,13 @@ through the direct map of all RAM either ([memory.md](memory.md)).
 
 A `.ko` is the compiler's ELF file, a signature, and a trailer of 16 bytes
 (`struct modsig_trailer`). The signature is RSA-3072 with SHA-256 (PKCS #1
-v1.5), over the ELF file and the trailer. `src/rsa.c` checks it by making the only
+v1.5), over the ELF file and the trailer. `kernel/security/crypto/rsa.c` checks it by making the only
 padding that is right and comparing all of it. `make unit` tests that with
 OpenSSL's signatures, and with forged ones.
 
 The private key is `keys/module.key`. `make` creates it the first time, for this
 computer only, and it is never in git. The public half goes into the kernel
-(`src/module_key.h`). So a kernel and a `root.img` from different computers do not
+(`kernel/module/module_key.h`). So a kernel and a `root.img` from different computers do not
 fit together: the modules are refused, and all else works.
 
 `make KEYS=DIR` uses keys that are elsewhere, such as on a stick that is only plugged in

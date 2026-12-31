@@ -1,5 +1,5 @@
 /* inos system call numbers: the one list that the kernel's dispatch
-   table (src/syscall.c) and the C library (user/lib) are both built from.
+   table (kernel/syscall/syscall.c) and the C library (user/lib) are both built from.
 
    How a program calls one (docs/syscalls.md has the whole ABI):
      rax       the number below
@@ -86,7 +86,7 @@ enum syscall_number {
     SYS_SET_TLS     = 63,
     SYS_FUTEX       = 64,
 
-    /* How the CPUs are shared (src/sys_sched.c). */
+    /* How the CPUs are shared (kernel/syscall/sys_sched.c). */
     SYS_SCHED_SETATTR = 65, /* a thread's class, nice value and reservation  */
     SYS_SCHED_GETATTR = 66,
     SYS_CPU_LIMIT   = 67,   /* a program's most, in percent of a CPU         */

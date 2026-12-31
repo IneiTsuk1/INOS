@@ -39,7 +39,7 @@ is `-errno`: the call failed. The library's wrappers turn that into a
 return value of -1 with `errno` set, as POSIX functions do. `mmap` gives
 `MAP_FAILED` instead. `clock_nanosleep` returns the error number itself.
 
-**Inside the kernel.** `syscall_dispatch` (`src/syscall.c`) looks the number
+**Inside the kernel.** `syscall_dispatch` (`kernel/syscall/syscall.c`) looks the number
 up in `table`, an array of `{ function, name }` indexed by the number. Every
 call has the same shape, `int64_t sys_x(struct interrupt_frame *f)`, and
 reads its arguments as `ARG1` to `ARG6`. A number with no entry returns
@@ -53,24 +53,24 @@ it is still the one place that says which calls there are:
 
 | File | Calls |
 | --- | --- |
-| `src/sys_proc.c` | starting and ending processes, priorities, limits, sessions, CPU affinity |
-| `src/sys_sched.c` | scheduling classes and CPU limits |
-| `src/sys_thread.c` | threads in programs, `futex` |
-| `src/sys_memory.c` | `mmap` and its family |
-| `src/sys_signal.c` | signals, `kill`, `alarm` |
-| `src/sys_file.c` | open files: `read`, `write`, `lseek`, `dup`, `fcntl`, `poll` |
-| `src/sys_fs.c` | paths, directories, modes and owners, `mount` |
-| `src/sys_ipc.c` | pipes, shared memory objects, channels, `eventfd`, Unix sockets |
-| `src/sys_net.c` | sockets, `ping`, the network's settings |
-| `src/sys_device.c` | the display, terminals (`ioctl`, `openpty`) |
-| `src/sys_security.c` | users, capabilities, `deny`, kernel modules |
-| `src/sys_log.c` | the system log |
-| `src/sys_trace.c` | `ptrace`, for debuggers |
-| `src/sys_time.c` | clocks and sleeping, `uname`, `sysinfo`, `getrandom`, `reboot` |
+| `kernel/syscall/sys_proc.c` | starting and ending processes, priorities, limits, sessions, CPU affinity |
+| `kernel/syscall/sys_sched.c` | scheduling classes and CPU limits |
+| `kernel/syscall/sys_thread.c` | threads in programs, `futex` |
+| `kernel/syscall/sys_memory.c` | `mmap` and its family |
+| `kernel/syscall/sys_signal.c` | signals, `kill`, `alarm` |
+| `kernel/syscall/sys_file.c` | open files: `read`, `write`, `lseek`, `dup`, `fcntl`, `poll` |
+| `kernel/syscall/sys_fs.c` | paths, directories, modes and owners, `mount` |
+| `kernel/syscall/sys_ipc.c` | pipes, shared memory objects, channels, `eventfd`, Unix sockets |
+| `kernel/syscall/sys_net.c` | sockets, `ping`, the network's settings |
+| `kernel/syscall/sys_device.c` | the display, terminals (`ioctl`, `openpty`) |
+| `kernel/syscall/sys_security.c` | users, capabilities, `deny`, kernel modules |
+| `kernel/syscall/sys_log.c` | the system log |
+| `kernel/syscall/sys_trace.c` | `ptrace`, for debuggers |
+| `kernel/syscall/sys_time.c` | clocks and sleeping, `uname`, `sysinfo`, `getrandom`, `reboot` |
 
-`src/open_file.c` has what those on descriptors share: `struct open_file`, and
+`kernel/syscall/open_file.c` has what those on descriptors share: `struct open_file`, and
 taking, giving and closing descriptors. A new call goes in its subsystem's file,
-with a declaration in `src/syscall_internal.h` and a line in the table.
+with a declaration in `kernel/syscall/syscall_internal.h` and a line in the table.
 
 ## Program start
 
