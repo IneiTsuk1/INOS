@@ -34,3 +34,11 @@ void acpi_events_list(void);
 /* Reset the machine through the FADT's reset register. Returns only if
    there is none or it did not work. */
 bool acpi_reset(void);
+
+#define ACPI_ID_SIZE 9              /* "PNP0C50" or "ELAN0501", and the 0 */
+
+/* Does the firmware name a device `id`? It may name one that is not there. */
+bool acpi_names_device(const char *id);
+
+/* Print all the names (for the report). */
+void acpi_devices_list(void);

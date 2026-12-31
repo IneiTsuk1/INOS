@@ -13,12 +13,14 @@
 #include "irq.h"
 #include "lapic.h"
 #include "log.h"
+#include "mouse.h"
 #include "pci.h"
 #include "print.h"
 #include "refclock.h"
 #include "serial.h"
 #include "sound.h"
 #include "storage.h"
+#include "tsc.h"
 #include "usb.h"
 #include "vfs.h"
 
@@ -26,9 +28,10 @@ static void command_line(void) {
     kprintf("%s\n", cmdline_text());
 }
 
-static bool every_one(const struct log_record *r, const void *context) {
-    (void)r; (void)context;
-    return true;
+/* At the shell, what we print may be logged as well: not that, or it never ends.
+   The time is still in TSC counts here. */
+static bool from_before(const struct log_record *r, const void *start) {
+    return (uint64_t)r->time_ns <= *(const uint64_t *)start;
 }
 
 static void messages(void) {
@@ -38,10 +41,10 @@ static void messages(void) {
         kprintf("(no memory to read them)\n");
         return;
     }
-    uint64_t from = 1;
+    uint64_t from = 1, start = tsc_now();
     bool lost;
     size_t length;
-    while ((length = log_collect(some, ROOM, &from, LOG_DEBUG, every_one, NULL, &lost)) > 0) {
+    while ((length = log_collect(some, ROOM, &from, LOG_DEBUG, from_before, &start, &lost)) > 0) {
         if (lost) kprintf("(some are gone already)\n");
         for (size_t at = 0; at < length; ) {
             const struct log_record *r = (const void *)(some + at);
@@ -72,7 +75,9 @@ static const struct {
     { "Disks", blockdev_list },
     { "Sound", sound_list },
     { "Interrupts", irq_list },
+    { "Mouse", mouse_show },
     { "ACPI", acpi_events_list },
+    { "Devices that the firmware names (not all need be there)", acpi_devices_list },
     { "Serial port", serial_list },
     { "Messages", messages },
 };

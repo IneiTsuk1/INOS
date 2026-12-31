@@ -9,6 +9,7 @@
   memory   the menu's second entry: the same when asked for, and the stick stays as it was
   bare     no interval timer, HPET, PS/2 controller or serial port
   late     the stick is only there once inos waits for it
+  keys     a PS/2 mouse, as most touchpads are, while keys are pressed as inos starts
   errors   transfers that fail, on the stick that inos runs from
 
     tests/usbboottest.py DIRECTORY
@@ -22,7 +23,7 @@ from hwtest import Machine
 from storagetest import tool
 
 FOLDER = os.path.join(sys.argv[1], "usbboot")
-IMAGE = "usb.img"
+IMAGE = os.environ.get("USB_IMAGE", "usb.img")
 MIB = 1 << 20
 FAT, ROOT = "@@1M", 129 * MIB                   # where the partitions start
 START = 240                                     # seconds, for a start with others beside it
@@ -183,6 +184,32 @@ def late(c):
         c.check("/ is the stick that came late", b"mounted usb0p2 at /\r\n" in m.out)
 
 
+def keys(c):
+    path, args = stick("keys")
+    m = c.start(args, "q35,vmport=off")             # no absolute pointer
+    c.check("the kernel starts", m.read_until("Hello from my kernel", START))
+    # Keys that nobody takes yet: their bytes lie in the controller when the mouse is asked.
+    while b"Mouse ready" not in m.out and b"No PS/2 mouse" not in m.out and b"Login screen" not in m.out:
+        m.key("shift")
+        m.read_until("Mouse ready", 0.05)
+    c.check("the mouse is found all the same", b"Mouse ready." in m.out)
+    if not c.boot():
+        return
+    for _ in range(5):
+        m.qmp_command("input-send-event", {"events": [{"type": "rel", "data": {"axis": "x", "value": 20}}]})
+        time.sleep(0.05)
+    start = len(m.out)
+    m.command("irqs", "mouse")
+    moved = re.search(rb"IRQ 12 .* ([0-9]+) times", m.out[start:])
+    c.check("its movements arrive", moved and int(moved[1]) >= 15)
+    start = len(m.out)
+    m.command("report", "---- Messages ----")
+    c.check("the report comes to its end", m.command("echo the end", "\nthe end"))
+    c.check("the report has what was said to it", b"ready, with a wheel" in m.out[start:] and b">ff <fa <aa <00" in m.out[start:])
+    c.check("and the devices that the firmware names", re.search(rb"firmware names.*\r\n.*PNP0", m.out[start:]))
+    c.check("the PS/2 keyboard works too: guest logs in", m.log_in("guest"))
+
+
 def errors(c):
     path, args = stick("errors")
     m = c.start(args)
@@ -201,7 +228,7 @@ def errors(c):
     c.check("the stick's file system is whole", not check_root(path))
 
 
-CASES = [bios, uefi, uefi32, old, memory, bare, late, errors]
+CASES = [bios, uefi, uefi32, old, memory, bare, late, keys, errors]
 
 
 def run(case):

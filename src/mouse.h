@@ -26,6 +26,9 @@ void mouse_set_screen(int width, int height);
 /* Did one answer then? */
 bool mouse_present(void);
 
+/* Print that, and what it and we said to each other (for the report). */
+void mouse_show(void);
+
 /* True if QEMU's absolute pointer (the vmmouse) is in use: the pointer
    follows the host's pointer without QEMU having to capture it. */
 bool mouse_absolute(void);

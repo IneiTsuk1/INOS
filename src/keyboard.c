@@ -255,8 +255,12 @@ static void controller_setup(void) {
     drain();
     wait_status(2, false);
     outb(KEYBOARD_COMMAND, CMD_READ_CONFIG);
-    if (!wait_status(1, true)) return;
-    uint8_t config = inb(KEYBOARD_DATA);
+    uint8_t status, config;
+    do {
+        if (!wait_status(1, true)) return;
+        status = inb(KEYBOARD_COMMAND);
+        config = inb(KEYBOARD_DATA);
+    } while (status & 0x20);                    /* the mouse's: it is on already */
     config = (config | CONFIG_IRQ | CONFIG_TRANSLATE) & ~CONFIG_CLOCK_OFF;
     wait_status(2, false);
     outb(KEYBOARD_COMMAND, CMD_WRITE_CONFIG);
