@@ -11,6 +11,7 @@
    line up, so that the mapping has copies), and "mmaptest pressure" touches
    more than the free memory, which only works with swap. */
 #include "libc.h"
+#include "sys/sysinfo.h"
 
 static int failures;
 
@@ -273,21 +274,22 @@ int main(void) {
     if (strcmp(arguments, "swap") == 0) return test_swap();
     if (strcmp(arguments, "spinner") == 0) return spinner();
     if (strcmp(arguments, "pressure") == 0) {
-        /* 8 MiB more than is free: some of it has to go to swap. The memory of
-           a program that just ended may still be on its way back: wait until
-           no more comes. */
+        /* 8 MiB more than is free: some of it has to go to swap. How much is
+           free can change meanwhile (the memory of a program that just ended comes
+           back a little later), so go on until 8 MiB came while there was next
+           to nothing left. */
+        enum { MORE = 2048, LOW = 1024, STEP = 64 };       /* pages; the kernel keeps 2 MiB free */
+        struct sysinfo machine;
         struct vm_stats st;
-        uint64_t free_before;
-        vmstat(&st);
-        do {
-            free_before = st.free_pages;
-            usleep(50000);
-            vmstat(&st);
-        } while (st.free_pages > free_before + 64);
-        uint64_t pages = st.free_pages + 2048;
-        uint64_t *p = mmap(0, pages * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        sysinfo(&machine);
+        uint64_t most = machine.totalram * machine.mem_unit / 4096 + MORE, pages = 0;
+        uint64_t *p = mmap(0, most * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p == MAP_FAILED) return 2;
-        for (uint64_t i = 0; i < pages; i++) p[i * 512] = i * 2654435761u;
+        for (int more = 0; more < MORE && pages + STEP <= most;) {
+            for (int i = 0; i < STEP; i++, pages++) p[pages * 512] = pages * 2654435761u;
+            vmstat(&st);
+            if (st.free_pages < LOW) more += STEP;
+        }
         for (uint64_t i = 0; i < pages; i++) {
             if (p[i * 512] != i * 2654435761u) return 3;    /* came back wrong */
         }
