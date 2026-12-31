@@ -512,6 +512,20 @@ static void look(const uint8_t *at) {
     }
 }
 
+/* The names that getdents gave are ours: an earlier call may have made a folder called
+   "\xFF\xFF\xFF\xFF\xFF", which behind its d_type looks like an address. What is around
+   them, also after the '\0', is the kernel's. */
+static void cover_names(uint8_t *at, long length) {
+    for (long done = 0; done + (long)offsetof(struct inos_dirent, d_name) < length; ) {
+        struct inos_dirent *e = (struct inos_dirent *)(at + done);
+        uint16_t size;
+        memcpy(&size, &e->d_reclen, sizeof(size));      /* `at` may be any address */
+        if (size <= offsetof(struct inos_dirent, d_name) || size > length - done) return;
+        for (size_t i = 0; i < size - offsetof(struct inos_dirent, d_name) && e->d_name[i]; i++) e->d_name[i] = 'n';
+        done += size;
+    }
+}
+
 /* Not one of those that spoil the child, or its turn has come. */
 static bool fair(struct fuzzer *f, const struct call *c) {
     if (only_first == only_last || c->arguments[0] != '!') return true;
@@ -549,6 +563,7 @@ static void shaped_call(struct fuzzer *f, bool alone) {
     long result = make_call(f, c->number, a);
     /* With other threads about, what is there may be from another call. And
        where two places overlap, it is only the kernel's if both are. */
+    if (alone && result > 0 && fills == 1 && c->number == SYS_GETDENTS) cover_names((uint8_t *)filled[0], result);
     if (alone && result >= 0) for (int i = 0; i < fills; i++) look(filled[i]);
 }
 
