@@ -14,7 +14,7 @@ that stays the default:
 - A new library cannot break a program that was tested with the old one.
 
 Use shared libraries for a program that loads parts of itself while it runs. To make
-`user/commands/NAME.c` one, add NAME to `DYNAMIC_PROGRAMS` in the Makefile.
+`user/commands/NAME.c` one, add NAME to `DYNAMIC_PROGRAMS` in `mk/programs.mk`.
 
 ## In a program
 
@@ -37,7 +37,7 @@ A name with a `/` is a path. Any other is looked for in the folders of `LD_LIBRA
 in those that the library which needs it names (`DT_RUNPATH`, also with `$ORIGIN`), then in `/lib`.
 
 To build a library, compile with `$(SHARED_CFLAGS)` and link with `$(SHARED_LD) -shared`.
-`tests/shared/first.c` needs `second.c`; the Makefile has their rules.
+`tests/shared/first.c` needs `second.c`; `mk/programs.mk` has their rules.
 
 ### A module for Lua
 

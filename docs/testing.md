@@ -71,7 +71,7 @@ paths, wildcards, numbers and text, partition tables, FAT names, `printf`,
 sanitizers. `printf` and `strtod` are compared with the host's own.
 
 Both kinds of source define `memcpy` and friends, and so does the host. So each
-program's symbols get `inos_` in front (`link_unit` in the `Makefile`), and
+program's symbols get `inos_` in front (`link_unit` in `mk/checks.mk`), and
 `tests/unit/kernel_stubs.c` stands in for what the kernel's files call. A new
 test is a `test_*.c` with functions that `unit.h` describes.
 

@@ -26,6 +26,7 @@ Each part has a page of its own with the details:
 | [debugger.md](debugger.md) | `/bin/debug` and `ptrace` |
 | [logging.md](logging.md) | The system log: how programs and the kernel say what happens, and who reads it |
 | [panics.md](panics.md) | What happens when the kernel breaks, and which call to use when |
+| [building.md](building.md) | What can be built, with which options, and how the Makefile works |
 | [testing.md](testing.md) | How all of it is tested |
 
 ## The layers
@@ -85,6 +86,34 @@ Some functions have no caller yet, and are kept for later: `ata_model`,
 (`gfx.c`), `balance_on`, `journal_commits`, `kstack_bounds`, `neighbour_forget_all`,
 `process_wait`, `ramdisk_there`, `vfree` and `vmm_split_user_range`. No test runs them
 either, so try one out before you rely on it.
+
+## The interfaces between the parts
+
+Each part has a header, or a few, that the rest of the kernel uses. The header says what every
+function does; this table is about what is easy to get wrong. The rest of a part's headers are
+its own: those named `*_internal.h`, and what only its files include.
+
+| Part | Its door | To know before you call |
+| --- | --- | --- |
+| Messages | `print.h`: `kprintf`; `log.h`: `klog` | From an interrupt too, but not from an NMI. `panic` (`panic.h`) is for what cannot be gone on from ([panics.md](panics.md)) |
+| Physical pages | `pmm.h`: `pmm_alloc_page_for(owner)`, `pmm_alloc_contiguous` | The answer is a physical address, 0 if there is no memory. Say whose the page is: that decides who may map it ([memory.md](memory.md)) |
+| Heap | `heap.h`: `kmalloc`, `kfree` | NULL if there is no memory, and the caller has to go on. Not for what a device reads or writes: that is `dma_alloc` |
+| Page tables | `vmm.h`: `vmm_map`, `vmm_map_user` ... | They ask `mapping.h` whether the page may be mapped so, and refuse if not. After taking a mapping away, `tlb_shootdown` (`tlb.h`), and only then free the page |
+| A program's memory | `usercopy.h`: `copy_from_user`, `copy_to_user`, `copy_in` | The only way to it. Check the copy, never the original again: another thread may have changed it |
+| Threads | `thread.h`: `thread_create`, `wait_queue_sleep`, `thread_unblock` | `thread_create` gives an id, not a pointer: the thread may be gone already. A wait ends early when a signal comes: give the caller -EINTR. Locks: [below](#which-lock-and-when) |
+| Files | `vfs.h`: the `vfs_*` functions for callers, `struct vfs_ops` for a file system | A file system leaves out what it cannot do (NULL). `vfs.c` checks the directories on the way to a file; whether the file itself may be read or changed, the system call asks (`perm.h`) |
+| Disks | `blockdev.h`: `blockdev_read`, `blockdev_write`; `blockdev_add` and `struct blockdev_ops` for a driver | Sectors are 512 bytes here, whatever the disk has. Through the block cache (`bcache.h`). `submit` may not sleep; `finished` is called with interrupts off. Retries and errors are dealt with here, not in the driver |
+| Drivers | `driver.h`: `struct driver` with `probe`, `remove`, `lost` | These three may sleep, and are called one at a time. `probe` answers 0 or -errno. What the device was given is taken back for you ([drivers.md](drivers.md)) |
+| Memory for devices | `dma.h`: `dma_alloc`, `dma_allow`, `dma_forbid`, `dma_flush` | Protection is by the page. After `dma_forbid` the page is only safe to use again after `dma_flush` |
+| Devices that misbehave | `devguard.h`: `guard_strike`, `guard_cut` | From anywhere, interrupts too. Count only what no working device does, not what strangers can send through it |
+| Network cards | `netdev.h`: `struct netdev_ops`, `netdev_add` | `send` takes the packet over, also when it fails, and never waits. One card |
+| Sockets | `socket.h`: `socket_connect`, `socket_accept` ... | Negative errno. `nonblock`: -EAGAIN instead of waiting; a signal: -EINTR |
+| The graphics card | `gpu.h`: `struct gpu_ops`, `gpu_add` | All may sleep but `stop` and `halt`, which give back the firmware's picture at once. `halt` is for a kernel that is ending: no locks ([graphics.md](graphics.md)) |
+| USB devices | `usb.h`: `usb_control`, `usb_transfer` | They wait for the device, so not from an interrupt. It can be pulled out at any moment: then every transfer fails, and `usb_gone` says so |
+| Sound cards | `sound.h`: `struct sound_driver`, `sound_register` | One thread of `sound.c` calls the driver, nobody else |
+| Between programs | `channel.h`, `poll.h`: `poll_notify` | A channel carries whole messages. What makes a descriptor ready calls `poll_notify`, which never sleeps |
+| Rights | `perm.h`: `perm_may`; `caps.h`: `caps_have` | They are about the calling process, so ask in its system call and not in a kernel thread. Ask for the capability, never whether it is root ([security.md](security.md)) |
+| Programs | `syscall.h` and `sys_*.c` | [A system call, from end to end](#a-system-call-from-end-to-end) |
 
 ## Where the programs' files are
 
