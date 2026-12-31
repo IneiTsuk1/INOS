@@ -468,7 +468,9 @@ one of them, and is the example to copy from; to see it, `make run TESTS=1` and 
   widget gives `UI_DROPPED` for the kinds in its `drops`.
 - **Your loop:** `ui_wait` says what happened (clicked, entered, changed,
   selected, opened, menu item, dragged, dropped, right-clicked, pasted, resized, closed).
-- **Menus** can also open at the pointer: `ui_popup`.
+- **Menus** can also open at the pointer (`ui_popup`) or under a button (`ui_popup_under`). The arrows, Enter and
+  Esc work in every menu. A `roomy` one (`struct ui_menu` in `ui.h`) can have icons, ticks, the keys that do the same,
+  lines between items, a strip of icons at the top, and menus beside its items: Files has one.
 
 ### Dialogs
 

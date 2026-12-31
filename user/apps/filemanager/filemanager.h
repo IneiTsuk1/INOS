@@ -1,4 +1,5 @@
-/* The file manager. main.c has the window and what the user does in it;
+/* The file manager. main.c has the window and what the user does in it; bars.c
+   draws the tabs, the address and the titles of the columns; pane.c the details at the right;
    jobs.c copies, moves and deletes in the background; open.c starts what a file
    is opened with. */
 #pragma once
@@ -29,3 +30,41 @@ void open_window(const char *dir);                      /* another one of ours *
 
 /* "12 KB" */
 void size_text(char *out, size_t size, uint64_t bytes);
+/* "Folder", "Text file", "PNG picture" ... by its name, and what stat says. */
+struct stat;
+void kind_text(char *out, size_t size, const char *name, const struct stat *st);
+
+/* ---- bars.c ----
+   Each part is a drawing of its own. After its `_show`, ui_redraw; its `_at` says
+   what a click `x` pixels from its left edge is on. */
+
+enum { SORT_NAME, SORT_DATE, SORT_KIND, SORT_SIZE, SORTS };
+extern const char *const sort_names[SORTS];
+
+#define TABS_MOST 12
+#define NOTE_W    134                   /* a column beside the names */
+
+extern struct ui_widget tab_strip, crumbs, heads;
+
+void tabs_show(const char *const *titles, int count, int chosen);
+/* A tab, `close`: its cross; `count`: the plus after them; or -1. */
+int tabs_at(int x, bool *close);
+
+/* The address `dir`, whose first `root` bytes are called `label`. */
+void crumbs_show(const char *dir, size_t root, const char *label, const char *icon);
+/* How many bytes of the address are up to there; 0: beside the names. */
+size_t crumbs_at(int x);
+
+/* The titles over the columns of `list`, and a mark at the one it is sorted by.
+   They look at these at every drawing. */
+void heads_show(const struct ui_widget *list, const int *order, const bool *backwards, const int *columns);
+int heads_at(int x);                    /* SORT_..., or -1 */
+
+void draw_line(struct canvas *c, const struct ui_widget *w);    /* between two parts of the window */
+
+/* ---- pane.c ---- */
+
+extern struct ui_widget pane;
+/* It is about this file or folder, called `name` (NULL: as in its path); `chosen`
+   more than 1: about so many. */
+void pane_show(const char *path, const char *name, int chosen);

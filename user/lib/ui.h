@@ -30,7 +30,7 @@
 
    A drop-down (UI_CHOICE) shows the chosen one of its `items`; a click,
    Enter or Space drops the list down, and the arrows or a letter choose
-   without that. Tabs (UI_TABS) choose a page with a click or the arrows,
+   without that. In a menu the arrows move, Enter picks and Esc closes. Tabs (UI_TABS) choose a page with a click or the arrows,
    and Ctrl+Tab and Ctrl+Shift+Tab do it from any widget of the window (a
    window without tabs gets them as UI_KEY).
    Which widgets are on a page: ui_page. Both give UI_SELECTED.
@@ -83,15 +83,20 @@ struct ui_widget {
     int left, want_x;              /* text: pixels scrolled away; where Up and Down aim */
     const char *const *items;      /* lists, icons, drop-downs and tabs: the lines, `count` of them */
     int count, selected, top;      /* lists: the chosen line, and the first shown (text areas and drawings too) */
-    const char *icon;              /* buttons: a small icon in the place of the label. Cards too */
+    const char *icon;              /* buttons: a small icon in the place of the label. Cards too;
+                                      text boxes: at the right while they are empty */
+    bool words;                    /* buttons with an icon: show the label beside it */
     const char *note;              /* cards: what stands under the label, or NULL */
-    bool opens;                    /* cards: a click gives UI_CLICKED */
+    bool opens;                    /* cards: a click gives UI_CLICKED; buttons with `words`: an arrow
+                                      says that a menu opens (ui_popup_under) */
     int size;                      /* labels of one line: another text size than the theme's; or 0 */
     uint32_t colour;               /* radio buttons: they are to choose this colour; or 0 */
     enum ui_view view;             /* icons: */
     const char *const *icons;      /* the name of each item's icon (icon.h) */
     const char *const *notes;      /* rows: what stands at the right of each; or NULL.
                                       A '\t' in it starts the next of equal columns */
+    bool bare;                     /* icons: no box around them, and what is chosen is only tinted */
+    int notes_w;                   /* icons in rows: the room at the right for the notes; or 0: the usual */
     bool *marks;                   /* `count` of them: several can be chosen; or NULL */
     bool pressed;                  /* a button held down */
     int value, min, max;           /* sliders and progress bars; check boxes, switches and radio
@@ -134,14 +139,27 @@ struct ui_widget {
    scroll bar: `top` is the first row to draw, which the bar changes. */
 #define UI_DRAWING_INIT(how)            { .kind = UI_DRAWING, .draw = (how) }
 
-/* A menu on the menu bar: a title, and items; each item has a number
-   the program chose, which ui_wait gives back when it is picked. */
-#define UI_MENU_ITEMS 12
+/* A menu on the menu bar, or one that pops up: a title, and items; each item
+   has a number the program chose, which ui_wait gives back when it is picked.
+
+   All after `count` may be left out. A `roomy` menu has higher lines, with room
+   for an icon, a tick, and at the right the keys that do the same; the first
+   `strip` items stand beside each other at the top, the icon over the words. An
+   item with one of `subs` opens that menu beside it (which has none itself). */
+#define UI_MENU_ITEMS 16
 struct ui_menu {
     const char *title;
     const char *items[UI_MENU_ITEMS];
     int ids[UI_MENU_ITEMS];
     int count;
+    bool roomy;                    /* the rest is only for such a menu: */
+    int strip;
+    const char *icons[UI_MENU_ITEMS];              /* by name (icon.h), or NULL */
+    const char *keys[UI_MENU_ITEMS];               /* "Ctrl+C", or NULL */
+    const struct ui_menu *subs[UI_MENU_ITEMS];
+    bool ticks[UI_MENU_ITEMS];
+    bool lines[UI_MENU_ITEMS];                     /* a line above it */
+    bool dim[UI_MENU_ITEMS];                       /* it cannot be picked now */
 };
 
 struct ui {
@@ -153,7 +171,9 @@ struct ui {
     int menu_count, open_menu;     /* open_menu: the dropped-down menu, or -1 */
     const struct ui_menu *popup;   /* ui_popup's, while it is open, */
     int popup_x, popup_y;          /* and where */
-    int menu_line;                 /* the item under the pointer, or -1 */
+    int menu_line;                 /* the item under the pointer or chosen with the arrows, or -1 */
+    const struct ui_menu *sub;     /* the menu beside that item, while it is open, */
+    int sub_x, sub_y, sub_line;    /* where, and its own item */
     struct ui_widget *choice;      /* the drop-down whose list is open (then open_menu is not -1), */
     struct ui_widget drop_list;    /* and that list */
     int held;                      /* the widget a mouse button went down on, or -1 */
@@ -228,6 +248,9 @@ void ui_list_set(struct ui_widget *list, const char *const *items, int count);
 /* The same for icons: `icons`, and `notes` and `marks` or NULL. */
 void ui_icons_set(struct ui_widget *w, const char *const *items, const char *const *icons,
                   const char *const *notes, bool *marks, int count);
+/* Icons in rows: where the notes begin, from the left of the window: for titles
+   over them. */
+int ui_icons_notes_x(const struct ui_widget *w);
 /* Choose one item of a list or icons, and scroll to it; -1: none. Or of a
    drop-down or tabs. */
 void ui_choose(struct ui_widget *w, int item);
@@ -235,6 +258,8 @@ void ui_choose(struct ui_widget *w, int item);
 /* Show a menu where the mouse button went down last (after UI_CONTEXT).
    UI_MENU says what was picked. `menu` must stay valid until then. */
 void ui_popup(struct ui *ui, const struct ui_menu *menu);
+/* The same under a widget, such as a button with an arrow. */
+void ui_popup_under(struct ui *ui, const struct ui_menu *menu, const struct ui_widget *w);
 
 /* Put a widget on a page of `tabs`, from 0: it is hidden while another is
    chosen. `tabs` can be on a page of others. The program adds and places the

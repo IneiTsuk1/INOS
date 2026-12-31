@@ -1,4 +1,6 @@
-/* Files, the file manager: a place at the left, what is in it at the right.
+/* Files, the file manager, laid out as the one of Windows 11: tabs; where we are,
+   and a search; a bar with what can be done; the places at the left, and what is in
+   the folder at the right.
    A double click or Enter opens; the right button has a menu; files can be
    dragged into folders, to the places at the left, and to and from other
    windows (with Ctrl they are copied, not moved).
@@ -6,34 +8,55 @@
    `app run filemanager [FOLDER | FILE]`: with a file, it is chosen in its folder */
 #include "filemanager.h"
 #include "icon.h"
+#include "settings.h"
 
-#define SIDE_W    158
-#define TOP_H     48                    /* the buttons, and where we are */
-#define LOW_H     26                    /* the line at the bottom */
-#define PAD       10
+#define TABS_H    36
+#define GO_Y      42                    /* back, forward, up, the address, the search, */
+#define DO_Y      80                    /* and what can be done */
+#define BUTTON_H  30
+#define TOP_H     118                   /* all of those */
+#define HEADS_H   28
+#define LOW_H     28                    /* the line at the bottom */
+#define SIDE_W    174
+#define PANE_W    230
+#define PAD       8
 #define MOST      5000                  /* items shown of a folder */
 #define HISTORY   40
 #define PLACES    32
+#define DEEPEST   12                    /* folders in folders that a search looks into */
+#define SEARCH_MS 1500                  /* and for how long, at most */
+#define TYPING_MS 300                   /* it waits for a pause this long */
 #define LOOK_MS   2000                  /* how often to see if something changed */
 #define CTRL(c)   ((c) & 0x1F)
 
 enum { OPEN = 1, CUT, COPY, PASTE, RENAME, TRASH, DELETE, PROPERTIES, NEW_FOLDER, NEW_FILE, SELECT_ALL, HIDDEN,
-       BY_NAME, BY_DATE, BY_SIZE, TERMINAL, RESTORE, EMPTY_TRASH, OPEN_WITH, ALWAYS_WITH, NEW_WINDOW, WITH = 100 };
+       TERMINAL, RESTORE, EMPTY_TRASH, ALWAYS_WITH, NEW_WINDOW, NEW_TAB, COPY_PATH, REFRESH,
+       AS_ICONS, AS_ROWS, PANE, UPWARDS, DOWNWARDS, BY = 50, PLACE_OPEN = 60, PLACE_TAB, PLACE_WINDOW, WITH = 100 };
 
 struct item {
     char *name;
     const char *icon;
-    char note[48];
+    char note[80], kind[24];
     bool folder;
     uint64_t size, changed;
 };
 
 static struct ui ui;
 static struct ui_widget back = UI_ICON_BUTTON_INIT("back", "Back"), forward = UI_ICON_BUTTON_INIT("forward", "Forward");
-static struct ui_widget up = UI_ICON_BUTTON_INIT("up", "Up"), add = UI_ICON_BUTTON_INIT("new-folder", "New folder");
-static struct ui_widget view = UI_ICON_BUTTON_INIT("view-rows", "List or icons");
-static struct ui_widget where = UI_TEXTBOX_INIT, side = UI_ICONS_INIT(UI_VIEW_SIDE);
-static struct ui_widget list = UI_ICONS_INIT(UI_VIEW_GRID), status = UI_LABEL_INIT("");
+static struct ui_widget up = UI_ICON_BUTTON_INIT("up", "Up"), again = UI_ICON_BUTTON_INIT("do-refresh", "Refresh");
+static struct ui_widget where = UI_TEXTBOX_INIT, search = UI_TEXTBOX_INIT, side = UI_ICONS_INIT(UI_VIEW_SIDE);
+static struct ui_widget list = UI_ICONS_INIT(UI_VIEW_ROWS), status = UI_LABEL_INIT("");
+static struct ui_widget add = { .kind = UI_BUTTON, .icon = "do-new", .label = "New", .words = true, .opens = true };
+static struct ui_widget b_cut = UI_ICON_BUTTON_INIT("do-cut", "Cut"), b_copy = UI_ICON_BUTTON_INIT("do-copy", "Copy");
+static struct ui_widget b_paste = UI_ICON_BUTTON_INIT("do-paste", "Paste"), b_rename = UI_ICON_BUTTON_INIT("do-rename", "Rename");
+static struct ui_widget b_trash = UI_ICON_BUTTON_INIT("place-trash", "Delete"), more = UI_ICON_BUTTON_INIT("do-more", "More");
+static struct ui_widget sort = { .kind = UI_BUTTON, .icon = "do-sort", .label = "Sort", .words = true, .opens = true };
+static struct ui_widget view = { .kind = UI_BUTTON, .icon = "view-rows", .label = "View", .words = true, .opens = true };
+static struct ui_widget b_pane = { .kind = UI_BUTTON, .icon = "do-pane", .label = "Details", .words = true };
+static struct ui_widget empty = { .kind = UI_BUTTON, .icon = "place-trash", .label = "Empty the trash", .words = true };   /* in the trash, */
+static struct ui_widget restore = { .kind = UI_BUTTON, .icon = "do-back", .label = "Put back", .words = true };            /* for New and the rest */
+static struct ui_widget as_rows = UI_ICON_BUTTON_INIT("view-rows", "Details"), as_icons = UI_ICON_BUTTON_INIT("view-grid", "Large icons");
+static struct ui_widget under_bar = UI_DRAWING_INIT(draw_line), beside_side = UI_DRAWING_INIT(draw_line), over_status = UI_DRAWING_INIT(draw_line);
 
 static char dir[PATH_MAX];              /* the folder that shows, from the root */
 static struct item *items;
@@ -41,12 +64,21 @@ static const char **names, **icons, **notes;    /* the same, as the toolkit want
 static bool *marks;
 static int count, room;
 static bool hidden_too, cut_more;
-static int order = BY_NAME;
+static int order = SORT_NAME;
+static bool backwards, pane_on;        /* backwards: from Z to A, the newest first, the largest first */
+static int columns = SORTS - 1;         /* of notes: what there is room for */
 static uint32_t seen;                   /* what was in the folder, in one number */
 static char said[200];
 
-static char trail[HISTORY][PATH_MAX];   /* where we were, and with Back, where we were then */
-static int trail_at, trail_end;
+/* A tab: where it is (trail[at], which `dir` is too for the one that shows), where
+   it was, and with Back, where it was then. */
+static struct tab {
+    char *trail[HISTORY];
+    int at, end;
+    char *chosen;                       /* the item to choose when it shows again, or NULL */
+} tabs[TABS_MOST];
+static int tab_count, now;
+static bool done;                       /* the last tab was closed */
 
 static struct place { char label[32], path[128]; const char *icon; } places[PLACES];
 static const char *place_names[PLACES], *place_icons[PLACES];
@@ -60,11 +92,15 @@ static char *cut;
 
 static int compare(const void *a, const void *b) {
     const struct item *x = a, *y = b;
+    int way = 0;
     if (x->folder != y->folder) return x->folder ? -1 : 1;
-    if (order == BY_DATE && x->changed != y->changed) return x->changed > y->changed ? -1 : 1;
-    if (order == BY_SIZE && x->size != y->size) return x->size > y->size ? -1 : 1;
-    int by_name = strcasecmp(x->name, y->name);
-    return by_name ? by_name : strcmp(x->name, y->name);
+    if (order == SORT_DATE) way = (x->changed > y->changed) - (x->changed < y->changed);
+    if (order == SORT_SIZE) way = (x->size > y->size) - (x->size < y->size);
+    if (order == SORT_KIND) way = strcasecmp(x->kind, y->kind);
+    if (way == 0 && order != SORT_NAME) return strcasecmp(x->name, y->name);
+    if (way == 0) way = strcasecmp(x->name, y->name);
+    if (way == 0) way = strcmp(x->name, y->name);
+    return backwards ? -way : way;
 }
 
 static bool shows(const char *name) {
@@ -88,21 +124,60 @@ static bool more_room(void) {
     return true;
 }
 
-static void add_item(const char *name) {
-    char path[PATH_MAX], when[24] = "", size[24] = "";
-    struct stat st;
+/* The words in a row's columns. */
+static void write_note(struct item *it) {
+    char when[24] = "", size[24] = "";
     struct tm t;
+    time_t changed = (time_t)it->changed;
+    if (changed && localtime_r(&changed, &t)) strftime(when, sizeof(when), "%d/%m/%Y %H:%M", &t);
+    if (!it->folder) size_text(size, sizeof(size), it->size);
+    if (columns < SORTS - 1) snprintf(it->note, sizeof(it->note), "%s", when);
+    else snprintf(it->note, sizeof(it->note), "%s\t%s\t%s", when, it->kind, size);
+}
+
+/* `name` is from `dir`: a search also finds what is in the folders there. */
+static void add_item(const char *name) {
+    char path[PATH_MAX];
+    struct stat st;
     if (!files_join(path, dir, name) || (stat(path, &st) < 0 && lstat(path, &st) < 0)) return;
     if (count == room && !more_room()) return;
     struct item *it = &items[count];
-    *it = (struct item){ .name = strdup(name), .icon = icon_for_file(name, &st), .folder = S_ISDIR(st.st_mode),
+    *it = (struct item){ .name = strdup(name), .icon = icon_for_file(strrchr(path, '/') + 1, &st), .folder = S_ISDIR(st.st_mode),
                          .size = (uint64_t)st.st_size, .changed = (uint64_t)st.st_mtime };
     if (it->name == NULL) return;
-    time_t changed = (time_t)st.st_mtime;
-    if (changed && localtime_r(&changed, &t)) strftime(when, sizeof(when), "%d %b %Y", &t);
-    if (!it->folder) size_text(size, sizeof(size), it->size);
-    snprintf(it->note, sizeof(it->note), "%s%s%s", when, when[0] && size[0] ? "   " : "", size);
+    kind_text(it->kind, sizeof(it->kind), name, &st);
+    write_note(it);
     count++;
+}
+
+static int64_t now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* Add what is in the folder `under` ("": dir itself), and for a search also what is
+   in its folders: that which has `words` in its name. Links are not followed. */
+static void look_in(const char *under, const char *words, int depth, int64_t until) {
+    static char path[PATH_MAX];                 /* only used between two calls */
+    struct stat st;
+    if (!files_join(path, dir, under)) return;
+    DIR *d = opendir(under[0] ? path : dir);
+    for (struct dirent *e; d && (e = readdir(d)) != NULL; ) {
+        if (!shows(e->d_name)) continue;
+        if (count == MOST || (words[0] && now_ms() > until)) {
+            cut_more = true;
+            break;
+        }
+        char *name = NULL;
+        if (under[0] && asprintf(&name, "%s/%s", under, e->d_name) < 0) break;
+        const char *from_dir = name ? name : e->d_name;
+        if (words[0] == '\0' || strcasestr(e->d_name, words)) add_item(from_dir);
+        if (words[0] && depth < DEEPEST && files_join(path, dir, from_dir) && lstat(path, &st) == 0 && S_ISDIR(st.st_mode) &&
+            strcmp(path, "/proc") != 0 && strcmp(path, "/dev") != 0) look_in(from_dir, words, depth + 1, until);
+        free(name);
+    }
+    if (d) closedir(d);
 }
 
 static int marked(void) {
@@ -111,20 +186,51 @@ static int marked(void) {
     return n;
 }
 
+/* What the line at the bottom says, and which buttons mean something now. */
 static void say(void) {
-    char size[24];
+    char size[24], chosen[80] = "";
     uint64_t bytes = 0;
-    int n = marked();
-    for (int i = 0; i < count; i++) if (marks[i] && !items[i].folder) bytes += items[i].size;
-    size_text(size, sizeof(size), bytes);
-    if (n == 1) {
-        for (int i = 0; i < count; i++) if (marks[i]) snprintf(said, sizeof(said), "%.100s   %s", items[i].name, items[i].note);
-    } else if (n > 1) {
-        snprintf(said, sizeof(said), "%d of %d chosen, %s", n, count, size);
-    } else {
-        snprintf(said, sizeof(said), "%d item%s%s", count, count == 1 ? "" : "s", cut_more ? ". There are more, which do not show" : "");
+    int n = marked(), files = 0;
+    for (int i = 0; i < count; i++) if (marks[i] && !items[i].folder) {
+        bytes += items[i].size;
+        files++;
     }
+    size_text(size, sizeof(size), bytes);
+    if (n > 0) snprintf(chosen, sizeof(chosen), "     %d item%s chosen%s%s", n, n == 1 ? "" : "s", files ? "   " : "", files ? size : "");
+    snprintf(said, sizeof(said), "%d item%s%s%s%s", count, count == 1 ? "" : "s", ui_text(&search)[0] ? " found" : "",
+             cut_more ? ". There are more, which do not show" : "", chosen);
     status.label = said;
+    b_cut.disabled = b_copy.disabled = b_trash.disabled = restore.disabled = n == 0;
+    b_rename.disabled = n != 1;
+    empty.disabled = count == 0;
+}
+
+static const char *name_of(const char *path) {
+    return strcmp(path, "/") == 0 ? "Computer" : strcmp(path, trash_dir()) == 0 ? "Trash" : strrchr(path, '/') + 1;
+}
+
+/* The same for a tab: as at the left. */
+static const char *place_name(const char *path) {
+    const char *home = getenv("HOME");
+    return home && strcmp(path, home) == 0 ? "Home" : name_of(path);
+}
+
+/* The details at the right are about what is chosen, or about the folder. */
+static void show_pane(void) {
+    char path[PATH_MAX];
+    int n = marked(), one = -1;
+    if (pane.hidden || dir[0] == '\0') return;
+    for (int i = 0; i < count && n == 1; i++) if (marks[i]) one = i;
+    if (one < 0 || !files_join(path, dir, items[one].name)) strcpy(path, dir);
+    pane_show(path, one < 0 ? place_name(dir) : NULL, n);
+}
+
+/* Something else is chosen. */
+static void chosen_changed(void) {
+    struct ui_widget *const about[] = { &status, &b_cut, &b_copy, &b_rename, &b_trash, &restore, &pane };
+    say();
+    show_pane();
+    for (size_t i = 0; i < sizeof(about) / sizeof(about[0]); i++) ui_redraw(&ui, about[i]);
 }
 
 /* Read the folder again. What was chosen stays chosen, by name; `choose` is
@@ -138,16 +244,7 @@ static void read_folder(const char *choose) {
     }
     count = 0;
     cut_more = false;
-    DIR *d = opendir(dir);
-    for (struct dirent *e; d && (e = readdir(d)) != NULL; ) {
-        if (!shows(e->d_name)) continue;
-        if (count == MOST) {
-            cut_more = true;
-            break;
-        }
-        add_item(e->d_name);
-    }
-    if (d) closedir(d);
+    look_in("", ui_text(&search), 0, now_ms() + SEARCH_MS);
     if (count > 0) qsort(items, (size_t)count, sizeof(*items), compare);
     int first = -1;
     for (int i = 0; i < count; i++) {
@@ -161,13 +258,14 @@ static void read_folder(const char *choose) {
     }
     for (int n = 0; chosen && chosen[n]; n++) free(chosen[n]);
     free(chosen);
-    ui_icons_set(&list, names, icons, notes, marks, count);
+    ui_icons_set(&list, names, icons, columns ? notes : NULL, marks, count);
     list.top = top;
     if (choose && first >= 0) ui_choose(&list, first);
     else if (list.top >= count) list.top = 0;
     list.selected = list.anchor = first;
     seen = files_look(dir);
     say();
+    show_pane();
 }
 
 /* ---- The places at the left ---------------------------------------------------------------- */
@@ -244,20 +342,59 @@ static void show_place(void) {
 
 /* ---- Going somewhere ----------------------------------------------------------------------- */
 
+static void show_tabs(void) {
+    const char *titles[TABS_MOST];
+    for (int i = 0; i < tab_count; i++) titles[i] = place_name(i == now ? dir : tabs[i].trail[tabs[i].at]);
+    tabs_show(titles, tab_count, now);
+}
+
+/* The address, as names to click on: from the user's home, or else from the place
+   we are in. */
+static void show_crumbs(void) {
+    const char *home = getenv("HOME");
+    size_t n = home ? strlen(home) : 0;
+    int from = side.selected;
+    if (n > 1 && strncmp(dir, home, n) == 0 && (dir[n] == '/' || dir[n] == '\0') && strcmp(dir, trash_dir()) != 0) {
+        for (int i = 0; i < place_count; i++) if (strcmp(places[i].path, home) == 0) from = i;
+    }
+    if (from < 0) crumbs_show(dir, 1, "Computer", "place-computer");
+    else crumbs_show(dir, strlen(places[from].path), places[from].label, places[from].icon);
+}
+
+/* The address as text, to type another one; or not any more. */
+static void edit_address(bool edit) {
+    where.hidden = !edit;
+    crumbs.hidden = edit;
+    ui_text_set(&where, dir);
+    ui_text_select(&where, 0, (int)strlen(dir));
+    ui_focus(&ui, edit ? &where : &list);
+    ui_draw(&ui);
+}
+
+static void place(void);
+
 static void show_dir(const char *choose) {
-    const char *name = strcmp(dir, "/") == 0 ? "Computer" : strcmp(dir, trash_dir()) == 0 ? "Trash" : strrchr(dir, '/') + 1;
+    static char find[80];
     char title[64];
+    bool trash = strcmp(dir, trash_dir()) == 0;
     for (int i = 0; i < count; i++) marks[i] = false;       /* of the folder before */
     list.top = 0;
+    ui_text_set(&search, "");
     read_folder(choose);
     find_places();
     show_place();
-    ui_text_set(&where, dir);
-    back.disabled = trail_at == 0;
-    forward.disabled = trail_at == trail_end;
+    where.hidden = true;
+    crumbs.hidden = false;
+    show_crumbs();
+    show_tabs();
+    snprintf(title, sizeof(title), "%s", name_of(dir));
+    snprintf(find, sizeof(find), "Search %.60s", place_name(dir));
+    search.label = find;
+    back.disabled = tabs[now].at == 0;
+    forward.disabled = tabs[now].at == tabs[now].end;
     up.disabled = strcmp(dir, "/") == 0;
-    snprintf(title, sizeof(title), "%s", name);
     window_title(ui.window, title);
+    if (trash == empty.hidden) place();             /* the trash has other buttons */
     ui_draw(&ui);
 }
 
@@ -275,28 +412,87 @@ static bool can_go(const char *path, char *real) {
 }
 
 static void go_to(const char *path, const char *choose) {
-    char real[PATH_MAX];
-    if (!can_go(path, real)) return;
-    if (strcmp(real, dir) != 0 && dir[0]) {
-        if (trail_at == HISTORY - 1) {          /* the oldest is forgotten */
-            memmove(trail[0], trail[1], sizeof(trail) - sizeof(trail[0]));
-            trail_at--;
+    char real[PATH_MAX], *copy;
+    struct tab *t = &tabs[now];
+    if (!can_go(path, real) || (copy = strdup(real)) == NULL) return;
+    if (dir[0] && strcmp(real, dir) != 0) {
+        if (t->at == HISTORY - 1) {             /* the oldest is forgotten */
+            free(t->trail[0]);
+            memmove(&t->trail[0], &t->trail[1], sizeof(t->trail) - sizeof(t->trail[0]));
+            t->trail[t->at--] = NULL;
         }
-        strcpy(trail[trail_at], dir);
-        trail_end = ++trail_at;
+        t->end = ++t->at;
     }
+    free(t->trail[t->at]);
+    t->trail[t->at] = copy;
     strcpy(dir, real);
-    strcpy(trail[trail_at], dir);
     show_dir(choose);
 }
 
 static void go_along(int by) {
     char real[PATH_MAX];
-    int to = trail_at + by;
-    if (to < 0 || to > trail_end || !can_go(trail[to], real)) return;
-    trail_at = to;
+    struct tab *t = &tabs[now];
+    int to = t->at + by;
+    if (to < 0 || to > t->end || !can_go(t->trail[to], real)) return;
+    t->at = to;
     strcpy(dir, real);
     show_dir(NULL);
+}
+
+/* Go to the folder, or if it has gone to the nearest one above. */
+static void go_near(const char *path) {
+    char above[PATH_MAX];
+    strcpy(above, path);
+    while (access(above, F_OK) < 0) {
+        char *slash = strrchr(above, '/');
+        slash[slash == above] = '\0';
+    }
+    go_to(above, NULL);
+}
+
+/* ---- Tabs ------------------------------------------------------------------------------------ */
+
+static void leave_tab(void) {
+    free(tabs[now].chosen);
+    tabs[now].chosen = list.selected >= 0 && marks[list.selected] ? strdup(items[list.selected].name) : NULL;
+}
+
+/* Show tab `i`, wherever `dir` was until now. */
+static void enter_tab(int i) {
+    now = i;
+    strcpy(dir, tabs[i].trail[tabs[i].at]);
+    if (access(dir, F_OK) < 0) go_near(dir);
+    else show_dir(tabs[i].chosen);
+}
+
+static void choose_tab(int i) {
+    if (i == now || i < 0 || i >= tab_count) return;
+    leave_tab();
+    enter_tab(i);
+}
+
+static void new_tab(const char *path) {
+    char real[PATH_MAX], *copy;
+    if (tab_count == TABS_MOST || !can_go(path, real) || (copy = strdup(real)) == NULL) return;
+    leave_tab();
+    tabs[tab_count] = (struct tab){ .trail = { copy } };
+    enter_tab(tab_count++);
+}
+
+static void close_tab(int i) {
+    for (int n = 0; n < HISTORY; n++) free(tabs[i].trail[n]);
+    free(tabs[i].chosen);
+    memmove(&tabs[i], &tabs[i + 1], (size_t)(tab_count - i - 1) * sizeof(tabs[0]));
+    tabs[--tab_count] = (struct tab){ 0 };
+    done = tab_count == 0;
+    if (done) return;
+    if (i == now) {
+        enter_tab(i < tab_count ? i : tab_count - 1);
+        return;
+    }
+    if (i < now) now--;
+    show_tabs();
+    ui_redraw(&ui, &tab_strip);
 }
 
 static void go_up(void) {
@@ -311,12 +507,21 @@ static void go_up(void) {
 
 /* ---- Doing something with files --------------------------------------------------------------- */
 
+/* Is it in a folder that is chosen too? What a search finds can be. */
+static bool goes_along(int item) {
+    for (int i = 0; i < count && strchr(items[item].name, '/'); i++) {
+        size_t n = strlen(items[i].name);
+        if (marks[i] && items[i].folder && strncmp(items[i].name, items[item].name, n) == 0 && items[item].name[n] == '/') return true;
+    }
+    return false;
+}
+
 /* The chosen ones' paths: `*n` of them. free_paths them. */
 static char **chosen_paths(int *n) {
     char path[PATH_MAX], **paths = calloc((size_t)count + 1, sizeof(*paths));
     *n = 0;
     for (int i = 0; paths && i < count; i++) {
-        if (!marks[i] || !files_join(path, dir, items[i].name) || (paths[*n] = strdup(path)) == NULL) continue;
+        if (!marks[i] || goes_along(i) || !files_join(path, dir, items[i].name) || (paths[*n] = strdup(path)) == NULL) continue;
         ++*n;
     }
     return paths;
@@ -361,6 +566,19 @@ static char *lines_of(char *const *paths) {
 static void refresh(const char *choose) {
     read_folder(choose);
     ui_draw(&ui);
+}
+
+/* Their paths as text, in quotes: for a terminal or a letter, not to paste files. */
+static void copy_paths(void) {
+    int n;
+    size_t size = 1, used = 0;
+    char **paths = chosen_paths(&n);
+    for (int i = 0; i < n; i++) size += strlen(paths[i]) + 3;
+    char *text = malloc(size);
+    for (int i = 0; text && i < n; i++) used += (size_t)snprintf(text + used, size - used, "%s\"%s\"", i ? "\n" : "", paths[i]);
+    if (n > 0 && text) clipboard_copy(ui.window, text, used);
+    free(text);
+    free_paths(paths);
 }
 
 static void take(bool moving) {
@@ -446,7 +664,7 @@ static void restore_chosen(void) {
 static void select_all(void) {
     for (int i = 0; i < count; i++) marks[i] = true;
     if (list.selected < 0 && count > 0) list.selected = list.anchor = 0;
-    say();
+    chosen_changed();
     ui_draw(&ui);
 }
 
@@ -473,13 +691,16 @@ static void rename_chosen(void) {
     char name[UI_TEXT_MAX], from[PATH_MAX], to[PATH_MAX];
     struct stat st;
     int i = list.selected;
-    if (i < 0 || marked() != 1 || strlen(items[i].name) >= sizeof(name) || !files_join(from, dir, items[i].name)) return;
-    strcpy(name, items[i].name);
-    if (!dialog_input(&ui, "Rename", "A new name:", name, sizeof(name)) || strcmp(name, items[i].name) == 0 || !good_name(name)) return;
-    if (!files_join(to, dir, name)) errno = ENAMETOOLONG;
+    if (i < 0 || marked() != 1 || !files_join(from, dir, items[i].name)) return;
+    const char *old = strrchr(from, '/') + 1;               /* a search also shows what is in other folders */
+    if (strlen(old) >= sizeof(name)) return;
+    strcpy(name, old);
+    if (!dialog_input(&ui, "Rename", "A new name:", name, sizeof(name)) || strcmp(name, old) == 0 || !good_name(name)) return;
+    int before = (int)(old - from);
+    if (snprintf(to, sizeof(to), "%.*s%s", before, from, name) >= (int)sizeof(to)) errno = ENAMETOOLONG;
     else if (lstat(to, &st) == 0) errno = EEXIST;
     else if (rename(from, to) == 0) {
-        refresh(name);
+        refresh(to + strlen(dir) + (dir[1] != '\0'));
         return;
     }
     dialog_message(&ui, "Not renamed", strerror(errno));
@@ -523,87 +744,256 @@ static void open_chosen(void) {
 
 /* ---- Menus ------------------------------------------------------------------------------------ */
 
-static struct ui_menu menu;
+static struct ui_menu menu, beside[3];  /* the open one, and what its items open */
 static struct app_info openers[UI_MENU_ITEMS];
+static int over_place;                  /* the place at the left that the menu is about */
 
-static void menu_add(const char *text, int id) {
-    if (menu.count == UI_MENU_ITEMS) return;
-    menu.items[menu.count] = text;
-    menu.ids[menu.count++] = id;
+static int add_to(struct ui_menu *m, const char *text, int id, const char *icon, const char *keys) {
+    if (m->count == UI_MENU_ITEMS) return 0;
+    m->items[m->count] = text;
+    m->ids[m->count] = id;
+    m->icons[m->count] = icon;
+    m->keys[m->count] = keys;
+    return m->count++;
+}
+
+static void menu_add(const char *text, int id, const char *icon, const char *keys) {
+    add_to(&menu, text, id, icon, keys);
+}
+
+static void menu_line(void) {           /* before the next one */
+    if (menu.count > 0 && menu.count < UI_MENU_ITEMS) menu.lines[menu.count] = true;
+}
+
+static void menu_beside(const char *text, const char *icon, const struct ui_menu *sub) {
+    int i = add_to(&menu, text, 0, icon, NULL);
+    menu.subs[i] = sub;
+}
+
+static void tick_to(struct ui_menu *m, const char *text, int id, bool on) {
+    int i = add_to(m, text, id, NULL, NULL);
+    m->ticks[i] = on;
+}
+
+static struct ui_menu new_menu(void) {
+    return (struct ui_menu){ .title = "", .roomy = true };
+}
+
+static void sort_to(struct ui_menu *m) {
+    *m = new_menu();
+    for (int i = 0; i < SORTS; i++) tick_to(m, sort_names[i], BY + i, order == i);
+    m->lines[m->count] = true;
+    tick_to(m, "Ascending", UPWARDS, !backwards);
+    tick_to(m, "Descending", DOWNWARDS, backwards);
+}
+
+static void view_to(struct ui_menu *m) {
+    *m = new_menu();
+    tick_to(m, "Large icons", AS_ICONS, list.view == UI_VIEW_GRID);
+    tick_to(m, "Details", AS_ROWS, list.view == UI_VIEW_ROWS);
+    m->lines[m->count] = true;
+    tick_to(m, "Details pane", PANE, pane_on);
+    tick_to(m, "Hidden files", HIDDEN, hidden_too);
+}
+
+static void new_to(struct ui_menu *m) {
+    *m = new_menu();
+    add_to(m, "Folder", NEW_FOLDER, "folder", "Ctrl+N");
+    add_to(m, "Text file", NEW_FILE, "file-text", NULL);
 }
 
 static bool always;                     /* the app that is picked opens every file of this kind */
 
 /* The apps that open what is chosen. The last line shows them again, to pick one for
    every such file from now on. */
-static void menu_open_with(bool for_always) {
+static void open_with_to(struct ui_menu *m, bool for_always) {
     static char line[80];           /* the menu keeps no copy */
     char path[PATH_MAX], kind[APP_KIND_MAX];
     struct app_info chosen;
     int installed, i = list.selected;
+    *m = new_menu();
     if (i < 0 || !files_join(path, dir, items[i].name)) return;
     struct app_info *all = apps_installed(&installed);
-    menu.count = 0;
     always = for_always;
-    for (int a = 0; a < installed && menu.count < UI_MENU_ITEMS - 1; a++) {
+    for (int a = 0; a < installed && m->count < UI_MENU_ITEMS - 1; a++) {
         if (apps_opens(&all[a], path) == 0) continue;
-        openers[menu.count] = all[a];
-        menu_add(openers[menu.count].title, WITH + menu.count);
+        openers[m->count] = all[a];
+        add_to(m, openers[m->count].title, WITH + m->count, openers[m->count].name, NULL);
     }
     free(all);
     apps_kind(path, kind);
-    if (menu.count > 0 && kind[0] && !always) {
+    if (m->count > 0 && kind[0] && !always) {
         bool text = strcmp(kind, "text") == 0, have = apps_chosen(kind, &chosen);
         const char *what = text ? "other text" : kind;
         if (have) snprintf(line, sizeof(line), "%s: always %s. Change...", what, chosen.title);
         else snprintf(line, sizeof(line), "%s: always with...", what);
-        menu_add(line, ALWAYS_WITH);
+        m->lines[m->count] = true;
+        add_to(m, line, ALWAYS_WITH, NULL, NULL);
     }
-    if (menu.count == 0) dialog_message(&ui, "Open with", "No app opens this.");
-    else ui_popup(&ui, &menu);
+    if (m->count == 0) m->dim[add_to(m, "No app opens this", 0, NULL, NULL)] = true;
+}
+
+/* For what is chosen: one of them is `item`. */
+static void menu_for_item(int item) {
+    int n = marked();
+    if (strcmp(dir, trash_dir()) == 0) {
+        menu_add("Put back", RESTORE, "do-back", NULL);
+        menu_add("Delete for ever...", DELETE, "place-trash", "Delete");
+        menu_line();
+        menu_add("Properties", PROPERTIES, "do-properties", "Alt+Enter");
+        return;
+    }
+    menu.strip = 4;
+    menu_add("Cut", CUT, "do-cut", NULL);
+    menu_add("Copy", COPY, "do-copy", NULL);
+    menu_add("Rename", RENAME, "do-rename", NULL);
+    menu_add("Delete", TRASH, "place-trash", NULL);
+    menu.dim[2] = n != 1;
+    if (n == 1) menu_add("Open", OPEN, "do-open", "Enter");
+    if (n == 1 && items[item].folder) {
+        menu_add("Open in a new tab", NEW_TAB, "do-tab", NULL);
+        menu_add("Open in a new window", NEW_WINDOW, "do-window", NULL);
+    } else if (n == 1) {
+        open_with_to(&beside[0], false);
+        menu_beside("Open with", "apps", &beside[0]);
+    }
+    menu_line();
+    menu_add("Copy as path", COPY_PATH, "do-path", "Ctrl+Shift+C");
+    if (n == 1 && items[item].folder) menu_add("Open a terminal here", TERMINAL, "terminal", NULL);
+    menu_line();
+    menu_add("Delete for ever...", DELETE, "place-trash", "Shift+Delete");
+    menu_add("Properties", PROPERTIES, "do-properties", "Alt+Enter");
+}
+
+/* For the folder that shows. */
+static void menu_for_folder(void) {
+    bool trash = strcmp(dir, trash_dir()) == 0;
+    view_to(&beside[0]);
+    sort_to(&beside[1]);
+    new_to(&beside[2]);
+    menu_beside("View", "view-grid", &beside[0]);
+    menu_beside("Sort by", "do-sort", &beside[1]);
+    menu_add("Refresh", REFRESH, "do-refresh", NULL);
+    menu_line();
+    if (trash) {
+        menu.dim[menu.count] = count == 0;
+        menu_add("Empty the trash...", EMPTY_TRASH, "place-trash", NULL);
+    } else {
+        menu_add("Paste", PASTE, "do-paste", "Ctrl+V");
+        menu_beside("New", "do-new", &beside[2]);
+    }
+    menu_add("Select all", SELECT_ALL, "do-all", "Ctrl+A");
+    menu_line();
+    if (!trash) menu_add("Open a terminal here", TERMINAL, "terminal", NULL);
+    menu_add("Properties", PROPERTIES, "do-properties", "Alt+Enter");
 }
 
 static void show_menu(int item) {
-    bool trash = strcmp(dir, trash_dir()) == 0;
-    int n = marked();
-    menu.count = 0;
-    if (item >= 0 && trash) {
-        menu_add("Put back", RESTORE);
-        menu_add("Delete for ever...", DELETE);
-        menu_add("Properties", PROPERTIES);
-    } else if (item >= 0) {
-        if (n == 1) menu_add("Open", OPEN);
-        if (n == 1 && items[item].folder) menu_add("Open in a new window", NEW_WINDOW);
-        if (n == 1 && !items[item].folder) menu_add("Open with...", OPEN_WITH);
-        menu_add("Cut", CUT);
-        menu_add("Copy", COPY);
-        if (n == 1) menu_add("Rename...", RENAME);
-        menu_add("Move to the trash", TRASH);
-        menu_add("Delete for ever...", DELETE);
-        menu_add("Properties", PROPERTIES);
-    } else {
-        if (trash) menu_add("Empty the trash...", EMPTY_TRASH);
-        if (!trash) menu_add("New folder...", NEW_FOLDER);
-        if (!trash) menu_add("New text file...", NEW_FILE);
-        if (!trash) menu_add("Paste", PASTE);
-        menu_add("Select all", SELECT_ALL);
-        menu_add(hidden_too ? "Hide hidden files" : "Show hidden files", HIDDEN);
-        menu_add("Sort by name", BY_NAME);
-        menu_add("Sort by date", BY_DATE);
-        menu_add("Sort by size", BY_SIZE);
-        if (!trash) menu_add("Open a terminal here", TERMINAL);
-        menu_add("Properties", PROPERTIES);
-    }
+    menu = new_menu();
+    if (item >= 0) menu_for_item(item);
+    else menu_for_folder();
     ui_popup(&ui, &menu);
+}
+
+/* For a place at the left, which is not gone to by that. */
+static void show_place_menu(int i) {
+    show_place();
+    if (i < 0) {
+        ui_redraw(&ui, &side);
+        return;
+    }
+    over_place = i;
+    menu = new_menu();
+    menu_add("Open", PLACE_OPEN, "do-open", NULL);
+    menu_add("Open in a new tab", PLACE_TAB, "do-tab", NULL);
+    menu_add("Open in a new window", PLACE_WINDOW, "do-window", NULL);
+    ui_popup(&ui, &menu);
+}
+
+/* A button of the bar that has a menu. False: it has none. */
+static bool show_button_menu(const struct ui_widget *w) {
+    menu = new_menu();
+    if (w == &add) new_to(&menu);
+    else if (w == &sort) sort_to(&menu);
+    else if (w == &view) view_to(&menu);
+    else if (w == &more) {
+        bool trash = strcmp(dir, trash_dir()) == 0;
+        menu_add("New tab", NEW_TAB, "do-tab", "Ctrl+T");
+        menu_add("New window", NEW_WINDOW, "do-window", NULL);
+        menu_line();
+        menu_add("Select all", SELECT_ALL, "do-all", "Ctrl+A");
+        menu.dim[menu.count] = marked() == 0;
+        menu_add("Copy as path", COPY_PATH, "do-path", "Ctrl+Shift+C");
+        menu_line();
+        if (!trash) menu_add("Open a terminal here", TERMINAL, "terminal", NULL);
+        menu_add("Properties", PROPERTIES, "do-properties", "Alt+Enter");
+    } else {
+        return false;
+    }
+    ui_popup_under(&ui, &menu, w);
+    return true;
+}
+
+/* ---- How it looks, which the next window remembers --------------------------------------------- */
+
+static void set_view(enum ui_view how) {
+    list.view = how;
+    app_setting_set("view", how == UI_VIEW_GRID ? "icons" : "details");
+    place();
+}
+
+static void set_pane(bool on) {
+    pane_on = on;
+    app_setting_set("pane", on ? "on" : "off");
+    place();
+}
+
+static void set_hidden(bool on) {
+    hidden_too = on;
+    app_setting_set("hidden", on ? "on" : "off");
+    refresh(NULL);
+}
+
+static void read_settings(void) {
+    char value[APP_SETTING_MAX];
+    if (app_setting_get("view", value, sizeof(value)) && strcmp(value, "icons") == 0) list.view = UI_VIEW_GRID;
+    pane_on = app_setting_get("pane", value, sizeof(value)) && strcmp(value, "on") == 0;
+    hidden_too = app_setting_get("hidden", value, sizeof(value)) && strcmp(value, "on") == 0;
+}
+
+/* The same again turns it around. */
+static void sort_by(int by) {
+    if (by == order) backwards = !backwards;
+    else backwards = by == SORT_DATE || by == SORT_SIZE;
+    order = by;
+    refresh(NULL);
+}
+
+/* The chosen folder, or the one that shows. */
+static const char *folder_meant(char *path) {
+    int i = list.selected;
+    if (marked() == 1 && i >= 0 && items[i].folder && files_join(path, dir, items[i].name)) return path;
+    return dir;
 }
 
 static void do_it(int id) {
     char path[PATH_MAX];
     switch (id) {
     case OPEN:        open_chosen(); break;
-    case OPEN_WITH:   menu_open_with(false); break;
-    case ALWAYS_WITH: menu_open_with(true); break;
-    case NEW_WINDOW:  if (files_join(path, dir, items[list.selected].name)) open_window(path); break;
+    case ALWAYS_WITH:                           /* the same apps again, in the same place */
+        open_with_to(&menu, true);
+        ui_popup(&ui, &menu);
+        break;
+    case NEW_WINDOW:  open_window(folder_meant(path)); break;
+    case NEW_TAB:     new_tab(folder_meant(path)); break;
+    case PLACE_OPEN:  go_to(places[over_place].path, NULL); break;
+    case PLACE_TAB:   new_tab(places[over_place].path); break;
+    case PLACE_WINDOW: open_window(places[over_place].path); break;
+    case COPY_PATH:   copy_paths(); break;
+    case REFRESH:     refresh(NULL); break;
+    case AS_ICONS:    set_view(UI_VIEW_GRID); break;
+    case AS_ROWS:     set_view(UI_VIEW_ROWS); break;
+    case PANE:        set_pane(!pane_on); break;
     case CUT:         take(true); break;
     case COPY:        take(false); break;
     case PASTE:       clipboard_ask(ui.window); break;      /* UI_PASTED comes */
@@ -614,13 +1004,21 @@ static void do_it(int id) {
     case NEW_FOLDER:  make_new(true); break;
     case NEW_FILE:    make_new(false); break;
     case SELECT_ALL:  select_all(); break;
-    case TERMINAL:    open_terminal(dir); break;
+    case TERMINAL:    open_terminal(folder_meant(path)); break;
     case RESTORE:     restore_chosen(); break;
-    case EMPTY_TRASH: select_all(); remove_chosen(true); break;
-    case HIDDEN:      hidden_too = !hidden_too; refresh(NULL); break;
-    case BY_NAME: case BY_DATE: case BY_SIZE:
-        order = id;
+    case EMPTY_TRASH:
+        ui_text_set(&search, "");               /* all of it, not only what a search found */
+        read_folder(NULL);
+        select_all();
+        remove_chosen(true);
+        break;
+    case HIDDEN:      set_hidden(!hidden_too); break;
+    case UPWARDS: case DOWNWARDS:
+        backwards = id == DOWNWARDS;
         refresh(NULL);
+        break;
+    case BY + SORT_NAME: case BY + SORT_DATE: case BY + SORT_KIND: case BY + SORT_SIZE:
+        if (order != id - BY) sort_by(id - BY);
         break;
     default:
         if (id >= WITH && id < WITH + UI_MENU_ITEMS && list.selected >= 0 && files_join(path, dir, items[list.selected].name)) {
@@ -636,18 +1034,26 @@ static void press_key(int key, int modifiers) {
     if (key == '\b') go_up();
     else if (key == KEY_LEFT && (modifiers & INPUT_ALT)) go_along(-1);
     else if (key == KEY_RIGHT && (modifiers & INPUT_ALT)) go_along(1);
+    else if (key == KEY_UP && (modifiers & INPUT_ALT)) go_up();
+    else if (key == '\n' && (modifiers & INPUT_ALT)) show_properties();
     else if (key == KEY_DELETE) remove_chosen(modifiers & INPUT_SHIFT);
+    else if (key == CTRL('C') && (modifiers & INPUT_SHIFT)) copy_paths();
     else if (key == CTRL('C')) take(false);
     else if (key == CTRL('X')) take(true);
     else if (key == CTRL('V')) do_it(PASTE);
     else if (key == CTRL('R')) rename_chosen();
     else if (key == CTRL('N')) make_new(true);
-    else if (key == CTRL('L')) {
-        where.anchor = 0;
-        where.cursor = (int)strlen(where.text);
-        ui_focus(&ui, &where);
-        ui_redraw(&ui, &where);
-    }
+    else if (key == CTRL('T')) new_tab(dir);
+    else if (key == CTRL('W')) close_tab(now);
+    else if (key == '\t' && (modifiers & INPUT_CTRL)) choose_tab((now + (modifiers & INPUT_SHIFT ? tab_count - 1 : 1)) % tab_count);
+    else if (key == CTRL('F')) ui_focus(&ui, &search);
+    else if (key == CTRL('L')) edit_address(true);
+}
+
+/* Look for what was typed; or with nothing there, show the folder again. */
+static void find_typed(void) {
+    list.top = 0;
+    refresh(NULL);
 }
 
 /* ---- Dragging ---------------------------------------------------------------------------------- */
@@ -685,41 +1091,74 @@ static void drop_in(const struct ui_action *a) {
 
 /* ---- The window ---------------------------------------------------------------------------------- */
 
-static void place(void) {
-    int left = SIDE_W + PAD, right = ui.width - PAD;
-    ui_place(&back, PAD, PAD, 32, 28);
-    ui_place(&forward, PAD + 34, PAD, 32, 28);
-    ui_place(&up, PAD + 68, PAD, 32, 28);
-    ui_place(&view, right - 32, PAD, 32, 28);
-    ui_place(&add, right - 66, PAD, 32, 28);
-    ui_place(&where, left, PAD, right - 74 - left, 28);
-    ui_place(&side, 4, TOP_H, SIDE_W, ui.height - TOP_H - PAD);
-    ui_place(&list, left, TOP_H, right - left, ui.height - TOP_H - LOW_H);
-    ui_place(&status, left + 4, ui.height - LOW_H + 2, right - left - 8, LOW_H - 4);
-    list.top = 0;
-    if (list.selected >= 0 && marked() == 1) ui_choose(&list, list.selected);
-    ui_draw(&ui);
+/* The buttons of the bar, from the left; those that `show` does not name go away. */
+static int place_button(struct ui_widget *w, int x, int width, bool show) {
+    w->hidden = !show;
+    if (!show) return x;
+    ui_place(w, x, DO_Y, width, BUTTON_H);
+    return x + width + 4;
 }
 
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+static void place(void) {
+    bool trash = strcmp(dir, trash_dir()) == 0, narrow = ui.width < 640;
+    int right = ui.width - PAD, low = ui.height - LOW_H;
+    side.hidden = beside_side.hidden = ui.width < 480;
+    pane.hidden = !pane_on || ui.width < 720;
+    search.hidden = narrow;
+    int left = side.hidden ? PAD : SIDE_W + PAD, list_right = pane.hidden ? right : right - PANE_W;
+
+    ui_place(&tab_strip, 0, 0, ui.width, TABS_H);
+    ui_place(&back, PAD, GO_Y, 32, BUTTON_H);
+    ui_place(&forward, PAD + 34, GO_Y, 32, BUTTON_H);
+    ui_place(&up, PAD + 68, GO_Y, 32, BUTTON_H);
+    ui_place(&again, PAD + 102, GO_Y, 32, BUTTON_H);
+    int address = PAD + 140, end = narrow ? right : right - 218;
+    ui_place(&where, address, GO_Y, end - address, BUTTON_H);
+    ui_place(&crumbs, address, GO_Y, end - address, BUTTON_H);
+    ui_place(&search, right - 210, GO_Y, 210, BUTTON_H);
+
+    int x = place_button(&add, PAD, 82, !trash);
+    x = place_button(&empty, x, 150, trash);
+    x = place_button(&restore, x, 92, trash);
+    struct ui_widget *const icons_of[] = { &b_cut, &b_copy, &b_paste, &b_rename, &b_trash };
+    for (size_t i = 0; i < sizeof(icons_of) / sizeof(icons_of[0]); i++) x = place_button(icons_of[i], x, 34, !trash);
+    x = place_button(&sort, x + 6, 84, ui.width >= 480);
+    x = place_button(&view, x, 86, ui.width >= 480);
+    place_button(&more, x, 34, true);
+    place_button(&b_pane, right - 90, 90, ui.width >= 720);
+    b_pane.value = pane_on;
+    ui_place(&under_bar, 0, TOP_H - 3, ui.width, 1);
+
+    bool rows = list.view == UI_VIEW_ROWS;
+    int top = rows ? TOP_H + HEADS_H : TOP_H + 2;
+    view.icon = rows ? "view-rows" : "view-grid";
+    as_rows.value = rows;
+    as_icons.value = !rows;
+    heads.hidden = !rows;
+    ui_place(&side, 4, TOP_H + 2, SIDE_W - 6, low - TOP_H - 4);
+    ui_place(&beside_side, SIDE_W + 2, TOP_H - 2, 1, low - TOP_H + 2);
+    ui_place(&heads, left, TOP_H, list_right - left, HEADS_H);
+    ui_place(&list, left, top, list_right - left, low - top - 2);
+    ui_place(&pane, list_right + 6, TOP_H + 4, PANE_W - 6, low - TOP_H - 10);
+    ui_place(&over_status, 0, low, ui.width, 1);
+    ui_place(&status, PAD + 6, low + 3, right - 90 - PAD, LOW_H - 5);
+    ui_place(&as_rows, right - 60, low + 3, 28, LOW_H - 5);
+    ui_place(&as_icons, right - 30, low + 3, 28, LOW_H - 5);
+
+    columns = list.w >= 640 ? SORTS - 1 : list.w >= 330 ? 1 : 0;
+    list.notes = columns ? notes : NULL;
+    list.notes_w = columns * NOTE_W;
+    for (int i = 0; i < count; i++) write_note(&items[i]);
+    list.top = 0;
+    if (list.selected >= 0 && marked() == 1) ui_choose(&list, list.selected);
+    show_pane();
+    ui_draw(&ui);
 }
 
 /* Another program may have changed what is in the folder. */
 static void look_again(void) {
-    char above[PATH_MAX];
-    if (access(dir, F_OK) < 0) {                /* the folder has gone: the nearest one above */
-        strcpy(above, dir);
-        while (access(above, F_OK) < 0) {
-            char *slash = strrchr(above, '/');
-            slash[slash == above] = '\0';
-        }
-        go_to(above, NULL);
-    } else if (files_look(dir) != seen) {
-        refresh(NULL);
-    }
+    if (access(dir, F_OK) < 0) go_near(dir);
+    else if (files_look(dir) != seen) refresh(NULL);
     if (disks_changed()) {
         find_places();
         show_place();
@@ -727,18 +1166,66 @@ static void look_again(void) {
     }
 }
 
+/* A click on one of the parts that bars.c draws. */
+static void click_drawing(const struct ui_action *a) {
+    if (a->widget == &tab_strip) {
+        bool close;
+        int i = tabs_at(a->x, &close);
+        if (i == tab_count) new_tab(getenv("HOME") ? getenv("HOME") : "/");
+        else if (i >= 0 && close) close_tab(i);
+        else choose_tab(i);
+    } else if (a->widget == &heads) {
+        int by = heads_at(a->x);
+        if (by >= 0) sort_by(by);
+    } else if (a->widget == &crumbs) {
+        char path[PATH_MAX];
+        size_t n = crumbs_at(a->x);
+        if (n == 0) {
+            edit_address(true);
+            return;
+        }
+        snprintf(path, sizeof(path), "%.*s", (int)n, dir);
+        if (strcmp(path, dir) != 0) go_to(path, NULL);
+    }
+}
+
+static void click_button(const struct ui_widget *w) {
+    if (w == &back) go_along(-1);
+    else if (w == &forward) go_along(1);
+    else if (w == &up) go_up();
+    else if (w == &again) refresh(NULL);
+    else if (w == &b_cut) take(true);
+    else if (w == &b_copy) take(false);
+    else if (w == &b_paste) do_it(PASTE);
+    else if (w == &b_rename) rename_chosen();
+    else if (w == &b_trash) remove_chosen(false);
+    else if (w == &restore) restore_chosen();
+    else if (w == &empty) do_it(EMPTY_TRASH);
+    else if (w == &b_pane) set_pane(!pane_on);
+    else if (w == &as_rows) set_view(UI_VIEW_ROWS);
+    else if (w == &as_icons) set_view(UI_VIEW_GRID);
+}
+
 int main(int argc, char **argv) {
     const char *home = getenv("HOME");
     char start[PATH_MAX];
     struct stat st;
-    if (ui_open(&ui, "Files", 760, 480, WINDOW_RESIZABLE) < 0) {
+    if (ui_open(&ui, "Files", 920, 560, WINDOW_RESIZABLE) < 0) {
         fprintf(stderr, "filemanager: no desktop\n");
         return 1;
     }
-    struct ui_widget *all[] = { &list, &side, &back, &forward, &up, &where, &add, &view, &status };
+    struct ui_widget *all[] = { &list, &side, &tab_strip, &back, &forward, &up, &again, &crumbs, &where, &search, &add, &empty, &restore,
+                                &b_cut, &b_copy, &b_paste, &b_rename, &b_trash, &sort, &view, &more, &b_pane, &heads, &pane, &status,
+                                &as_rows, &as_icons, &under_bar, &beside_side, &over_status };
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) ui_add(&ui, all[i]);
-    list.draggable = true;
+    list.draggable = list.bare = true;
     list.drops = side.drops = DRAG_FILES;
+    where.hidden = true;
+    pane.disabled = under_bar.disabled = beside_side.disabled = over_status.disabled = true;    /* only to look at */
+    search.icon = "do-find";
+    heads_show(&list, &order, &backwards, &columns);
+    tab_count = 1;
+    read_settings();
     snprintf(start, sizeof(start), "%s", argc > 1 ? argv[1] : home && access(home, R_OK) == 0 ? home : "/");
     place();
     char *name = NULL;
@@ -746,41 +1233,56 @@ int main(int argc, char **argv) {
     go_to(name && start[0] == '\0' ? "/" : name || access(start, F_OK) == 0 ? start : "/", name);
     if (dir[0] == '\0') go_to("/", NULL);
 
-    int64_t looked = now_ms();
-    for (;;) {
-        struct ui_action a = ui_wait(&ui, LOOK_MS);
+    int64_t looked = now_ms(), typed = 0;       /* typed: when a search was, that still has to start; or 0 */
+    while (!done) {
+        struct ui_action a = ui_wait(&ui, typed ? TYPING_MS : LOOK_MS);
         if (a.kind == UI_CLOSED) break;
         if (a.kind == UI_RESIZED) place();
-        if (a.kind == UI_CLICKED && a.widget == &back) go_along(-1);
-        if (a.kind == UI_CLICKED && a.widget == &forward) go_along(1);
-        if (a.kind == UI_CLICKED && a.widget == &up) go_up();
-        if (a.kind == UI_CLICKED && a.widget == &add) make_new(true);
-        if (a.kind == UI_CLICKED && a.widget == &view) {
-            list.view = list.view == UI_VIEW_GRID ? UI_VIEW_ROWS : UI_VIEW_GRID;
-            view.icon = list.view == UI_VIEW_GRID ? "view-rows" : "view-grid";
-            place();
-        }
+        if (a.kind == UI_CLICKED && a.widget->kind == UI_DRAWING) click_drawing(&a);
+        if (a.kind == UI_CLICKED && a.widget->kind == UI_BUTTON && !show_button_menu(a.widget)) click_button(a.widget);
+        if (done) break;
+        if (a.kind == UI_CLICKED && ui.open_menu < 0 && where.hidden) ui_focus(&ui, &list);     /* the keys go on there */
         if (a.kind == UI_ENTERED && a.widget == &where) {
-            go_to(ui_text(&where), NULL);
+            char to[PATH_MAX];
+            snprintf(to, sizeof(to), "%s", ui_text(&where));
+            edit_address(false);
+            go_to(to, NULL);
+        }
+        if (!where.hidden && (ui.focus < 0 || ui.widgets[ui.focus] != &where)) {      /* it lost the keys, */
+            where.hidden = true;
+            crumbs.hidden = false;
+            ui_draw(&ui);
+        }
+        if (a.kind == UI_KEY && a.widget == &where && a.key == 27) edit_address(false);
+        if (a.kind == UI_CHANGED && a.widget == &search) typed = now_ms();
+        if (a.kind == UI_KEY && a.widget == &search && a.key == 27) {
+            ui_text_set(&search, "");
             ui_focus(&ui, &list);
+            typed = 1;
         }
-        if (a.kind == UI_SELECTED && a.widget == &list) {
-            say();
-            ui_redraw(&ui, &status);
+        if (a.kind == UI_ENTERED && a.widget == &search) {
+            ui_focus(&ui, &list);
+            typed = 1;
         }
+        if (typed && now_ms() - typed >= TYPING_MS) {
+            typed = 0;
+            find_typed();
+        }
+        if (a.kind == UI_SELECTED && a.widget == &list) chosen_changed();
         if ((a.kind == UI_SELECTED || a.kind == UI_OPENED) && a.widget == &side && a.id >= 0) go_to(places[a.id].path, NULL);
         if (a.kind == UI_OPENED && a.widget == &list) open_chosen();
+        if (a.kind == UI_CONTEXT && a.widget == &side) show_place_menu(a.id);
         if (a.kind == UI_CONTEXT && a.widget == &list) {
-            say();
+            chosen_changed();
             show_menu(a.id);
         }
         if (a.kind == UI_MENU) do_it(a.id);
         if (a.kind == UI_PASTED) paste();
-        if (a.kind == UI_KEY && a.widget != &where) press_key(a.key, a.modifiers);
+        if (a.kind == UI_KEY && a.widget != &where && a.widget != &search) press_key(a.key, a.modifiers);
         if (a.kind == UI_DRAGGED) drag_out();
         if (a.kind == UI_DROPPED) drop_in(&a);
         while (waitpid(-1, NULL, WNOHANG) > 0) { }          /* what we started, and has ended */
-        if (now_ms() - looked >= LOOK_MS && ui.open_menu < 0 && ui.held < 0) {
+        if (!done && now_ms() - looked >= LOOK_MS && ui.open_menu < 0 && ui.held < 0) {
             look_again();
             looked = now_ms();
         }
