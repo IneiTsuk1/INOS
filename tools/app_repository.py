@@ -8,7 +8,7 @@
                                                       write FOLDER/index, about the packages there
 
 What is signed gets the signature and a trailer (struct appsign_trailer in
-user/lib/appsign.h) behind it. The signature is over all that is before it, and
+user/lib/system/appsign.h) behind it. The signature is over all that is before it, and
 the trailer: RSA, PKCS #1 v1.5, SHA-256. OpenSSL does the signing.
 Python's standard library only."""
 import hashlib, io, os, struct, sys, tarfile, time

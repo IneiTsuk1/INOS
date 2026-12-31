@@ -1,7 +1,7 @@
 #pragma once
 #include <stdbool.h>
 
-/* The first program, /bin/init (user/init.c, docs/session.md): it starts and
+/* The first program, /bin/init (user/services/init.c, docs/session.md): it starts and
    watches everything else that runs in the background, the desktop's
    session manager too. The kernel only starts it, and asks it to close
    everything before the machine goes off. */

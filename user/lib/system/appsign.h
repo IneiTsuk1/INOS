@@ -13,7 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "sha256.h"
-#include "../../kernel/security/crypto/rsa.h"              /* one RSA for the kernel and programs */
+#include "../../../kernel/security/crypto/rsa.h"              /* one RSA for the kernel and programs */
 
 #define APPSIGN_KEYS    "/etc/app-keys"
 #define APPSIGN_KEY_END ".pub"

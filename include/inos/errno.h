@@ -1,5 +1,5 @@
 /* Error numbers. Inside the kernel a call fails by returning -E...; the
-   C library turns that into -1 with errno set (user/lib/errno.h). The
+   C library turns that into -1 with errno set (user/lib/libc/errno.h). The
    values are Linux's, so they look familiar in a debugger. */
 #pragma once
 

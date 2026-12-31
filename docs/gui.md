@@ -118,7 +118,7 @@ goes off. It knows nothing else about the desktop.
 
 ## How programs talk to the server
 
-`user/lib/display_protocol.h` is the whole protocol. One channel is one window:
+`user/lib/ui/display_protocol.h` is the whole protocol. One channel is one window:
 a program connects to `/display`, sends the title, the size and its pixels, and
 gets the window's number back. Then it sends "this part changed" or new pixels
 of another size, and receives events. Closing the channel closes the window.

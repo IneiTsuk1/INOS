@@ -1,5 +1,5 @@
 /* The desktop's panels: the icons on the wallpaper, the bar at the top, the dock,
-   the launcher and others (user/icons.c, topbar.c, dock.c, launcher.c ...). A panel is like a window (window_map,
+   the launcher and others (user/desktop/icons.c, topbar.c, dock.c, launcher.c ...). A panel is like a window (window_map,
    window_update, window_resize and window_event work on it), but it has no
    frame, and the display server puts glass under it (not under the icons). Its pixels have alpha:
    call canvas_keep_alpha first. They show from the next window_update, also

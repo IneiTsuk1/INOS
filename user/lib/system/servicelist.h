@@ -1,4 +1,4 @@
-/* /etc/services as init (user/init.c) uses it: what each line says, and
+/* /etc/services as init (user/services/init.c) uses it: what each line says, and
    which service comes before which. It starts nothing itself.
 
    One line: NAME = WHEN [OPTIONS] PROGRAM [ARGUMENTS]

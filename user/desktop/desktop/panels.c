@@ -1,6 +1,6 @@
 /* The icons on the wallpaper, the bar, the dock, the launcher, quick settings,
    the notification that pops up, and the icons' menu. Each is of a program
-   (user/icons.c, topbar.c, dock.c ...) that draws what is on it, with alpha; we
+   (user/desktop/icons.c, topbar.c, dock.c ...) that draws what is on it, with alpha; we
    put the glass under it, and decide where it is and when it gets the mouse and
    the keys. They are not in the pile of windows: the icons and the bar are below
    all of them, the others above. Without them the desktop still works, with the

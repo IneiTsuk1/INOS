@@ -231,7 +231,7 @@ static void draw_splash(const char *note) {
     const char *name = "INOS";
     int scale = screen.height >= 600 ? 6 : 3;
     int y = (screen.height - GFX_TEXT_H * scale) / 2 - GFX_TEXT_H;
-    gfx_fill(&screen, 0, 0, screen.width, screen.height, RGB(16, 24, 39));       /* Midnight, as user/lib/theme.c */
+    gfx_fill(&screen, 0, 0, screen.width, screen.height, RGB(16, 24, 39));       /* Midnight, as user/lib/ui/theme.c */
     gfx_text(&screen, (screen.width - gfx_text_width(name, scale)) / 2, y, name, RGB(237, 242, 250), scale);
     int wide = gfx_text_width(name, scale), left = (screen.width - wide) / 2;
     for (int i = 0; i < wide; i++) {            /* from Aurora Blue to Violet */

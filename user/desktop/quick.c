@@ -2,7 +2,7 @@
    animations on or off, the volume, the network's address, and the
    notifications. The button at the right of the bar opens it, and so does
    Windows+A. The mouse, or Tab and the arrows with Enter; Esc closes. The
-   desktop starts it (user/desktop/shell.c), and puts glass under it. */
+   desktop starts it (user/desktop/desktop/shell.c), and puts glass under it. */
 #include "libc.h"
 #include "audio.h"
 #include "font.h"

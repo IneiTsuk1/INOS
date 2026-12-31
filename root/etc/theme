@@ -3,5 +3,5 @@
 #   base = dark
 #   accent = #16a34a
 #   text_size = 14
-# The names of the colours are in user/lib/theme.h.
+# The names of the colours are in user/lib/ui/theme.h.
 base = light

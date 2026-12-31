@@ -32,7 +32,7 @@ enum { O_OVER = 1, O_COPY, O_RASTERIZER, O_DEPTH, O_ELEMENTS, O_NEAREST, O_LINEA
 
 #define VERTEX_BYTES 65536              /* a ring of rectangles, */
 #define RECTANGLE 64                    /* each four corners of four numbers */
-#define STEP 4                          /* the glass as user/desktop/glass.c draws it: squares of STEP pixels, */
+#define STEP 4                          /* the glass as user/desktop/desktop/glass.c draws it: squares of STEP pixels, */
 #define REACH 3                         /* each mixed with REACH on every side, twice */
 #define MARGIN 4                        /* clear cells around them, so that the blur finds nothing there */
 
@@ -116,7 +116,7 @@ static const char blur_shader[] =
 
 /* IN[0] is the pixel's place on the glass. CONST[0]: from there to its place in the cells (times xy, plus zw), at
    most CONST[1]. CONST[2]: the tint. CONST[3]: the light. CONST[4]: width, height, radius, 2 / height. The last
-   part is canvas_round_cover (user/lib/canvas.c): how much of the pixel is inside the round corners. */
+   part is canvas_round_cover (user/lib/ui/canvas.c): how much of the pixel is inside the round corners. */
 static const char glass_shader[] =
     "FRAG\nDCL IN[0], GENERIC[0], LINEAR\nDCL OUT[0], COLOR\nDCL SAMP[0]\nDCL SVIEW[0], 2D, FLOAT\n"
     "DCL CONST[0..4]\nDCL TEMP[0..2]\nIMM[0] FLT32 { 0.0, 0.5, 1.0, 0.0 }\n"

@@ -2,7 +2,7 @@
 #include "dialog.h"
 #include "poll.h"
 
-#define WRONG "Authentication failure"  /* what su says (user/su.c) */
+#define WRONG "Authentication failure"  /* what su says (user/commands/su.c) */
 
 static void send(int fd, const char *text) {
     for (size_t left = strlen(text); left > 0; ) {

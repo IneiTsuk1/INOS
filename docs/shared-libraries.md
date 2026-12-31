@@ -14,7 +14,7 @@ that stays the default:
 - A new library cannot break a program that was tested with the old one.
 
 Use shared libraries for a program that loads parts of itself while it runs. To make
-`user/NAME.c` one, add NAME to `DYNAMIC_PROGRAMS` in the Makefile.
+`user/commands/NAME.c` one, add NAME to `DYNAMIC_PROGRAMS` in the Makefile.
 
 ## In a program
 

@@ -44,7 +44,7 @@ int beep(void) {
 ```
 
 Recording is the same the other way round: `audio_open(AUDIO_RECORD, rate, channels)`, then
-`read`. `wav_open` and `wav_create` read and make WAV files; `user/play.c` and `user/record.c`
+`read`. `wav_open` and `wav_create` read and make WAV files; `user/commands/play.c` and `user/commands/record.c`
 are whole programs.
 
 - Samples are 16 bits, signed. The rate is 4000 to 192000 Hz, whatever the card can do:

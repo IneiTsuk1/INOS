@@ -70,7 +70,7 @@ is opened again.
 - **Pixels go through the display's memory**, the one that `mmap` gives. It is no picture while the card
   draws, so it needs no memory of its own, and the card can read nothing else of the program.
 - **When the card fails or is cut off**, the program gets `EIO` or `ENOTSUP`, and in any case an `INPUT_SCREEN` event. It then
-  draws everything again, in the display's memory. The desktop does (`user/desktop/card.c`).
+  draws everything again, in the display's memory. The desktop does (`user/desktop/desktop/card.c`).
 - **The desktop** keeps one picture for each window, with its frame and shadow on it, one for the wallpaper, and two for each panel. They
   are drawn by the same functions as without a card, but only when they change. Moving a window, or fading a menu,
   sends no pixels.
@@ -89,7 +89,7 @@ is opened again.
   its own pace of 60 frames a second.
 - **With 3D** (`virtio-vga-gl`) the driver sends commands of virgl, the language of QEMU's host library, which has the host's
   graphics card do them: rectangles with a picture on them, and small programs (shaders) for the blur and the glass. They do the same
-  sums as `user/desktop/glass.c`. The host says "done" also to what it could not do. So one of each kind is
+  sums as `user/desktop/desktop/glass.c`. The host says "done" also to what it could not do. So one of each kind is
   drawn first and read back; if a colour is wrong, the log says so and the CPU draws.
 - **If the 3D card is cut off** while it shows the desktop, its screen stays as it is.
 - **Before each reset the card is told to show nothing.** QEMU 8.2 needs that. While its window shows the VGA card, it now

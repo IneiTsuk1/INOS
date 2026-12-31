@@ -2,7 +2,7 @@
    the launcher and the title of the window with the keys; in the middle the
    date and time; at the right the workspaces and the button for quick
    settings, with a dot when there is a new notification. The desktop
-   starts it (user/desktop/shell.c), and puts glass under it. */
+   starts it (user/desktop/desktop/shell.c), and puts glass under it. */
 #include "libc.h"
 #include "audio.h"
 #include "font.h"
@@ -11,7 +11,7 @@
 #include "settings.h"
 #include "theme.h"
 
-#define H           28              /* as TOP_BAR in user/desktop/desktop.h */
+#define H           28              /* as TOP_BAR in user/desktop/desktop/desktop.h */
 #define WORKSPACES  4
 #define WORKSPACE_W 22
 #define BUTTON_X    4

@@ -4,7 +4,7 @@
    (docs/apps.md) and the programs in /etc/desktop.menu; the terminal and the
    clock are always there.
 
-   The desktop starts it (user/desktop/shell.c), puts glass under it, and
+   The desktop starts it (user/desktop/desktop/shell.c), puts glass under it, and
    shows it when it is asked for; until then it waits, drawn already. */
 #include "libc.h"
 #include "apps.h"

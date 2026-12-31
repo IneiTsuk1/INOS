@@ -3,7 +3,7 @@
    of this workspace. A program that has windows here has a mark under it. A
    click starts it, or brings its window to the front, or minimises that; with
    several windows, each click shows the next. The desktop starts it
-   (user/desktop/shell.c), and puts glass under it. */
+   (user/desktop/desktop/shell.c), and puts glass under it. */
 #include "libc.h"
 #include "apps.h"
 #include "font.h"

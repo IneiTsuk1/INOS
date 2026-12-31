@@ -1,4 +1,4 @@
-/* The display server (/bin/desktop): the session manager (user/session.c)
+/* The display server (/bin/desktop): the session manager (user/services/session.c)
    lends it the screen, the keyboard and the mouse, and runs it as the user
    who logged in. It manages every program's windows, and draws them all. The
    bar, the dock and the other panels are programs too, on glass that it draws.

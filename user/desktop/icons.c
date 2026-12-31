@@ -3,7 +3,7 @@
    Delete puts it in the trash, and the right button has a menu, also where there
    is no icon. Files can be dragged from here to windows, from windows to here, and
    on a folder or the trash (with Ctrl they are copied, not moved). The desktop
-   starts this (user/desktop/shell.c), and gives it the mouse on all of the
+   starts this (user/desktop/desktop/shell.c), and gives it the mouse on all of the
    wallpaper. Files, the file manager, does everything else. */
 #include "libc.h"
 #include "apps.h"

@@ -1,6 +1,6 @@
 /* What programs and the display server (/bin/desktop) say to each other.
    Programs use the window calls in inos.h, which speak this for them
-   (window.c); the server is in user/desktop.
+   (window.c); the server is in user/desktop/desktop.
 
    A program connects to DISPLAY_CHANNEL once for each window: the channel
    is the window, and closing it (or ending) closes the window. Every
@@ -63,7 +63,7 @@ enum display_message_type {
     DISPLAY_OPENED = 50,    /* the answer to DISPLAY_OPEN: error, or the window's
                                id; and the server's version                  */
     DISPLAY_EVENT  = 51,    /* event, key, x, y, buttons, modifiers, wheel: see
-                               user/gui.h. EVENT_PASTE and EVENT_DROP: width bytes
+                               user/lib/ui/gui.h. EVENT_PASTE and EVENT_DROP: width bytes
                                of text, in the memory it carries, or 0.
                                EVENT_DRAG: id, for the answer                */
     DISPLAY_ANSWER = 52,    /* to DISPLAY_SETTING: error, and the text again, with the

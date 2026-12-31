@@ -1,7 +1,7 @@
 /* toast: a new notification pops up at the top right for a few seconds. A
    click shows the window of who sent it. Nothing pops up while quick settings
    are open, which list them all, or if the user wants quiet. The desktop
-   starts it (user/desktop/shell.c), and puts glass under it. */
+   starts it (user/desktop/desktop/shell.c), and puts glass under it. */
 #include "libc.h"
 #include "notice.h"
 #include "panel.h"

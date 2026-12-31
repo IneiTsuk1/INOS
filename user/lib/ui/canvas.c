@@ -2,8 +2,8 @@
 #include "libc.h"
 #include "picture.h"
 #include "utf8.h"
-#include "../../kernel/drivers/console/font8x16.h"
-#include "../../kernel/drivers/console/font8x16_more.h"
+#include "../../../kernel/drivers/console/font8x16.h"
+#include "../../../kernel/drivers/console/font8x16_more.h"
 
 static bool clip(const struct canvas *c, int *x, int *y, int *w, int *h) {
     if (*x < 0) { *w += *x; *x = 0; }

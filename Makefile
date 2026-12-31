@@ -45,14 +45,14 @@ ASFLAGS := -f elf64 -g -F dwarf
 # ---- Files ------------------------------------------------------------------
 # kernel/lib/string.c becomes build/obj/kernel/lib/string.c.o. The last one is the
 # C library's SHA-256, for the kernel too (modsig.c).
-OBJECTS := $(patsubst %,build/obj/%.o,$(KERNEL_SOURCES) user/lib/sha256.c)
+OBJECTS := $(patsubst %,build/obj/%.o,$(KERNEL_SOURCES) user/lib/libc/sha256.c)
 
 .PHONY: run-hw all run debug test testdisks crashtest upgradecrashtest usbtest usbboottest gltest disktest fstest faultytest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs abi unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
 # KASLR) must not leave old objects behind that no longer link.
-build/obj/%.c.o: %.c $(KERNEL_HEADERS) user/lib/sha256.h $(wildcard include/inos/*.h) Makefile build/ubsan.flag | kernel/core/limine.h
+build/obj/%.c.o: %.c $(KERNEL_HEADERS) user/lib/libc/sha256.h $(wildcard include/inos/*.h) Makefile build/ubsan.flag | kernel/core/limine.h
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -76,7 +76,7 @@ kernel/drivers/console/font8x16_more.h:
 	python3 tools/bdf_to_c.py build/spleen-more.bdf $@ font8x16_more more
 	rm -f build/spleen-more.bdf
 
-# DejaVu Sans, the desktop's smooth font (user/lib/font.c), from its
+# DejaVu Sans, the desktop's smooth font (user/lib/ui/font.c), from its
 # authors' release.
 DEJAVU_URL := https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-sans-ttf-2.37.zip
 DEJAVU_SHA := 5c6e497a2f36552cb5ffb112c413a6af39c0f3c47653662b90b4fa6499822fd7
@@ -259,18 +259,23 @@ VGAFLAGS := $(if $(GLCARD)$(SIZED),-vga none -device virtio-vga$(if $(GLCARD),-g
 QEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(QEMUCPU) -smp 4 $(VGAFLAGS) -device edu $(NIC) -m 256M -cdrom $(ISO) -serial stdio -no-reboot -boot d $(DISKFLAGS)
 
 # ---- User programs ----------------------------------------------------------
-# Each user/NAME.c becomes a separate program, user/build/NAME.elf, linked
-# with start.c and the C library in user/lib (libc.h). Each function is in
-# its own section, and --gc-sections drops the ones a program never calls.
-# They go on the ext2 disk as /bin/NAME.
+# The programs are in groups: user/commands, user/desktop and user/services. In
+# each, NAME.c is a program, and so is a folder NAME with a main.c, for one too
+# big for one file. It becomes user/build/NAME.elf, linked with start.c and the
+# library in user/lib (libc.h), and goes on the ext2 disk as /bin/NAME. Each function
+# is in its own section, and --gc-sections drops the ones a program never calls.
 # Programs may use floating point (item 66): the kernel saves their x87,
 # SSE and AVX state when it switches threads (fpu.c). -nostdlibinc keeps the
 # host's /usr/include out: every header comes from user/lib (or is one of
 # the compiler's own, such as stdint.h and float.h).
 # Stack canaries (item 73): the guard is the global __stack_chk_guard in
-# user/lib/ssp.c, which _start fills with random bytes.
+# user/lib/libc/ssp.c, which _start fills with random bytes.
+# The library has three parts: libc (C and POSIX), system (what inos has besides), and
+# ui (windows and drawing). Each builds on those before it (docs/userland.md).
+USER_LIB_DIRS := $(addprefix user/lib/,libc system ui)
+USER_INCLUDES := $(addprefix -I,$(USER_LIB_DIRS))
 # For the debugger (docs/debugger.md): which line each piece of code is from, in
-# the form that user/debug/symbols.c reads, and frame pointers, which show who
+# the form that user/commands/debug/symbols.c reads, and frame pointers, which show who
 # called whom. The compiler's folder stays out of the files.
 USER_DEBUG := -gline-tables-only -gdwarf-4 -fdebug-compilation-dir=. \
               -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer
@@ -280,30 +285,23 @@ USER_LD = $(LD) -nostdlib -static -pie --no-dynamic-linker -z text --gc-sections
 USER_CFLAGS := --target=x86_64-unknown-none-elf -std=gnu11 -O2 -Wall -Wextra \
                -ffreestanding -fstack-protector-strong -mstack-protector-guard=global \
                -fPIE -nostdlibinc $(USER_DEBUG) \
-               -ffunction-sections -fdata-sections -Iuser -Iuser/lib -Iuser/tls -Iinclude
-USER_PROGRAMS := $(filter-out start start_dynamic,$(basename $(notdir $(wildcard user/*.c))))
+               -ffunction-sections -fdata-sections $(USER_INCLUDES) -Iuser/tls -Iinclude
+PROGRAM_GROUPS := commands desktop services
+USER_PROGRAMS := $(sort $(foreach g,$(PROGRAM_GROUPS),$(patsubst user/$(g)/%.c,%,$(wildcard user/$(g)/*.c)) \
+                                                      $(patsubst user/$(g)/%/main.c,%,$(wildcard user/$(g)/*/main.c))))
 USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
+# $(call PROGRAM_OBJECTS,NAME): what the program is made of; cryptdisk has the kernel's AES too.
+PROGRAM_OBJECTS = $(patsubst user/%.c,user/build/%.o,$(foreach g,$(PROGRAM_GROUPS),$(wildcard user/$(g)/$(1).c user/$(g)/$(1)/*.c))) \
+                  $(if $(filter cryptdisk,$(1)),user/build/aes.o)
 # Tests, benchmarks and examples: user/tests/NAME.c. They are in /bin of
 # testroot.img, and not of root.img.
 TEST_PROGRAMS := $(basename $(notdir $(wildcard user/tests/*.c)))
 TEST_ELFS := $(patsubst %,user/build/tests/%.elf,$(TEST_PROGRAMS))
-USER_HEADERS := kernel/drivers/console/font8x16.h kernel/drivers/console/font8x16_more.h user/tls/stream.h $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
-# A program too big for one file has a directory: user/desktop/*.c make /bin/desktop.
-DESKTOP_OBJECTS := $(patsubst user/desktop/%.c,user/build/desktop/%.o,$(wildcard user/desktop/*.c))
-USER_ELFS += user/build/desktop.elf
-# The same for user/app/*.c, /bin/app.
-APP_PROGRAM_OBJECTS := $(patsubst user/app/%.c,user/build/app/%.o,$(wildcard user/app/*.c))
-USER_ELFS += user/build/app.elf
-# And user/debug/*.c, /bin/debug.
-DEBUG_OBJECTS := $(patsubst user/debug/%.c,user/build/debug/%.o,$(wildcard user/debug/*.c))
-USER_ELFS += user/build/debug.elf
-# And user/cryptdisk/*.c, /bin/cryptdisk.
-CRYPTDISK_OBJECTS := $(patsubst user/cryptdisk/%.c,user/build/cryptdisk/%.o,$(wildcard user/cryptdisk/*.c)) user/build/cryptdisk/aes.o
-USER_ELFS += user/build/cryptdisk.elf
-# And user/settings/*.c, /bin/settings.
-SETTINGS_OBJECTS := $(patsubst user/settings/%.c,user/build/settings/%.o,$(wildcard user/settings/*.c))
-USER_ELFS += user/build/settings.elf
-LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*.c)) user/build/lib/rsa.o
+USER_HEADERS := kernel/drivers/console/font8x16.h kernel/drivers/console/font8x16_more.h user/tls/stream.h \
+                $(wildcard user/lib/*/*.h user/lib/libc/sys/*.h include/inos/*.h)
+# The headers that the files of one program share.
+PROGRAM_HEADERS := $(wildcard $(patsubst %,user/%/*/*.h,$(PROGRAM_GROUPS) apps packages)) kernel/security/crypto/aes.h
+LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*/*.c)) user/build/lib/rsa.o
 # As an archive: a program gets the files that it needs, and their lines, not all.
 LIBC := user/build/libc.a
 
@@ -413,9 +411,12 @@ user/build/start_dynamic.o: user/start_dynamic.c Makefile
 # A program of its own rule, not the one for static programs below.
 DYNAMIC_LINK = $(SHARED_LD) -pie --dynamic-linker=/lib/ld-inos.so user/build/start_dynamic.o
 DYNAMIC_LIBRARIES := user/build/libinos.so user/build/ld-inos.so
-$(DYNAMIC_ELFS): user/build/%.elf: user/build/%.o user/build/start_dynamic.o $(DYNAMIC_LIBRARIES) user/shared.ld
-	$(DYNAMIC_LINK) $(DYNAMIC_FLAGS) $< $(DYNAMIC_LIBRARIES) -o $@
-$(patsubst %,user/build/%.o,$(DYNAMIC_PROGRAMS) lua): USER_CFLAGS += -fno-plt -fno-asynchronous-unwind-tables
+# $(call DYNAMIC_OBJECTS,NAME): of a program in a group, of tests/NAME, or lua.
+DYNAMIC_OBJECTS = $(or $(strip $(call PROGRAM_OBJECTS,$(1))),user/build/$(1).o)
+.SECONDEXPANSION:
+$(DYNAMIC_ELFS): user/build/%.elf: $$(call DYNAMIC_OBJECTS,%) user/build/start_dynamic.o $(DYNAMIC_LIBRARIES) user/shared.ld
+	$(DYNAMIC_LINK) $(DYNAMIC_FLAGS) $(call DYNAMIC_OBJECTS,$*) $(DYNAMIC_LIBRARIES) -o $@
+$(foreach p,$(DYNAMIC_PROGRAMS) lua,$(call DYNAMIC_OBJECTS,$(p))): USER_CFLAGS += -fno-plt -fno-asynchronous-unwind-tables
 
 # Lua's C modules use the functions of the program that loads them, and so does a library of dltest's.
 user/build/lua.elf user/build/tests/dltest.elf: DYNAMIC_FLAGS := --export-dynamic
@@ -437,57 +438,14 @@ user/build/shared/tests/first.so: user/build/shared/tests/second.so
 user/build/shared/tests/first.so: SHARED_LD += -rpath '$$ORIGIN'
 .SECONDARY: $(LUA_MODULES:.so=.o) $(TEST_LIBRARIES:.so=.o)
 
-user/build/start.o: user/start.c $(USER_HEADERS) Makefile
-	@mkdir -p user/build
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-user/build/lib/%.o: user/lib/%.c $(USER_HEADERS) Makefile
-	@mkdir -p user/build/lib
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-# The kernel's RSA, for programs too (user/lib/appsign.c).
+# The kernel's RSA, for programs too (user/lib/system/appsign.c).
 user/build/lib/rsa.o: kernel/security/crypto/rsa.c kernel/security/crypto/rsa.h $(USER_HEADERS) Makefile
 	@mkdir -p user/build/lib
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/build/cryptdisk/aes.o: kernel/security/crypto/aes.c kernel/security/crypto/aes.h Makefile
-	@mkdir -p user/build/cryptdisk
+user/build/aes.o: kernel/security/crypto/aes.c kernel/security/crypto/aes.h Makefile
+	@mkdir -p user/build
 	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-user/build/desktop/%.o: user/desktop/%.c $(wildcard user/desktop/*.h) $(USER_HEADERS) Makefile
-	@mkdir -p user/build/desktop
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-user/build/desktop.elf: $(DESKTOP_OBJECTS) user/build/start.o $(LIBC) user/linker.ld
-	$(USER_LD) user/build/start.o $(DESKTOP_OBJECTS) $(LIBC) -o $@
-
-user/build/debug/%.o: user/debug/%.c user/debug/debug.h $(USER_HEADERS) Makefile
-	@mkdir -p user/build/debug
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-user/build/cryptdisk/%.o: user/cryptdisk/%.c $(wildcard user/cryptdisk/*.h) kernel/security/crypto/aes.h $(USER_HEADERS) Makefile
-	@mkdir -p user/build/cryptdisk
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-user/build/cryptdisk.elf: $(CRYPTDISK_OBJECTS) user/build/start.o $(LIBC) user/linker.ld
-	$(USER_LD) user/build/start.o $(CRYPTDISK_OBJECTS) $(LIBC) -o $@
-
-user/build/debug.elf: $(DEBUG_OBJECTS) user/build/start.o $(LIBC) user/linker.ld
-	$(USER_LD) user/build/start.o $(DEBUG_OBJECTS) $(LIBC) -o $@
-
-user/build/settings/%.o: user/settings/%.c user/settings/pages.h $(USER_HEADERS) Makefile
-	@mkdir -p user/build/settings
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-user/build/settings.elf: $(SETTINGS_OBJECTS) user/build/start.o $(LIBC) user/linker.ld
-	$(USER_LD) user/build/start.o $(SETTINGS_OBJECTS) $(LIBC) -o $@
-
-user/build/app/%.o: user/app/%.c user/app/app.h $(USER_HEADERS) Makefile
-	@mkdir -p user/build/app
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-user/build/app.elf: $(APP_PROGRAM_OBJECTS) user/build/start.o $(LIBC) $(TLS_LIBRARY) user/linker.ld
-	$(USER_LD) user/build/start.o $(APP_PROGRAM_OBJECTS) $(LIBC) $(TLS_LIBRARY) -o $@
 
 # Apps (docs/apps.md): user/apps/NAME/*.c make user/build/apps/NAME.elf, which
 # goes on the disk as /apps/NAME/app.elf, with the manifest and an icon beside
@@ -500,17 +458,11 @@ PACKAGE_FILES := $(patsubst %,build/packages/%.app,$(PACKAGES))
 APP_ICONS := $(patsubst user/build/apps/%.elf,build/icons/%.bmp,$(APP_ELFS))
 APP_OBJECTS = $(patsubst user/%.c,user/build/%.o,$(wildcard user/apps/$(1)/*.c user/packages/$(1)/*.c))
 
-user/build/apps/%.o: user/apps/%.c $(wildcard user/apps/*/*.h) $(USER_HEADERS) Makefile
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-user/build/packages/%.o: user/packages/%.c $(wildcard user/packages/*/*.h) $(USER_HEADERS) Makefile
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-.SECONDEXPANSION:
 $(APP_ELFS) $(patsubst %,user/build/apps/%.elf,$(PACKAGES)): user/build/apps/%.elf: $$(call APP_OBJECTS,%) user/build/start.o $(LIBC) $(TLS_LIBRARY) user/linker.ld
 	$(USER_LD) user/build/start.o $(call APP_OBJECTS,$*) $(LIBC) $(TLS_LIBRARY) -o $@
+
+$(filter-out $(DYNAMIC_ELFS),$(USER_ELFS)): user/build/%.elf: $$(call PROGRAM_OBJECTS,%) user/build/start.o $(LIBC) $(TLS_LIBRARY) user/linker.ld
+	$(USER_LD) user/build/start.o $(call PROGRAM_OBJECTS,$*) $(LIBC) $(TLS_LIBRARY) -o $@
 
 build/packages/%.app: user/build/apps/%.elf build/icons/%.bmp user/packages/%/manifest
 	rm -rf build/packages/$* && mkdir -p build/packages/$*
@@ -540,7 +492,8 @@ build/icons/%.bmp: tools/make_icons.py
 	@mkdir -p build/icons
 	python3 tools/make_icons.py --app $* $@
 
-user/build/%.o: user/%.c $(USER_HEADERS) Makefile
+# Everything in user/ that has no rule of its own above.
+user/build/%.o: user/%.c $(PROGRAM_HEADERS) $(USER_HEADERS) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
@@ -628,7 +581,7 @@ root.img: $(ROOT_FILES) $(USER_ELFS) $(APP_ELFS) $(APP_ICONS) build/catalogue/in
 	         build/root/root build/root/home/guest
 	cp -r root/. build/root/
 	rm -r build/root/tests
-	for p in $(USER_PROGRAMS) app debug desktop settings cryptdisk lua; do cp user/build/$$p.elf build/root/bin/$$p; done
+	for p in $(USER_PROGRAMS) lua; do cp user/build/$$p.elf build/root/bin/$$p; done
 	mkdir -p $(addprefix build/root/apps/,$(APPS)) $(foreach home,root home/guest,$(addprefix build/root/$(home)/,Desktop Documents Downloads Music Pictures))
 	for a in $(APPS); do cp user/apps/$$a/manifest build/root/apps/$$a/; done
 	for a in $(patsubst user/build/apps/%.elf,%,$(APP_ELFS)); do \
@@ -937,7 +890,7 @@ UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Ii
                -fsanitize=address,undefined -fno-sanitize-recover=undefined
 UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_usercopy test_rsa test_reserve test_log test_mix test_random test_driver test_cpupower test_aes test_intel_gpu)
 UNIT_LIBC_OBJECTS := $(patsubst %,build/unit/libc/%.o,$(UNIT_LIBC) test_libc test_url)
-UNIT_HEADERS := $(wildcard tests/unit/*.h user/lib/*.h user/lib/sys/*.h include/inos/*.h) $(KERNEL_HEADERS) Makefile
+UNIT_HEADERS := $(wildcard tests/unit/*.h user/lib/*/*.h user/lib/libc/sys/*.h include/inos/*.h) $(KERNEL_HEADERS) Makefile
 
 # $(call unit_kernel,DIRECTORY): how the kernel's files in it are built for this computer.
 define unit_kernel
@@ -952,13 +905,18 @@ build/unit/kernel/%.o: tests/unit/%.c kernel/fs/fat/fat.c $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(UNIT_CFLAGS) -ffreestanding $(KERNEL_INCLUDES) -c $< -o $@
 
-build/unit/libc/%.o: user/lib/%.c $(UNIT_HEADERS)
-	@mkdir -p $(dir $@)
-	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc -Iuser -Iuser/lib -c $< -o $@
+# $(call unit_lib,DIRECTORY): the same for the programs' library.
+define unit_lib
+build/unit/libc/%.o: $(1)/%.c $$(UNIT_HEADERS)
+	@mkdir -p $$(dir $$@)
+	$$(CC) $$(UNIT_CFLAGS) -ffreestanding -nostdlibinc $$(USER_INCLUDES) -c $$< -o $$@
+
+endef
+$(foreach d,$(USER_LIB_DIRS),$(eval $(call unit_lib,$(d))))
 
 build/unit/libc/%.o: tests/unit/%.c user/apps/browser/url.c user/apps/browser/url.h $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
-	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc -Iuser -Iuser/lib -c $< -o $@
+	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc $(USER_INCLUDES) -c $< -o $@
 
 build/unit/unit.o: tests/unit/unit.c tests/unit/unit.h Makefile
 	@mkdir -p $(dir $@)
@@ -1000,12 +958,12 @@ build/unit/fstool-host.o: tests/fs/host.c tests/fs/fstool.h Makefile
 build/unit/fstool: $(FSTOOL_OBJECTS) build/unit/fstool-host.o
 	$(call link_unit,$(FSTOOL_OBJECTS),$@,build/unit/fstool-host.o)
 
-LUKSTOOL_OBJECTS := $(patsubst %,build/unit/luks/%.o,tests/fs/lukstool user/cryptdisk/luks user/cryptdisk/hash \
-                    user/cryptdisk/argon2 user/cryptdisk/json user/lib/mkext user/lib/sha256 kernel/security/crypto/aes)
+LUKSTOOL_OBJECTS := $(patsubst %,build/unit/luks/%.o,tests/fs/lukstool user/commands/cryptdisk/luks user/commands/cryptdisk/hash \
+                    user/commands/cryptdisk/argon2 user/commands/cryptdisk/json user/lib/system/mkext user/lib/libc/sha256 kernel/security/crypto/aes)
 
-build/unit/luks/%.o: %.c tests/fs/fstool.h kernel/security/crypto/aes.h $(wildcard user/cryptdisk/*.h) $(UNIT_HEADERS)
+build/unit/luks/%.o: %.c tests/fs/fstool.h kernel/security/crypto/aes.h $(wildcard user/commands/cryptdisk/*.h) $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
-	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc -Iuser -Iuser/lib -c $< -o $@
+	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc $(USER_INCLUDES) -c $< -o $@
 
 build/unit/lukstool: $(LUKSTOOL_OBJECTS) build/unit/fstool-host.o
 	$(call link_unit,$(LUKSTOOL_OBJECTS),$@,build/unit/fstool-host.o)

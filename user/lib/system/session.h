@@ -1,5 +1,5 @@
-/* How the desktop (user/desktop) and the login screen (user/greeter.c) end:
-   their exit codes tell the session manager (user/session.c) what the user
+/* How the desktop (user/desktop/desktop) and the login screen (user/desktop/greeter.c) end:
+   their exit codes tell the session manager (user/services/session.c) what the user
    chose. Anything else is a failure or a crash. */
 #pragma once
 
