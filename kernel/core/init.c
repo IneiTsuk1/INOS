@@ -13,7 +13,7 @@
 
 static int init_id;                 /* 0 if it was never started */
 
-bool init_running(void) {
+static bool init_running(void) {
     return init_id > 0 && thread_exists(init_id);
 }
 

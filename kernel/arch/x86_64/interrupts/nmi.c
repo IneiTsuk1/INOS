@@ -9,7 +9,6 @@
 #include "backtrace.h"
 #include "string.h"
 #include "lock.h"
-#include "shell.h"
 #include "ksyms.h"
 #include "tsc.h"
 
@@ -240,15 +239,14 @@ static bool wait_for_stage(int stage, uint64_t ms) {
     return true;
 }
 
-void nmi_nested_test(bool safe) {
+bool nmi_nested_test(bool safe) {
     measure_tsc();
     uint64_t flags = interrupts_off();      /* stay on this CPU */
     struct cpu *me = cpu_current();
     struct cpu *target = &cpus[me->index == 1 ? 2 : 1];
     if (target->index >= cpu_count || !target->online) {
         interrupts_restore(flags);
-        shell_error("nmi: nested needs a second CPU\n");
-        return;
+        return false;
     }
     nmi_safe_return = safe;
     nested_test.second_waited = false;
@@ -266,16 +264,17 @@ void nmi_nested_test(bool safe) {
     int n = target->index;
     if (!hit) {
         kprintf("  CPU %d: did not get back from its breakpoint\n", n);
-        return;
+        return true;
     }
     kprintf("  CPU %d: in its NMI handler, hit a breakpoint and came back\n", n);
     kprintf("  CPU %d: got a second NMI while the first was still running\n", n);
     if (!done) {
         kprintf("  CPU %d: the second NMI was not handled\n", n);
-        return;
+        return true;
     }
     kprintf("  CPU %d: the second NMI %s\n", n, nested_test.second_waited
             ? "waited until the first one had returned" : "ran INSIDE the first one");
+    return true;
 }
 
 /* ---- Debug exceptions and machine checks --------------------------------- */

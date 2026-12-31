@@ -11,7 +11,6 @@
 #include "perm.h"
 #include "string.h"
 #include "syscall.h"
-#include "syscall_internal.h"
 #include "thread.h"
 #include "tlb.h"
 #include "trace.h"

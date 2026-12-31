@@ -4,8 +4,6 @@
 #include "idt.h"
 #include "mmap.h"
 #include "process.h"
-#include "string.h"
-#include "user.h"
 #include "inos/errno.h"
 
 #define FLAG_TF 0x100ull                /* RFLAGS: a debug exception after the next instruction */
@@ -27,7 +25,15 @@ static int64_t begin_stop(struct thread *t, void *arg) {
     return 1;
 }
 
-int trace_report(int kind, int signal, uint64_t address) {
+/* What trace_report says, but for a signal. */
+#define TRACE_NOT_WATCHED (-1)
+#define TRACE_AGAIN       (-2)      /* another thread's event stopped the program first, and it
+                                       went on meanwhile: look again at what happened */
+
+/* The running thread, on its way back to its program and holding nothing: tell
+   the debugger, stop the program, and wait until it goes on. Then the signal that
+   it goes on with (0: none), TRACE_NOT_WATCHED or TRACE_AGAIN. */
+static int trace_report(int kind, int signal, uint64_t address) {
     struct thread *me = thread_current(), *p = thread_process(me);
     if (!trace_active(p)) return TRACE_NOT_WATCHED;
     if (me->kill_pending) return 0;

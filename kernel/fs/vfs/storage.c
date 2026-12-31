@@ -220,7 +220,9 @@ static bool is_held(const struct blockdev *d) {
     return false;
 }
 
-bool storage_in_use(struct blockdev *d) {
+/* Is a device in use: mounted, or open as an encrypted disk, itself, a partition of it
+   or the disk that it is a part of? Then nobody else may write to it. */
+static bool storage_in_use(struct blockdev *d) {
     if (is_held(d) || (d->parent && is_held(d->parent))) return true;
     for (int i = 0; i < blockdev_count(); i++) {
         const struct blockdev *part = blockdev_get(i);

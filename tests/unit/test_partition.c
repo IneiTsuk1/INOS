@@ -2,9 +2,8 @@
 #include "unit.h"
 #include "kernel_stubs.h"
 #include "blockdev.h"
+#include "partition.h"
 #include "string.h"
-
-void partition_scan(struct blockdev *disk);
 
 #define SECTORS 4096
 static uint8_t data[64][SECTOR_SIZE];           /* the disk's first sectors */

@@ -4,7 +4,6 @@
 #include "heap.h"
 #include "log.h"
 #include "print.h"
-#include "string.h"
 #include "thread.h"
 
 #define MESSAGE_FIRST_SIZE 32           /* the first versions of struct log_message */

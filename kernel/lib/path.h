@@ -30,3 +30,6 @@ size_t name_from_utf16(const uint8_t *text, size_t count, char *out);
 /* The way back: at most `most` characters in `out`. How many there are, or -1 if
    there are more or it is not UTF-8. */
 int name_to_utf16(const char *name, size_t length, uint16_t *out, int most);
+
+/* `path` without its last name, in `parent` (PATH_MAX bytes). */
+void parent_of(const char *path, char *parent);

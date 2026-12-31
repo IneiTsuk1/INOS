@@ -1,7 +1,6 @@
 #include "elf.h"
 #include "heap.h"
 #include "memory.h"
-#include "pmm.h"
 #include "vmm.h"
 #include "user.h"
 #include "string.h"

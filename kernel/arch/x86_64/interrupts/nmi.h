@@ -29,8 +29,9 @@ void nmi_report_all(bool hang);
 
 /* nmi nested: make one CPU's NMI handler take an exception, then send it a
    second NMI while it is still running. With `safe` false, the exception
-   returns with iretq, as an ordinary one does. */
-void nmi_nested_test(bool safe);
+   returns with iretq, as an ordinary one does. False if there is no second
+   CPU for it. */
+bool nmi_nested_test(bool safe);
 
 /* On every CPU: switch machine checks on (CR4.MCE) and enable every
    error-reporting bank. */

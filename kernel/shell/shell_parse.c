@@ -3,7 +3,6 @@
 #include "line.h"
 #include "match.h"
 #include "path.h"
-#include "print.h"
 #include "string.h"
 #include "vars.h"
 #include "vfs.h"
@@ -89,7 +88,7 @@ static bool is_operator(char c) {
 }
 
 /* Operators that join two commands, rather than redirect one. */
-bool shell_joins_commands(enum token_kind kind) {
+static bool shell_joins_commands(enum token_kind kind) {
     return kind == TOKEN_PIPE || kind == TOKEN_AND || kind == TOKEN_OR || kind == TOKEN_THEN;
 }
 

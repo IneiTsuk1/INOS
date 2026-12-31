@@ -11,6 +11,12 @@
 #include "string.h"
 #include "print.h"
 
+/* Tell the sender of `p` (a whole IPv4 packet we received) that it could
+   not be delivered: ICMP "destination unreachable" with this code (3: port
+   unreachable). Step 48. */
+#define ICMP_PORT_UNREACHABLE 3
+static void icmp_unreachable(const struct packet *p, uint8_t code);
+
 /* ---- IPv4 ---------------------------------------------------------------------- */
 
 uint16_t ip_checksum(const void *data, size_t length, uint32_t start) {
@@ -200,7 +206,7 @@ static void icmp_receive(ip_addr from, ip_addr to, uint8_t ttl, const uint8_t *d
     }
 }
 
-void icmp_unreachable(const struct packet *packet, uint8_t code) {
+static void icmp_unreachable(const struct packet *packet, uint8_t code) {
     const struct ipv4_header *h = (const struct ipv4_header *)packet->data;
     size_t header = (h->version_length & 0x0F) * 4;
     size_t quoted = header + 8 < packet->length ? header + 8 : packet->length;    /* header + 8 bytes */

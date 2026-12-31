@@ -42,9 +42,6 @@ int shell_tokenize(const char *line, struct token *tokens);
 /* Is there a command on both sides of each operator that needs it? Prints an error if not. */
 bool shell_check_operators(const struct token *tokens, int count);
 
-/* Operators that join two commands, rather than redirect one. */
-bool shell_joins_commands(enum token_kind kind);
-
 /* How an operator is written, for error messages. */
 const char *shell_operator_name(enum token_kind kind);
 
