@@ -247,8 +247,15 @@ QEMUCPU := qemu64,+smep,+smap,+rdrand,+fsgsbase$(if $(filter 1,$(AVX)),$(comma)+
 # The graphics card: virtio, which inos has a driver for (docs/graphics.md), or
 # std, a plain framebuffer that the CPU draws on.
 # GL=1: virtio's with 3D, which QEMU shows with OpenGL in a window.
+# FULL=1: on the whole monitor, in its own size. RES=1920x1080: a window of that size.
+# Both need QEMU's SDL window: the GTK one tells the card its own small size when it
+# opens, whatever we asked for.
 VGA ?= virtio
-VGAFLAGS := $(if $(filter 1,$(GL)),-vga none -device virtio-vga-gl -display gtk$(comma)gl=on,-vga $(VGA))
+GLCARD := $(filter 1,$(GL))
+SIZED := $(strip $(RES) $(filter 1,$(FULL)))
+RESFLAGS := $(if $(RES),$(comma)xres=$(word 1,$(subst x, ,$(RES)))$(comma)yres=$(word 2,$(subst x, ,$(RES))))
+VGAFLAGS := $(if $(GLCARD)$(SIZED),-vga none -device virtio-vga$(if $(GLCARD),-gl)$(RESFLAGS) \
+                -display $(if $(SIZED),sdl,gtk)$(if $(GLCARD),$(comma)gl=on)$(if $(filter 1,$(FULL)), -full-screen),-vga $(VGA))
 QEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(QEMUCPU) -smp 4 $(VGAFLAGS) -device edu $(NIC) -m 256M -cdrom $(ISO) -serial stdio -no-reboot -boot d $(DISKFLAGS)
 
 # ---- User programs ----------------------------------------------------------
