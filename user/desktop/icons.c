@@ -55,12 +55,6 @@ static int menu, menu_count, menu_line = -1;
 static struct canvas menu_canvas;
 static struct { const char *text; enum action action; } menu_items[MENU_MOST];
 
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 /* ---- What there is ------------------------------------------------------------------- */
 
 static struct item *add(enum kind kind, const char *label, const char *path, const char *icon, bool is_folder) {

@@ -2,14 +2,6 @@
 #include "libc.h"
 #include "settings.h"
 
-/* `text` without the spaces around it. */
-static char *trim(char *text) {
-    while (*text && isspace((unsigned char)*text)) text++;
-    size_t n = strlen(text);
-    while (n > 0 && isspace((unsigned char)text[n - 1])) text[--n] = '\0';
-    return text;
-}
-
 /* Copy, if all of it fits. */
 static bool put(char *out, size_t size, const char *text) {
     return snprintf(out, size, "%s", text) < (int)size;
@@ -100,11 +92,11 @@ const char *apps_check(struct app_info *app) {
 }
 
 bool apps_split(char *line, char **key, char **value) {
-    char *start = trim(line), *equals = strchr(start, '=');
+    char *start = text_trim(line), *equals = strchr(start, '=');
     if (equals == NULL) return false;
     *equals = '\0';
-    *key = trim(start);
-    *value = trim(equals + 1);
+    *key = text_trim(start);
+    *value = text_trim(equals + 1);
     return true;
 }
 
@@ -124,7 +116,7 @@ const char *apps_read(const char *dir, struct app_info *out) {
         return "the manifest is too long";
     }
     while (problem == NULL && fgets(line, sizeof(line), f)) {
-        const char *start = trim(line);
+        const char *start = text_trim(line);
         if (*start == '\0' || *start == '#') continue;
         if (!apps_split(line, &key, &value)) problem = "a line of the manifest has no '='";
         else if ((strcmp(key, "program") == 0 && !put(program, sizeof(program), value)) ||
@@ -170,10 +162,10 @@ int apps_next_need(const char **list, struct app_need *out) {
     if (n >= sizeof(item)) return -1;
     snprintf(item, sizeof(item), "%.*s", (int)n, *list);
     *list += n + ((*list)[n] == ',');
-    char *id = trim(item);
+    char *id = text_trim(item);
     version = id + strcspn(id, " \t");
     if (*version) *version++ = '\0';
-    version = trim(version);
+    version = text_trim(version);
     if ((!is_id(id) && strcmp(id, APPS_SYSTEM) != 0) || strpbrk(version, " \t")) return -1;
     return put(out->id, sizeof(out->id), id) && put(out->version, sizeof(out->version), version) ? 1 : -1;
 }
@@ -363,14 +355,9 @@ static int opens(const struct app_info *app, const char *path, bool folder, int 
     return best;
 }
 
-static bool is_folder(const char *path) {
-    struct stat st;
-    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
-}
-
 int apps_opens(const struct app_info *app, const char *path) {
     int text = -1;
-    return opens(app, path, is_folder(path), &text);
+    return opens(app, path, is_directory(path), &text);
 }
 
 /* A name for a line of the user's choices: with no space or '=' in it. */
@@ -382,7 +369,7 @@ static bool is_kind(const char *kind) {
 void apps_kind(const char *path, char out[APP_KIND_MAX]) {
     const char *name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path, *dot = strrchr(name, '.');
     out[0] = '\0';
-    if (is_folder(path)) {
+    if (is_directory(path)) {
         strcpy(out, "folder");
     } else if (dot && dot > name) {             /* ".profile" has no ending */
         if (!is_kind(dot)) return;
@@ -435,7 +422,7 @@ bool apps_for_file(const char *path, struct app_info *out) {
     struct app_info chosen;
     char kind[APP_KIND_MAX];
     int count, best = 0, text = -1;
-    bool folder = is_folder(path);
+    bool folder = is_directory(path);
     apps_kind(path, kind);
     if (apps_chosen(kind, &chosen) && opens(&chosen, path, folder, &text)) {
         *out = chosen;
@@ -466,14 +453,14 @@ static bool parse(char *line, struct app *out) {
     if (line[0] == '#') return false;
     if (equals == NULL) {
         struct app_info app;
-        if (!apps_find(trim(line), &app)) return false;
+        if (!apps_find(text_trim(line), &app)) return false;
         fill(out, &app);
         return true;
     }
     *equals = '\0';
-    char *label = trim(line), *program = trim(equals + 1), *arguments = program + strcspn(program, " \t");
+    char *label = text_trim(line), *program = text_trim(equals + 1), *arguments = program + strcspn(program, " \t");
     if (*arguments) *arguments++ = '\0';
-    arguments = trim(arguments);
+    arguments = text_trim(arguments);
     if (*label == '\0' || *program == '\0') return false;
     if (snprintf(path, sizeof(path), "%s%s", strchr(program, '/') ? "" : "/bin/", program) >= (int)sizeof(path) ||
         !put(out->label, sizeof(out->label), label) ||

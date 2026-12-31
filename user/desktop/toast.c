@@ -17,12 +17,6 @@ static struct canvas canvas;
 static struct display_message newest;       /* id 0: there is none */
 static int shown_id;
 
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 static void keep_first(const struct display_message *m, void *context) {
     (void)context;
     if (newest.id == 0) newest = *m;

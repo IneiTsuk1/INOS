@@ -246,12 +246,6 @@ static void place_all(void) {
     ui_place(&change, ui.width - PAD - 90, buttons, 90, BUTTON_H);
 }
 
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 int main(void) {
     if (ui_open(&ui, "Disks", 580, 480, WINDOW_RESIZABLE) < 0) {
         fprintf(stderr, "disks: no desktop\n");

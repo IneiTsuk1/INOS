@@ -69,12 +69,6 @@ static void on_signal(int sig) {
     errno = error;
 }
 
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 static uint32_t bit(int i) {
     return 1u << i;
 }

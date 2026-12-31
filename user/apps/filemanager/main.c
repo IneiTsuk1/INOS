@@ -701,12 +701,6 @@ static void place(void) {
     ui_draw(&ui);
 }
 
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 /* Another program may have changed what is in the folder. */
 static void look_again(void) {
     char above[PATH_MAX];

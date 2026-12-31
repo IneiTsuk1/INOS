@@ -4,17 +4,12 @@
      netbench -s                     be the other end, for another machine
      netbench [-t SECONDS] HOST      measure the network to that machine */
 #include "libc.h"
+#include "clocks.h"
 #include "net.h"
 
 #define PORT 5001
 
 static char buffer[65536];
-
-static uint64_t now_us(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000;
-}
 
 static bool read_all(int s, void *data, size_t size) {
     for (size_t got = 0; got < size; ) {

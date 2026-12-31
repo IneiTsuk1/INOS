@@ -26,12 +26,6 @@ static int poll_one(int fd, int events, int ms) {
     return poll(&p, 1, ms) == 1 ? p.revents : 0;
 }
 
-static long now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 /* ---- SA_RESTART ---- */
 
 static volatile sig_atomic_t signals;

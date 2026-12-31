@@ -2,6 +2,7 @@
    numbers, qsort and malloc. "libctest bench" also times malloc/free.
    Exits with the number of failures. */
 #include "libc.h"
+#include "clocks.h"
 
 static int failures;
 
@@ -117,12 +118,6 @@ static void test_malloc(void) {
     check(big != NULL && after.heap_bytes == st.heap_bytes, "free blocks merged back together");
     free(big);
     printf("  heap: %lu KiB from the kernel\n", st.heap_bytes / 1024);
-}
-
-static inline uint64_t rdtsc(void) {
-    uint32_t low, high;
-    __asm__ volatile ("rdtsc" : "=a"(low), "=d"(high));
-    return ((uint64_t)high << 32) | low;
 }
 
 static void bench(void) {

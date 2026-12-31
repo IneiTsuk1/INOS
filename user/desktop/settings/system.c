@@ -9,11 +9,6 @@
 #include "settings.h"
 #include "storage.h"
 
-static void add_all(struct ui_widget *const *all, size_t count) {
-    for (size_t i = 0; i < count; i++) ui_add(&ui, all[i]);
-}
-#define ADD(...) do { struct ui_widget *const all[] = { __VA_ARGS__ }; add_all(all, sizeof(all) / sizeof(all[0])); } while (0)
-
 static bool clicked(const struct ui_action *a, const struct ui_widget *w) {
     return a->kind == UI_CLICKED && a->widget == w;
 }

@@ -134,7 +134,7 @@ static void place(void) {
 
 int main(void) {
     if (ui_open(&ui, "Network", 560, 500, WINDOW_RESIZABLE) < 0) {
-        fprintf(stderr, "network: no desktop\n");
+        fprintf(stderr, "networkcheck: no desktop\n");
         return 1;
     }
     struct ui_widget *all[] = { &check_it, &renew, &host_label, &host, &ping_it, &look_up, &list, &card_view, &advice };

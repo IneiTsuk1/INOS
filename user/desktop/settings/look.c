@@ -7,11 +7,6 @@
 #define PICTURES "/pictures/wallpapers"
 #define MAX_PICTURES 30
 
-static void add_all(struct ui_widget *const *all, size_t count) {
-    for (size_t i = 0; i < count; i++) ui_add(&ui, all[i]);
-}
-#define ADD(...) do { struct ui_widget *const all[] = { __VA_ARGS__ }; add_all(all, sizeof(all) / sizeof(all[0])); } while (0)
-
 /* ---- Personalisation --------------------------------------------------------------------- */
 
 static struct ui_widget to_background = UI_CARD_OPENS_INIT("picture", "Background", "The picture behind the windows");

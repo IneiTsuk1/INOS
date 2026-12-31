@@ -15,12 +15,6 @@
 #define CTRL_Y ('Y' & 0x1F)
 #define CTRL_Z ('Z' & 0x1F)
 
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 static struct canvas canvas(struct ui *ui) {
     return (struct canvas){ ui->pixels, ui->width, ui->height, ui->width };
 }

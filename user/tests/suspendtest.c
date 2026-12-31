@@ -13,12 +13,6 @@ static void *busy(void *arg) {
     return arg;
 }
 
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 int main(int argc, char **argv) {
     int seconds = argc > 1 ? atoi(argv[1]) : 5, jumps = 0;
     pthread_t thread;

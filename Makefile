@@ -300,7 +300,7 @@ TEST_ELFS := $(patsubst %,user/build/tests/%.elf,$(TEST_PROGRAMS))
 USER_HEADERS := kernel/drivers/console/font8x16.h kernel/drivers/console/font8x16_more.h user/tls/stream.h \
                 $(wildcard user/lib/*/*.h user/lib/libc/sys/*.h include/inos/*.h)
 # The headers that the files of one program share.
-PROGRAM_HEADERS := $(wildcard $(patsubst %,user/%/*/*.h,$(PROGRAM_GROUPS) apps packages)) kernel/security/crypto/aes.h
+PROGRAM_HEADERS := $(wildcard $(patsubst %,user/%/*/*.h,$(PROGRAM_GROUPS) apps packages) user/tests/*.h) kernel/security/crypto/aes.h
 LIBC_OBJECTS := $(patsubst user/lib/%.c,user/build/lib/%.o,$(wildcard user/lib/*/*.c)) user/build/lib/rsa.o
 # As an archive: a program gets the files that it needs, and their lines, not all.
 LIBC := user/build/libc.a

@@ -2,6 +2,7 @@
 #include "libc.h"
 #include "sys/syscall.h"
 #include "sys/mman.h"
+#include "sys/stat.h"
 
 /* argv, kept by __libc_start, for args(). */
 int __argc;
@@ -28,6 +29,18 @@ uint64_t uptime(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+char *text_trim(char *text) {
+    while (*text && isspace((unsigned char)*text)) text++;
+    size_t n = strlen(text);
+    while (n > 0 && isspace((unsigned char)text[n - 1])) text[--n] = '\0';
+    return text;
+}
+
+bool is_directory(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 int nice(int value) {

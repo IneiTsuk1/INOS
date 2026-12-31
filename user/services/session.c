@@ -36,12 +36,6 @@ static void on_signal(int sig) {
     errno = error;
 }
 
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 /* If init dies, nobody could stop us any more: end too. */
 static bool must_end(void) {
     return told_to_end || getppid() != init;

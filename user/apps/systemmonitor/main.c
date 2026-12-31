@@ -179,12 +179,6 @@ static void press_button(void) {
     }
 }
 
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 /* Enter, or a double click. */
 static void open_row(void) {
     const struct table_row *r = table_chosen(&table);

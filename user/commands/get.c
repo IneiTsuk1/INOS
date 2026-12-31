@@ -67,7 +67,7 @@ int main(void) {
     append(request, sizeof(request), " HTTP/1.0\r\nHost: ");
     append(request, sizeof(request), host);
     append(request, sizeof(request), "\r\nUser-Agent: myos-get\r\n\r\n");
-    if (!stream_write(s, request, text_length(request))) {
+    if (!stream_write(s, request, strlen(request))) {
         say("get: could not send the request\n", "", "");
         stream_close(s);
         return 1;

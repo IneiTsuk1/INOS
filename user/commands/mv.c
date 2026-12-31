@@ -2,11 +2,6 @@
    file is copied, then removed. */
 #include "libc.h"
 
-static bool is_directory(const char *path) {
-    struct stat st;
-    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
-}
-
 static int copy_then_remove(const char *from, const char *to) {
     FILE *in = fopen(from, "r");
     FILE *out = in ? fopen(to, "w") : NULL;

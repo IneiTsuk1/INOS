@@ -28,6 +28,10 @@ void page_again(void);
 /* If nothing else happens, `act` gets UI_NOTHING after this many milliseconds. */
 void page_soon(int ms);
 
+/* ui_add for all of these, from the page's `add`. */
+void page_add(struct ui_widget *const *all, size_t count);
+#define ADD(...) do { struct ui_widget *const all[] = { __VA_ARGS__ }; page_add(all, sizeof(all) / sizeof(all[0])); } while (0)
+
 /* The next card, and what is on it at the right, w x h pixels (or NULL). */
 void page_card(struct ui_widget *card, struct ui_widget *control, int w, int h);
 /* One more on the last card, to the left of what is there. */

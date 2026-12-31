@@ -91,6 +91,8 @@ int module_unload(const char *name);
 
 /* Milliseconds since the machine started. */
 uint64_t uptime(void);
+/* The same as a signed number, for "how long until" and "how long ago". */
+static inline int64_t now_ms(void) { return (int64_t)uptime(); }
 
 /* Set this program's priority: -10 runs first, 0 is normal, 10 runs last. */
 int nice(int value);
@@ -230,6 +232,12 @@ int getsockopt(int s, int level, int option, void *value, uint32_t *size);
 int shutdown(int s, int how);                 /* SHUT_WR: we send no more, but still read */
 int getsockname(int s, struct net_address *ours);
 int getpeername(int s, struct net_address *theirs);
+
+/* ---- Small helpers ---- */
+/* `text` without the white space around it: a place in it, and its end moved. */
+char *text_trim(char *text);
+/* Is a directory there (or a link to one)? */
+bool is_directory(const char *path);
 
 /* ---- Printing without printf ---- */
 void print(const char *text);

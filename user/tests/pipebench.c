@@ -2,14 +2,9 @@
    another, with small and big writes. The child writes 8 MiB in blocks
    of the given size; the parent reads it all and checks every byte. */
 #include "libc.h"
+#include "clocks.h"
 
 #define TOTAL (8 << 20)
-
-static int64_t now_ns(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000000000ll + t.tv_nsec;
-}
 
 static char block[65536];
 static char got[65536];

@@ -103,6 +103,10 @@ void page_wide(struct ui_widget *w, int h, int below) {
     next_y += w->h + GAP;
 }
 
+void page_add(struct ui_widget *const *all, size_t count) {
+    for (size_t i = 0; i < count; i++) ui_add(&ui, all[i]);
+}
+
 void page_buttons(struct ui_widget *const *buttons, const int *widths, int count) {
     int x = LEFT + page_width();
     for (int i = count - 1; i >= 0; i--) {

@@ -2,6 +2,7 @@
    itself, giving it up and keeping it, and the limits of an app that
    is not started with `app run`. Run as root; the self-test does. */
 #include "libc.h"
+#include "check.h"
 #include "caps.h"
 #include "files.h"
 #include "service.h"
@@ -9,14 +10,6 @@
 #define WORK   "/tmp/captest"
 #define GUEST  1000
 #define OWN    "/home/guest/.apps"
-
-static int passed, failed;
-
-static void check(bool ok, const char *what) {
-    printf("  %s  %s\n", ok ? "ok    " : "FAILED", what);
-    if (ok) passed++;
-    else failed++;
-}
 
 static bool failed_with(int64_t result, int e) {
     return result < 0 && errno == e;

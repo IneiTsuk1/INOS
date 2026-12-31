@@ -75,22 +75,14 @@ void shell_tick(void) {
     for (pid_t pid; (pid = waitpid(-1, &status, WNOHANG)) > 0; ) program_ended(pid, status);
 }
 
-/* `text` without the spaces around it. */
-static char *trim(char *text) {
-    while (*text && isspace((unsigned char)*text)) text++;
-    size_t n = strlen(text);
-    while (n > 0 && isspace((unsigned char)text[n - 1])) text[--n] = '\0';
-    return text;
-}
-
 /* "program arguments". A program without a '/' in its name is in /bin. */
 void start_command(char *line) {
-    char *command = trim(line), path[128];
+    char *command = text_trim(line), path[128];
     if (*command == '\0' || *command == '#') return;
     char *arguments = command + strcspn(command, " \t");
     if (*arguments) *arguments++ = '\0';
     snprintf(path, sizeof(path), "%s%s", strchr(command, '/') ? "" : "/bin/", command);
-    start_program(path, trim(arguments));
+    start_program(path, text_trim(arguments));
 }
 
 void start_terminal(void) {

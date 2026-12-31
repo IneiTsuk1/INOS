@@ -7,17 +7,6 @@
 #include "libc.h"
 #include "inos/inet.h"
 
-static inline uint64_t text_length(const char *text) {
-    uint64_t length = 0;
-    while (text[length]) length++;
-    return length;
-}
-
-static inline bool same_text(const char *a, const char *b) {
-    while (*a && *a == *b) { a++; b++; }
-    return *a == *b;
-}
-
 static inline bool starts_with(const char *text, const char *start) {
     while (*start) {
         if (*text++ != *start++) return false;
@@ -28,7 +17,7 @@ static inline bool starts_with(const char *text, const char *start) {
 /* Copy `text` to the end of `out`, a buffer of `size` bytes, cutting it
    short rather than overflowing. */
 static inline void append(char *out, uint64_t size, const char *text) {
-    uint64_t at = text_length(out);
+    uint64_t at = strlen(out);
     while (*text && at + 1 < size) out[at++] = *text++;
     out[at] = '\0';
 }
@@ -249,11 +238,11 @@ static inline const char *dns_ask(const char *name, int type, struct net_address
    inos meets have no way out for IPv6. */
 static inline const char *resolve_address(const char *name, struct net_address *out) {
     if (parse_address(name, out)) return NULL;
-    if (same_text(name, "localhost")) {
+    if (strcmp(name, "localhost") == 0) {
         parse_address("127.0.0.1", out);
         return NULL;
     }
     const char *error = dns_ask(name, DNS_A, out);
-    if (error == NULL || !same_text(error, "no IPv4 address")) return error;
+    if (error == NULL || strcmp(error, "no IPv4 address") != 0) return error;
     return dns_ask(name, DNS_AAAA, out);
 }

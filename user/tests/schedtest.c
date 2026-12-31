@@ -4,6 +4,7 @@
    failures. */
 #include "caps.h"
 #include "libc.h"
+#include "clocks.h"
 #include "sched.h"
 #include "sys/resource.h"
 
@@ -19,12 +20,6 @@ static void check(bool ok, const char *what) {
 static void spin_for_ever(void) {
     volatile unsigned long count = 0;
     for (;;) count++;
-}
-
-static uint64_t now_us(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000;
 }
 
 /* The CPU time of program `pid` so far, in us, from /proc/tasks. */
