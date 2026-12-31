@@ -36,13 +36,13 @@ is still good.
 | Signatures | RSA of 2048 bits or more, and ECDSA; with SHA-256 or longer |
 | Not there | TLS 1.1 and older, CBC, SHA-1, MD5, keys sent with RSA, renegotiation, going on with an old session, client certificates |
 
-**A new version:** change `MBEDTLS_VERSION` and `MBEDTLS_SHA` in the `Makefile`, run `./get-deps.sh`
+**A new version:** change `MBEDTLS_VERSION` and `MBEDTLS_SHA` in `mk/downloads.mk`, run `./get-deps.sh`
 and `make test`. Look for one every few months: <https://github.com/Mbed-TLS/mbedtls/releases>.
 
 ## Who is trusted
 
 Every certificate in a `.pem` file in `/etc/certificates`. `mozilla.pem` is Mozilla's list, as the Python
-package certifi carries it (`CERTIFI_VERSION` in the `Makefile`). Only root can write
+package certifi carries it (`CERTIFI_VERSION` in `mk/downloads.mk`). Only root can write
 there. To trust an authority of your own, put its certificate beside it; to stop
 trusting Mozilla's, delete the file.
 

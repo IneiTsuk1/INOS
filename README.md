@@ -53,6 +53,7 @@ If `mke2fs` is not found, run `make MKE2FS=/sbin/mke2fs run` (`debugfs`,
 which sets the disk's owners, is then taken from the same folder).
 
 The kernel's log also goes to the terminal you started it from (serial port).
+[docs/building.md](docs/building.md) has the other things that can be built, and the options.
 
 ## Try it
 
@@ -360,6 +361,7 @@ Actions runs too:
 | `tools/bdf_to_c.py` | Turns the downloaded BDF font into `kernel/drivers/console/font8x16.h` and `kernel/drivers/console/font8x16_more.h` (run by `get-deps.sh`) |
 | `docs/` | [How it fits together](docs/architecture.md), the system call ABI, the storage stack, the network, drivers and hardware, power, and the desktop |
 | `tests/` | The self-test's boot menu and the script that runs it, the sound check, the host-driven hardware and storage tests, the unit tests (`tests/unit/`), the static analysis and the benchmarks ([docs/testing.md](docs/testing.md)) |
+| `Makefile`, `mk/` | How all of it is built ([docs/building.md](docs/building.md)) |
 | `limine.conf`, `linker.ld` | Boot menu and kernel link script |
 
 ## Credits

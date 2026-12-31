@@ -283,7 +283,7 @@ What had to change:
   the profiler and crash reports still name functions.
 - 2 MiB pages of the direct map are only used where its virtual address
   is 2 MiB-aligned too.
-- Objects now depend on the `Makefile`, so a change of flags rebuilds them.
+- Objects depend on the `Makefile` and the file in `mk/` with their rule, so a change of flags rebuilds them.
 
 The boot log and `aslr` (the kernel shell is root's) say where the kernel
 is. Programs cannot learn it.

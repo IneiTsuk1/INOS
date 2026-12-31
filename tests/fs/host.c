@@ -10,7 +10,7 @@
 #include <unistd.h>
 #include "fstool.h"
 
-/* fstool_main: what is on the other side has this prefix (Makefile, link_unit). */
+/* fstool_main: what is on the other side has this prefix (mk/checks.mk, link_unit). */
 int inos_fstool_main(int argc, char **argv, uint8_t *disk, uint64_t bytes);
 
 static const char *file;
