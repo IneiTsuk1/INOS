@@ -3,7 +3,6 @@
 #include "thread.h"
 #include "lock.h"
 #include "string.h"
-#include "print.h"
 
 #define CR0_MP (1ull << 1)          /* WAIT/FWAIT trap with TS, too */
 #define CR0_EM (1ull << 2)          /* clear: there is an FPU */

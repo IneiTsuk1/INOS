@@ -253,8 +253,8 @@ static bool holds_other_mutex(void) {
 }
 
 /* Make room: write up to `want` pages of programs to swap, other programs
-   first (round robin), then our own. */
-uint64_t vm_reclaim(uint64_t want) {
+   first (round robin), then our own. Returns how many went. May sleep. */
+static uint64_t vm_reclaim(uint64_t want) {
     struct thread *me = thread_current();
     if (!swap_has_room() || me == NULL || holds_other_mutex()) return 0;
     me = thread_process(me);                    /* our own pages: our process's */

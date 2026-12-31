@@ -10,7 +10,6 @@
 #include "string.h"
 #include "thread.h"
 #include "timer.h"
-#include "vmm.h"
 #include "inos/errno.h"
 
 /* An NVMe controller takes commands through queues in memory: the driver

@@ -5,7 +5,6 @@
 #include "syscall_internal.h"
 #include "futex.h"
 #include "heap.h"
-#include "string.h"
 #include "syscall.h"
 #include "thread.h"
 #include "trace.h"

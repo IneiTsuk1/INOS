@@ -80,6 +80,12 @@ The Makefile finds a new file, and a new directory, by itself. A header is inclu
 its name alone (`#include "vfs.h"`), so two headers may not have the same name. Objects
 are in `build/obj/`, with the same directories.
 
+Some functions have no caller yet, and are kept for later: `ata_model`,
+`ata_sector_count`, `ata_read` and `ata_write` (`ata.c`), `gfx_part` and `gfx_blit`
+(`gfx.c`), `balance_on`, `journal_commits`, `kstack_bounds`, `neighbour_forget_all`,
+`process_wait`, `ramdisk_there`, `vfree` and `vmm_split_user_range`. No test runs them
+either, so try one out before you rely on it.
+
 ## From power-on to the desktop
 
 1. Limine loads `build/kernel` at a random address, sets up the screen, and

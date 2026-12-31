@@ -123,7 +123,7 @@ bool net_checksum_ok(const struct packet *p, uint32_t pseudo);
 /* The biggest TCP segment for `to`: 1500 bytes less the headers. */
 uint32_t net_segment_size(struct net_addr to);
 
-/* Print the TCP connections and UDP ports, a line each (cmd_net.c). */
+/* Print the TCP connections and UDP ports, a line each. */
 void net_list_connections(bool details);
 
 /* Is it a broadcast address: 255.255.255.255, or our network's own? */

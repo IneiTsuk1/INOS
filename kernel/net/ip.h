@@ -71,9 +71,3 @@ void icmp_count_answer(void);
    packet that fits (`mtu`, if not 0) on the way there. */
 void icmp_problem(struct net_addr teller, struct net_addr from, struct net_addr to, uint8_t protocol,
                   const uint8_t *ports, uint8_t code, uint32_t mtu);
-
-/* Tell the sender of `p` (a whole IPv4 packet we received) that it could
-   not be delivered: ICMP "destination unreachable" with this code (3: port
-   unreachable). Step 48. */
-#define ICMP_PORT_UNREACHABLE 3
-void icmp_unreachable(const struct packet *p, uint8_t code);

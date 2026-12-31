@@ -35,10 +35,6 @@ int storage_mount(const char *source, const char *path, const char *type, int fl
 /* vfs_unmount, after which the disk cannot be written. */
 int storage_unmount(const char *path);
 
-/* Is a device in use: mounted, or open as an encrypted disk, itself, a partition of it
-   or the disk that it is a part of? Then nobody else may write to it. */
-bool storage_in_use(struct blockdev *d);
-
 /* Open the encrypted disk `source` (crypt.h), and mount what is on it as if it had
    just been plugged in. Its name goes into `name`. 0 or -errno: -ENODEV, -EBUSY if it
    is in use, or what crypt_open says. */

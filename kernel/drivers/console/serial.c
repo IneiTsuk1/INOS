@@ -5,7 +5,6 @@
 #include "irq.h"
 #include "keyboard.h"
 #include "timer.h"
-#include "string.h"
 #include "print.h"
 
 /* COM1, the first serial port, starts at I/O port 0x3F8.

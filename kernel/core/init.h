@@ -10,8 +10,6 @@
    False if it is not on the disk, or there is no memory. */
 bool init_start(bool desktop);
 
-bool init_running(void);
-
 /* Ask it to end every service and then restart the machine, or switch it
    off, and wait for that. Returns only if there is no init, or it took too
    long: do it without it then. */

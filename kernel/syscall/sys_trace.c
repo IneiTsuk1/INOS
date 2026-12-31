@@ -6,7 +6,6 @@
 #include "memory.h"
 #include "mmap.h"
 #include "process.h"
-#include "signal.h"
 #include "string.h"
 #include "thread.h"
 #include "trace.h"

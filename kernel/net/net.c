@@ -8,12 +8,10 @@
 #include "ipv6.h"
 #include "tcp.h"
 #include "udp.h"
-#include "dhcp.h"
 #include "loopback.h"
 #include "neighbour.h"
 #include "packet.h"
 #include "vfs.h"
-#include "heap.h"
 
 /* QEMU's "user" network: QEMU itself plays a router at 10.0.2.2, and
    hands out 10.0.2.15 to the first machine that asks. Since step 48 we
@@ -311,4 +309,16 @@ const char *mac_text(const uint8_t mac[6], char buffer[18]) {
         buffer[3 * i + 2] = i < 5 ? ':' : '\0';
     }
     return buffer;
+}
+
+/* The UDP ports that something listens on. */
+static void list_udp(void) {
+    uint16_t ports[64];
+    int count = udp_ports(ports, 64);
+    for (int i = 0; i < count; i++) kprintf("udp *:%u *:* - 0 0\n", ports[i]);
+}
+
+void net_list_connections(bool details) {
+    tcp_list(details);
+    list_udp();
 }

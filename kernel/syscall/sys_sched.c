@@ -3,8 +3,6 @@
 #include "caps.h"
 #include "cpu.h"
 #include "syscall_internal.h"
-#include "syscall.h"
-#include "user.h"
 #include "usercopy.h"
 #include "thread.h"
 

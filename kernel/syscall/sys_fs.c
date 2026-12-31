@@ -26,32 +26,6 @@ int64_t user_path(uint64_t address, char *path) {
     return path_resolve(process_current()->cwd, given, path) ? 0 : -ENAMETOOLONG;
 }
 
-/* `path` without its last name, in `parent`. */
-void parent_of(const char *path, char *parent) {
-    size_t length = strlen(path), cut = 0;
-    for (size_t i = 0; i < length; i++) if (path[i] == '/') cut = i;
-    memcpy(parent, path, cut);
-    parent[cut] = '\0';
-    if (cut == 0) memcpy(parent, "/", 2);
-}
-
-int64_t path_error(const char *path) {
-    /* Up from the end to the first directory that is there. In a loop: a path
-       can be 63 names deep, and once this called itself for each, any program
-       could run the kernel out of stack with a stat(). */
-    char at[PATH_MAX], parent[PATH_MAX];
-    struct vfs_node n;
-    memcpy(at, path, strlen(path) + 1);
-    for (;;) {
-        parent_of(at, parent);
-        if (vfs_find(parent, &n)) break;
-        if (strcmp(parent, "/") == 0) return -ENOENT;
-        memcpy(at, parent, sizeof(at));
-    }
-    if (!n.is_directory) return -ENOTDIR;
-    return perm_may(&n, PERM_EXEC) ? -ENOENT : -EACCES;     /* may not look inside */
-}
-
 /* May the caller add an entry to, or (with `entry`) take `entry` out of,
    the directory that holds `path`? 0, or why not. Needs write and search
    permission on the directory, and in a sticky one (/tmp) to own the

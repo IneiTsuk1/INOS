@@ -108,10 +108,6 @@ bool usb_transfer(struct usb_endpoint *ep, void *data, uint32_t length, uint32_t
 bool usb_start(struct usb_endpoint *ep, uint32_t length);
 bool usb_finished(struct usb_endpoint *ep, const void **data, uint32_t *done);
 
-/* Look at every completion the controller reported (the HID thread
-   calls this). */
-void usb_poll(void);
-
 /* The first endpoint of this kind (USB_BULK, USB_INTERRUPT) and direction
    that `config` has for `interface`, or NULL. */
 const struct usb_endpoint_descriptor *usb_find_endpoint(const struct usb_interface_descriptor *interface,
@@ -124,10 +120,9 @@ const char *usb_port_name(const struct usb_device *d);
 /* Was it pulled out? */
 bool usb_gone(const struct usb_device *d);
 
-/* How fast, as xHCI numbers it, and in words: "low", "full", ... */
+/* How fast, as xHCI numbers it. */
 enum usb_speed { USB_FULL = 1, USB_LOW, USB_HIGH, USB_SUPER };
 int usb_speed(const struct usb_device *d);
-const char *usb_speed_name(const struct usb_device *d);
 
 /* A class driver: probe is called for each interface of each device; it
    returns true if it takes the interface. `config` is the whole

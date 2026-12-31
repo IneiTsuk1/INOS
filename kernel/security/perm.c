@@ -1,6 +1,9 @@
 #include "perm.h"
 #include "caps.h"
+#include "path.h"
+#include "string.h"
 #include "thread.h"
+#include "inos/errno.h"
 
 /* What the checks look at: a file, or shared memory. */
 struct owned {
@@ -72,4 +75,21 @@ bool perm_owns(const struct vfs_node *node) {
 bool perm_sticky_ok(const struct vfs_node *dir, const struct vfs_node *entry) {
     if (!(dir->mode & PERM_STICKY)) return true;
     return perm_owns_id(entry->uid) || perm_owns_id(dir->uid);
+}
+
+int64_t path_error(const char *path) {
+    /* Up from the end to the first directory that is there. In a loop: a path
+       can be 63 names deep, and once this called itself for each, any program
+       could run the kernel out of stack with a stat(). */
+    char at[PATH_MAX], parent[PATH_MAX];
+    struct vfs_node n;
+    memcpy(at, path, strlen(path) + 1);
+    for (;;) {
+        parent_of(at, parent);
+        if (vfs_find(parent, &n)) break;
+        if (strcmp(parent, "/") == 0) return -ENOENT;
+        memcpy(at, parent, sizeof(at));
+    }
+    if (!n.is_directory) return -ENOTDIR;
+    return perm_may(&n, PERM_EXEC) ? -ENOENT : -EACCES;     /* may not look inside */
 }

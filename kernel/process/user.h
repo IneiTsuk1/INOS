@@ -56,10 +56,6 @@ struct program_args {
     uint32_t length;                /* bytes in strings */
 };
 
-/* Make program_args from a name, an argument line (split at spaces) and
-   "NAME=value\n" lines. False if out of memory or too long. */
-bool program_args_from_text(struct program_args *pa, const char *name, const char *args,
-                            const char *env);
 void program_args_free(struct program_args *pa);
 
 /* exec: replace the running program `t` with the program in `file`, in
@@ -70,10 +66,6 @@ struct vfs_node;
 struct program_app;
 int64_t user_exec(struct thread *t, const struct vfs_node *file, const struct program_app *app,
                   struct program_args *pa, const char *name);
-
-/* The POSIX facts a new program starts with: root, umask 022, its own
-   session and group, the default limits. */
-void user_process_defaults(struct thread *t);
 
 /* Go to user mode at the system call (or interrupt) return in `frame`:
    fork's child starts here. In usermode.asm. */

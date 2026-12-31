@@ -30,7 +30,8 @@ static struct heap_error last_error;
 static uint64_t error_count;
 static struct lock report_lock;
 
-void heap_print_caller(const char *label, uint64_t address) {
+/* "function+0x12" for a return address, or the address. */
+static void heap_print_caller(const char *label, uint64_t address) {
     if (address == 0) return;
     /* The return address may be the next function's first byte, if the call
        was the last thing in its own: look the call itself up. */

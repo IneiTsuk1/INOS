@@ -1,14 +1,11 @@
 /* The page-mapping policy. See mapping.h. */
 #include "mapping.h"
+#include "image.h"
 #include "kstack.h"
 #include "memory.h"
 #include "user.h"
 #include "vmm.h"
 #include "inos/abi.h"
-
-/* Section boundaries, defined in linker.ld. Only their addresses matter. */
-extern char kernel_start[], text_start[], text_end[];
-extern char rodata_start[], rodata_end[], data_start[], kernel_end[];
 
 #define REGIONS 16                  /* the last one ends the list; before it, room for the modules */
 static struct mapping_region regions[REGIONS];

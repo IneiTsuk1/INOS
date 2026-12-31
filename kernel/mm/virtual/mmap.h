@@ -64,9 +64,7 @@ int64_t vm_brk(uint64_t end);
 /* mlock, munlock, msync and madvise: one call over a page range. */
 enum { VM_MLOCK, VM_MUNLOCK, VM_MSYNC, VM_WILLNEED, VM_DONTNEED, VM_HUGEPAGE, VM_NOHUGEPAGE, VM_PAGEOUT, VM_ADVICE };
 
-/* Swap: write up to `want` pages of programs to swap to make room (other
-   programs first). Returns how many went. May sleep. */
-uint64_t vm_reclaim(uint64_t want);
+/* How often memory ran low, and pages had to go to swap. */
 uint64_t vm_reclaim_runs(void);
 
 /* 2 MiB pages for anonymous memory (like Linux's transparent huge pages):
