@@ -127,7 +127,7 @@ that was. The mode makes `kmalloc` about 25 times slower, which most work
 hardly shows.
 
 Without it, `kfree` still refuses a double free and a pointer that is not from
-`kmalloc`, and damaged free lists are noticed (`heap.c`). It does not look at
+`kmalloc`, and damaged free lists are noticed (`slab.c`). It does not look at
 whole pages (1 KiB to 4 KiB): there only the page allocator's own check helps.
 `heap test` makes each mistake on purpose.
 

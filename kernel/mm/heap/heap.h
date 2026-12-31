@@ -7,7 +7,7 @@ void heap_init(void);
 
 /* Allocate `size` bytes. Returns NULL if memory runs out. Up to 1024
    bytes come from the slab caches, up to a page is a whole frame, and
-   more is vmalloc (heap.c). With the slabs off, all of it is the old
+   more is vmalloc (heap.c chooses). With the slabs off, all of it is the old
    first-fit heap. */
 void *kmalloc(size_t size);
 

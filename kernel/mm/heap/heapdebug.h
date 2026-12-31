@@ -5,7 +5,7 @@
 
 /* Finding out who breaks the kernel heap (docs/testing.md).
 
-   Always on, because they cost next to nothing (heap.c): a double free or
+   Always on, because they cost next to nothing (slab.c, firstfit.c): a double free or
    a free of something that kmalloc never gave is refused and reported, and
    so is a free list that was written over.
 
