@@ -142,7 +142,7 @@ static const struct call calls[] = {
     { SYS_SPAWN, "spawn", "!q" }, { SYS_VMSTAT, "vmstat", "K" },
     { SYS_SYSCALL_STATS, "syscall_stats", "Kn" }, { SYS_DISPLAY_OPEN, "display_open", "K" },
     { SYS_DISPLAY_PRESENT, "display_present", "fnnss" }, { SYS_DISPLAY_CURSOR, "display_cursor", "fnnn" },
-    { SYS_DISPLAY_SHOW, "display_show", "fKn" },
+    { SYS_DISPLAY_SHOW, "display_show", "fKn" }, { SYS_DISPLAY_DRAW, "display_draw", "fKn" },
     { SYS_DISPLAY_INFO, "display_info", "fK" }, { SYS_DENY, "deny", "!nn" },
     { SYS_MODULE_LOAD, "module_load", "p" }, { SYS_MODULE_UNLOAD, "module_unload", "z" },
     { SYS_DEVICE_WATCH, "device_watch", "" }, { SYS_AUDIO_OPEN, "audio_open", "E" },

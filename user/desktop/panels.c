@@ -17,6 +17,8 @@ struct panel {
     bool open;                      /* its program was told that it shows */
     int clear, next_clear;          /* rows at the top without glass, which the mouse goes
                                        through: now, and from the first update on */
+    struct layer face, shadow;    /* as the graphics card has it: with the light along its edge, */
+    struct rect face_old;           /* and which part of that is not up to date (w 0: none) */
     struct canvas next;             /* what DISPLAY_UPDATE will show; no pixels: nothing new */
 };
 static struct panel panels[PANELS];
@@ -114,6 +116,8 @@ void panel_remove(struct window *w) {
     if (over == p) over = NULL;
     drag_forget(w);
     if (w->drop_fd >= 0) close(w->drop_fd);
+    picture_free(&p->face);
+    picture_free(&p->shadow);
     unmap(&p->next);
     unmap(&p->w.content);
     *p = (struct panel){ 0 };
@@ -136,6 +140,7 @@ void panel_update(struct window *w, struct rect part) {
         unmap(&p->w.content);
         p->w.content = p->next;
         p->clear = p->next_clear;
+        p->face_old = (struct rect){ 0, 0, p->w.content.width, p->w.content.height };
         p->next.pixels = NULL;
         if (p < &panels[PANEL_LAUNCHER] && !p->visible) {
             p->visible = true;
@@ -151,6 +156,7 @@ void panel_update(struct window *w, struct rect part) {
     }
     struct rect r = rect_of(p), all = { 0, 0, r.w, r.h };
     if (part.x < 0 || part.y < 0 || part.w > r.w - part.x || part.h > r.h - part.y) part = all;
+    p->face_old = p->face_old.w ? rect_union(p->face_old, part) : part;
     if (p->shown) add_damage(r.x + part.x, r.y + part.y, part.w, part.h);
 }
 
@@ -368,5 +374,44 @@ void draw_panels(struct canvas *on, int ox, int oy, struct rect r) {
         }
         if (rect_overlaps(all, r)) canvas_layer(on, all.x - ox, all.y - oy, &p->w.content);
         fade_end(on, p->shown);
+    }
+}
+
+/* ---- The same by the graphics card -------------------------------------------------------- */
+
+static void paint_face(struct canvas *on, int x, int y, const void *what) {
+    const struct panel *p = what;
+    struct rect glass = { 0, p->clear, p->w.content.width, p->w.content.height - p->clear };
+    if (p > &panels[PANEL_BAR]) draw_glass_edge(on, glass, x, y, PANEL_RADIUS);
+    canvas_layer(on, -x, -y, &p->w.content);
+}
+
+static void card_face(struct panel *p, struct rect r) {
+    struct rect at = rect_of(p), all = { 0, 0, at.w, at.h };
+    if (!rect_overlaps(at, r)) return;
+    bool new = picture_size(&p->face, at.w, at.h);
+    if (new || p->face_old.w) picture_paint(&p->face, new ? all : p->face_old, paint_face, p);
+    p->face_old = (struct rect){ 0 };
+    card_picture(&p->face, at.x, at.y, r, 255);
+}
+
+void card_icons(struct rect r) {
+    if (panels[PANEL_ICONS].visible) card_face(&panels[PANEL_ICONS], r);
+}
+
+void card_bar(struct rect r) {
+    if (panels[PANEL_BAR].visible) card_face(&panels[PANEL_BAR], r);
+}
+
+void card_panels(struct rect r) {
+    for (int i = PANEL_DOCK; i < PANELS; i++) {
+        struct panel *p = &panels[i];
+        struct rect glass = glass_of(p), all = rect_union(rect_of(p), with_shadow(glass));
+        if (p->shown == 0 || !rect_overlaps(all, r)) continue;
+        if (p->shown < 255) card_keep(all, r);
+        card_shadow(&p->shadow, glass, r);
+        if (rect_overlaps(glass, r)) card_glass(glass, PANEL_RADIUS, i == PANEL_DOCK ? TINT : TINT_LARGE);
+        card_face(p, r);
+        if (p->shown < 255) card_back(all, r, 255 - p->shown);
     }
 }

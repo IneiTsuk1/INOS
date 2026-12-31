@@ -27,6 +27,7 @@ The session manager starts it for each user who logs in, and as that user
 | `input.c` | The mouse and the keyboard |
 | `shortcuts.c` | The desktop's own keys, and the window switcher |
 | `glass.c` | Blurred glass, and shadows |
+| `card.c` | The same by the graphics card, if it can draw ([graphics.md](graphics.md#drawing-by-the-card)) |
 | `panels.c` | Where the icons, the bar, the dock and the other panels are, and their mouse and keys |
 | `animate.c` | Fading in and out |
 | `wallpaper.c` | The picture behind everything, by the time of day |
@@ -247,6 +248,8 @@ draws when something changed, and only the rectangles that changed:
   complete, `display_show` shows all its changed parts: the graphics card
   fetches them ([graphics.md](graphics.md)), or without one the CPU copies them to the
   write-combining framebuffer (item 48).
+- A graphics card that can draw does all of this itself, for the same rectangles in the same order. The desktop then only
+  draws what changed inside a window, a frame or a panel.
 
 `windows stats` (or `gfx stats` in the kernel's shell) prints the frames and rectangles in the last second, the
 pixels composed, and the draw time per frame (average and worst, from the

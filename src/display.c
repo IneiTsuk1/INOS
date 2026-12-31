@@ -1,6 +1,7 @@
 #include "display.h"
 #include "gfx.h"
 #include "gpu.h"
+#include "drawing.h"
 #include "heap.h"
 #include "inos/errno.h"
 #include "keyboard.h"
@@ -98,6 +99,7 @@ int64_t display_open(struct display_info *info) {
         return -ENOMEM;
     }
     gfx_set_picture(pixels, width, height);
+    drawing_begin(width, height);
     object = picture;
     lock_acquire(&queue_lock);
     head = tail = 0;
@@ -134,6 +136,14 @@ void display_show(const struct display_rect *parts, int count) {
         all[i] = (struct gpu_rect){ parts[i].x, parts[i].y, parts[i].width, parts[i].height };
     }
     gfx_present_parts(all, count);
+}
+
+int64_t display_draw(const struct display_draw *commands, int count) {
+    return drawing_do(commands, count);
+}
+
+void display_draw_changed(void) {
+    add_event((struct input_event){ .type = INPUT_SCREEN });
 }
 
 void display_cursor(int x, int y, bool visible) {

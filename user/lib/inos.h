@@ -190,6 +190,10 @@ int display_present(int display, int x, int y, int width, int height);
 /* Several parts at once: a whole frame, which shows in one piece if there is a
    graphics card. At most DISPLAY_SHOW_MAX. */
 int display_show(int display, const struct display_rect *parts, int count);
+/* Have the graphics card draw (struct display_draw), at most DISPLAY_DRAW_MAX at once.
+   ENOTSUP: there is no card that can. Then draw in the display's picture. EIO: it failed
+   just now, and what was on the screen is lost. */
+int display_draw(int display, const struct display_draw *commands, int count);
 int display_cursor(int display, int x, int y, bool visible);
 
 /* ---- Channels: messages between programs on this machine ----

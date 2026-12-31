@@ -10,6 +10,7 @@
 #include "string.h"
 #include "thread.h"
 #include "tsc.h"
+#include "virgl.h"
 #include "virtio_pci.h"
 
 /* A virtio graphics card takes commands from a queue, each with room for its answer.
@@ -22,7 +23,8 @@
    This one is also a VGA card, and shows the firmware's framebuffer until it is told
    to show a resource. A reset brings that back: it is how `stop` works.
 
-   The kind that can draw in 3D (virtio-vga-gl) takes the same commands.
+   The kind that can draw in 3D (virtio-vga-gl) takes the same commands, and some more:
+   resources in the host's graphics card, and SUBMIT_3D, whose words virgl.c writes.
 
    QEMU (8.2) may hang or crash when the card is reset, unless it was told to show nothing
    just before. Both kinds: while the VGA card shows, QEMU's main thread draws it now and
@@ -34,10 +36,17 @@
 
 #define GET_DISPLAY_INFO 0x0100
 #define CREATE_2D        0x0101
+#define UNREF            0x0102
 #define SET_SCANOUT      0x0103
 #define FLUSH            0x0104
 #define TRANSFER_2D      0x0105
 #define ATTACH_BACKING   0x0106
+#define CTX_CREATE       0x0200
+#define CTX_ATTACH       0x0202
+#define CREATE_3D        0x0204
+#define TRANSFER_TO_3D   0x0205
+#define TRANSFER_FROM_3D 0x0206
+#define SUBMIT_3D        0x0207
 #define UPDATE_CURSOR    0x0300
 #define MOVE_CURSOR      0x0301
 #define OK_NODATA        0x1100
@@ -70,6 +79,19 @@ struct cursor {
     uint32_t scanout, x, y, reserved;
     uint32_t resource, hot_x, hot_y, reserved2;
 };
+struct of_resource { struct header h; uint32_t resource, reserved; };        /* UNREF, CTX_ATTACH */
+struct create_context { struct header h; uint32_t name_length, reserved; char name[64]; };
+struct create_3d {
+    struct header h;
+    uint32_t resource, target, format, bind, width, height, depth, layers, last_level, samples, flags, reserved;
+};
+struct transfer_3d {
+    struct header h;
+    uint32_t x, y, z, width, height, depth;
+    uint64_t offset;
+    uint32_t resource, level, stride, layer_stride;
+};
+struct submit { struct header h; uint32_t bytes, reserved; };     /* and then the words */
 struct monitors {
     struct header h;
     struct { struct area r; uint32_t enabled, flags; } modes[16];
@@ -78,11 +100,15 @@ struct monitors {
 enum { SCREEN = 1, POINTER = 2 };       /* our resources */
 
 #define SLOTS 31                        /* commands at once, */
-#define SLOT_BYTES 512                  /* each has its command, */
-#define SLOT_ANSWER 64                  /* and from here the answer */
+#define SLOT_BYTES 1024                 /* each has its command, */
+#define SLOT_ANSWER 128                 /* and from here the answer */
 #define LAST_SLOT SLOTS                 /* and one that is always free, for `stop` */
 #define ALL_SLOTS (SLOTS + 1)           /* each takes two places in the queue, which has 64 */
 #define CURSOR_SLOTS 16
+#define CURSOR_BYTES 64
+#define WORDS 16384                     /* of drawing commands, with a struct submit before each piece */
+#define SUBMIT_WORDS ((int)(sizeof(struct submit) / 4))
+#define Y_0_TOP 1
 #define ANSWER_MS 2000                  /* a card that takes longer is broken */
 #define SMALLEST_W 1024                 /* the desktop needs so much */
 #define SMALLEST_H 768
@@ -90,7 +116,8 @@ enum { SCREEN = 1, POINTER = 2 };       /* our resources */
 
 _Static_assert(sizeof(struct header) == 24 && sizeof(struct cursor) == 56 && sizeof(struct attach_backing) == 48,
                "as the standard has them");
-_Static_assert(sizeof(struct transfer_2d) <= SLOT_ANSWER && sizeof(struct cursor) <= SLOT_ANSWER, "a command fits");
+_Static_assert(sizeof(struct transfer_2d) <= SLOT_ANSWER && sizeof(struct cursor) <= CURSOR_BYTES &&
+               sizeof(struct create_context) <= SLOT_ANSWER, "a command fits");
 _Static_assert(SLOT_ANSWER + sizeof(struct monitors) <= SLOT_BYTES, "and so does its answer");
 _Static_assert(ALL_SLOTS * SLOT_BYTES % PAGE_SIZE == 0, "whole pages");
 
@@ -106,10 +133,16 @@ static struct {
     int count;                          /* commands in the slots, not sent yet */
     uint8_t *slots;
     uint64_t slots_phys;
-    uint8_t *cursor_slots;              /* CURSOR_SLOTS, each SLOT_ANSWER bytes */
+    uint8_t *cursor_slots;              /* CURSOR_SLOTS, each CURSOR_BYTES */
     uint64_t cursor_phys;
     uint32_t *pointer;                  /* its picture */
     uint64_t pointer_phys;
+    uint32_t *words;                    /* WORDS drawing commands, only if it can draw */
+    uint64_t words_phys;
+    int words_from, words_to;           /* those not in a slot yet, with room for the struct submit; */
+    bool failed;                        /* a drawing command did */
+    uint32_t *trial;                    /* what it drew first (virgl.h) */
+    uint64_t trial_phys;
     int pitch;                          /* pixels from one row of the screen's picture to the next */
     int width, height;
 
@@ -196,6 +229,99 @@ static bool run(void) {
     return true;
 }
 
+/* ---- Drawing, for virgl.c --------------------------------------------------------- */
+
+/* The words so far are a command. Its slot has only the answer. */
+static void end_words(void) {
+    int bytes = (card.words_to - card.words_from - SUBMIT_WORDS) * 4;
+    if (bytes <= 0) return;
+    struct submit *s = (struct submit *)(card.words + card.words_from);
+    *s = (struct submit){ .h.type = SUBMIT_3D, .h.context = VIRGL_CONTEXT, .bytes = (uint32_t)bytes };
+    int d = 2 * card.count;
+    command(SUBMIT_3D, sizeof(*s), sizeof(struct header));
+    card.control.desc[d].address = card.words_phys + (uint64_t)card.words_from * 4;
+    card.control.desc[d].length = (uint32_t)sizeof(*s) + (uint32_t)bytes;
+    card.words_from = card.words_to;
+    card.words_to += SUBMIT_WORDS;
+}
+
+/* Everything so far is done, and all slots and words are free. */
+static void run_drawing(void) {
+    end_words();
+    if (card.count && !card.failed && !run()) card.failed = true;
+    card.count = 0;
+    card.words_from = 0;
+    card.words_to = SUBMIT_WORDS;
+}
+
+uint32_t *vgpu_words(int count) {
+    if (card.words_to + count > WORDS) run_drawing();
+    uint32_t *at = card.words + card.words_to;
+    card.words_to += count;
+    return at;
+}
+
+/* Another command, after the words so far. There is always a slot left for more words. */
+static void *drawing_command(uint32_t type, uint32_t bytes) {
+    end_words();
+    if (card.count >= SLOTS - 1) run_drawing();
+    struct header *h = command(type, bytes, sizeof(struct header));
+    h->context = VIRGL_CONTEXT;
+    return h;
+}
+#define DRAWING(type, kind) ((struct kind *)drawing_command(type, sizeof(struct kind)))
+
+static void backing(struct attach_backing *a, uint32_t resource, uint64_t phys, uint64_t bytes) {
+    a->resource = resource;
+    a->entries = 1;
+    a->address = phys;
+    a->length = (uint32_t)bytes;
+}
+
+static void create_3d(struct create_3d *c, uint32_t resource, uint32_t target, uint32_t format, uint32_t bind, int width, int height) {
+    c->resource = resource;
+    c->target = target;
+    c->format = format;
+    c->bind = bind;
+    c->width = (uint32_t)width;
+    c->height = (uint32_t)height;
+    c->depth = c->layers = 1;
+}
+
+void vgpu_make(uint32_t resource, uint32_t target, uint32_t format, uint32_t bind, int width, int height,
+               uint64_t phys, uint64_t bytes) {
+    create_3d(DRAWING(CREATE_3D, create_3d), resource, target, format, bind, width, height);
+    if (bytes) backing(DRAWING(ATTACH_BACKING, attach_backing), resource, phys, bytes);
+    DRAWING(CTX_ATTACH, of_resource)->resource = resource;
+}
+
+void vgpu_unmake(uint32_t resource) {
+    DRAWING(UNREF, of_resource)->resource = resource;
+}
+
+void vgpu_transfer(uint32_t resource, const struct display_rect *part, uint64_t offset, uint32_t stride, bool to_card) {
+    struct transfer_3d *t = DRAWING(to_card ? TRANSFER_TO_3D : TRANSFER_FROM_3D, transfer_3d);
+    t->x = (uint32_t)part->x;
+    t->y = (uint32_t)part->y;
+    t->width = (uint32_t)part->width;
+    t->height = (uint32_t)part->height;
+    t->depth = 1;
+    t->offset = offset;
+    t->resource = resource;
+    t->stride = stride;
+}
+
+void vgpu_flush(const struct display_rect *part) {
+    struct flush *f = DRAWING(FLUSH, flush);
+    f->r = (struct area){ (uint32_t)part->x, (uint32_t)part->y, (uint32_t)part->width, (uint32_t)part->height };
+    f->resource = SCREEN;
+}
+
+bool vgpu_finish(void) {
+    run_drawing();
+    return !card.failed;
+}
+
 /* ---- For gfx.c ------------------------------------------------------------------ */
 
 /* The monitor shows nothing: with card.lock held, or in a kernel that halts. The commands
@@ -264,6 +390,7 @@ static bool switch_on(void) {
     }
     virtio_ready(&card.v);
     card.gl = features & FEATURE_VIRGL;
+    card.gpu.draws = card.gl && card.words;
     lock_acquire(&card.lock);
     card.interrupts = interrupts;
     card.pointer_shows = false;
@@ -294,16 +421,25 @@ static bool vgpu_start(struct gpu *g, int *width, int *height) {
 }
 
 static void new_picture(uint32_t resource, uint32_t format, int width, int height, uint64_t phys) {
-    struct create_2d *c = COMMAND(CREATE_2D, create_2d);
-    c->resource = resource;
-    c->format = format;
-    c->width = (uint32_t)width;
-    c->height = (uint32_t)height;
-    struct attach_backing *a = COMMAND(ATTACH_BACKING, attach_backing);
-    a->resource = resource;
-    a->entries = 1;
-    a->address = phys;
-    a->length = (uint32_t)width * (uint32_t)height * 4;
+    if (resource == SCREEN && card.gpu.draws) {     /* one that can be drawn on, and read */
+        struct create_context *context = COMMAND(CTX_CREATE, create_context);
+        context->h.context = VIRGL_CONTEXT;
+        context->name_length = 4;
+        memcpy(context->name, "inos", 4);
+        struct create_3d *c = COMMAND(CREATE_3D, create_3d);
+        create_3d(c, resource, 2, format, VIRGL_TARGET | VIRGL_SAMPLED | VIRGL_SCANOUT, width, height);
+        c->flags = Y_0_TOP;
+        struct of_resource *a = COMMAND(CTX_ATTACH, of_resource);
+        a->h.context = VIRGL_CONTEXT;
+        a->resource = resource;
+    } else {
+        struct create_2d *c = COMMAND(CREATE_2D, create_2d);
+        c->resource = resource;
+        c->format = format;
+        c->width = (uint32_t)width;
+        c->height = (uint32_t)height;
+    }
+    backing(COMMAND(ATTACH_BACKING, attach_backing), resource, phys, (uint64_t)width * (uint64_t)height * 4);
 }
 
 static void transfer(uint32_t resource, const struct gpu_rect *r, int pitch) {
@@ -357,6 +493,7 @@ static bool vgpu_show(struct gpu *g, uint64_t phys, int width, int height, const
         transfer(SCREEN, &(struct gpu_rect){ 0, 0, width, height }, width);
         scanout(SCREEN);
         card.shows = true;
+        virgl_reset(SCREEN, width, height, phys);
         ok = run() && show_parts(&(struct gpu_rect){ 0, 0, width, height }, 1);
         if (!ok) vgpu_stop(g);
     } else {
@@ -372,6 +509,18 @@ static bool vgpu_update(struct gpu *g, const struct gpu_rect *parts, int count) 
     mutex_lock(&card.commands);
     bool ok = show_parts(parts, count);
     card.count = 0;
+    mutex_unlock(&card.commands);
+    return ok;
+}
+
+static bool vgpu_draw(struct gpu *g, const struct display_draw *commands, int count) {
+    bool able = true;
+    mutex_lock(&card.commands);
+    card.failed = false;
+    card.words_from = 0;
+    card.words_to = SUBMIT_WORDS;
+    bool ok = virgl_draw(commands, count, card.trial, card.trial_phys, &able);
+    if (!able) g->draws = false;
     mutex_unlock(&card.commands);
     return ok;
 }
@@ -397,14 +546,14 @@ static void vgpu_pointer(struct gpu *g, int x, int y, bool visible) {
         }
         if (room) {
             uint16_t i = card.cursor.offered % card.cursor.size;    /* it takes them in order */
-            struct cursor *c = (struct cursor *)(card.cursor_slots + i * SLOT_ANSWER);
+            struct cursor *c = (struct cursor *)(card.cursor_slots + i * CURSOR_BYTES);
             *c = (struct cursor){
                 .h.type = visible == card.pointer_shows ? MOVE_CURSOR : UPDATE_CURSOR,
                 .x = x > 0 ? (uint32_t)x : 0, .y = y > 0 ? (uint32_t)y : 0,
                 .resource = visible ? POINTER : 0,
             };
             card.pointer_shows = visible;
-            card.cursor.desc[i] = (struct virtio_desc){ card.cursor_phys + i * SLOT_ANSWER, sizeof(*c), 0, 0 };
+            card.cursor.desc[i] = (struct virtio_desc){ card.cursor_phys + i * CURSOR_BYTES, sizeof(*c), 0, 0 };
             virtio_offer(&card.cursor, i);
             virtio_kick(&card.cursor);
             lock_release(&card.lock);
@@ -416,7 +565,7 @@ static void vgpu_pointer(struct gpu *g, int x, int y, bool visible) {
 }
 
 static const struct gpu_ops ops = {
-    .start = vgpu_start, .show = vgpu_show, .update = vgpu_update, .pointer = vgpu_pointer,
+    .start = vgpu_start, .show = vgpu_show, .update = vgpu_update, .draw = vgpu_draw, .pointer = vgpu_pointer,
     .blank = vgpu_blank, .stop = vgpu_stop, .halt = vgpu_halt,
 };
 
@@ -437,9 +586,13 @@ static bool setup(struct device *device) {
     int width, height;
     if (!vgpu_start(&card.gpu, &width, &height)) return false;      /* does it answer? */
     vgpu_stop(&card.gpu);
+    if (card.gl) {                              /* without memory for this it shows pictures all the same */
+        card.trial = dma_alloc(card.guard, VIRGL_TRIAL * VIRGL_TRIAL * 4 / PAGE_SIZE, PAGE_SIZE, &card.trial_phys);
+        if (card.trial) card.words = dma_alloc(card.guard, WORDS * 4 / PAGE_SIZE, PAGE_SIZE, &card.words_phys);
+    }
     card.gpu.model = card.gl ? "virtio-gpu with 3D" : "virtio-gpu";
     card.gpu.ops = &ops;
-    kprintf("virtio-gpu: a graphics card%s, for %d x %d pixels\n", card.gl ? " with 3D (not used for drawing yet)" : "", width, height);
+    kprintf("virtio-gpu: a graphics card%s, for %d x %d pixels\n", card.gl ? " with 3D" : "", width, height);
     return gpu_add(&card.gpu);
 }
 

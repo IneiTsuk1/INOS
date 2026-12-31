@@ -121,6 +121,13 @@ struct gpu_rect;
 void gfx_present_parts(const struct gpu_rect *parts, int count);
 void gfx_present_all(void);
 
+/* The card draws, instead of showing the back buffer (gpu.h). 0, -ENOTSUP or -EIO. For
+   drawing.c. And whether it may: gfx draw on|off. */
+struct display_draw;
+bool gfx_can_draw(void);
+int64_t gfx_draw(const struct display_draw *commands, int count);
+bool gfx_allow_drawing(bool yes);
+
 /* The mouse pointer (step 53). A card draws it. Without one it is drawn on the screen only, never in
    the back buffer, so drawing never has to work around it. Moving it
    copies its old place from the back buffer (wiping it out) and draws

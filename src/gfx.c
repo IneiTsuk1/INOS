@@ -7,6 +7,8 @@
 #include "font.h"
 #include "thread.h"
 #include "gpu.h"
+#include "display.h"
+#include "inos/errno.h"
 #include "memory.h"
 #include "mouse.h"
 #include "tsc.h"
@@ -18,6 +20,9 @@ static const char *going_down;      /* what gfx_end shows, or NULL           */
 static bool in_use;                 /* someone has taken over the screen     */
 static struct gpu *card;            /* and it shows the back buffer; or NULL */
 static uint64_t card_frames, card_tsc;      /* what it did, for gfx info */
+static bool may_draw = true;        /* gfx_allow_drawing                     */
+static bool card_drew;              /* what shows was drawn by the card: the back buffer is no picture */
+static uint64_t drawn_frames, drawn_tsc;
 static volatile bool dark;          /* gfx_dark: the machine sleeps             */
 static volatile bool stopped;       /* gfx_stop: the kernel is halting       */
 
@@ -300,6 +305,10 @@ void gfx_info(void) {
     if (__atomic_load_n(&card, __ATOMIC_ACQUIRE) == NULL) kprintf("off: the text console does not use it\n");
     else kprintf("showing %d x %d pixels, %lu frames, %lu us each\n", back.width, back.height, card_frames,
                  card_frames ? tsc_to_us(card_tsc) / card_frames : 0);
+    if (__atomic_load_n(&card, __ATOMIC_ACQUIRE) == NULL) return;
+    if (gfx_can_draw()) kprintf("Drawing: by the card, %lu frames, %lu us each\n", drawn_frames,
+                                drawn_frames ? tsc_to_us(drawn_tsc) / drawn_frames : 0);
+    else kprintf("Drawing: by the CPU%s\n", known->draws ? " (gfx draw off)" : "");
 }
 
 bool gfx_screen_size(int *width, int *height) {
@@ -358,7 +367,41 @@ static void copy_to_screen(int x, int y, int w, int h) {
 void gfx_card_lost(struct gpu *g) {
     if (!__atomic_compare_exchange_n(&card, &g, NULL, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
     kprintf_error("gfx: going on without the graphics card\n");
-    if (!stopped && !dark) copy_to_screen(0, 0, back.width, back.height);
+    if (__atomic_exchange_n(&card_drew, false, __ATOMIC_ACQ_REL)) {
+        if (!stopped && !dark) gfx_fill(&screen, 0, 0, screen.width, screen.height, 0);
+        display_draw_changed();                 /* it draws everything again, in the back buffer */
+    } else if (!stopped && !dark) {
+        copy_to_screen(0, 0, back.width, back.height);
+    }
+}
+
+bool gfx_can_draw(void) {
+    struct gpu *g = __atomic_load_n(&card, __ATOMIC_ACQUIRE);
+    return g && g->draws && __atomic_load_n(&may_draw, __ATOMIC_ACQUIRE);
+}
+
+int64_t gfx_draw(const struct display_draw *commands, int count) {
+    struct gpu *g = __atomic_load_n(&card, __ATOMIC_ACQUIRE);
+    if (g == NULL || !gfx_can_draw()) return -ENOTSUP;
+    if (stopped) return 0;
+    uint64_t start = tsc_now();
+    if (!g->ops->draw(g, commands, count)) {
+        if (!g->draws) return -ENOTSUP;         /* it cannot after all, but shows pictures */
+        g->ops->stop(g);
+        gfx_card_lost(g);
+        return -EIO;
+    }
+    __atomic_store_n(&card_drew, true, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&drawn_tsc, tsc_now() - start, __ATOMIC_RELAXED);
+    if (commands[count - 1].what == DRAW_SHOW) __atomic_fetch_add(&drawn_frames, 1, __ATOMIC_RELAXED);
+    return 0;
+}
+
+bool gfx_allow_drawing(bool yes) {
+    struct gpu *g = __atomic_load_n(&card, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&may_draw, yes, __ATOMIC_RELEASE);
+    if (g && g->draws) display_draw_changed();
+    return g && g->draws;
 }
 
 void gfx_present_parts(const struct gpu_rect *parts, int count) {
@@ -375,6 +418,7 @@ void gfx_present_parts(const struct gpu_rect *parts, int count) {
         if (clip(&back, &inside[n].x, &inside[n].y, &inside[n].w, &inside[n].h)) n++;
     }
     if (n == 0) return;
+    __atomic_store_n(&card_drew, false, __ATOMIC_RELEASE);
     uint64_t start = tsc_now();
     if (!g->ops->update(g, inside, n)) {
         g->ops->stop(g);
@@ -434,7 +478,8 @@ void gfx_set_picture(uint32_t *pixels, int width, int height) {
             pointer[y * GPU_POINTER + x] = arrow[y][x] == ' ' ? 0 : arrow[y][x] == 'X' ? 0xFF000000 : 0xFFFFFFFF;
         }
     }
-    card_frames = card_tsc = 0;
+    card_frames = card_tsc = drawn_frames = drawn_tsc = 0;
+    card_drew = false;
     if (!g->ops->show(g, (uint64_t)pixels - hhdm_offset, width, height, pointer)) {
         g->ops->stop(g);
         gfx_card_lost(g);
@@ -442,6 +487,10 @@ void gfx_set_picture(uint32_t *pixels, int width, int height) {
 }
 
 void gfx_present_all(void) {
+    if (__atomic_load_n(&card_drew, __ATOMIC_ACQUIRE)) {        /* the card still has it */
+        gfx_draw(&(struct display_draw){ .what = DRAW_SHOW, .x = 0, .y = 0, .width = back.width, .height = back.height }, 1);
+        return;
+    }
     gfx_present(0, 0, back.width, back.height);
 }
 
@@ -454,6 +503,7 @@ void gfx_end(void) {
     /* Only now, so that the firmware's framebuffer comes back with that on it. */
     struct gpu *g = __atomic_exchange_n(&card, NULL, __ATOMIC_ACQ_REL);
     if (g) g->ops->stop(g);
+    card_drew = false;
     back = (struct canvas){ 0 };
     mouse_set_screen(screen.width, screen.height);
     __atomic_store_n(&in_use, false, __ATOMIC_RELEASE);

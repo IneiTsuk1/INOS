@@ -211,7 +211,7 @@ Actions runs too:
 | `make faultytest` | USB devices and disks that lie to the kernel |
 | `make storagetest` | Disks under load, crashes, and damaged disks |
 | `make fstest` | ext4, NTFS, exFAT and encrypted disks, against Linux's own tools |
-| `make gltest` | The graphics card with 3D: the text console, sleep, a killed desktop and a panic ([docs/graphics.md](docs/graphics.md)) |
+| `make gltest` | The graphics card with 3D: it draws what the CPU would draw, the text console, sleep, a killed desktop and a panic ([docs/graphics.md](docs/graphics.md)) |
 | `make usbboottest` | That `usb.img`, the image for a USB stick, starts as a PC would start it ([docs/real-pc.md](docs/real-pc.md)) |
 | `make disktest` | That inos changes nothing on other systems' disks |
 | `make panictest` | Every way the kernel can panic, and what it says then |

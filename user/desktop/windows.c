@@ -194,6 +194,7 @@ void window_remove(struct window *w) {
     windows_changed();
     if (focus == w) focus = NULL;
     update_focus();
+    picture_free(&w->picture);
     munmap(w->content.pixels, (size_t)w->content.width * (size_t)w->content.height * 4);
     if (w->drop_fd >= 0) close(w->drop_fd);
     free(w);
@@ -276,6 +277,7 @@ void replace_pixels(struct window *w, uint32_t *pixels, int width, int height) {
     if (!hidden(w)) damage_window(w);
     munmap(w->content.pixels, (size_t)w->content.width * (size_t)w->content.height * 4);
     w->content = (struct canvas){ pixels, width, height, width };
+    w->content_old = (struct rect){ 0, 0, width, height };
     w->asked = false;
     if (w->has_goal) {
         /* The size we asked for, or on the way there an older one: the edges

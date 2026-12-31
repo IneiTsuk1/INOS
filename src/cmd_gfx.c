@@ -112,6 +112,12 @@ static void cmd_gfx(int argc, char **argv) {
         shell_run_program(3, args);
         return;
     }
+    if (argc == 3 && strcmp(argv[1], "draw") == 0 && (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
+        bool on = argv[2][1] == 'n';
+        if (gfx_allow_drawing(on)) kprintf("The %s draws the desktop now.\n", on ? "graphics card" : "CPU");
+        else kprintf("No graphics card in use can draw.\n");
+        return;
+    }
     if (argc >= 2) {
         if (strcmp(argv[1], "balls") != 0) {
             shell_usage(argv[0]);
@@ -365,7 +371,7 @@ static void cmd_windows(int argc, char **argv) {
 }
 
 const struct command gfx_commands[] = {
-    { "gfx", "gfx [info | stats | balls [N] [dirty]]", "draw shapes, bounce N balls and count frames, show the screen's size and caching, or the desktop's frame rate and draw time", NEEDS_NOTHING, cmd_gfx },
+    { "gfx", "gfx [info | stats | draw on|off | balls [N] [dirty]]", "draw shapes, bounce N balls and count frames, show the screen's size and caching, or the desktop's frame rate and draw time, or let the graphics card or the CPU draw the desktop", NEEDS_NOTHING, cmd_gfx },
     { "paint", "paint",             "draw with the mouse",                      NEEDS_NOTHING, cmd_paint },
     { "view",  "view FILE...",      "show .bmp pictures, one on top of another", NEEDS_FILES,  cmd_view },
     { "desktop", "desktop [USER]",  "start the desktop, with the login screen or as USER, or leave it", NEEDS_FILES, cmd_desktop },

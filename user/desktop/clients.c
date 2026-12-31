@@ -161,7 +161,10 @@ static void update_part(struct window *w, const struct display_message *m) {
     if (y0 < 0) y0 = 0;
     if (x1 > w->content.width) x1 = w->content.width;
     if (y1 > w->content.height) y1 = w->content.height;
-    if (x1 <= x0 || y1 <= y0 || hidden(w)) return;
+    if (x1 <= x0 || y1 <= y0) return;
+    struct rect part = { (int)x0, (int)y0, (int)(x1 - x0), (int)(y1 - y0) };
+    w->content_old = w->content_old.w ? rect_union(w->content_old, part) : part;
+    if (hidden(w)) return;
     add_damage(w->x + BORDER + (int)x0, w->y + TITLE_H + (int)y0, (int)(x1 - x0), (int)(y1 - y0));
 }
 

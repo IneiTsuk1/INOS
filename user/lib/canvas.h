@@ -2,6 +2,7 @@
    a part of either. Everything is clipped, so a shape may hang over the
    edges. (The kernel's gfx.c has the same for its own few pictures.) */
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 
 struct canvas {
@@ -21,6 +22,7 @@ struct canvas {
    pixel is how solid it is, and drawing on a clear pixel leaves it partly
    clear. For panels (panel.h), which the desktop puts on glass. */
 void canvas_keep_alpha(void);
+void canvas_set_alpha(bool keep);         /* or, for a while, not any more */
 void canvas_clear(struct canvas *c, int x, int y, int w, int h);
 /* Put such a picture over another one. */
 void canvas_layer(struct canvas *to, int x, int y, const struct canvas *from);

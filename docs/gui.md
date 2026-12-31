@@ -74,6 +74,7 @@ session manager does to the desktop, which is not root.
   itself: reading it back is fast, and a GPU driver can replace what is
   behind it. `display_show` shows the parts that changed, all at once, and
   `display_cursor` moves the pointer, which the graphics card or the kernel draws on top.
+  A card that can draw does so with `display_draw` ([graphics.md](graphics.md#drawing-by-the-card)).
 - **Input:** reading the descriptor gives `struct input_event`s, and `poll`
   wakes at once. A key event has the key's USB usage number (the same on
   every keyboard and layout), whether it went down, up or repeated, the

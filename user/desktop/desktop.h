@@ -8,6 +8,7 @@
      windows.c   the pile of windows, and which one has the keys
      frames.c    what the desktop draws around a window, and its parts
      compose.c   what changed on the screen, and drawing it again
+     card.c      the same by the graphics card, if there is one that can
      input.c     the mouse and the keyboard
      shortcuts.c the desktop's own keys, and the window switcher
      glass.c     blurred glass, and shadows
@@ -61,6 +62,13 @@ bool rect_overlaps(struct rect a, struct rect b);
 bool rect_contains(struct rect outer, struct rect inner);
 bool rect_has(struct rect r, int x, int y);
 
+/* A picture that the graphics card keeps. All 0: there is none. (card.c) */
+struct layer {
+    uint32_t number;
+    unsigned start;                 /* the card_start that it is from */
+    int w, h;
+};
+
 /* ---- windows.c ------------------------------------------------------------------- */
 
 #define EVENT_QUEUE 64
@@ -96,6 +104,10 @@ struct window {
     bool goal_right, goal_bottom;   /* these edges stay, if it takes another size */
     bool wants_frame;               /* send EVENT_FRAME after the next one */
     int drop_fd, drop_length;       /* what EVENT_DROP, still waiting, brings; -1: none */
+    struct layer picture;         /* the whole window with its shadow, as the card has it, */
+    int look;                       /* the frame_look that is on it, */
+    bool frame_old;                 /* and what is not up to date: its title or icon, */
+    struct rect content_old;        /* and a part of its drawing area (w 0: none) */
     struct window *owner;           /* a dialog: the window it belongs to, just below it */
     struct window *next;            /* the window just above this one */
 };
@@ -150,7 +162,9 @@ enum part part_at(int x, int y, struct window **w, int *edges);
 /* The box under the pointer looks different, and so does one held down.
    NULL: none is. */
 void light_box(const struct window *w, enum part box, bool held);
-void damage_frame(const struct window *w);      /* its title bar and borders only */
+void damage_frame(struct window *w);            /* its title bar and borders only: they changed */
+/* A number that is another one when the frame has to look different, but for the title and icon. */
+int frame_look(const struct window *w);
 void draw_frame(struct canvas *on, const struct window *w, int ox, int oy);
 /* Some of the frame lies over the drawing area: is any of that in r? */
 bool over_content(const struct window *w, struct rect r);
@@ -195,7 +209,35 @@ void damage_window(const struct window *w);     /* with its shadow */
 void damage_outline(void);
 bool have_damage(void);
 void compose_all(void);             /* draw every damaged part, and show it */
+void compose_restart(void);         /* INPUT_SCREEN: the card draws now, or not any more */
 int stats_line(int line, char *out, size_t size);   /* 0: there is no such line */
+
+/* ---- card.c ---------------------------------------------------------------------- */
+
+/* Does the graphics card draw? Ask it, and forget every picture. Then the commands below
+   collect, and card_finish has them done. False: it does not (any more), so draw in `screen`. */
+bool card_start(int display);
+bool card_draws(void);
+bool card_finish(void);
+
+/* Make it a picture of this size. True: it is new, and clear. */
+bool picture_size(struct layer *p, int w, int h);
+void picture_free(struct layer *p);
+/* Draw a part of it again, on an empty canvas with alpha, whose top left corner is at (x, y) in the
+   picture. In more than one piece if it is large. */
+typedef void paint_function(struct canvas *on, int x, int y, const void *what);
+void picture_paint(struct layer *p, struct rect part, paint_function *paint, const void *what);
+bool card_painting(void);           /* that is going on */
+void paint_solid(struct canvas *on, int x, int y, const struct canvas *from);      /* its pixels have no alpha */
+
+/* On the screen, but only inside r: */
+void card_picture(const struct layer *p, int x, int y, struct rect r, int alpha);
+void card_shadow(struct layer *p, struct rect of, struct rect r);    /* draw_shadow */
+void card_fill(struct rect at, struct rect r, uint32_t colour);
+void card_keep(struct rect at, struct rect r);              /* fade_begin, */
+void card_back(struct rect at, struct rect r, int alpha);   /* and fade_end: 255 - shown */
+void card_glass(struct rect at, int radius, int tint);      /* draw_glass, all of it */
+void card_show(const struct display_rect *part);            /* when all is drawn */
 
 /* ---- input.c ---------------------------------------------------------------------- */
 
@@ -214,6 +256,7 @@ bool shortcut_key(const struct input_event *e); /* true: it was for us */
 void shortcut_mouse(int buttons);
 void switcher_forget(const struct window *w);
 void draw_switcher(struct canvas *on, int ox, int oy, struct rect r);
+void card_switcher(struct rect r);
 
 bool switcher_glass(struct rect *r);            /* where it is; false: it is closed */
 void switcher_close(void);
@@ -221,6 +264,7 @@ void switcher_close(void);
 /* ---- glass.c ------------------------------------------------------------------------ */
 
 #define TINT       178              /* of 255: how little of what is behind it shows */
+#define SHEEN      34               /* the reflection along the top */
 #define TINT_LARGE 214              /* where there is much to read on it */
 
 /* Glass over what is on the canvas now, all of it at once: see
@@ -235,10 +279,10 @@ void draw_shadow(struct canvas *on, struct rect r, int ox, int oy);
 void animate_setting(void);         /* read it (again) */
 int fade_from(void);                /* what fades in starts with this `shown`: 0, or 255 if nothing moves */
 void animate_open(struct window *w);
-void animate_close(const struct window *w);     /* call it while it still shows */
+void animate_close(struct window *w);   /* call it while it still shows */
 bool animating(void);
 void animate(int64_t now);          /* before each frame */
-const struct window *ghost(int i);  /* what still shows of closed windows; NULL: no more */
+struct window *ghost(int i);        /* what still shows of closed windows; NULL: no more */
 /* Around drawing something that is only `shown` of 255 there. */
 void fade_begin(const struct canvas *view, int shown);
 void fade_end(struct canvas *view, int shown);
@@ -270,6 +314,7 @@ int drag_step(void);                            /* the number of the newest EVEN
 void drag_answer(const struct window *w, int step, bool yes);
 void drag_forget(const struct window *w);       /* it is going */
 void draw_drag(struct canvas *on, int ox, int oy, struct rect r);
+void card_drag(struct rect r);
 
 /* ---- panels.c ----------------------------------------------------------------------- */
 
@@ -305,6 +350,10 @@ int panel_glass(struct rect *out);  /* where glass is over the windows: how many
 void draw_icons(struct canvas *on, int ox, int oy, struct rect r);
 void draw_bar(struct canvas *on, int ox, int oy);
 void draw_panels(struct canvas *on, int ox, int oy, struct rect r);
+/* The same by the graphics card. */
+void card_icons(struct rect r);
+void card_bar(struct rect r);
+void card_panels(struct rect r);
 
 /* ---- shell.c ---------------------------------------------------------------------- */
 

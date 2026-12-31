@@ -9,6 +9,7 @@ the pictures here come from. The host's processor does the drawing.
   kill     the display server is killed
   cut      the card is cut off
   panic    the kernel panics, while another CPU has interrupts off
+  same     what the card draws looks as what the CPU draws: windows, menus, glass, shadows
 
     tests/gltest.py DIRECTORY QEMU-ARGUMENTS...
 
@@ -22,6 +23,7 @@ FOLDER = os.path.join(sys.argv[1], "gl")
 ARGS = sys.argv[2:]
 CARD = ["-vga", "none", "-device", "virtio-vga-gl"]
 CONSOLE = (30, 58, 138)                         # what is behind the text,
+MOST_APART = 12                                 # of 255: the CPU rounds in other places
 PANIC = (16, 24, 39)                            # and a panic's
 
 
@@ -34,19 +36,22 @@ class Case:
         self.x = subprocess.Popen(["Xvfb", display, "-screen", "0", "1400x900x24", "-fbdir", self.folder, "-nolisten", "tcp"],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(1)
-        self.m = Machine(ARGS + CARD, display="gtk,gl=on",
+        self.m = Machine(ARGS + CARD, display="gtk,gl=on,zoom-to-fit=" + ("off" if name == "same" else "on"),
                          env=dict(os.environ, DISPLAY=display, LIBGL_ALWAYS_SOFTWARE="1", GDK_BACKEND="x11"))
 
     def check(self, what, ok):
         self.seen.append((what, bool(ok)))
 
-    def shows(self):
-        """"console", "panic", "picture" or "nothing": what most of QEMU's window is."""
+    def screen(self):
+        """The X screen: where its pixels start, bytes per row, and all of it."""
         with open(os.path.join(self.folder, "Xvfb_screen0"), "rb") as f:
             data = f.read()                     # an XWD file: a header of big-endian numbers
         header = struct.unpack(">25I", data[:100])
-        size, step, colours = header[0], header[12], header[19]
-        at = size + colours * 12
+        return header[0] + header[19] * 12, header[12], data
+
+    def shows(self):
+        """"console", "panic", "picture" or "nothing": what most of QEMU's window is."""
+        at, step, data = self.screen()
         # Below QEMU's menu, in the smallest window that it opens.
         seen = collections.Counter()
         for y in range(60, 480, 4):
@@ -104,6 +109,7 @@ class Case:
     def kill(self):
         m = self.m
         m.command("desktop", "The desktop has ended.")
+        self.check("displaytest passes: it draws with the card too", m.command("run displaytest", "displaytest: ok", 60))
         m.command("start displaytest serve 60", "displaytest: serving")
         self.check("a program becomes the display server", self.comes("nothing"))      # one colour, for the most part
         started = re.findall(r"Started displaytest as thread (\d+)", m.out.decode(errors="replace"))
@@ -121,6 +127,61 @@ class Case:
         m.command("desktop", "The desktop has ended.")
         self.check("and goes on", m.command("desktop root", "root:") and m.command("gfx info", "Graphics card: none"))
 
+    def still(self):
+        """The screen's bytes, once they no longer change."""
+        last = None
+        for _ in range(40):
+            time.sleep(0.3)
+            at, step, data = self.screen()
+            rows = data[at:at + 800 * step]
+            if rows == last:
+                break
+            last = rows
+        return rows, step
+
+    def compare(self, what):
+        """The same picture by the CPU: no colour is more than a little different."""
+        m = self.m
+        for _ in range(2):                      # the clock may go on in between
+            card, step = self.still()
+            m.command("gfx draw off", "CPU draws the desktop now")
+            cpu, _ = self.still()
+            m.command("gfx draw on", "graphics card draws the desktop now")
+            again, _ = self.still()
+            apart = [abs(a - b) for a, b in zip(card, cpu)]
+            most, many = max(apart), sum(a > 3 for a in apart)
+            whole = card == again
+            if most <= MOST_APART and whole:
+                break
+        with open(os.path.join(self.folder, what.replace(" ", "-") + ".raw"), "wb") as f:
+            f.write(card + cpu)
+        self.check("%s: the same (at most %d of 255 apart, %d values more than 3)" % (what, most, many), most <= MOST_APART)
+        self.check("%s: and again, all of it at once" % what, whole)
+
+    def same(self):
+        m = self.m
+        self.check("the card draws", m.command("gfx info", "Drawing: by the card"))
+        self.compare("the desktop")
+        m.command("start wintest serve 600", "Started")
+        m.command("start wintest ui 600 Text", "Started")
+        time.sleep(2)
+        m.command("windows", "root:")
+        self.compare("windows")
+        for i in range(8):                      # over each other, and under the dock's glass
+            m.command("windows move wintest %d %d" % (200 + 20 * i, 300 + 45 * i), "root:")
+        self.compare("a window that moved")
+        m.combo("meta_l", "a")
+        self.compare("quick settings")
+        m.key("meta_l")
+        self.compare("the launcher")
+        m.key("esc")
+        for name, down in (("alt", True), ("tab", True), ("tab", False)):
+            m.qmp_command("input-send-event", {"events": [{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": name}}}]})
+        self.compare("the switcher")
+        m.qmp_command("input-send-event", {"events": [{"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": "alt"}}}]})
+        m.command("windows maximise wintest", "root:")
+        self.compare("a window as large as the screen")
+
     def panic(self):
         m = self.m
         m.settle()
@@ -130,7 +191,7 @@ class Case:
         self.check("and shows it on the screen", self.comes("panic"))
 
 
-CASES = ["rounds", "kill", "cut", "panic"]
+CASES = ["rounds", "kill", "cut", "panic", "same"]
 
 
 def main():

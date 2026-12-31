@@ -1,6 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "inos/abi.h"
 
 /* The graphics card, whatever driver it has. The driver fills in a struct gpu and
    adds it; gfx.c uses it for as long as a display server has the screen, and does
@@ -31,6 +32,13 @@ struct gpu_ops {
        this returns, the picture may be drawn in again. May sleep. */
     bool (*update)(struct gpu *g, const struct gpu_rect *parts, int count);
 
+    /* Only if `draws`: do these, in this order. drawing.c has checked them: every picture is
+       there, and every part inside what it is a part of. The picture given to `show` is
+       only the memory that DRAW_UPLOAD takes pixels from. After `show`, there is no picture yet, and
+       the screen shows what it showed. When it returns, that memory may be written again. False: it
+       failed; if `draws` is false now, all but this still works. May sleep. */
+    bool (*draw)(struct gpu *g, const struct display_draw *commands, int count);
+
     /* The pointer: the card draws it over the picture. May sleep. */
     void (*pointer)(struct gpu *g, int x, int y, bool visible);
 
@@ -49,6 +57,7 @@ struct gpu {
     const char *model;              /* for people */
     const struct gpu_ops *ops;
     void *driver;                   /* the driver's own */
+    bool draws;                     /* it can `draw`: known from `start` on */
     bool lost;                      /* gpu_lost: as if there were none */
 };
 

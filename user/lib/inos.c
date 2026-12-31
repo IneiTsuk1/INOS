@@ -117,6 +117,10 @@ int display_show(int display, const struct display_rect *parts, int count) {
     return (int)__syscall_ret(__syscall3(SYS_DISPLAY_SHOW, display, (long)parts, count));
 }
 
+int display_draw(int display, const struct display_draw *commands, int count) {
+    return (int)__syscall_ret(__syscall3(SYS_DISPLAY_DRAW, display, (long)commands, count));
+}
+
 int display_cursor(int display, int x, int y, bool visible) {
     return (int)__syscall_ret(__syscall4(SYS_DISPLAY_CURSOR, display, x, y, visible));
 }
