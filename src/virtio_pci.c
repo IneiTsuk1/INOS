@@ -87,6 +87,7 @@ bool virtio_map(struct virtio *v, struct device *device) {
 }
 
 bool virtio_reset(struct virtio *v) {
+    if (get8(v, STATUS) == 0) return true;                  /* it is as after a reset already */
     set8(v, STATUS, 0);
     uint64_t end = tsc_now() + RESET_MS * tsc_per_ms;
     while (get8(v, STATUS) != 0) {

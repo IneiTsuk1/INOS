@@ -26,13 +26,13 @@ BAR_LINE = (16, 22)                                  # under the bar's INOS whil
 
 
 class Machine:
-    def __init__(self, args):
+    def __init__(self, args, display="none", env=None):
         self.dir = tempfile.mkdtemp(prefix="inos-hw.")
         self.qmp_path = os.path.join(self.dir, "qmp.sock")
         self.proc = subprocess.Popen(
             ["qemu-system-x86_64"] + args +
-            ["-serial", "stdio", "-display", "none", "-qmp", "unix:" + self.qmp_path + ",server,nowait"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            ["-serial", "stdio", "-display", display, "-qmp", "unix:" + self.qmp_path + ",server,nowait"],
+            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.out = b""
         self.qmp = None
 

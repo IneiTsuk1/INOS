@@ -18,6 +18,7 @@ request.
 | `make stress` | 1.5 min | Races, and memory that is not given back |
 | `make storagetest` | 1.5 min | Files that change under load, after a crash or on a damaged disk |
 | `make fstest` | 1 min | Files of other systems that are read wrong, exFAT disks that others would find broken, encrypted disks that `cryptsetup` does not open, and damaged disks that crash a driver |
+| `make gltest` | 1 min | A graphics card with 3D that does not give the screen back, or takes QEMU down |
 | `make usbboottest` | 2 min | A USB stick that does not start: BIOS, 64-bit and 32-bit UEFI, no serial port, an older USB controller |
 | `make disktest` | 2 min | A byte that inos changes on another system's disk without being asked |
 | `make secureboottest` | 15 s | A link in the Secure Boot chain that lets something through ([secure-boot.md](secure-boot.md)) |

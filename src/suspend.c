@@ -61,13 +61,15 @@ int suspend(uint64_t ms) {
     __atomic_store_n(&woken_by, NULL, __ATOMIC_RELEASE);
     __atomic_store_n(&active, true, __ATOMIC_RELEASE);
     int result = 0;
-    uint64_t start = tsc_now();
+    uint64_t start = tsc_now(), asleep = start, awake = start;     /* `start`: getting ready, which may take long */
     if (freeze()) {
         storage_sync();                         /* what they wrote until now */
         gfx_dark(true);
         cpupower_sleep(true);
         idle_deep(true);
+        asleep = tsc_now();
         sleep_until_woken(ms);
+        awake = tsc_now();
         idle_deep(false);
         cpupower_sleep(false);
         gfx_dark(false);
@@ -78,8 +80,10 @@ int suspend(uint64_t ms) {
     threads_freeze(false);
     const char *by = __atomic_load_n(&woken_by, __ATOMIC_ACQUIRE);
     __atomic_store_n(&taken, false, __ATOMIC_RELEASE);
+    uint64_t ready = tsc_to_us(asleep - start) / 1000;
+    if (result == 0 && ready >= 1000) klog(LOG_INFO, "power", "It took %lu ms to stop the programs and write the disks.", ready);
     if (result) klog(LOG_WARNING, "power", "Not asleep: a program could not be stopped.");
-    else klog(LOG_INFO, "power", "Slept for %lu seconds, until %s.", tsc_to_us(tsc_now() - start) / 1000000,
+    else klog(LOG_INFO, "power", "Slept for %lu seconds, until %s.", tsc_to_us(awake - asleep) / 1000000,
               by ? by : "the time was up");
     return result;
 }

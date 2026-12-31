@@ -278,6 +278,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends ovmf ovmf-ia32
           make MKE2FS=$MKE2FS usbboottest
 
+      - name: The graphics card with 3D
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb qemu-system-gui qemu-system-modules-opengl libgl1-mesa-dri
+          make MKE2FS=$MKE2FS gltest
+
       - name: Keep the serial logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -287,6 +293,7 @@ jobs:
             build/*.log
             build/usbboot/*.log
             build/usbboot/*.report
+            build/gl/*.log
           if-no-files-found: ignore
 
   # The table is on the run's summary page. Slower than before is a warning.

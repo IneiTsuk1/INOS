@@ -20,7 +20,15 @@
    own so that it never waits for the picture.
 
    This one is also a VGA card, and shows the firmware's framebuffer until it is told
-   to show a resource. A reset brings that back: it is how `stop` works. */
+   to show a resource. A reset brings that back: it is how `stop` works.
+
+   The kind that can draw in 3D (virtio-vga-gl) takes the same commands.
+
+   QEMU (8.2) may hang or crash when the card is reset, unless it was told to show nothing
+   just before. Both kinds: while the VGA card shows, QEMU's main thread draws it now and
+   then, and waits for our CPU meanwhile, which waits for that thread to do the reset. And
+   3D: QEMU takes our picture off its window from the wrong thread, which keeps the window's
+   OpenGL context. After that command neither happens: no VGA card, and no picture. */
 
 #define VIRTIO_GPU_DEVICE 0x1050
 
@@ -69,9 +77,11 @@ struct monitors {
 
 enum { SCREEN = 1, POINTER = 2 };       /* our resources */
 
-#define SLOTS 32                        /* commands at once */
+#define SLOTS 31                        /* commands at once, */
 #define SLOT_BYTES 512                  /* each has its command, */
 #define SLOT_ANSWER 64                  /* and from here the answer */
+#define LAST_SLOT SLOTS                 /* and one that is always free, for `stop` */
+#define ALL_SLOTS (SLOTS + 1)           /* each takes two places in the queue, which has 64 */
 #define CURSOR_SLOTS 16
 #define ANSWER_MS 2000                  /* a card that takes longer is broken */
 #define SMALLEST_W 1024                 /* the desktop needs so much */
@@ -82,7 +92,7 @@ _Static_assert(sizeof(struct header) == 24 && sizeof(struct cursor) == 56 && siz
                "as the standard has them");
 _Static_assert(sizeof(struct transfer_2d) <= SLOT_ANSWER && sizeof(struct cursor) <= SLOT_ANSWER, "a command fits");
 _Static_assert(SLOT_ANSWER + sizeof(struct monitors) <= SLOT_BYTES, "and so does its answer");
-_Static_assert(SLOTS * SLOT_BYTES % PAGE_SIZE == 0, "whole pages");
+_Static_assert(ALL_SLOTS * SLOT_BYTES % PAGE_SIZE == 0, "whole pages");
 
 static struct {
     struct gpu gpu;
@@ -90,6 +100,7 @@ static struct {
     struct virtio_queue control, cursor;
     struct device_guard *guard;
     bool have_interrupts;               /* MSI-X works on this machine */
+    bool gl;                            /* it is the kind for 3D */
 
     struct mutex commands;              /* one caller at a time, over all of a command's life */
     int count;                          /* commands in the slots, not sent yet */
@@ -107,6 +118,7 @@ static struct {
     bool on;                            /* it may be given commands */
     bool interrupts;                    /* and says when they are done */
     bool pointer_shows;
+    bool shows;                         /* a resource of ours is on the monitor, or may be */
     uint64_t picture, picture_bytes;    /* the memory that it may read, 0: none */
 } card;
 MUTEX_STATS(virtio_gpu, &card.commands, "virtio-gpu");
@@ -186,6 +198,35 @@ static bool run(void) {
 
 /* ---- For gfx.c ------------------------------------------------------------------ */
 
+/* The monitor shows nothing: with card.lock held, or in a kernel that halts. The commands
+   before it, if any, are done too when this returns. */
+static void show_nothing(void) {
+    struct { struct set_scanout s; uint8_t room[SLOT_ANSWER - sizeof(struct set_scanout)]; struct header answer; } *c;
+    c = (void *)slot(LAST_SLOT);
+    uint64_t phys = card.slots_phys + LAST_SLOT * SLOT_BYTES, end = tsc_now() + ANSWER_MS * tsc_per_ms;
+    uint16_t d = 2 * LAST_SLOT;
+    memset(c, 0, sizeof(*c));
+    c->s.h.type = SET_SCANOUT;
+    card.control.desc[d] = (struct virtio_desc){ phys, sizeof(c->s), VIRTIO_DESC_NEXT, (uint16_t)(d + 1) };
+    card.control.desc[d + 1] = (struct virtio_desc){ phys + SLOT_ANSWER, sizeof(c->answer), VIRTIO_DESC_WRITE, 0 };
+    virtio_offer(&card.control, d);
+    virtio_kick(&card.control);
+    while (virtio_waiting(&card.control) != 0 && tsc_now() < end) __asm__ volatile ("pause");
+}
+
+/* The firmware's framebuffer is back, and the card reads nothing more. Takes no lock, and
+   never sleeps. False: it did not let itself be reset. */
+static bool give_back(void) {
+    if (!guard_is_cut(card.guard)) {
+        show_nothing();
+    } else if (card.gl && card.shows) {             /* it does not hear us, and reads nothing any more */
+        kprintf_error("virtio-gpu: the 3D card was cut off while it showed the desktop: its screen stays as it is\n");
+        return true;
+    }
+    card.shows = false;
+    return virtio_reset(&card.v);
+}
+
 static void vgpu_stop(struct gpu *g) {
     (void)g;
     lock_acquire(&card.lock);
@@ -193,7 +234,7 @@ static void vgpu_stop(struct gpu *g) {
     uint64_t picture = card.picture;
     card.on = false;
     card.picture = 0;
-    if (was_on) quiet = virtio_reset(&card.v);
+    if (was_on) quiet = give_back();
     wait_queue_wake_all(&card.waiting);
     lock_release(&card.lock);
     if (!quiet) guard_cut(card.guard, "it could not be reset");     /* or it would go on reading */
@@ -205,12 +246,12 @@ static void vgpu_stop(struct gpu *g) {
 
 static void vgpu_halt(struct gpu *g) {
     (void)g;
-    if (card.on) virtio_reset(&card.v);
+    if (card.on) give_back();
 }
 
 /* With card.commands held: a card that takes commands, and shows nothing of ours. */
 static bool switch_on(void) {
-    uint64_t features = 0;
+    uint64_t features = FEATURE_VIRGL;
     bool interrupts, none;
     vgpu_stop(&card.gpu);
     card.count = 0;
@@ -222,6 +263,7 @@ static bool switch_on(void) {
         return false;
     }
     virtio_ready(&card.v);
+    card.gl = features & FEATURE_VIRGL;
     lock_acquire(&card.lock);
     card.interrupts = interrupts;
     card.pointer_shows = false;
@@ -314,6 +356,7 @@ static bool vgpu_show(struct gpu *g, uint64_t phys, int width, int height, const
         transfer(POINTER, &(struct gpu_rect){ 0, 0, GPU_POINTER, GPU_POINTER }, GPU_POINTER);
         transfer(SCREEN, &(struct gpu_rect){ 0, 0, width, height }, width);
         scanout(SCREEN);
+        card.shows = true;
         ok = run() && show_parts(&(struct gpu_rect){ 0, 0, width, height }, 1);
         if (!ok) vgpu_stop(g);
     } else {
@@ -382,11 +425,11 @@ static const struct gpu_ops ops = {
 static bool setup(struct device *device) {
     device_enable(device);
     uint64_t pointer_pages = GPU_POINTER * GPU_POINTER * 4 / PAGE_SIZE;
-    card.slots = dma_alloc(card.guard, SLOTS * SLOT_BYTES / PAGE_SIZE, PAGE_SIZE, &card.slots_phys);
+    card.slots = dma_alloc(card.guard, ALL_SLOTS * SLOT_BYTES / PAGE_SIZE, PAGE_SIZE, &card.slots_phys);
     card.cursor_slots = dma_alloc(card.guard, 1, PAGE_SIZE, &card.cursor_phys);
     card.pointer = dma_alloc(card.guard, pointer_pages, PAGE_SIZE, &card.pointer_phys);
     if (!card.slots || !card.cursor_slots || !card.pointer || !virtio_reset(&card.v) ||
-        !virtio_queue_make(&card.v, &card.control, 0, 2 * SLOTS) || card.control.size < 2 * SLOTS ||
+        !virtio_queue_make(&card.v, &card.control, 0, 2 * ALL_SLOTS) || card.control.size < 2 * ALL_SLOTS ||
         !virtio_queue_make(&card.v, &card.cursor, 1, CURSOR_SLOTS)) return false;
     void *context = &card;
     card.have_interrupts = pci_find_capability(&device->pci, 0x11) &&
@@ -394,20 +437,10 @@ static bool setup(struct device *device) {
     int width, height;
     if (!vgpu_start(&card.gpu, &width, &height)) return false;      /* does it answer? */
     vgpu_stop(&card.gpu);
-    card.gpu.model = "virtio-gpu";
+    card.gpu.model = card.gl ? "virtio-gpu with 3D" : "virtio-gpu";
     card.gpu.ops = &ops;
-    kprintf("virtio-gpu: a graphics card, for %d x %d pixels\n", width, height);
+    kprintf("virtio-gpu: a graphics card%s, for %d x %d pixels\n", card.gl ? " with 3D (not used for drawing yet)" : "", width, height);
     return gpu_add(&card.gpu);
-}
-
-/* The kind that can draw in 3D is left alone for now. We reset the card whenever the
-   text console gets the screen back, and QEMU 8.2 does not survive that with this one:
-   its window loses its OpenGL context ("eglMakeCurrent failed"), and QEMU ends. */
-static bool draws_3d(void) {
-    uint64_t features = FEATURE_VIRGL;
-    bool yes = virtio_begin(&card.v, &features) && (features & FEATURE_VIRGL);
-    virtio_reset(&card.v);              /* harmless: it has shown nothing yet */
-    return yes;
 }
 
 static int probe(struct device *device) {
@@ -419,12 +452,6 @@ static int probe(struct device *device) {
         card.guard = NULL;
         device_quiet(device);
         return -EIO;
-    }
-    if (draws_3d()) {
-        kprintf("virtio-gpu: this card's 3D version is not used yet\n");
-        card.guard = NULL;
-        device_quiet(device);
-        return -ENODEV;
     }
     if (setup(device)) return 0;
     device_interrupts_off(device);

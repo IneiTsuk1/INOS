@@ -18,7 +18,7 @@ draws the pointer over it, and shows a whole frame at once.
 | Card | Driver | State |
 | --- | --- | --- |
 | QEMU's virtio-gpu, as a VGA card (`-vga virtio`) | `src/virtio_gpu.c` | works |
-| The same with 3D (`virtio-vga-gl`) | | not used yet: see below |
+| The same with 3D (`virtio-vga-gl`) | `src/virtio_gpu.c` | works, but nothing is drawn in 3D yet |
 | Intel's Bay Trail (Celeron N2800 to N2940, Pentium N3500, Atom Z3700, ...) | `src/intel_gpu.c` | tried on one laptop (Celeron N2840) and on a simulated card: see below |
 | Any other | | the firmware's framebuffer, as before |
 
@@ -57,8 +57,11 @@ is opened again.
   [hardware.md](hardware.md#devices-reach-only-their-own-memory-iommu)).
 - **No refresh signal:** the card does not say when the monitor starts a new picture, so the desktop keeps
   its own pace of 60 frames a second.
-- **With 3D** the card is left alone. QEMU 8.2 ends with an OpenGL error when that card is reset while its window shows
-  something. A driver for it must give the screen back in another way.
+- **With 3D** (`virtio-vga-gl`) it is used in the same way: nothing is drawn in 3D yet. If it is cut off while it shows the
+  desktop, its screen stays as it is.
+- **Before each reset the card is told to show nothing.** QEMU 8.2 needs that. While its window shows the VGA card, it now
+  and then waits for our CPU, which waits for QEMU to do the reset: about 1 start in 20 hung, also with the card without
+  3D. And the one with 3D crashed ("eglMakeCurrent failed") when it was reset with a picture of ours on it.
 
 ## Intel's Bay Trail
 
@@ -97,7 +100,8 @@ makes a driver safe to try: whatever goes wrong, there is a screen to say so on.
 
 ## Try it
 
-`make run` has the card; `make VGA=std run` has none. `gfx info` says which one is used, how many frames it showed, and
+`make run` has the card; `make VGA=std run` has none, and `make GL=1 run` has the one with 3D (Ubuntu: `qemu-system-gui` and
+`qemu-system-modules-opengl`). `make gltest` tries that one in all ways of giving the screen back. `gfx info` says which one is used, how many frames it showed, and
 how long they took. With `nogpu` on the kernel's command line no card is used (the USB stick has a menu entry for it). `drivers` counts what it did wrong, and `drivers cut BB:DD.F` takes it away.
 Another size: `qemu-system-x86_64 ... -vga none -device virtio-vga,xres=1920,yres=1080`.
 
