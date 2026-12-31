@@ -70,10 +70,12 @@ Intel's manual (Open Source PRM, Bay Trail) and with the register numbers checke
 - **Two pictures of its own.** While one shows, the other gets the parts that changed, and those of the frame before.
   Then the address changes, which counts from the next refresh on: no half-drawn frames, and at most one frame
   for each refresh of the screen.
-- **The blitter copies**, from the desktop's picture to the card's. It is tried each time the display is opened. If
-  it copies something wrong, or does not finish within half a second, the CPU copies, and all the rest goes on.
+- **The blitter copies**, from the desktop's picture to the card's. It is tried each time the display is opened, and
+  its first whole frame is compared. If it copies something wrong, or does not finish within half a second, the CPU copies, and all the rest goes on.
 - **The pointer** is the card's cursor, which moves without anything being drawn again.
 - **Sleep:** the picture is off, and the panel's light too.
+- **Where the pictures are:** in the first 256 MiB of the card's own addresses. The display engine reaches only 512 MiB: with
+  pictures at 1 GiB, a real Celeron N2840 showed black with coloured lines, although the blitter had copied everything.
 - **Memory:** the card gets addresses of its own for each page (its GTT). Those of the desktop's picture are
   read-only, and gone after `stop`. Bay Trail has no IOMMU, so nothing else holds the card back.
 - **The CPU's caches:** the display engine does not look in them, so the CPU writes back what it wrote (`clflush`).

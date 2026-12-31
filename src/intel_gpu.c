@@ -4,6 +4,7 @@
 #include "gpu.h"
 #include "inos/errno.h"
 #include "lock.h"
+#include "log.h"
 #include "memory.h"
 #include "mutex.h"
 #include "print.h"
@@ -25,8 +26,10 @@
    The blitter copies rectangles in memory. It takes commands from a ring.
 
    All three use addresses of the card's own (its GTT, a table with an entry for each
-   4 KiB page), not physical ones. The firmware's framebuffer is at the beginning. What
-   is ours goes in the middle, where neither the firmware nor the CPU's window reaches.
+   4 KiB page), not physical ones. The firmware's framebuffer is at the beginning, and
+   what is ours comes 64 MiB further. The display engine reaches only the first 512 MiB: past
+   them it shows whatever memory it comes upon (as seen on a Celeron N2840; Linux keeps to the
+   first 256 MiB). The blitter reaches everything.
 
    This card shares the memory with the CPU but does not look in the CPU's caches, except
    where the blitter goes through an entry with GTT_SNOOP. So the CPU has to write back
@@ -65,12 +68,16 @@
 #define PIPE_STEP          0x1000
 #define PIPESRC            (DISPLAY + 0x6001C)
 #define PIPECONF           (DISPLAY + 0x70008)
+#define PIPESTAT           (DISPLAY + 0x70024)      /* bit 31: a picture came too slowly from memory */
 #define PIPEFRAME          (DISPLAY + 0x70040)      /* how many pictures it has sent */
 #define DSPCNTR            (DISPLAY + 0x70180)
 #define DSPLINOFF          (DISPLAY + 0x70184)
 #define DSPSTRIDE          (DISPLAY + 0x70188)
 #define DSPSURF            (DISPLAY + 0x7019C)      /* writing it makes the ones above count */
 #define DSPTILEOFF         (DISPLAY + 0x701A4)
+#define DSPSURFLIVE        (DISPLAY + 0x701AC)      /* the picture it reads now */
+#define DSPARB             (DISPLAY + 0x70030)      /* only for the log */
+#define FW_BLC_SELF        (DISPLAY + 0x6500)
 #define CURCNTR            (DISPLAY + 0x70080)      /* second pipe: 0x40 further */
 #define CURBASE            (DISPLAY + 0x70084)
 #define CURPOS             (DISPLAY + 0x70088)
@@ -115,6 +122,8 @@ _Static_assert(2 * MOST_WORDS < RING_WORDS, "a frame's commands fit, wherever th
 #define LARGEST     4096
 #define PITCH_STEP  64                              /* the plane's, in bytes */
 #define ROOM        (65 * MEGABYTE)                 /* for one picture, of the card's addresses */
+#define BASE        (64 * MEGABYTE)                 /* where ours begin */
+#define SHOWN_END   (256 * MEGABYTE)                /* what the display engine reads is before this */
 #define SPARE_PAGES 64                              /* the display engine reads ahead */
 #define FRAME_MS    200                             /* a pipe that needs longer has stopped */
 #define BLIT_MS     500
@@ -127,7 +136,6 @@ static struct {
     struct gpu gpu;
     struct device *device;
     volatile uint32_t *registers, *gtt;
-    uint32_t base;                      /* our part of the card's addresses */
     int pipe;
     int width, height;
     uint32_t pitch;                     /* bytes from one row of `frames` to the next */
@@ -197,17 +205,18 @@ static void write_back(const volatile void *at, uint64_t bytes) {
 
 /* ---- The card's addresses ------------------------------------------------------- */
 
-static uint32_t at_frame(int i) { return card.base + (uint32_t)(i * ROOM); }
-static uint32_t at_picture(void) { return card.base + (uint32_t)(2 * ROOM); }
-static uint32_t at_pointer(void) { return card.base + (uint32_t)(3 * ROOM); }
-static uint32_t at_ring(void) { return at_pointer() + (uint32_t)MEGABYTE; }
-static uint32_t at_status(void) { return at_ring() + (uint32_t)MEGABYTE; }
-#define OURS (4 * ROOM)
+#define AT_FRAME(i) ((uint32_t)(BASE + (uint64_t)(i) * ROOM))
+#define AT_POINTER  AT_FRAME(2)
+#define AT_RING     (AT_POINTER + (uint32_t)MEGABYTE)
+#define AT_STATUS   (AT_RING + (uint32_t)MEGABYTE)
+#define AT_PICTURE  (AT_STATUS + (uint32_t)MEGABYTE)
+#define OURS        (AT_PICTURE + ROOM - BASE)
+_Static_assert(AT_POINTER + MEGABYTE <= SHOWN_END, "the display engine reaches the frames and the pointer");
 
 /* Let the card reach these pages at `address`: phys 0: none. `spare` more entries lead
    to the last page. */
 static void map(uint32_t address, uint64_t phys, uint64_t pages, uint32_t rights, uint64_t spare) {
-    volatile uint32_t *entry = &card.gtt[(address - card.base) / PAGE_SIZE];
+    volatile uint32_t *entry = &card.gtt[(address - BASE) / PAGE_SIZE];
     for (uint64_t i = 0; i < pages + spare; i++) {
         uint64_t page = phys + (i < pages ? i : pages - 1) * PAGE_SIZE;
         /* Bits 32 to 39 of the address have their place in bits 4 to 11. */
@@ -236,10 +245,10 @@ static bool blitter_off(void) {
 static bool blitter_on(void) {
     if (!blitter_off()) return false;
     card.tail = 0;
-    wr(BLT_HWS_PGA, at_status());
+    wr(BLT_HWS_PGA, AT_STATUS);
     (void)rd(BLT_HWS_PGA);
     wr(BLT_MODE, CLEAR(PPGTT_ENABLE));              /* the GTT's addresses, not a program's */
-    wr(BLT_START, at_ring());
+    wr(BLT_START, AT_RING);
     wr(BLT_HEAD, 0);
     wr(BLT_TAIL, 0);
     wr(BLT_CTL, (RING_BYTES - PAGE_SIZE) | RING_VALID);
@@ -331,7 +340,7 @@ static bool fill(int frame, const struct gpu_rect *parts, int count) {
         begin();
         uint32_t from = card.tail - 4;
         for (int i = 0; i < n; i++) {
-            blit(at_frame(frame), card.pitch, at_picture(), (uint32_t)card.width * 4, todo[i]);
+            blit(AT_FRAME(frame), card.pitch, AT_PICTURE, (uint32_t)card.width * 4, todo[i]);
         }
         if (finish(from)) return true;
         if (!__atomic_load_n(&card.on, __ATOMIC_ACQUIRE)) return false;
@@ -350,13 +359,14 @@ static bool blitter_works(void) {
     uint64_t bytes = (uint64_t)H * card.pitch;
     memset(to, 0, bytes);
     write_back(to, bytes);
-    map(at_picture(), card.frames_phys[0], align_up(bytes) / PAGE_SIZE, GTT_SNOOP, 0);
+    map(AT_PICTURE, card.frames_phys[0], align_up(bytes) / PAGE_SIZE, GTT_SNOOP, 0);
     for (uint32_t i = 0; i < H * step; i++) from[i] = 0x01020304 * (i + 1);
     begin();
     uint32_t start = card.tail - 4;
-    blit(at_frame(1), card.pitch, at_picture(), card.pitch, &(struct gpu_rect){ 1, 1, W, H - 1 });
+    blit(AT_FRAME(1), card.pitch, AT_PICTURE, card.pitch, &(struct gpu_rect){ 1, 1, W, H - 1 });
     bool ok = finish(start);
-    map(at_picture(), 0, align_up(bytes) / PAGE_SIZE, 0, 0);
+    map(AT_PICTURE, 0, align_up(bytes) / PAGE_SIZE, 0, 0);
+    write_back(from, bytes);                        /* or it lands on the frame later */
     write_back(to, bytes);
     for (uint32_t y = 0; ok && y < H; y++) {
         for (uint32_t x = 0; ok && x < W + 2; x++) {
@@ -365,6 +375,16 @@ static bool blitter_works(void) {
         }
     }
     return ok;
+}
+
+/* A whole frame as the display engine will read it, against the desktop's picture. */
+static bool same(int frame) {
+    write_back(card.frames[frame], (uint64_t)card.pitch * (uint64_t)card.height);
+    for (int y = 0; y < card.height; y++) {
+        if (memcmp(card.frames[frame] + (size_t)y * (card.pitch / 4), card.picture + (size_t)y * (size_t)card.width,
+                   (size_t)card.width * 4) != 0) return false;
+    }
+    return true;
 }
 
 /* ---- The display engine, with card.lock held ---------------------------------------- */
@@ -380,7 +400,7 @@ static void plane(const struct plane *p) {
 
 static void plane_ours(bool visible) {
     struct plane ours = { .control = visible ? card.firmware.control : card.firmware.control & ~ENABLE,
-                          .stride = card.pitch, .surface = at_frame(card.front) };
+                          .stride = card.pitch, .surface = AT_FRAME(card.front) };
     plane(&ours);
     card.flipped = rd(of_pipe(PIPEFRAME));
 }
@@ -388,7 +408,7 @@ static void plane_ours(bool visible) {
 static void cursor(uint32_t control) {
     wr(of_cursor(CURCNTR), control);
     wr(of_cursor(CURPOS), card.cursor_at);
-    wr(of_cursor(CURBASE), at_pointer());           /* now they count */
+    wr(of_cursor(CURBASE), AT_POINTER);           /* now they count */
 }
 
 /* The panel's light, if this pipe has one: without it a black picture still glows. */
@@ -420,7 +440,7 @@ static const char *look(void) {
     if (card.firmware.control & (DSP_TILED | DSP_ROTATED)) return "the framebuffer has another layout";
     if (card.width < SMALLEST_W || card.height < SMALLEST_H) return "the screen is too small";
     if (card.width > LARGEST || card.height > LARGEST) return "the screen is too large";
-    if (card.firmware.surface >= card.base) return "the framebuffer is where our pictures go";
+    if (card.firmware.surface >= BASE) return "the framebuffer is where our pictures go";
     return NULL;
 }
 
@@ -461,7 +481,7 @@ static void igpu_stop(struct gpu *g) {
     if (card.on) {
         __atomic_store_n(&card.on, false, __ATOMIC_RELEASE);
         give_back();
-        if (picture) map(at_picture(), 0, align_up(card.picture_bytes) / PAGE_SIZE, 0, 0);
+        if (picture) map(AT_PICTURE, 0, align_up(card.picture_bytes) / PAGE_SIZE, 0, 0);
     }
     lock_release(&card.lock);
     if (picture) {
@@ -483,7 +503,7 @@ static bool make_frames(void) {
         card.frames[i] = dma_alloc(card.device->guard, pages, PAGE_SIZE, &card.frames_phys[i]);
         if (card.frames[i] == NULL) return false;
         write_back(card.frames[i], pages * PAGE_SIZE);      /* or its zeros land on a frame later */
-        map(at_frame(i), card.frames_phys[i], pages, GTT_WRITE, SPARE_PAGES);
+        map(AT_FRAME(i), card.frames_phys[i], pages, GTT_WRITE, SPARE_PAGES);
     }
     card.frame_pages = pages;
     return true;
@@ -525,7 +545,7 @@ static bool igpu_show(struct gpu *g, uint64_t phys, int width, int height, const
     if (ok) {
         card.picture_phys = phys;                   /* from here on `stop` takes it back */
         card.picture_bytes = bytes;
-        map(at_picture(), phys, align_up(bytes) / PAGE_SIZE, GTT_SNOOP, 0);
+        map(AT_PICTURE, phys, align_up(bytes) / PAGE_SIZE, GTT_SNOOP, 0);
     }
     lock_release(&card.lock);
     if (!ok) {
@@ -541,6 +561,11 @@ static bool igpu_show(struct gpu *g, uint64_t phys, int width, int height, const
     card.front = 0;
     struct gpu_rect all = { 0, 0, width, height };
     ok = fill(0, &all, 1);
+    if (ok && card.blits && !same(0)) {             /* nobody draws yet, so it has to be */
+        kprintf_error("intel-gpu: the blitter copied a frame wrong: the CPU copies\n");
+        card.blits = false;
+        ok = fill(0, &all, 1);
+    }
     card.last[0] = all;
     card.last_count = 1;
     lock_acquire(&card.lock);
@@ -550,8 +575,20 @@ static bool igpu_show(struct gpu *g, uint64_t phys, int width, int height, const
         wr(of_ddl(), (card.firmware.ddl & 0x00FFFFFF) | DDL_CURSOR);
         plane_ours(true);
         cursor(card.cursor);
+        wr(of_pipe(PIPESTAT), 1u << 31);            /* from here on */
     }
     lock_release(&card.lock);
+    if (ok) {                                       /* for the report from a PC where it does not look right */
+        thread_sleep(50);
+        const struct plane *f = &card.firmware;
+        klog(LOG_DEBUG, "intel-gpu", "firmware: plane 0x%x, stride %u, surface 0x%x, offset 0x%x, tiles 0x%x, fetch 0x%x",
+             f->control, f->stride, f->surface, f->offset, f->tiles, f->ddl);
+        klog(LOG_DEBUG, "intel-gpu", "ours: plane 0x%x, stride %u, surface 0x%x, reads 0x%x, picture %u, status 0x%x",
+             rd(of_pipe(DSPCNTR)), rd(of_pipe(DSPSTRIDE)), rd(of_pipe(DSPSURF)), rd(of_pipe(DSPSURFLIVE)),
+             rd(of_pipe(PIPEFRAME)), rd(of_pipe(PIPESTAT)));
+        klog(LOG_DEBUG, "intel-gpu", "memory: frames at %p and %p, picture at %p; fifo 0x%x, self-refresh 0x%x",
+             (void *)card.frames_phys[0], (void *)card.frames_phys[1], (void *)phys, rd(DSPARB), rd(FW_BLC_SELF));
+    }
     mutex_unlock(&card.commands);
     if (!ok) igpu_stop(g);
     return ok;
@@ -583,7 +620,7 @@ static bool igpu_update(struct gpu *g, const struct gpu_rect *parts, int count) 
         lock_acquire(&card.lock);
         ok = card.on && card.shows;
         if (ok) {
-            wr(of_pipe(DSPSURF), at_frame(next));
+            wr(of_pipe(DSPSURF), AT_FRAME(next));
             /* Read after that: if a refresh came in between, we only wait for one more. */
             (void)rd(of_pipe(DSPSURF));
             card.flipped = rd(of_pipe(PIPEFRAME));
@@ -632,11 +669,9 @@ static const struct gpu_ops ops = {
 
 static bool setup(struct device *d) {
     uint64_t gtt_bytes = (pci_read32(d->pci.bus, d->pci.device, d->pci.function, GGC) >> 8 & 3) * MEGABYTE;
-    if (gtt_bytes == 0 || gtt_bytes > GTT) return false;
-    /* Each entry is for 4 KiB, so half of the addresses are gtt_bytes * 512. */
-    card.base = (uint32_t)(gtt_bytes * 512);
+    if (gtt_bytes == 0 || gtt_bytes > GTT) return false;           /* 1 MiB has entries for 1 GiB */
     card.registers = device_map_bar(d, 0, 0, GTT);
-    card.gtt = device_map_bar(d, 0, GTT + card.base / PAGE_SIZE * 4, OURS / PAGE_SIZE * 4);
+    card.gtt = device_map_bar(d, 0, GTT + BASE / PAGE_SIZE * 4, OURS / PAGE_SIZE * 4);
     if (card.registers == NULL || card.gtt == NULL) return false;
     device_enable(d);
     uint64_t pointer_pages = GPU_POINTER * GPU_POINTER * 4 / PAGE_SIZE, pointer_phys, status_phys;
@@ -646,9 +681,9 @@ static bool setup(struct device *d) {
     if (!card.pointer || !card.ring || !card.status) return false;
     write_back(card.ring, RING_BYTES);
     write_back(card.status, PAGE_SIZE);
-    map(at_pointer(), pointer_phys, pointer_pages, 0, 0);
-    map(at_ring(), card.ring_phys, RING_BYTES / PAGE_SIZE, 0, 0);
-    map(at_status(), status_phys, 1, GTT_WRITE | GTT_SNOOP, 0);
+    map(AT_POINTER, pointer_phys, pointer_pages, 0, 0);
+    map(AT_RING, card.ring_phys, RING_BYTES / PAGE_SIZE, 0, 0);
+    map(AT_STATUS, status_phys, 1, GTT_WRITE | GTT_SNOOP, 0);
     int width, height;
     if (!igpu_start(&card.gpu, &width, &height)) return false;
     bool blits = card.blits;
@@ -665,7 +700,7 @@ static int probe(struct device *d) {
     if (!gfx_screen_is_in(pci_bar_address(&d->pci, 2), pci_bar_size(&d->pci, 2))) return -ENODEV;
     card.device = d;
     if (setup(d)) return 0;
-    if (card.gtt) map(card.base, 0, OURS / PAGE_SIZE, 0, 0);    /* it reaches nothing of ours */
+    if (card.gtt) map(BASE, 0, OURS / PAGE_SIZE, 0, 0);    /* it reaches nothing of ours */
     card.frames[0] = card.frames[1] = NULL;
     card.device = NULL;
     device_quiet(d);

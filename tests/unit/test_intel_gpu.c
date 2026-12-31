@@ -17,13 +17,15 @@
 #define H 768
 #define PITCH 4160
 #define DISPLAY 0x180000
-#define BASE 0x40000000u                /* half of what a GTT of 2 MiB leads to */
-#define ENTRIES (260 * 256)
+#define BASE 0x4000000u
+#define PICTURE ((197 - 64) * 256)      /* the entry of the desktop's picture */
+#define SHOWN_END 0x10000000u           /* the display engine does not reach further */
+#define ENTRIES (198 * 256)
 #define FIRMWARE_CONTROL 0xD8000000u    /* on, gamma, BGRX */
 
 static uint32_t registers[0x200000 / 4], entries[ENTRIES];
 static uint32_t pending;                /* DSPSURF, until the next refresh */
-static bool refreshes, hangs, ignores_wake, no_reset;
+static bool refreshes, hangs, sloppy, ignores_wake, no_reset;
 static int resets, wrong, refresh_every;
 static struct gpu *added;
 static struct device card;
@@ -50,7 +52,7 @@ static void copy(const uint32_t *c) {
     for (uint32_t y = y0; y < y1; y++) {
         for (uint32_t x = x0; x < x1; x++) {
             uint32_t *to = memory(c[4] + y * to_pitch + x * 4, true), *from = memory(c[7] + y * c[6] + x * 4, false);
-            if (to && from) *to = *from;
+            if (to && from) *to = *from ^ (sloppy && y == 700);
         }
     }
 }
@@ -111,6 +113,7 @@ void simulated_write(uint32_t at, uint32_t value) {
         return;
     }
     *reg(at) = value;
+    if ((at == DISPLAY + 0x7019C || at == DISPLAY + 0x70084) && value >= SHOWN_END) wrong++;
     if (at == DISPLAY + 0x7019C) pending = value;
     if (at == 0x22030) blitter();
 }
@@ -132,6 +135,7 @@ bool gfx_screen_is_in(uint64_t phys, uint64_t bytes) { return phys == 0xC0000000
 bool gpu_add(struct gpu *g) { added = g; return true; }
 void gpu_lost(struct gpu *g) { g->lost = true; }
 void thread_sleep_ns(uint64_t ns) { (void)ns; }
+void thread_sleep(uint64_t ms) { (void)ms; }
 
 /* ---- Helpers ---- */
 
@@ -187,7 +191,7 @@ static void check_firmware(void) {                      /* its screen is back, a
     CHECK_INT(*reg(DISPLAY + 0x70080), 0);
     CHECK_INT(*reg(0x2203C), 0);
     CHECK_INT(*reg(0x1300B0) | *reg(0x1300B8), 0);
-    CHECK_INT(entries[130 * 256], 0);                   /* the picture is out of its reach */
+    CHECK_INT(entries[PICTURE], 0);                   /* the picture is out of its reach */
 }
 
 /* The probe keeps what it finds, so there is one card for all tests: this one goes first. */
@@ -294,11 +298,22 @@ TEST(intel_gpu_blitter_hangs) {
     CHECK_INT(resets, 1);
     hangs = no_reset = true;
     added->ops->stop(added);
-    CHECK_INT(entries[130 * 256], 0);
+    CHECK_INT(entries[PICTURE], 0);
     CHECK_INT(*reg(DISPLAY + 0x7019C), 0);
     hangs = no_reset = false;
     *reg(0x941C) = 0;
     resets = 0;
+    CHECK_INT(wrong, 0);
+}
+
+TEST(intel_gpu_blitter_wrong) {
+    if (!have_card()) return;
+    sloppy = true;                                      /* only far down, so the short trial does not see it */
+    begin();
+    frames(3);
+    added->ops->stop(added);
+    sloppy = false;
+    check_firmware();
     CHECK_INT(wrong, 0);
 }
 
