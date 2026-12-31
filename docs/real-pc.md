@@ -3,7 +3,8 @@
 `make usb.img` makes the image of a USB stick that starts inos on a 64-bit PC, with a BIOS or with
 64-bit or 32-bit UEFI firmware. `make usb.zip` is the same, small enough to send.
 
-**Not tried yet on any real PC.** All that is said here was checked in QEMU (`make usbboottest`).
+Tried on one real PC: an ASUS laptop with a Celeron N2840 (Bay Trail) starts from it up to the login screen, with
+its disk, sound and USB. All else that is said here was checked in QEMU (`make usbboottest`).
 
 ## Write the stick
 
@@ -57,10 +58,14 @@ What a real PC has, or lacks, that QEMU's usual machine does not:
 - **No serial port.** Nothing waits for one that does not answer.
 - **USB ports that belong to an EHCI controller.** Intel's chipsets up to 2015 have both kinds, and the firmware
   may leave the ports with the older one, for which inos has no driver. `take_ports` in `xhci.c` gives them all to xHCI, as Linux does.
-  QEMU has no such chipset, so this never ran.
+  QEMU has no such chipset. On the laptop above, the stick and the camera are found on xHCI.
 - **Sticks that do not know SYNCHRONIZE CACHE.** They have no cache. Before, that counted as a failed write, and
   the file system could not be mounted to write.
 - **A keyboard controller as UEFI leaves it**, maybe without its interrupt or the translation of key codes: `keyboard_init` sets both.
+- **A touchpad instead of a mouse.** Many say they are a PS/2 mouse, but not as fast or as plainly as QEMU's:
+  `mouse_init` resets it, waits by the clock, and does not take a key's byte for its answer. The report's part "Mouse" has
+  every byte of that. FocalTech's are not asked for a wheel, which would stop them. "Devices that the firmware names" shows
+  whose touchpad it may be, and `PNP0C50` there means one on I2C.
 - **No interval timer** (it is switched off in some newer PCs), or an HPET that stands still or has taken its
   place: `timer_check`, `refclock_init`.
 - **A screen that is slow to read.** Scrolling text draws what changed, and copies nothing.
