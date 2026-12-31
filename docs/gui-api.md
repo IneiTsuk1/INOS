@@ -86,6 +86,7 @@ and the messages from 100 up, which only the `windows` command, the panels
 | 2 | `window_icon`, `window_frame` |
 | 3 | `notify`; `EVENT_THEME`, and `UI_THEME` from `ui_wait` |
 | 4 | `app_setting_get`, `app_setting_set`; `notify` works for apps with few permissions too |
+| 5 | `clipboard_cut`; `DRAG_TAB`, and the kind in `EVENT_DRAG_END`; `KEY_F2` and `KEY_F5` |
 
 ## Changing it
 

@@ -44,7 +44,8 @@
    Selected text can be dragged to another place, box or window: within one
    text it moves (with Ctrl it is copied). For more than text: a list with
    `draggable` gives UI_DRAGGED when a line is dragged away, and the program
-   says what that is with drag_start(ui.window, ...). A widget that takes
+   says what that is with drag_start(ui.window, ...). A drawing can be `draggable`
+   too: `x`, `y` say where the button went down. A widget that takes
    the kinds in `drops` gives UI_DROPPED; then drag_take(ui.window, ...). */
 #pragma once
 #include "libc.h"
@@ -102,10 +103,14 @@ struct ui_widget {
     int value, min, max;           /* sliders and progress bars; check boxes, switches and radio
                                       buttons: 1 if it is on */
     int group;                     /* radio buttons: only one with this number is on */
-    int drops;                     /* what can be dropped on it: DRAG_TEXT | DRAG_FILES */
-    int drop_at;                   /* text: something is over it, and would go to this place + 1 */
+    int drops;                     /* what can be dropped on it: DRAG_TEXT | DRAG_FILES ... */
+    bool drop_anywhere;            /* or beside it: it is for the whole window */
+    int drop_at;                   /* text: something is over it, and would go to this place + 1;
+                                      drawings: it is over this `x` + 1, or beside it (their width + 1) */
     void (*draw)(struct canvas *c, const struct ui_widget *w);     /* drawings: draw it, all of `c` */
-    bool draggable;                /* lists: a line can be dragged away */
+    bool draggable;                /* lists: a line can be dragged away; drawings: a part */
+    bool over;                     /* it stands on top of others, for a while, such as the box for a
+                                      new name; add it before those. When it loses the keys: UI_LEFT */
     bool secret;                   /* text boxes: show stars, for a password */
     bool read_only;                /* text: it can be selected and copied, not changed */
     bool edited;                   /* text: a key changed it */
@@ -134,7 +139,7 @@ struct ui_widget {
 #define UI_TABS_INIT(titles, number)    { .kind = UI_TABS, .items = (titles), .count = (number) }
 
 /* The program draws this one itself (canvas.h), and gets UI_CLICKED
-   (at `x`, `y`; and so does UI_CONTEXT), UI_PULLED, UI_WHEEL and UI_KEY for it.
+   (at `x`, `y`; and so do UI_CONTEXT and UI_DROPPED), UI_PULLED, UI_WHEEL and UI_KEY for it.
    If what it shows is `max` pixels high, and that is more than fits, it has a
    scroll bar: `top` is the first row to draw, which the bar changes. */
 #define UI_DRAWING_INIT(how)            { .kind = UI_DRAWING, .draw = (how) }
@@ -165,6 +170,8 @@ struct ui_menu {
 struct ui {
     int window, width, height;
     uint32_t *pixels;
+    bool clear;                    /* a panel's (panel.h): nothing is behind the widgets */
+    int64_t keys_since_ms;         /* CLOCK_MONOTONIC: when the window got the keys */
     struct ui_widget *widgets[UI_MAX_WIDGETS];
     int count, focus;              /* focus: the widget with the keys, or -1 */
     struct ui_menu *menus;         /* the menu bar (ui_menus), or NULL */
@@ -213,10 +220,15 @@ enum ui_action_kind {
                                       `id` is the item of a list or icons, now chosen, or -1.
                                       ui_popup shows a menu there */
     UI_PASTED,                     /* the answer to clipboard_ask, when no text has the keys:
-                                      clipboard_take(ui.window, ...) */
+                                      clipboard_take(ui.window, ...). `id`: 1 for files that were
+                                      cut (clipboard_cut) */
     UI_PULLED,                     /* the mouse moved with its button down on a drawing: by `x`, `y` */
     UI_WHEEL,                      /* the wheel, `id` steps (down: more than 0), with the pointer
                                       at `x`, `y` of a drawing */
+    UI_LEFT,                       /* `widget`, which is `over` others, has the keys no more, and nothing
+                                      else happened. If something did, that comes instead */
+    UI_DRAG_ENDED,                 /* what the program dragged: `key` is 1 if a window took it; `id` is its
+                                      kind, or 0 if Esc ended it */
 };
 
 struct ui_action {
@@ -251,6 +263,9 @@ void ui_icons_set(struct ui_widget *w, const char *const *items, const char *con
 /* Icons in rows: where the notes begin, from the left of the window: for titles
    over them. */
 int ui_icons_notes_x(const struct ui_widget *w);
+/* Where the name of an item is in the window, all the room it has, and in `text` how wide
+   it is itself. False: it is not in view. */
+bool ui_icons_name(const struct ui_widget *w, int item, int *x, int *y, int *width, int *height, int *text);
 /* Choose one item of a list or icons, and scroll to it; -1: none. Or of a
    drop-down or tabs. */
 void ui_choose(struct ui_widget *w, int item);
@@ -258,6 +273,9 @@ void ui_choose(struct ui_widget *w, int item);
 /* Show a menu where the mouse button went down last (after UI_CONTEXT).
    UI_MENU says what was picked. `menu` must stay valid until then. */
 void ui_popup(struct ui *ui, const struct ui_menu *menu);
+/* How large a menu is; a roomy one has a shadow of UI_MENU_SHADOW pixels around it. */
+void ui_menu_size(const struct ui_menu *menu, int *width, int *height);
+#define UI_MENU_SHADOW 6
 /* The same under a widget, such as a button with an arrow. */
 void ui_popup_under(struct ui *ui, const struct ui_menu *menu, const struct ui_widget *w);
 

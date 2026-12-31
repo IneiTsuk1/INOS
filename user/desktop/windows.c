@@ -44,6 +44,7 @@ static bool on_desktop;             /* a click on the wallpaper took the keys fr
 static void update_focus(void) {
     struct window *now = NULL;
     for (struct window *w = bottom; w; w = w->next) if (!hidden(w) && !on_desktop) now = w;
+    icons_focus(now == NULL);
     if (now == focus) return;
     if (focus) {
         damage_frame(focus);

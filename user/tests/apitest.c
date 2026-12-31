@@ -33,11 +33,12 @@ SAME(EVENT_KEY, 1); SAME(EVENT_MOUSE, 2); SAME(EVENT_CLOSE, 3); SAME(EVENT_RESIZ
 SAME(EVENT_WHEEL, 6); SAME(EVENT_PASTE, 7); SAME(EVENT_DRAG, 8); SAME(EVENT_DRAG_LEAVE, 9); SAME(EVENT_DROP, 10);
 SAME(EVENT_DRAG_END, 11);
 SAME(WINDOW_RESIZABLE, 1); SAME(WINDOW_BEHIND, 2); SAME(WINDOW_DIALOG, 4);
-SAME(DRAG_TEXT, 1); SAME(DRAG_FILES, 2);
+SAME(DRAG_TEXT, 1); SAME(DRAG_FILES, 2); SAME(DRAG_TAB, 4);
 SAME(MOUSE_LEFT, 1); SAME(MOUSE_RIGHT, 2); SAME(MOUSE_MIDDLE, 4);
 SAME(INPUT_SHIFT, 1); SAME(INPUT_CTRL, 2); SAME(INPUT_ALT, 4);
 SAME(KEY_UP, 0x80); SAME(KEY_DOWN, 0x81); SAME(KEY_LEFT, 0x82); SAME(KEY_RIGHT, 0x83); SAME(KEY_HOME, 0x84);
 SAME(KEY_END, 0x85); SAME(KEY_DELETE, 0x86); SAME(KEY_PAGE_UP, 0x87); SAME(KEY_PAGE_DOWN, 0x88);
+SAME(KEY_F2, 0x8A); SAME(KEY_F5, 0x8B);
 SAME(CLIPBOARD_MAX, 1 << 20);
 
 static int failures;
@@ -154,6 +155,9 @@ int main(void) {
     say(channel, setting, -1);
     check("asks for a setting, which only apps have", hear(channel, m, 52, 0) && m[ERROR] == EPERM);
     close(channel);
+
+    close(open_as(5, m));
+    check("a version 5 program opens a window", m[ERROR] == 0 && m[VERSION] >= 5);
 
     close(open_as(DISPLAY_VERSION + 1, m));
     check("a newer program is told that this desktop is too old", m[ERROR] == EOPNOTSUPP && m[VERSION] == DISPLAY_VERSION);

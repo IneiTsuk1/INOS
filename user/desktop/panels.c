@@ -1,5 +1,6 @@
 /* The icons on the wallpaper, the bar, the dock, the launcher, quick settings,
-   the notification that pops up, and the icons' menu. Each is of a program
+   the notification that pops up, and the icons' menu (which has no glass: it looks as
+   those in the windows). Each is of a program
    (user/icons.c, topbar.c, dock.c ...) that draws what is on it, with alpha; we
    put the glass under it, and decide where it is and when it gets the mouse and
    the keys. They are not in the pile of windows: the icons and the bar are below
@@ -61,6 +62,11 @@ static struct rect rect_of(const struct panel *p) {
     return r;
 }
 
+/* The icons, and their menu, are all their program's own. */
+static bool has_glass(const struct panel *p) {
+    return p != &panels[PANEL_ICONS] && p != &panels[PANEL_MENU];
+}
+
 static struct rect glass_of(const struct panel *p) {
     struct rect r = rect_of(p);
     return (struct rect){ r.x, r.y + p->clear, r.w, r.h - p->clear };
@@ -68,7 +74,7 @@ static struct rect glass_of(const struct panel *p) {
 
 static void damage_panel(const struct panel *p) {
     if (p->shown == 0) return;
-    if (p <= &panels[PANEL_BAR]) damage_rect(rect_of(p));
+    if (p <= &panels[PANEL_BAR] || !has_glass(p)) damage_rect(rect_of(p));
     else damage_rect(rect_union(rect_of(p), with_shadow(glass_of(p))));
 }
 
@@ -100,6 +106,7 @@ struct window *panel_add(int channel, const struct display_message *m, uint32_t 
     p->w.channel = channel;
     p->w.drop_fd = -1;
     changed = true;
+    if (m->key == PANEL_ICONS) icons_focus(focus == NULL);
     return &p->w;
 }
 
@@ -230,6 +237,14 @@ void icons_key(int key, int modifiers) {
     if (p->there) send_event(&p->w, (struct window_event){ .type = EVENT_KEY, .key = key, .modifiers = modifiers });
 }
 
+void icons_focus(bool yes) {
+    if (panels[PANEL_ICONS].there) tell_open(&panels[PANEL_ICONS], yes);
+}
+
+bool has_clipboard(const struct window *w) {
+    return w == focus || (focus == NULL && w == &panels[PANEL_ICONS].w && panels[PANEL_ICONS].there);
+}
+
 bool panel_fade(int which, int shown) {
     struct panel *p = &panels[which];
     if (p->w.content.pixels == NULL) return false;
@@ -266,12 +281,19 @@ static bool on_window(int x, int y) {
     return part_at(x, y, &w, &edges) != PART_NONE;
 }
 
+/* A menu is where its program drew it: beside that are only its shadow, and the room
+   for another one. A click there is for what is under it. */
+static bool on_menu(const struct panel *p, int x, int y) {
+    struct rect r = rect_of(p);
+    return p->w.content.pixels[(y - r.y) * p->w.content.pitch + x - r.x] >> 24 >= 128;
+}
+
 static struct panel *panel_at(int x, int y) {
     for (int i = PANELS - 1; i >= 0; i--) {
         struct panel *p = &panels[i];
         struct rect r = glass_of(p);
         if (i == PANEL_ICONS) r = (struct rect){ 0, TOP_BAR, screen.width, screen.height - TOP_BAR };
-        if (!p->visible || !rect_has(r, x, y)) continue;
+        if (!p->visible || !rect_has(r, x, y) || (i == PANEL_MENU && !on_menu(p, x, y))) continue;
         return (i == PANEL_BAR && window_at(x, y)) || (i == PANEL_ICONS && on_window(x, y)) ? NULL : p;
     }
     return NULL;
@@ -355,7 +377,7 @@ int panel_line(int line, char *out, size_t size) {
 
 int panel_glass(struct rect *out) {
     int n = 0;
-    for (int i = PANEL_DOCK; i < PANELS; i++) if (panels[i].shown) out[n++] = glass_of(&panels[i]);
+    for (int i = PANEL_DOCK; i < PANELS; i++) if (panels[i].shown && has_glass(&panels[i])) out[n++] = glass_of(&panels[i]);
     return n;
 }
 
@@ -376,8 +398,8 @@ void draw_panels(struct canvas *on, int ox, int oy, struct rect r) {
         if (p->shown == 0 || !rect_overlaps(rect_union(rect_of(p), with_shadow(glass_of(p))), r)) continue;
         fade_begin(on, p->shown);
         struct rect all = rect_of(p), glass = glass_of(p);
-        if (rect_overlaps(with_shadow(glass), r)) draw_shadow(on, glass, ox, oy);
-        if (rect_overlaps(glass, r)) {
+        if (has_glass(p) && rect_overlaps(with_shadow(glass), r)) draw_shadow(on, glass, ox, oy);
+        if (has_glass(p) && rect_overlaps(glass, r)) {
             draw_glass(on, glass, ox, oy, PANEL_RADIUS, i == PANEL_DOCK ? TINT : TINT_LARGE);
             draw_glass_edge(on, glass, ox, oy, PANEL_RADIUS);
         }
@@ -391,7 +413,7 @@ void draw_panels(struct canvas *on, int ox, int oy, struct rect r) {
 static void paint_face(struct canvas *on, int x, int y, const void *what) {
     const struct panel *p = what;
     struct rect glass = { 0, p->clear, p->w.content.width, p->w.content.height - p->clear };
-    if (p > &panels[PANEL_BAR]) draw_glass_edge(on, glass, x, y, PANEL_RADIUS);
+    if (p > &panels[PANEL_BAR] && has_glass(p)) draw_glass_edge(on, glass, x, y, PANEL_RADIUS);
     canvas_layer(on, -x, -y, &p->w.content);
 }
 
@@ -418,8 +440,8 @@ void card_panels(struct rect r) {
         struct rect glass = glass_of(p), all = rect_union(rect_of(p), with_shadow(glass));
         if (p->shown == 0 || !rect_overlaps(all, r)) continue;
         if (p->shown < 255) card_keep(all, r);
-        card_shadow(&p->shadow, glass, r);
-        if (rect_overlaps(glass, r)) card_glass(glass, PANEL_RADIUS, i == PANEL_DOCK ? TINT : TINT_LARGE);
+        if (has_glass(p)) card_shadow(&p->shadow, glass, r);
+        if (has_glass(p) && rect_overlaps(glass, r)) card_glass(glass, PANEL_RADIUS, i == PANEL_DOCK ? TINT : TINT_LARGE);
         card_face(p, r);
         if (p->shown < 255) card_back(all, r, 255 - p->shown);
     }

@@ -10,8 +10,9 @@
    against shrinking, and sends along: width * height of 0x00RRGGBB, row
    after row. They never pass through the server's channel.
 
-   This is version 4 (1 had no DISPLAY_ICON and DISPLAY_FRAME, 2 no
-   DISPLAY_NOTIFY and EVENT_THEME, 3 no DISPLAY_SETTING), and programs that are already built
+   This is version 5 (1 had no DISPLAY_ICON and DISPLAY_FRAME, 2 no
+   DISPLAY_NOTIFY and EVENT_THEME, 3 no DISPLAY_SETTING, 4 no
+   DRAG_TAB and KEY_F2), and programs that are already built
    speak it, so what is here never changes: not a number, not the place of a field, not the
    size of the message (user/tests/apitest.c checks that). What is new gets a new
    number or one of the spare fields, and a new DISPLAY_VERSION. A program
@@ -22,7 +23,7 @@
 #include <stdint.h>
 
 #define DISPLAY_CHANNEL "/display"
-#define DISPLAY_VERSION  4
+#define DISPLAY_VERSION  5
 #define DISPLAY_TEXT_MAX 120
 #define DISPLAY_MAX_SIDE 4096           /* a window's largest width or height */
 #define CLIPBOARD_MAX    (1 << 20)      /* bytes; and in a drag */
@@ -35,8 +36,9 @@ enum display_message_type {
     DISPLAY_UPDATE = 2,     /* x, y, width, height: this part changed         */
     DISPLAY_RESIZE = 3,     /* width, height: here are pixels of a new size   */
     DISPLAY_COPY   = 4,     /* width: that many bytes of text for the clipboard, in
-                               the shared memory it carries (sealed too)     */
-    DISPLAY_PASTE  = 5,     /* asks for EVENT_PASTE                          */
+                               the shared memory it carries (sealed too).
+                               key 1: files that were cut                    */
+    DISPLAY_PASTE  = 5,     /* asks for EVENT_PASTE, which has that key      */
     DISPLAY_TITLE  = 6,     /* text: the window's new title                  */
     DISPLAY_DRAG   = 7,     /* while the mouse button is down in the window: kind,
                                and width bytes, in the shared memory it carries;

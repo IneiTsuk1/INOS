@@ -263,7 +263,7 @@ void handle_input(const struct input_event *e) {
     if (e->type == INPUT_KEY && !login_screen && !drag_is_on() && shortcut_key(e)) return;
     if (e->type == INPUT_KEY && e->state != INPUT_RELEASED && e->key != 0) {
         if (drag_is_on()) {
-            if (e->key == 27) drag_end(false);  /* Esc: never mind */
+            if (e->key == 27) drag_end(false, false);  /* Esc: never mind */
         } else if (!popup_key(e->key)) {
             if (focus) send_event(focus, (struct window_event){ .type = EVENT_KEY, .key = e->key, .modifiers = modifiers });
             else if (!login_screen) icons_key(e->key, modifiers);

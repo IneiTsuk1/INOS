@@ -9,7 +9,7 @@
 #define STRIP_H  50                 /* what stands beside each other at its top, */
 #define GAP_H    9                  /* and the room for a line between items */
 #define ROUND    5
-#define SHADOW   4
+#define SHADOW   (UI_MENU_SHADOW - 2)       /* it is 2 lower */
 
 struct box { int x, y, w, h; };
 
@@ -52,6 +52,11 @@ static struct box item_box(const struct ui_menu *m, int i) {
 
 static int menu_height(const struct ui_menu *m) {
     return item_box(m, m->count).y + (m->roomy ? 5 : 2);
+}
+
+void ui_menu_size(const struct ui_menu *menu, int *width, int *height) {
+    *width = menu_width(menu);
+    *height = menu_height(menu);
 }
 
 /* The menu that is open, or NULL, and where it is. */

@@ -53,6 +53,8 @@ static const char shift_map[MAP_SIZE] = {
 #endif
 
 #define CAPS_LOCK 0x39              /* these are usages, not scan codes */
+#define USAGE_F2 0x3B
+#define USAGE_F5 0x3E
 #define USAGE_LEFT_CTRL 0xE0        /* the 8 modifiers are 0xE0 to 0xE7 */
 #define USAGE_LEFT_WINDOWS 0xE3
 #define USAGE_RIGHT_WINDOWS 0xE7
@@ -118,7 +120,7 @@ static void buffer_put(uint8_t c) {
 
 /* Put a key in the buffer, and wake the thread waiting for one. */
 static void key_typed(uint8_t c) {
-    if (c == KEY_MENU) return;                  /* it means nothing in the shell */
+    if (c == KEY_MENU || c == KEY_F2 || c == KEY_F5) return;    /* they mean nothing in the shell */
     if (c == CTRL('c')) interrupted = true;     /* one store: no lock needed */
     lock_acquire(&keyboard_lock);
     buffer_put(c);
@@ -172,6 +174,8 @@ void keyboard_type_shell(int key) {
 /* What a key types: a character, a KEY_ code, or 0. */
 static int typed_by(uint8_t scan, bool after_e0, uint8_t usage, uint8_t modifiers) {
     if (usage == USAGE_LEFT_WINDOWS || usage == USAGE_RIGHT_WINDOWS) return KEY_MENU;
+    if (usage == USAGE_F2) return KEY_F2;
+    if (usage == USAGE_F5) return KEY_F5;
     if (after_e0) return extended_key(scan);
     if (scan >= sizeof(normal_map)) return 0;
     char c = modifiers & INPUT_SHIFT ? shift_map[scan] : normal_map[scan];

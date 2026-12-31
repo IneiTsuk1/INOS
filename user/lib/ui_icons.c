@@ -60,6 +60,26 @@ int ui_icons_notes_x(const struct ui_widget *w) {
     return w->x + INSET + wide - notes_room(w, wide);
 }
 
+bool ui_icons_name(const struct ui_widget *w, int item, int *x, int *y, int *width, int *height, int *text) {
+    int across = columns(w), wide = cell_width(w), high = row_height(w), row = item / across - w->top;
+    if (item < 0 || item >= w->count || row < 0 || row >= ui_icons_rows_shown(w)) return false;
+    *text = font_width(w->items[item], theme()->text_size);
+    *x = w->x + INSET + item % across * wide;
+    *y = w->y + INSET + row * high;
+    if (w->view == UI_VIEW_GRID) {
+        *x += 6;
+        *y += 10 + BIG + 4;
+        *width = wide - 12;
+        *height = 22;
+        return true;
+    }
+    int left = (w->view == UI_VIEW_SIDE ? 12 : 8) + SMALL + 9;
+    *x += left;
+    *width = wide - left - 8 - notes_room(w, wide);
+    *height = high;
+    return true;
+}
+
 static bool is_chosen(const struct ui_widget *w, int i) {
     return w->marks ? w->marks[i] : i == w->selected;
 }

@@ -99,7 +99,7 @@ Programs that are not on the disk are left out. Terminal and Clock are always
 in the launcher; "Clock" brings back the one there is.
 
 **How they work:** a panel is a window without a frame (`user/lib/panel.h`), whose
-pixels have alpha. The server puts glass under them (not under the icons below),
+pixels have alpha. The server puts glass under them (not under the icons below, or their menu),
 because only it knows what is behind. When a window, the workspace or the notice changes, it sends `PANEL_CHANGED`,
 and the panel asks for the list again. It only takes panels, and their requests,
 from root's programs and those of the user whose desktop it is.
@@ -122,15 +122,20 @@ room for them all, the last one opens the folder.
   wallpaper, which means the `Desktop` folder. They are moved, or copied with Ctrl. If
   the name is there already, the new one becomes "name (2)": nothing is replaced.
 - **Delete** puts what is chosen in the trash.
-- **The right button** has a menu: open, show in Files, or move to the trash; and
-  beside the icons a new folder, the folder in Files, the wallpaper, and hide the icons.
+- **Rename** in place: F2, or another click on the name of what is chosen. Enter or a click
+  beside it keeps the new name, Esc the old one.
+- **Cut, copy and paste** with Ctrl+X, C and V, also to and from Files.
+- **The right button** has a menu that looks like those in Files: cut, copy, rename, delete, open,
+  open with, show in Files, copy as path; and beside the icons refresh, paste, a new folder or text
+  file, the folder in Files, a terminal there, the wallpaper, and whether the icons show.
 
-Renaming, pasting and the rest are in Files. The icons cannot be put in places of
+The icons cannot be put in places of
 your own.
 
 The server gives this panel the mouse on all of the wallpaper, but it only draws and
 keeps in memory the columns with icons. Its menu is a second panel, because it must
-be above the windows. What is dropped is moved by a child process, so that a long copy
+be above the windows. The toolkit draws it (`ui_menu.c`), so it has no glass, and where nothing is
+drawn the mouse goes through it. What is dropped is moved by a child process, so that a long copy
 does not stop the icons.
 
 ## Quick settings, notifications and Settings
@@ -465,7 +470,7 @@ one of them, and is the example to copy from; to see it, `make run TESTS=1` and 
 - **The wheel** scrolls the list or text under the pointer. Scroll bars can be
   dragged.
 - **Dragging:** selected text moves within its box and is copied to any other;
-  Ctrl copies within one too. A `draggable` list gives `UI_DRAGGED`, and a
+  Ctrl copies within one too. A `draggable` list or drawing gives `UI_DRAGGED`, and a
   widget gives `UI_DROPPED` for the kinds in its `drops`.
 - **Your loop:** `ui_wait` says what happened (clicked, entered, changed,
   selected, opened, menu item, dragged, dropped, right-clicked, pasted, resized, closed).
@@ -496,7 +501,8 @@ closes. Only a program itself can put a dialog on its window.
 
 - **The display server keeps the text**, so it is still there when the
   program that copied it has ended. It is gone after logging out.
-- **Only the window with the keys** may copy or paste, so a program in the
+- **Files that were cut** (`clipboard_cut`) are paths too, but whoever pastes them is told to move them.
+- **Only the window with the keys** (or the wallpaper, when it has them) may copy or paste, so a program in the
   background cannot read what you copy.
 - **Nobody can change it afterwards:** the server makes its own copy, and
   programs that paste get it for reading only.
@@ -518,6 +524,7 @@ drops it there and brings that window to the front. Esc ends the drag.
   drop; without an answer it is delivered.
 - **The program that started it** always hears how it ended (`EVENT_DRAG_END`).
 
+A tab of Files (`DRAG_TAB`) goes to another window of Files, and only if that said yes: the first one closes it then.
 Files and the icons on the wallpaper offer files. The terminal, Files, Applications and others take them.
 
 ## Tests
