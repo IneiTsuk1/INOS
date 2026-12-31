@@ -7,6 +7,7 @@
 #include "print.h"
 #include "string.h"
 #include "panic.h"
+#include "heap.h"
 
 /* Ask Limine where the RSDP is: the "root system description pointer"
    that the firmware left in memory, which leads to all the other tables. */
@@ -51,7 +52,8 @@ static bool checksum_ok(const void *table, uint64_t length) {
     return sum == 0;
 }
 
-const struct acpi_header *acpi_find_table(const char *signature) {
+/* Table number `index` of those that the root table lists, or NULL after the last. */
+static const struct acpi_header *table_at(size_t index) {
     if (rsdp_request.response == NULL) return NULL;   /* no ACPI */
     /* With our base revision, Limine gives a virtual (HHDM) address. */
     uint64_t rsdp_phys = (uint64_t)rsdp_request.response->address - hhdm_offset;
@@ -62,13 +64,15 @@ const struct acpi_header *acpi_find_table(const char *signature) {
     const struct acpi_header *root = map_table(use_xsdt ? rsdp->xsdt_address : rsdp->rsdt_address);
     if (!checksum_ok(root, root->length)) return NULL;
     size_t entry_size = use_xsdt ? 8 : 4;
-    size_t count = (root->length - sizeof(*root)) / entry_size;
-    const uint8_t *entries = (const uint8_t *)(root + 1);
+    if (index >= (root->length - sizeof(*root)) / entry_size) return NULL;
+    uint64_t phys = 0;
+    memcpy(&phys, (const uint8_t *)(root + 1) + index * entry_size, entry_size);   /* may not be aligned */
+    return map_table(phys);
+}
 
-    for (size_t i = 0; i < count; i++) {
-        uint64_t phys = 0;
-        memcpy(&phys, entries + i * entry_size, entry_size);   /* may not be aligned */
-        const struct acpi_header *table = map_table(phys);
+const struct acpi_header *acpi_find_table(const char *signature) {
+    const struct acpi_header *table;
+    for (size_t i = 0; (table = table_at(i)) != NULL; i++) {
         if (memcmp(table->signature, signature, 4) == 0 && checksum_ok(table, table->length)) {
             return table;
         }
@@ -127,6 +131,110 @@ static const uint8_t *aml_byte(const uint8_t *p, uint8_t *out) {
     return NULL;
 }
 
+/* The DSDT, which only the FADT points at, or NULL. */
+static const struct acpi_header *find_dsdt(void) {
+    const struct acpi_header *fadt = acpi_find_table("FACP");
+    if (fadt == NULL || fadt->length < FADT_DSDT + 4) return NULL;
+    uint64_t phys = 0;
+    if (fadt->length >= FADT_X_DSDT + 8) memcpy(&phys, (const uint8_t *)fadt + FADT_X_DSDT, 8);
+    if (phys == 0) phys = read32(fadt, FADT_DSDT);
+    return phys ? map_table(phys) : NULL;
+}
+
+/* ---- The devices that the firmware names ----------------------------------- *
+
+   What is on no bus that can be asked, such as a laptop's touchpad, has a name
+   in the DSDT or an SSDT: three or four letters or digits for the maker, and
+   four hexadecimal digits. In AML that is a string (0x0D, the text, 0), or a
+   number (0x0C and 4 bytes) after _HID or _CID, with 5 bits for each letter.
+   As with \_S5 we look for the bytes. So a name may also be of a device that
+   this model does not have: only running the AML would tell. */
+
+typedef bool (*id_fn)(const char *id, void *context);      /* true: stop */
+
+static bool is_hex(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
+}
+
+static bool is_id(const char *s, size_t length) {
+    if (length != 7 && length != 8) return false;
+    for (size_t i = 0; i < length; i++) {
+        bool letter = (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9');
+        if (i >= length - 4 ? !is_hex(s[i]) : !letter) return false;
+    }
+    return true;
+}
+
+static bool each_id_in(const struct acpi_header *table, id_fn each, void *context) {
+    static const char digits[] = "0123456789ABCDEF";
+    const uint8_t *bytes = (const uint8_t *)table;
+    for (uint32_t i = sizeof(*table); i + 9 <= table->length; i++) {
+        char id[ACPI_ID_SIZE] = { 0 };
+        const uint8_t *p = bytes + i;
+        if (p[0] == 0x0D) {
+            size_t length = 0;
+            while (length < 9 && i + 1 + length < table->length && p[1 + length]) length++;
+            if (i + 1 + length >= table->length || !is_id((const char *)p + 1, length)) continue;
+            memcpy(id, p + 1, length);
+        } else if ((memcmp(p, "_HID", 4) == 0 || memcmp(p, "_CID", 4) == 0) && p[4] == 0x0C) {
+            id[0] = (char)('@' + ((p[5] >> 2) & 0x1F));
+            id[1] = (char)('@' + (((p[5] & 3) << 3) | (p[6] >> 5)));
+            id[2] = (char)('@' + (p[6] & 0x1F));
+            for (int n = 0; n < 4; n++) id[3 + n] = digits[(p[7 + n / 2] >> (n % 2 ? 0 : 4)) & 0x0F];
+            if (!is_id(id, 7)) continue;
+        } else {
+            continue;
+        }
+        if (each(id, context)) return true;
+    }
+    return false;
+}
+
+static bool each_id(id_fn each, void *context) {
+    const struct acpi_header *table = find_dsdt();
+    if (table && checksum_ok(table, table->length) && each_id_in(table, each, context)) return true;
+    for (size_t i = 0; (table = table_at(i)) != NULL; i++) {
+        if (memcmp(table->signature, "SSDT", 4) != 0 || !checksum_ok(table, table->length)) continue;
+        if (each_id_in(table, each, context)) return true;
+    }
+    return false;
+}
+
+static bool same_id(const char *id, void *context) {
+    return strcmp(id, context) == 0;
+}
+
+bool acpi_names_device(const char *id) {
+    return each_id(same_id, (void *)id);
+}
+
+#define IDS_MAX 128
+struct id_list {
+    char ids[IDS_MAX][ACPI_ID_SIZE];
+    int count;
+};
+
+static bool list_id(const char *id, void *context) {
+    struct id_list *list = context;
+    for (int i = 0; i < list->count; i++) {
+        if (strcmp(list->ids[i], id) == 0) return false;
+    }
+    memcpy(list->ids[list->count++], id, ACPI_ID_SIZE);
+    return list->count == IDS_MAX;
+}
+
+void acpi_devices_list(void) {
+    struct id_list *list = kmalloc(sizeof(*list));
+    if (list == NULL) return;
+    list->count = 0;
+    each_id(list_id, list);
+    for (int i = 0; i < list->count; i++) {
+        kprintf("%s%s", list->ids[i], i % 8 == 7 || i == list->count - 1 ? "\n" : " ");
+    }
+    if (list->count == 0) kprintf("none\n");
+    kfree(list);
+}
+
 /* Find \_S5 in the DSDT: its first two values are SLP_TYPa and SLP_TYPb. */
 static bool find_s5(const struct acpi_header *dsdt, uint8_t *a, uint8_t *b) {
     const uint8_t *bytes = (const uint8_t *)dsdt;
@@ -161,14 +269,12 @@ static void enable_acpi_mode(const struct acpi_header *fadt, uint16_t pm1a_cnt) 
 bool acpi_power_off(void) {
     const struct acpi_header *fadt = acpi_find_table("FACP");
     if (fadt == NULL) return false;
-    uint64_t dsdt_phys = 0;
-    if (fadt->length >= FADT_X_DSDT + 8) memcpy(&dsdt_phys, (const uint8_t *)fadt + FADT_X_DSDT, 8);
-    if (dsdt_phys == 0) dsdt_phys = read32(fadt, FADT_DSDT);
+    const struct acpi_header *dsdt = find_dsdt();
     uint16_t pm1a = (uint16_t)read32(fadt, FADT_PM1A_CNT);
     uint16_t pm1b = (uint16_t)read32(fadt, FADT_PM1B_CNT);
-    if (dsdt_phys == 0 || pm1a == 0) return false;
+    if (dsdt == NULL || pm1a == 0) return false;
     uint8_t typ_a, typ_b;
-    if (!find_s5(map_table(dsdt_phys), &typ_a, &typ_b)) return false;
+    if (!find_s5(dsdt, &typ_a, &typ_b)) return false;
 
     enable_acpi_mode(fadt, pm1a);
     __asm__ volatile ("cli");
