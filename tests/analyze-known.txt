@@ -23,13 +23,13 @@ user/apps/browser/html.c: Null pointer passed as 1st argument to memory copy fun
 user/apps/texteditor/main.c: Array access (from variable 'text') results in a null pointer dereference [core.NullDereference]
 user/apps/texteditor/main.c: The right operand of '<' is a garbage value [core.UndefinedBinaryOperatorResult]
 # The window is in the list it is taken from.
-user/desktop/windows.c: Dereference of null pointer (loaded from variable 'p') [core.NullDereference]
+user/desktop/desktop/windows.c: Dereference of null pointer (loaded from variable 'p') [core.NullDereference]
 # clock_gettime(CLOCK_MONOTONIC) does not fail.
 user/tests/fuzz.c: The left operand of '-' is a garbage value [core.UndefinedBinaryOperatorResult]
 # strtok's first call has a string; later ones start where it left off.
-user/lib/string.c: Array access (from variable 's') results in a null pointer dereference [core.NullDereference]
+user/lib/libc/string.c: Array access (from variable 's') results in a null pointer dereference [core.NullDereference]
 # A text with a size has memory; an empty one gets it first.
-user/sh.c: Null pointer passed as 1st argument to memory copy function [unix.cstring.NullArg]
+user/commands/sh.c: Null pointer passed as 1st argument to memory copy function [unix.cstring.NullArg]
 # The panic command calls NULL on purpose.
 kernel/debug/panic_test.c: Called function pointer is null (null dereference) [core.CallAndMessage]
 # The copy in the list of authorities keeps it, for as long as the program runs.

@@ -23,9 +23,9 @@ enum { COPY = 1, COPY_ALL, NEWEST, QUIT };
 
 static struct ui ui;
 static struct ui_menu menus[] = {
-    { "Log", { "Copy the message", "Copy all that is shown", "Go to the newest", "Quit" }, { COPY, COPY_ALL, NEWEST, QUIT }, 4 },
+    { .title = "Log", .items = { "Copy the message", "Copy all that is shown", "Go to the newest", "Quit" }, .ids = { COPY, COPY_ALL, NEWEST, QUIT }, .count = 4 },
 };
-static const struct ui_menu line_menu = { "", { "Copy the message", "Copy all that is shown" }, { COPY, COPY_ALL }, 2 };
+static const struct ui_menu line_menu = { .title = "", .items = { "Copy the message", "Copy all that is shown" }, .ids = { COPY, COPY_ALL }, .count = 2 };
 
 static void draw_list(struct canvas *c, const struct ui_widget *w);
 static void draw_head(struct canvas *c, const struct ui_widget *w);

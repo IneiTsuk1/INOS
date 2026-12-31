@@ -2,7 +2,7 @@
 #include "module_key.h"
 #include "rsa.h"
 #include "string.h"
-#include "../../user/lib/sha256.h"         /* one SHA-256 for the kernel and the C library */
+#include "../../user/lib/libc/sha256.h"         /* one SHA-256 for the kernel and the C library */
 
 static const struct rsa_public_key module_key = { module_key_modulus, sizeof(module_key_modulus) };
 

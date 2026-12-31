@@ -22,7 +22,7 @@ static struct ui ui;
 static void draw_card(struct canvas *c, const struct ui_widget *w);
 static struct ui_widget list = UI_ICONS_INIT(UI_VIEW_ROWS), card = UI_DRAWING_INIT(draw_card);
 static struct ui_widget open_it = UI_BUTTON_INIT("Open"), change = UI_BUTTON_INIT("Mount"), allow = UI_BUTTON_INIT("Allow changes"), status = UI_LABEL_INIT("");
-static struct ui_menu menu = { "", { "Open", "Mount", "Allow changes" }, { OPEN, CHANGE, ALLOW }, 2 };
+static struct ui_menu menu = { .title = "", .items = { "Open", "Mount", "Allow changes" }, .ids = { OPEN, CHANGE, ALLOW }, .count = 2 };
 
 static struct volume volumes[MOST_VOLUMES];
 static const char *names[MOST_VOLUMES], *icons[MOST_VOLUMES], *notes[MOST_VOLUMES];
@@ -244,12 +244,6 @@ static void place_all(void) {
     ui_place(&allow, ui.width - PAD - 310, buttons, 116, BUTTON_H);
     ui_place(&open_it, ui.width - PAD - 186, buttons, 88, BUTTON_H);
     ui_place(&change, ui.width - PAD - 90, buttons, 90, BUTTON_H);
-}
-
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
 int main(void) {

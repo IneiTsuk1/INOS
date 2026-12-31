@@ -2,15 +2,10 @@
    syscall instruction. Both ask for getpid, which does almost nothing in
    the kernel, so what is measured is the trip in and out. */
 #include "libc.h"
+#include "clocks.h"
 #include "sys/syscall.h"            /* SYS_GETPID: this measures the raw call */
 
 #define CALLS 100000
-
-static inline uint64_t rdtsc(void) {
-    uint32_t low, high;
-    __asm__ volatile ("rdtsc" : "=a"(low), "=d"(high));
-    return ((uint64_t)high << 32) | low;
-}
 
 static inline int64_t getpid_int80(void) {
     int64_t result;

@@ -19,7 +19,7 @@ BOOT_TIMEOUT = 90
 STEP_TIMEOUT = 30
 
 
-# The desktop's looks: user/desktop/desktop.h, user/lib/theme.c.
+# The desktop's looks: user/desktop/desktop/desktop.h, user/lib/ui/theme.c.
 TITLE = 30                                           # a title bar's height
 MIDNIGHT, FROST, ACCENT = (16, 24, 39), (237, 242, 250), (71, 139, 222)
 BAR_LINE = (16, 22)                                  # under the bar's INOS while the launcher is open
@@ -2534,7 +2534,7 @@ def test_icons(args):
         click(*icon(0), times=2)
         files = m.window("guest", 8)
         check("a double click on Home opens Files there", files is not None, m)
-        m.command("windows move guest 300 60", "root:")     # not over the icons
+        m.command("windows move guest 130 60", "root:")     # not over the icons
         time.sleep(0.5)
         click(*icon(2), times=2)
         check("and on a text the Text Editor", m.window("one.txt", 8) is not None, m)
@@ -2573,10 +2573,10 @@ def test_icons(args):
         m.command("windows minimise one.txt", "root:")
         m.command("windows raise guest", "root:")
         time.sleep(0.6)
-        inside = (300 + 3 + 168 + 60, 60 + TITLE + 86 + 92)     # the sixth: after Desktop, Documents, Downloads ...
-        drag((inside[0] + 112 * 4, inside[1] - 92), (1180, 640))
+        inside = (130 + 3 + 182 + 60, 60 + TITLE + 150 + 26 * 4 + 13)   # the fifth: after Desktop, Documents, Downloads, Music
+        drag(inside, (1180, 640))
         check("drag from a window to the wallpaper", has("Desktop", "Pictures") and not has(".", "Pictures"), m)
-        drag(icon(3), (inside[0] + 224, inside[1] + 60))
+        drag(icon(3), (inside[0] + 224, inside[1] + 120))
         check("and from there into the window", has(".", "Pictures") and not has("Desktop", "Pictures"), m)
 
         click(1180, 640, "right")
@@ -2750,9 +2750,9 @@ def test_apps(args):
             m.command("save /home/guest/Documents/%s %s" % (name, text), "root:")
             m.command("run chown guest:guest /home/guest/Documents/" + name, "root:")
 
-        def item(i):                                 # the middle of one of the icons
+        def item(i):                                 # one of the rows
             x, y, w, h = files
-            return x + 3 + 168 + 60 + 112 * (i % 5), y + TITLE + 86 + 92 * (i // 5)
+            return x + 3 + 182 + 60, y + TITLE + 150 + 26 * i + 13
 
         # Files, from the dock, at home.
         click(*m.dock_cell(1))
@@ -2804,8 +2804,9 @@ def test_apps(args):
         time.sleep(3)
         px, py = item(0)
         click(px, py, name="right")
-        for line in (1, 2, 0):                       # Open with..., .html: always with..., Text Editor
-            click(px + 8, py + 2 + 18 * line + 9)    # each menu comes in the same place
+        click(px + 100, py + 64 + 30 + 15)           # under Cut, Copy, Rename and Delete: Open, Open with
+        click(px + 265 + 100, py + 94 + 74 + 10)     # beside it: Text Editor, Web Browser, .html: always with...
+        click(px + 100, py + 20)                     # where the first menu was: Text Editor
         check("Open with, always: saves the choice", says("cat /home/guest/.defaults", ".html = texteditor"), m)
         check("and opens the page in the Text Editor", m.window("a.html", 8) is not None, m)
         m.combo("alt", "f4")
@@ -2869,6 +2870,145 @@ def test_apps(args):
         m.stop()
 
 
+def test_files(args):
+    """The file manager's tabs, address, search, columns, and menus."""
+    m = Machine(args)
+    screen = (1280, 800)
+    home = "/home/guest/Documents"
+
+    def click(x, y, name="left", times=1):
+        m.pointer(x, y, screen)
+        for _ in range(times):
+            for down in (True, False):
+                m.qmp_command("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": name}}]})
+                time.sleep(0.05)
+        time.sleep(0.6)
+
+    def says(line, expect):                          # what a command prints, not its echo
+        for _ in range(4):
+            m.settle()
+            start = len(m.out)
+            m.type(line + "\r")
+            m.read_until("\nroot:", 5, start)
+            if expect in m.out[start:].decode(errors="replace").split("\n", 1)[-1]:
+                return True
+            time.sleep(0.7)
+        return False
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT) or not m.log_in("guest"):
+            check("guest logs in (files test)", False, m)
+            return
+        m.command("run rm -r -f %s/b.txt" % home, "root:")      # what the test before this one left
+        m.command("run mkdir %s/zoo" % home, "root:")
+        for name, text in (("one.txt", "1"), ("two.txt", "the largest of these three"), ("tri.txt", "three"), ("zoo/deep.txt", "far down")):
+            m.command("save %s/%s %s" % (home, name, text), "root:")
+        for name in ("zoo", "one.txt", "two.txt", "tri.txt", "zoo/deep.txt"):
+            m.command("run chown guest:guest %s/%s" % (home, name), "root:")
+        click(*m.dock_cell(1))
+        files = m.window("guest")
+        if files is None:
+            check("Files opens (files test)", False, m)
+            return
+        time.sleep(0.5)
+        x, y = files[0] + 3, files[1] + TITLE
+
+        def row(i):
+            return x + 182 + 60, y + 150 + 26 * i + 13
+
+        # The address and the tabs.
+        click(*row(1), times=2)
+        check("a folder opens (files test)", m.window("Documents") == files, m)
+        click(x + 210, y + 57)                       # Home, in the address
+        check("a name in the address goes there", m.window("guest") == files, m)
+        click(x + 480, y + 57)                       # beside the names: now it is text
+        m.keys("/icons\n")
+        check("an address can be typed", m.window("icons") == files, m)
+        m.control("t")
+        time.sleep(0.5)
+        click(x + 6 + 2 * 190 + 17, y + 20)          # the plus after two tabs
+        check("the plus opens a tab at home", m.window("guest") == files, m)
+        click(*row(1), times=2)
+        m.combo("ctrl", "tab")
+        check("each tab has its own folder", m.window("icons") == files, m)
+        click(x + 6 + 2 * 190 + 60, y + 20)
+        check("a click chooses a tab", m.window("Documents") == files, m)
+        click(x + 6 + 190 - 14, y + 20)              # the first one's cross
+        m.combo("ctrl", "tab")
+        check("the cross closes a tab, and the others stay", m.window("icons") == files, m)
+        m.control("w")
+        check("so does Ctrl+W", m.window("Documents") == files, m)
+
+        # The columns: zoo is first, being a folder, and then the largest.
+        size = x + 920 - 8 - 60
+        click(size, y + 132)
+        click(*row(1), times=2)
+        check("a click on Size puts the largest first", m.window("two.txt", 8) is not None, m)
+        m.combo("alt", "f4")
+        time.sleep(0.6)
+        click(size, y + 132)
+        click(*row(1), times=2)
+        check("and again, the smallest", m.window("one.txt", 8) is not None, m)
+        m.combo("alt", "f4")
+        time.sleep(0.6)
+        click(x + 250, y + 132)
+
+        # The search looks into folders too.
+        m.control("f")
+        m.keys("deep")
+        time.sleep(1.5)
+        click(*row(0), times=2)
+        check("the search finds what is in a folder there", m.window("deep.txt", 8) is not None, m)
+        m.combo("alt", "f4")
+        time.sleep(0.6)
+        click(*row(0))
+        m.control("r")
+        time.sleep(0.6)
+        m.control("a")
+        m.keys("found.txt\n")
+        check("and it is renamed where it is", says("run ls %s/zoo" % home, "found.txt"), m)
+        m.control("f")
+        m.key("esc")
+        time.sleep(0.8)
+
+        # The menu: with the mouse, and with the keys.
+        px, py = row(2)                              # zoo, one.txt, tri.txt, two.txt
+        click(px, py, "right")
+        click(px + 4 + 64 * 3 + 32, py + 30)         # Delete, the last of the four at its top
+        check("Delete at the top of the menu", says("run ls /home/guest/.trash/files", "tri.txt") and
+              not says("run ls " + home, "tri.txt"), m)
+        click(x + 400, y + 400, "right")
+        for _ in range(5):                           # View, Sort by, Refresh, Paste, New
+            m.key("down")
+        m.key("right")                               # Folder
+        m.key("ret")
+        time.sleep(0.7)
+        m.keys("made\n")
+        check("the arrow keys go through a menu and the one beside it", says("run ls " + home, "made"), m)
+        click(x + 400, y + 400, "right")
+        m.key("esc")
+        m.key("backspace")
+        check("Esc closes the menu, and then the keys work again", m.window("guest") == files, m)
+
+        # How it looks is remembered: the button at the lower right, and back.
+        click(x + 920 - 8 - 16, y + 560 - 14)
+        check("large icons are remembered", says("cat /home/guest/.settings/filemanager", "view = icons"), m)
+        click(x + 182 + 60 + 112, y + 124 + 40, times=2)
+        check("and are there", m.window("Documents") == files, m)
+        click(x + 920 - 8 - 46, y + 560 - 14)
+        check("and the details again", says("cat /home/guest/.settings/filemanager", "view = details"), m)
+        click(x + 920 - 8 - 45, y + 95)
+        check("the details pane can be shown", says("cat /home/guest/.settings/filemanager", "pane = on"), m)
+        click(x + 920 - 8 - 45, y + 95)
+        check("and hidden", says("cat /home/guest/.settings/filemanager", "pane = off"), m)
+        for name in ("zoo", "made", "one.txt", "two.txt"):      # the next test has the same disk
+            m.command("run rm -r -f %s/%s" % (home, name), "root:")
+        m.control("w")
+        time.sleep(0.6)
+        check("closing the last tab closes the window", m.window("Documents", 1) is None, m)
+    finally:
+        m.stop()
+
+
 def main():
     args = sys.argv[1:]
     test_serial_and_power_button(args)
@@ -2883,6 +3023,7 @@ def main():
     test_windows(args)
     test_drag(args)
     test_apps(args)
+    test_files(args)
     test_small_apps(args)
     test_logs(args)
     test_disks_and_network(args)

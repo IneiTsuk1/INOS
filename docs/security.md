@@ -69,7 +69,7 @@ in ([session.md](session.md)).
 | `/etc/shadow` | root (mode 0600) | `name:hash:...`; a hash starting with `!` or `*` locks the account |
 
 Hashes are SHA-256-crypt (`$5$salt$...`, 5000 rounds), the same method as
-glibc and `openssl passwd -5`. `user/lib/crypt.c` follows Ulrich Drepper's
+glibc and `openssl passwd -5`. `user/lib/libc/crypt.c` follows Ulrich Drepper's
 specification and gives its published test vectors.
 
 The root disk comes with three accounts:

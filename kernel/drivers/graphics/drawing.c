@@ -3,6 +3,7 @@
 #include "gfx.h"
 #include "inos/errno.h"
 #include "mutex.h"
+#include "print.h"
 #include "string.h"
 
 #define MOST_PIXELS (64u << 20)         /* in all pictures: 256 MiB of the card's memory */
@@ -93,4 +94,37 @@ int64_t drawing_do(const struct display_draw *commands, int count) {
     }
     mutex_unlock(&drawing.lock);
     return result ? result : wrong;
+}
+
+/* ---- The trial ------------------------------------------------------------------- */
+
+#define SIDE DRAWING_TRIAL_SIZE
+
+const struct display_draw drawing_trial[DRAWING_TRIAL] = {
+    { .what = DRAW_FILL, .width = SIDE, .height = SIDE, .colour = 0xFF204060 },
+    { .what = DRAW_GLASS, .width = SIDE, .height = SIDE, .colour = 0x80E0A060, .radius = 4 },
+    { .what = DRAW_KEEP, .width = 8, .height = SIDE },
+    { .what = DRAW_FILL, .width = 16, .height = 8, .colour = 0xFFC00000 },
+    { .what = DRAW_BACK, .width = 8, .height = SIDE, .colour = 0x80000000 },
+};
+
+bool drawing_trial_right(const uint32_t *pixels, uint32_t pitch, const char *card) {
+    static const struct { uint32_t x, y, colour; } expected[] = {
+        { 0, 31, 0x204060 },            /* outside the round corner */
+        { 20, 20, 0x807060 },           /* glass */
+        { 12, 4, 0xC00000 },            /* a colour over it */
+        { 4, 4, 0xA03830 },             /* and that, half as it was before */
+        { 4, 20, 0x807060 },
+    };
+    for (unsigned i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+        uint32_t is = ((const volatile uint32_t *)pixels)[expected[i].y * pitch + expected[i].x];
+        for (int shift = 0; shift < 24; shift += 8) {
+            int apart = (int)(is >> shift & 255) - (int)(expected[i].colour >> shift & 255);
+            if (apart >= -4 && apart <= 4) continue;
+            kprintf_error("%s: the 3D card draws 0x%x where 0x%x should be (%u, %u): the CPU draws\n", card, is & 0xFFFFFF,
+                          expected[i].colour, expected[i].x, expected[i].y);
+            return false;
+        }
+    }
+    return true;
 }

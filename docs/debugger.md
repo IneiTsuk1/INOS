@@ -10,7 +10,7 @@ from a script. Under it is one system call, `ptrace`, which any program may use.
 debug /bin/cat /etc/motd        a new program: it waits before its first instruction
 (debug) break main
 (debug) continue
-breakpoint 1, main at user/cat.c:32
+breakpoint 1, main at user/commands/cat.c:32
 (debug) next
 (debug) bt
 (debug) print $rdi
@@ -41,10 +41,10 @@ start.
 
 | File | |
 | --- | --- |
-| `user/debug/symbols.c` | Reads the ELF symbol table and the DWARF line table |
-| `user/debug/target.c` | Starts, attaches to and asks the program: everything that calls `ptrace` |
-| `user/debug/steps.c` | `next`, `step`, `finish`, and the walk along the frame pointers |
-| `user/debug/main.c` | The commands |
+| `user/commands/debug/symbols.c` | Reads the ELF symbol table and the DWARF line table |
+| `user/commands/debug/target.c` | Starts, attaches to and asks the program: everything that calls `ptrace` |
+| `user/commands/debug/steps.c` | `next`, `step`, `finish`, and the walk along the frame pointers |
+| `user/commands/debug/main.c` | The commands |
 
 ## ptrace
 

@@ -118,18 +118,28 @@ The catalogue `/packages` came with the system.
 3. For a line in the dock, add its short name to `root/etc/dock`.
 
 [app-api.md](app-api.md) is about sound, notifications, files, devices, settings and more, and
-[gui-api.md](gui-api.md) about windows and widgets. `user/lib/apps.h` finds apps and
-reads manifests, and `user/lib/files.h` copies, moves and deletes whole folders.
+[gui-api.md](gui-api.md) about windows and widgets. `user/lib/system/apps.h` finds apps and
+reads manifests, and `user/lib/system/files.h` copies, moves and deletes whole folders.
 
 ## Files
 
-`user/apps/filemanager`. At the left are the places of the user, the trash, and the disks.
+`user/apps/filemanager`, laid out as the File Explorer of Windows 11. From the top: tabs; back, forward, up,
+refresh, the address and a search; a bar with New, Cut, Copy, Paste, Rename, Delete, Sort and View. At the left are
+the places of the user, the trash, and the disks.
 
-- **Mouse:** a double click opens. The right button has a menu: Open with, Cut, Copy, Rename,
-  Properties and more. Drag to another folder, a place or another window to move; with Ctrl, to copy.
-- **Keys:** arrows and Enter; Ctrl+C, X and V; Ctrl+R renames; Ctrl+N makes a folder; Ctrl+L goes to the path;
-  Delete puts in the trash, with Shift it deletes at once; Backspace goes up; Alt+Left and Right go
-  back and forward.
+- **Address:** a click on a name goes there. A click beside the names, or Ctrl+L, makes it text to type in.
+- **Search:** what has these letters in its name, here and in the folders below. It stops after 1.5 seconds, at
+  12 folders deep or at 5000 items, and says when there is more. It does not follow links, or go into `/proc` and `/dev`.
+- **View:** columns or large icons. A click on a column's title sorts by it, and a second one the other way.
+  "Details" shows what is chosen at the right, with a picture if it is one of at most 4 MB. The view, that pane and
+  hidden files are remembered (`app_setting_set`).
+- **Mouse:** a double click opens. Drag to another folder, a place or another window to move; with Ctrl, to copy.
+- **The right button** has a menu for what is chosen (Cut, Copy, Rename, Delete, Open, Open with, Copy as path,
+  Properties), one for the folder (View, Sort by, Refresh, Paste, New, a terminal here), and one for a place at the left.
+- **Keys:** arrows and Enter; Ctrl+C, X and V; Ctrl+Shift+C copies the path; Ctrl+R renames; Ctrl+N makes a folder;
+  Ctrl+F searches; Alt+Enter shows the properties; Delete puts in the trash, with Shift it deletes at once; Backspace
+  or Alt+Up goes up; Alt+Left and Right go back and forward.
+- **Tabs:** Ctrl+T, Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab; at most 12.
 - **Trash:** `~/.trash`. Something on another disk cannot go there: it asks whether to delete it for good.
 - Copying runs in a thread of its own, with a window that can stop it.
 
@@ -149,7 +159,7 @@ folder = filemanager
 ```
 
 `text` is for text whose ending no app names. If the chosen app is not there any more, or
-does not open such a file, it is as if there was no choice. `apps_for_file` in `user/lib/apps.h` answers for every program.
+does not open such a file, it is as if there was no choice. `apps_for_file` in `user/lib/system/apps.h` answers for every program.
 
 ## Applications
 
@@ -263,7 +273,7 @@ A thread asks the questions, so the window never waits. It reads `/proc/net` and
 
 ## What only root may do, from a window
 
-`user/lib/admin.h`: `admin_run` asks for root's password in a dialog and gives it to `/bin/su`, which checks it and runs one
+`user/lib/ui/admin.h`: `admin_run` asks for root's password in a dialog and gives it to `/bin/su`, which checks it and runs one
 command. The app itself never becomes root. As root there is no question. It needs the permission `all`, because a
 program that gave up rights gets none back from `su`. `admin_run_with` also gives the command its input (a new
 password, say) and tells what it said; `admin_program` runs a program as the user in the same way.

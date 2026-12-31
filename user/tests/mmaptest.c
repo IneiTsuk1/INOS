@@ -11,6 +11,7 @@
    line up, so that the mapping has copies), and "mmaptest pressure" touches
    more than the free memory, which only works with swap. */
 #include "libc.h"
+#include "clocks.h"
 #include "sys/sysinfo.h"
 
 static int failures;
@@ -18,12 +19,6 @@ static int failures;
 static void check(bool ok, const char *what) {
     printf("  %-50s %s\n", what, ok ? "ok" : "FAILED");
     if (!ok) failures++;
-}
-
-static inline uint64_t rdtsc(void) {
-    uint32_t low, high;
-    __asm__ volatile ("rdtsc" : "=a"(low), "=d"(high));
-    return ((uint64_t)high << 32) | low;
 }
 
 /* Pages there now, besides the program's own: those come when their code first

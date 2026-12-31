@@ -14,7 +14,7 @@ that stays the default:
 - A new library cannot break a program that was tested with the old one.
 
 Use shared libraries for a program that loads parts of itself while it runs. To make
-`user/NAME.c` one, add NAME to `DYNAMIC_PROGRAMS` in the Makefile.
+`user/commands/NAME.c` one, add NAME to `DYNAMIC_PROGRAMS` in the Makefile.
 
 ## In a program
 
@@ -78,6 +78,10 @@ are in RAM once, however many programs use them.
 A name is looked for in the program first, then in its libraries in the order in which they were
 needed, and last in the library that `dlopen` loads and in what that needs. Calls inside
 `libinos.so` go straight to its own functions (`-Bsymbolic-functions`).
+
+`libinos.so` offers what the headers in `user/lib` declare. What only its own files share is in
+`stdio_impl.h` and `ui_internal.h`, which make those names hidden: a program cannot link with
+them. Do the same in a header of that kind.
 
 ## Safety
 

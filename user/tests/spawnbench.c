@@ -6,14 +6,9 @@
    from the disk or given memory; with "loader eager" every one is.
    The child reports how many of its pages were loaded, as its exit code. */
 #include "libc.h"
+#include "clocks.h"
 
 static const uint8_t table[256 * 1024] = { [0] = 1, [256 * 1024 - 1] = 2 };
-
-static inline uint64_t rdtsc(void) {
-    uint32_t low, high;
-    __asm__ volatile ("rdtsc" : "=a"(low), "=d"(high));
-    return ((uint64_t)high << 32) | low;
-}
 
 int main(void) {
     char arguments[16];

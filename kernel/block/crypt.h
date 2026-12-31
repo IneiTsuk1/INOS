@@ -11,7 +11,7 @@ struct blockdev;
    data in 512-byte sectors ("aes-xts-plain64"), as LUKS disks have it.
 
    This only knows keys. Where the key comes from, which is what LUKS is about, is
-   /bin/crypt's business (user/crypt.c). storage.c decides who may open what. */
+   /bin/cryptdisk's business (user/commands/cryptdisk). storage.c decides who may open what. */
 
 #define CRYPT_MAX_KEY 64
 

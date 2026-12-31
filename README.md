@@ -77,7 +77,7 @@ On the desktop:
 - Drag windows by their title bars, resize
   them by any edge or corner, minimise them with `_` and bring them
   back from the dock at the bottom. `windows` lists them (and can move,
-  resize, minimise and raise them), `windows stats` shows the frame rate
+  resize, minimise and raise them), `windows bench` measures the graphics, `windows stats` shows the frame rate
   and draw time.
 - What you put in the `Desktop` folder of your home shows on the wallpaper, with your
   home and your trash. Double-click it, drag it, or use the right button.
@@ -128,7 +128,7 @@ that you started QEMU from. At its `root:/home>` prompt:
 
 ## Writing programs
 
-Each `user/NAME.c` becomes `/bin/NAME`, and starts at
+Each `user/commands/NAME.c` becomes `/bin/NAME`, and starts at
 `main(int argc, char **argv, char **envp)`. Include `libc.h` (in `user/lib`)
 for the whole C library, or the POSIX headers one by one. Only what a
 program uses is linked into it. Programs never use system call numbers:
@@ -339,14 +339,16 @@ Actions runs too:
 | `kernel/` | The kernel, a directory for each part ([docs/architecture.md](docs/architecture.md#where-the-kernels-files-are)) |
 | `modules/` | Kernel modules; each `modules/NAME.c` becomes `/lib/modules/NAME.ko`, signed ([docs/modules.md](docs/modules.md)) |
 | `keys/` | Your private keys, made by `make` the first time. Not in git |
-| `user/` | User programs; each `user/NAME.c` becomes `/bin/NAME` |
+| `user/` | User programs and their library ([docs/architecture.md](docs/architecture.md#where-the-programs-files-are)) |
+| `user/commands/` | Programs for the shell; each `NAME.c`, or folder `NAME/`, becomes `/bin/NAME` |
+| `user/desktop/` | The desktop and its panels, Terminal and Settings, in the same way ([docs/desktop.md](docs/desktop.md)) |
+| `user/services/` | `init`, the session manager, the log and the web server, in the same way ([docs/session.md](docs/session.md)) |
+| `user/lib/` | What programs are linked with: `libc`, `system` and `ui` ([docs/userland.md](docs/userland.md)) |
 | `user/tests/` | Tests, benchmarks and the toolkit's example; `/bin/NAME` on the test disk only ([docs/testing.md](docs/testing.md)) |
 | `user/apps/` | Apps; each `user/apps/NAME/` becomes `/apps/NAME` ([docs/apps.md](docs/apps.md)) |
-| `user/debug/` | `/bin/debug`, the debugger ([docs/debugger.md](docs/debugger.md)) |
 | `user/ld/` | `/lib/ld-inos.so`, the dynamic linker ([docs/shared-libraries.md](docs/shared-libraries.md)) |
 | `user/lua/` | Modules for Lua; each `user/lua/NAME.c` becomes `/lib/lua/NAME.so` |
 | `user/tls/` | Safe connections for `https`, on top of Mbed TLS ([docs/tls.md](docs/tls.md)) |
-| `user/app/` | `/bin/app`, which installs, updates and starts apps ([docs/packages.md](docs/packages.md)) |
 | `user/packages/` | Apps that come as signed packages to install, in `/packages` |
 | `root/` | Files copied onto the ext2 disk (`root.img`, disk 0); `root/tests/` only onto the one with the tests (`testroot.img`) |
 | `disk/` | Files copied onto the FAT32 disk (`disk.img`, disk 1) |

@@ -73,7 +73,7 @@ NAME = WHEN [OPTIONS] PROGRAM ARGUMENTS
 | `needs=A,B` | It runs only while A and B are ready. They start first, also if they are `manual` |
 | `after=A,B` | If A and B start too, they go first. It does not start them, and starts without them if they fail |
 | `ready=start` | It is ready as soon as it runs. This is so if nothing is said |
-| `ready=tell` | It is ready when it calls `service_ready()` (`user/lib/service.h`) |
+| `ready=tell` | It is ready when it calls `service_ready()` (`user/lib/system/service.h`) |
 | `ready=end` | A job that is done once, such as a check: ready when it has ended with exit code 0 |
 | `within=SECONDS` | It has failed if it is not ready by then. 15 if nothing is said, at most 3600 |
 
@@ -115,8 +115,8 @@ To start one with less than root has, put `/bin/caps run` before it ([security.m
 - **Stopping one** sends `SIGTERM`, and `SIGKILL` after 8 seconds. Nobody else waits
   for that: init goes on with the other services and requests meanwhile.
 
-`user/lib/servicelist.c` reads the lines and works out the order; it starts nothing, so
-`make unit` tests it. `user/init.c` compares what should run with what does, each time
+`user/lib/system/servicelist.c` reads the lines and works out the order; it starts nothing, so
+`make unit` tests it. `user/services/init.c` compares what should run with what does, each time
 something changes, and does what can be done at once.
 
 ## When something crashes

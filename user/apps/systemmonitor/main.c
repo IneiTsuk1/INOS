@@ -34,11 +34,11 @@ static const char *const no_titles[PAGES] = { "", "", "", "", "", "" };
 static const char *const page_icons[PAGES] = { "nav-processes", "nav-performance", "nav-users", "nav-details", "nav-services", "nav-messages" };
 
 enum { END = 1, END_NOW, OPEN_LOG, DETAILS_OF };
-static const struct ui_menu task_menu = { "", { "End task", "End at once...", "What it said", "Go to details" }, { END, END_NOW, OPEN_LOG, DETAILS_OF }, 4 };
-static const struct ui_menu others_menu = { "", { "What it said", "Go to details" }, { OPEN_LOG, DETAILS_OF }, 2 };   /* one that we may not end */
-static const struct ui_menu task_menu_there = { "", { "End task", "End at once...", "What it said" }, { END, END_NOW, OPEN_LOG }, 3 };     /* on the page Details */
-static const struct ui_menu others_menu_there = { "", { "What it said" }, { OPEN_LOG }, 1 };
-static const struct ui_menu message_menu = { "", { "All that it said" }, { OPEN_LOG }, 1 };
+static const struct ui_menu task_menu = { .title = "", .items = { "End task", "End at once...", "What it said", "Go to details" }, .ids = { END, END_NOW, OPEN_LOG, DETAILS_OF }, .count = 4 };
+static const struct ui_menu others_menu = { .title = "", .items = { "What it said", "Go to details" }, .ids = { OPEN_LOG, DETAILS_OF }, .count = 2 };   /* one that we may not end */
+static const struct ui_menu task_menu_there = { .title = "", .items = { "End task", "End at once...", "What it said" }, .ids = { END, END_NOW, OPEN_LOG }, .count = 3 };     /* on the page Details */
+static const struct ui_menu others_menu_there = { .title = "", .items = { "What it said" }, .ids = { OPEN_LOG }, .count = 1 };
+static const struct ui_menu message_menu = { .title = "", .items = { "All that it said" }, .ids = { OPEN_LOG }, .count = 1 };
 
 static void draw_heads(struct canvas *c, const struct ui_widget *w);
 static void draw_rows(struct canvas *c, const struct ui_widget *w);
@@ -177,12 +177,6 @@ static void press_button(void) {
     } else {
         do_it(END);
     }
-}
-
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
 /* Enter, or a double click. */
