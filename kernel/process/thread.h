@@ -490,7 +490,7 @@ void thread_orphan(int id, int parent);
 /* Time CPU `cpu` has spent idle, in TSC ticks, up to now. */
 uint64_t cpu_idle_tsc(int cpu);
 
-/* What the scheduler knows of one CPU (sched.c shows it). Its threads are
+/* What the scheduler knows of one CPU (sched_stats.c shows it). Its threads are
    the ones that run on it, wait in its queue, or slept there last. */
 struct cpu_sched_stats {
     int running;                /* 1, or 0 while the CPU is idle */

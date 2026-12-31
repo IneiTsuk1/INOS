@@ -18,7 +18,7 @@ struct interrupt_frame;
    lets go, or ends. So a debugger that crashes does not take a running program
    with it.
 
-   The threads' part is in thread.c (thread_halt and its neighbours), the
+   The threads' part is in thread_halt.c (thread_halt and its neighbours), the
    memory's in mmap.c (vm_look), the parent's in process.c. */
 
 struct trace_break {

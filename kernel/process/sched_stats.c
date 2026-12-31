@@ -1,5 +1,5 @@
 /* The scheduler's statistics, for people and for programs. */
-#include "sched.h"
+#include "sched_stats.h"
 #include "balance.h"
 #include "cpu.h"
 #include "print.h"

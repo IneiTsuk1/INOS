@@ -30,7 +30,7 @@ struct signal_frame {
 #define FLAG_DF     0x400ull
 #define FLAG_TF     0x100ull
 
-/* What a signal does with no handler: see thread.c's twin. */
+/* What a signal does with no handler: see thread_signal.c's twin. */
 static bool default_ignores(int sig) {
     return sig == SIGCHLD || sig == SIGURG || sig == SIGWINCH || sig == SIGCONT;
 }

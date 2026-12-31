@@ -21,7 +21,7 @@
 #include "net.h"
 #include "pmm.h"
 #include "print.h"
-#include "sched.h"
+#include "sched_stats.h"
 #include "string.h"
 #include "swap.h"
 #include "thread.h"
@@ -175,7 +175,7 @@ static void show_status(int pid) {
 
 /* For programs that draw how busy the machine is: the time now in
    microseconds, a "cpuN NAME VALUE" line for each thing that is known of each
-   CPU (sched.c), how many system calls ended their program because of a
+   CPU (sched_stats.c), how many system calls ended their program because of a
    mistake of the kernel's, a "disk NAME READ WRITTEN" line for each whole disk
    (kB), and "net SENT RECEIVED" (bytes) if there is a network card. */
 static void show_stat(int pid) {

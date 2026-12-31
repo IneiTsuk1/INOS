@@ -136,6 +136,11 @@ instead, and ends QEMU with the verdict.
 
 ## Threads and CPUs
 
+- The code is in `kernel/process`: `thread.c` makes and ends threads,
+  `scheduler.c` picks who runs, `sleep.c` has everything that waits, `idle.c` what
+  a CPU does with nothing to run, `sched_attr.c` nice values, classes and limits,
+  `thread_signal.c` signals and kills. They share `thread_internal.h`, which has
+  the rules for their locks; the rest of the kernel uses `thread.h`.
 - `struct thread` is both a kernel thread and a program's thread. A program's
   first thread holds what belongs to the process (memory, files, signals);
   its other threads point to it with `owner`. `thread_process(t)` gives it.

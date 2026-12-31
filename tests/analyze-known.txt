@@ -13,7 +13,7 @@ kernel/mm/heap/firstfit.c: Access to field 'next' results in a dereference of a 
 kernel/mm/heap/slab.c: Access to field 'next' results in a dereference of a null pointer (loaded from variable 'o') [core.NullDereference]
 # The threads are a ring, with no NULL in it; CPU numbers are not negative.
 kernel/process/thread.c: Access to field 'next' results in a dereference of a null pointer (loaded from variable 't') [core.NullDereference]
-kernel/process/thread.c: Right operand is negative in right shift [core.BitwiseShift]
+kernel/process/thread_internal.h: Right operand is negative in right shift [core.BitwiseShift]
 # free_node takes the node out of its parent's list, so the loop sees the next.
 kernel/fs/devfs/tmpfs.c: Use of memory after it is freed [unix.Malloc]
 # more() grew the array before it is used.
