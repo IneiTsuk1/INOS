@@ -104,7 +104,7 @@
 /* ---- The blitter's commands ---- */
 
 #define MI_FLUSH_DW        (0x26u << 23 | 1)        /* 3 words: wait for what is under way, */
-#define FLUSH_FORGET_TLB   (1u << 18)
+#define FLUSH_FORGET_TLB   (1u << 18)               /*   forget the GTT's entries: only if it writes a number too */
 #define FLUSH_WRITE_NUMBER (1u << 14 | 1u << 21)    /*   then write a number in the page of BLT_HWS_PGA */
 #define FLUSH_USE_GTT      (1u << 2)
 #define XY_SRC_COPY_BLT    (2u << 29 | 0x53u << 22 | 3u << 20 | (BLIT_WORDS - 2))
@@ -114,6 +114,7 @@
 #define RING_BYTES  (16 * PAGE_SIZE)
 #define RING_WORDS  (RING_BYTES / 4)
 #define NUMBER_AT   0x100                           /* the first ones in that page are the card's */
+#define NOTHING_AT  0x140                           /* for a number that nobody reads */
 #define MOST_WORDS  (4 + 2 * GFX_MAX_PARTS * BLIT_WORDS + 4)
 _Static_assert(2 * MOST_WORDS < RING_WORDS, "a frame's commands fit, wherever the last ones ended");
 
@@ -266,8 +267,8 @@ static void begin(void) {
         write_back(&card.ring[from], (RING_WORDS - from) * 4);
         card.tail = 0;
     }
-    word(MI_FLUSH_DW | FLUSH_FORGET_TLB);
-    word(0);
+    word(MI_FLUSH_DW | FLUSH_FORGET_TLB | FLUSH_WRITE_NUMBER);
+    word(NOTHING_AT | FLUSH_USE_GTT);
     word(0);
     word(0);
 }
@@ -377,14 +378,29 @@ static bool blitter_works(void) {
     return ok;
 }
 
-/* A whole frame as the display engine will read it, against the desktop's picture. */
+/* A whole frame as the display engine will read it, against the desktop's picture. What is
+   wrong goes to the log, for the report from a real PC. */
 static bool same(int frame) {
+    int wrong = 0, first_x = 0, first_y = 0, last_y = 0;
     write_back(card.frames[frame], (uint64_t)card.pitch * (uint64_t)card.height);
     for (int y = 0; y < card.height; y++) {
-        if (memcmp(card.frames[frame] + (size_t)y * (card.pitch / 4), card.picture + (size_t)y * (size_t)card.width,
-                   (size_t)card.width * 4) != 0) return false;
+        const uint32_t *is = card.frames[frame] + (size_t)y * (card.pitch / 4);
+        const uint32_t *should = card.picture + (size_t)y * (size_t)card.width;
+        for (int x = 0; x < card.width; x++) {
+            if (is[x] == should[x]) continue;
+            if (wrong++ == 0) {
+                first_x = x;
+                first_y = y;
+            }
+            last_y = y;
+        }
     }
-    return true;
+    if (wrong == 0) return true;
+    kprintf_error("intel-gpu: the blitter copied %d pixels wrong, in rows %d to %d, first %d, %d: 0x%x, not 0x%x\n",
+                  wrong, first_y, last_y, first_x, first_y,
+                  card.frames[frame][(size_t)first_y * (card.pitch / 4) + (size_t)first_x],
+                  card.picture[(size_t)first_y * (size_t)card.width + (size_t)first_x]);
+    return false;
 }
 
 /* ---- The display engine, with card.lock held ---------------------------------------- */
@@ -562,7 +578,7 @@ static bool igpu_show(struct gpu *g, uint64_t phys, int width, int height, const
     struct gpu_rect all = { 0, 0, width, height };
     ok = fill(0, &all, 1);
     if (ok && card.blits && !same(0)) {             /* nobody draws yet, so it has to be */
-        kprintf_error("intel-gpu: the blitter copied a frame wrong: the CPU copies\n");
+        kprintf_error("intel-gpu: the CPU copies from now on\n");
         card.blits = false;
         ok = fill(0, &all, 1);
     }

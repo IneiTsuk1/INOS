@@ -26,7 +26,7 @@
 static uint32_t registers[0x200000 / 4], entries[ENTRIES];
 static uint32_t pending;                /* DSPSURF, until the next refresh */
 static bool refreshes, hangs, sloppy, ignores_wake, no_reset;
-static int resets, wrong, refresh_every;
+static int resets, wrong, refresh_every, copies;
 static struct gpu *added;
 static struct device card;
 
@@ -44,14 +44,29 @@ static uint32_t *memory(uint32_t address, bool write) {
     return (uint32_t *)(((uint64_t)(entry & 0xFF0) << 28 | (entry & 0xFFFFF000)) + address % 4096);
 }
 
+/* The same for the blitter. It remembers the entries that it has used (its TLB) until a
+   flush tells it to forget them, whatever the table says by then. */
+static uint32_t remembered[ENTRIES];
+static uint32_t *blitter_memory(uint32_t address, bool write) {
+    uint32_t i = (address - BASE) / 4096;
+    if (address < BASE || i >= ENTRIES) return memory(address, write);
+    if (!(remembered[i] & 1)) remembered[i] = entries[i];
+    uint32_t now = entries[i];
+    entries[i] = remembered[i];
+    uint32_t *at = memory(address, write);
+    entries[i] = now;
+    return at;
+}
+
 static void copy(const uint32_t *c) {
     uint32_t to_pitch = c[1] & 0xFFFF, x0 = c[2] & 0xFFFF, y0 = c[2] >> 16, x1 = c[3] & 0xFFFF, y1 = c[3] >> 16;
     CHECK_INT(c[1] >> 16, 0x03CC);
     CHECK(x1 > x0 && y1 > y0 && x1 <= W && y1 <= H);
     CHECK_INT(c[5], c[2]);
+    copies++;
     for (uint32_t y = y0; y < y1; y++) {
         for (uint32_t x = x0; x < x1; x++) {
-            uint32_t *to = memory(c[4] + y * to_pitch + x * 4, true), *from = memory(c[7] + y * c[6] + x * 4, false);
+            uint32_t *to = blitter_memory(c[4] + y * to_pitch + x * 4, true), *from = blitter_memory(c[7] + y * c[6] + x * 4, false);
             if (to && from) *to = *from ^ (sloppy && y == 700);
         }
     }
@@ -65,7 +80,7 @@ static void blitter(void) {
     while (*reg(0x22034) != *reg(0x22030)) {
         uint32_t c[8], head = *reg(0x22034), words = 1;
         for (uint32_t i = 0; i < 8; i++) {
-            uint32_t *p = head + i * 4 < size ? memory(start + head + i * 4, false) : NULL;
+            uint32_t *p = head + i * 4 < size ? blitter_memory(start + head + i * 4, false) : NULL;
             c[i] = p ? *p : 0;
         }
         if (c[0] >> 23 == 0x26) {
@@ -74,8 +89,10 @@ static void blitter(void) {
             if (c[0] & 1u << 14) {
                 CHECK(c[0] & 1u << 21);
                 CHECK_INT(c[1] & 4, 4);
-                uint32_t *number = memory(*reg(0x4280) + (c[1] & 0xFF8), true);
+                uint32_t *number = blitter_memory(*reg(0x4280) + (c[1] & 0xFF8), true);
                 if (number) *number = c[2];
+                /* Only with such a write does the card look at this bit. */
+                if (c[0] & 1u << 18) memset(remembered, 0, sizeof(remembered));
             }
         } else if (c[0] == 0x54F00006) {
             words = 8;
@@ -245,7 +262,9 @@ static void frames(int count) {
 TEST(intel_gpu_frames) {
     if (!have_card()) return;
     begin();
+    copies = 0;
     frames(80);                                         /* far more than one turn of the ring */
+    CHECK(copies >= 80);                                /* by the blitter, not by the CPU */
     added->ops->stop(added);
     check_firmware();
     added->ops->stop(added);                            /* does no harm */

@@ -19,7 +19,7 @@ draws the pointer over it, and shows a whole frame at once.
 | --- | --- | --- |
 | QEMU's virtio-gpu, as a VGA card (`-vga virtio`) | `src/virtio_gpu.c` | works |
 | The same with 3D (`virtio-vga-gl`) | | not used yet: see below |
-| Intel's Bay Trail (Celeron N2800 to N2940, Pentium N3500, Atom Z3700, ...) | `src/intel_gpu.c` | tried only on a simulated card: see below |
+| Intel's Bay Trail (Celeron N2800 to N2940, Pentium N3500, Atom Z3700, ...) | `src/intel_gpu.c` | tried on one laptop (Celeron N2840) and on a simulated card: see below |
 | Any other | | the firmware's framebuffer, as before |
 
 Programs still draw with the CPU, and so does the desktop when it puts their windows together. The card
@@ -71,13 +71,16 @@ Intel's manual (Open Source PRM, Bay Trail) and with the register numbers checke
   Then the address changes, which counts from the next refresh on: no half-drawn frames, and at most one frame
   for each refresh of the screen.
 - **The blitter copies**, from the desktop's picture to the card's. It is tried each time the display is opened, and
-  its first whole frame is compared. If it copies something wrong, or does not finish within half a second, the CPU copies, and all the rest goes on.
+  its first whole frame is compared; the log says what was wrong. If it copies something wrong, or does not finish within half a second, the CPU copies, and all the rest goes on.
 - **The pointer** is the card's cursor, which moves without anything being drawn again.
 - **Sleep:** the picture is off, and the panel's light too.
 - **Where the pictures are:** in the first 256 MiB of the card's own addresses. The display engine reaches only 512 MiB: with
   pictures at 1 GiB, a real Celeron N2840 showed black with coloured lines, although the blitter had copied everything.
 - **Memory:** the card gets addresses of its own for each page (its GTT). Those of the desktop's picture are
   read-only, and gone after `stop`. Bay Trail has no IOMMU, so nothing else holds the card back.
+- **The blitter remembers those addresses.** Before each frame it is told to forget them (`MI_FLUSH_DW` with the TLB bit),
+  which it does only if the same command writes a number too. Without that, the N2840 copied the first frame from where
+  the trial's picture had been, and the CPU had to take over. The simulated card has the same rule.
 - **The CPU's caches:** the display engine does not look in them, so the CPU writes back what it wrote (`clflush`).
   Only the blitter's way to the desktop's picture sees the caches.
 - **No interrupts:** the driver looks whether the blitter is done, and counts the screen's refreshes.
