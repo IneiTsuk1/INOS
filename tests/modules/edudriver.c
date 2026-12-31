@@ -1,5 +1,5 @@
 /* For moduletest and the self-test: a driver in a module, for the second edu card
-   (QEMU: -device edu, twice; the first is the kernel's own, src/edu.c). It only
+   (QEMU: -device edu, twice; the first is the kernel's own, kernel/drivers/pci/edu.c). It only
    starts if an interrupt comes and memory can be copied to the card and back, and
    if what it does not say that it needs is refused. */
 #include "module.h"
@@ -10,7 +10,7 @@
 #include "thread.h"
 #include "inos/errno.h"
 
-/* Registers, as in src/edu.c. */
+/* Registers, as in kernel/drivers/pci/edu.c. */
 #define EDU_IRQ_STATUS     0x24
 #define EDU_IRQ_RAISE      0x60
 #define EDU_IRQ_ACK        0x64

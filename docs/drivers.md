@@ -1,7 +1,7 @@
 # Drivers
 
-Every driver of a PCI device is a `struct driver` ([`src/driver.h`](../src/driver.h)). It
-says which devices it is for and what it needs. `src/driver.c` finds the devices, starts
+Every driver of a PCI device is a `struct driver` ([`kernel/drivers/core/driver.h`](../kernel/drivers/core/driver.h)). It
+says which devices it is for and what it needs. `kernel/drivers/core/driver.c` finds the devices, starts
 and stops the driver, and keeps account of what each device was given. Drivers run in the
 kernel, with all its rights: this is order, not isolation.
 
@@ -38,7 +38,7 @@ const struct driver my_driver = {
 };
 ```
 
-One that is built in gets a line in `src/driver_table.c`. One in a module
+One that is built in gets a line in `kernel/drivers/core/driver_table.c`. One in a module
 ([modules.md](modules.md)) calls `driver_register` in its `init` and `driver_unregister` in
 its `exit`; `tests/modules/edudriver.c` is a complete example.
 

@@ -64,7 +64,7 @@ and drop, focus and decorations all live in it.
 
 ## What the kernel offers
 
-### The display (`src/display.c`)
+### The display (`kernel/drivers/graphics/display.c`)
 
 `display_open` lends the screen, the keyboard and the mouse, all at once, to
 one program running as root. That program can pass the descriptor on, as the

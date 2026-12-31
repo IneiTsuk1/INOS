@@ -355,7 +355,7 @@ Actions runs too:
 | `tools/make_disk.py` | Makes the partitioned test disks for `make test` |
 | `tools/make_wallpaper.py`, `tools/make_icons.py` | Make the desktop's wallpaper and icons, when `root.img` is built |
 | `tools/make_wav.py` | Makes the test tones put in `/sounds` on the root disk |
-| `tools/bdf_to_c.py` | Turns the downloaded BDF font into `src/font8x16.h` and `src/font8x16_more.h` (run by `get-deps.sh`) |
+| `tools/bdf_to_c.py` | Turns the downloaded BDF font into `kernel/drivers/console/font8x16.h` and `kernel/drivers/console/font8x16_more.h` (run by `get-deps.sh`) |
 | `docs/` | [How it fits together](docs/architecture.md), the system call ABI, the storage stack, the network, drivers and hardware, power, and the desktop |
 | `tests/` | The self-test's boot menu and the script that runs it, the sound check, the host-driven hardware and storage tests, the unit tests (`tests/unit/`), the static analysis and the benchmarks ([docs/testing.md](docs/testing.md)) |
 | `limine.conf`, `linker.ld` | Boot menu and kernel link script |
@@ -364,7 +364,7 @@ Actions runs too:
 
 - [Limine](https://github.com/Limine-Bootloader/Limine) bootloader and
   [boot protocol](https://github.com/Limine-Bootloader/limine-protocol), downloaded by `get-deps.sh`.
-- [Spleen](https://github.com/fcambus/spleen) 8x16 by Frederic Cambus (BSD 2-clause), downloaded and turned into `src/font8x16.h` by `get-deps.sh`.
+- [Spleen](https://github.com/fcambus/spleen) 8x16 by Frederic Cambus (BSD 2-clause), downloaded and turned into `kernel/drivers/console/font8x16.h` by `get-deps.sh`.
 - [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 4.1 (Apache 2.0, or GPL 2.0 or later), and
   Mozilla's list of web authorities from [certifi](https://github.com/certifi/python-certifi) (MPL 2.0), downloaded by `get-deps.sh`.
 - [DejaVu Sans](https://dejavu-fonts.github.io/) 2.37 by the DejaVu authors, based on Bitstream Vera (free licence, in `/fonts/LICENSE` on the root disk), downloaded by `get-deps.sh`.

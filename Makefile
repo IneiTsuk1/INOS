@@ -63,14 +63,14 @@ kernel/core/limine.h:
 # The 8x16 font (item 64) is downloaded, not kept in git: made here when
 # it is missing, so an older checkout builds without running get-deps.sh.
 FONT_URL := https://raw.githubusercontent.com/fcambus/spleen/2.1.0/spleen-8x16.bdf
-src/font8x16.h:
+kernel/drivers/console/font8x16.h:
 	@mkdir -p build
 	curl -fL -o build/spleen-8x16.bdf $(FONT_URL)
 	python3 tools/bdf_to_c.py build/spleen-8x16.bdf $@ font8x16
 	rm -f build/spleen-8x16.bdf
 
 # The same font's other characters (é, ─, Ж ...), for programs.
-src/font8x16_more.h:
+kernel/drivers/console/font8x16_more.h:
 	@mkdir -p build
 	curl -fL -o build/spleen-more.bdf $(FONT_URL)
 	python3 tools/bdf_to_c.py build/spleen-more.bdf $@ font8x16_more more
@@ -87,7 +87,7 @@ third_party/dejavu/DejaVuSans.ttf:
 	python3 -c "import zipfile; z = zipfile.ZipFile('build/dejavu.zip'); [open('third_party/dejavu/' + n.split('/')[-1], 'wb').write(z.read(n)) for n in z.namelist() if n.endswith(('LICENSE', 'DejaVuSans.ttf'))]"
 	rm -f build/dejavu.zip
 
-build/obj/src/font.c.o build/obj/src/console.c.o build/obj/src/gfx.c.o: src/font8x16.h
+build/obj/kernel/drivers/console/font.c.o build/obj/kernel/drivers/console/console.c.o build/obj/kernel/drivers/graphics/gfx.c.o: kernel/drivers/console/font8x16.h
 
 build/demo_bugs.flag: FORCE
 	@mkdir -p build
@@ -123,7 +123,7 @@ kernel/module/module_key.h: $(KEYS)/module.key FORCE
 # get a number made of the headers and the flags, and it has to be the same.
 MODULE_CFLAGS := $(filter-out -g -fsanitize=% -fno-sanitize=%,$(CFLAGS)) \
                  -fno-asynchronous-unwind-tables -include kernel/module/module_hidden.h
-MODULE_HEADERS := $(sort $(filter-out kernel/module/module_key.h kernel/module/module_abi.h src/font8x16.h src/font8x16_more.h kernel/core/limine.h,$(KERNEL_HEADERS)) \
+MODULE_HEADERS := $(sort $(filter-out kernel/module/module_key.h kernel/module/module_abi.h kernel/drivers/console/font8x16.h kernel/drivers/console/font8x16_more.h kernel/core/limine.h,$(KERNEL_HEADERS)) \
                   $(wildcard include/inos/*.h))
 kernel/module/module_abi.h: $(MODULE_HEADERS) Makefile FORCE
 	@mkdir -p build
@@ -197,7 +197,7 @@ secure.iso: build/kernel limine.conf tools/make_secure_iso.sh $(KEYS)/db.key
 test.iso: build/kernel tests/limine.conf
 	$(call make_iso,tests/limine.conf,$@)
 
-# IOMMU=1 gives the machine an IOMMU (src/vtd.c): devices then reach only the
+# IOMMU=1 gives the machine an IOMMU (kernel/drivers/iommu/vtd.c): devices then reach only the
 # memory that drivers give them. More of its options: IOMMU=aw-bits=48,caching-mode=on
 IOMMU ?=
 comma := ,
@@ -280,7 +280,7 @@ USER_ELFS := $(patsubst %,user/build/%.elf,$(USER_PROGRAMS))
 # testroot.img, and not of root.img.
 TEST_PROGRAMS := $(basename $(notdir $(wildcard user/tests/*.c)))
 TEST_ELFS := $(patsubst %,user/build/tests/%.elf,$(TEST_PROGRAMS))
-USER_HEADERS := src/font8x16.h src/font8x16_more.h user/tls/stream.h $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
+USER_HEADERS := kernel/drivers/console/font8x16.h kernel/drivers/console/font8x16_more.h user/tls/stream.h $(wildcard user/*.h) $(wildcard user/lib/*.h) $(wildcard user/lib/sys/*.h) $(wildcard include/inos/*.h)
 # A program too big for one file has a directory: user/desktop/*.c make /bin/desktop.
 DESKTOP_OBJECTS := $(patsubst user/desktop/%.c,user/build/desktop/%.o,$(wildcard user/desktop/*.c))
 USER_ELFS += user/build/desktop.elf
@@ -1007,7 +1007,7 @@ fstest: build/unit/fstool build/unit/lukstool
 	python3 tests/fstest.py $(FSTESTFLAGS)
 
 # Static analysis (item 79): what is new in it is an error.
-analyze: src/font8x16.h src/font8x16_more.h kernel/module/module_key.h kernel/module/module_abi.h $(MBEDTLS)/.fetched third_party/lua/.fetched
+analyze: kernel/drivers/console/font8x16.h kernel/drivers/console/font8x16_more.h kernel/module/module_key.h kernel/module/module_abi.h $(MBEDTLS)/.fetched third_party/lua/.fetched
 	ANALYZE_CFLAGS="$(CFLAGS)" ANALYZE_USER_CFLAGS="$(USER_CFLAGS) -Ithird_party/lua" ANALYZE_TLS_CFLAGS='$(subst ',,$(TLS_CFLAGS))' tests/analyze.sh $(ANALYZE_FILES)
 clean:
 	rm -rf build myos.iso test.iso secure.iso usb.img usb.zip user/build kernel/module/module_key.h kernel/module/module_abi.h

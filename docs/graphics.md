@@ -20,9 +20,9 @@ draws the pointer over it, and shows a whole frame at once.
 
 | Card | Driver | State |
 | --- | --- | --- |
-| QEMU's virtio-gpu, as a VGA card (`-vga virtio`) | `src/virtio_gpu.c` | works |
-| The same with 3D (`virtio-vga-gl`) | `src/virtio_gpu.c`, `src/virgl.c` | works, and draws the desktop |
-| Intel's Bay Trail (Celeron N2800 to N2940, Pentium N3500, Atom Z3700, ...) | `src/intel_gpu.c` | tried on one laptop (Celeron N2840) and on a simulated card: see below |
+| QEMU's virtio-gpu, as a VGA card (`-vga virtio`) | `kernel/drivers/graphics/virtio_gpu.c` | works |
+| The same with 3D (`virtio-vga-gl`) | `kernel/drivers/graphics/virtio_gpu.c`, `kernel/drivers/graphics/virgl.c` | works, and draws the desktop |
+| Intel's Bay Trail (Celeron N2800 to N2940, Pentium N3500, Atom Z3700, ...) | `kernel/drivers/graphics/intel_gpu.c` | tried on one laptop (Celeron N2840) and on a simulated card: see below |
 | Any other | | the firmware's framebuffer, as before |
 
 Programs always draw their windows with the CPU. The desktop puts them together, with shadows, fades and glass: with QEMU's 3D card
@@ -65,7 +65,7 @@ is opened again.
 | `DRAW_SHOW` | The monitor shows these parts from now on. They come last, so nobody sees half a frame |
 
 - **No commands of the card itself.** A program cannot send those, so it cannot make the card read or
-  write something else. `src/drawing.c` checks every number before a driver sees it: each part is inside its picture
+  write something else. `kernel/drivers/graphics/drawing.c` checks every number before a driver sees it: each part is inside its picture
   or the screen, the pictures exist, and all of them together have at most 64 million pixels.
 - **Pixels go through the display's memory**, the one that `mmap` gives. It is no picture while the card
   draws, so it needs no memory of its own, and the card can read nothing else of the program.
@@ -127,7 +127,7 @@ firmware's framebuffer is read by the same device.
 
 ## Another card
 
-Fill in a `struct gpu` (`src/gpu.h`) and call `gpu_add` from the driver's `probe`; [drivers.md](drivers.md) has the
+Fill in a `struct gpu` (`kernel/drivers/graphics/gpu.h`) and call `gpu_add` from the driver's `probe`; [drivers.md](drivers.md) has the
 rest. A card that can draw also has `draw`, and sets `draws`; without them the CPU draws. `stop` may be called at any time, never sleeps, and must bring the framebuffer back. That is what
 makes a driver safe to try: whatever goes wrong, there is a screen to say so on.
 

@@ -193,7 +193,7 @@ again when that comes, so a program only has to draw; `ui_wait` does that too.
 the answer is a `DISPLAY_ANSWER` ([app-api.md](app-api.md#settings)). They are in `~/.settings/NAME`.
 
 **The volume** is `/dev/volume`, 0 to 100. It works on the samples
-(`src/sound.c`), so it is the same with every sound card. Quick settings set it to the saved
+(`kernel/drivers/audio/sound.c`), so it is the same with every sound card. Quick settings set it to the saved
 value when the desktop starts.
 
 **The wallpaper** is night, aurora at dawn and dusk, or day, and goes from one to
@@ -363,7 +363,7 @@ character.
 | Font | Used for | From |
 | --- | --- | --- |
 | DejaVu Sans, `/fonts/DejaVuSans.ttf` | Window titles, the bar, the dock, the launcher, the toolkit, the login screen | `user/lib/font.c` |
-| Spleen 8x16 | The kernel's console, the terminal, `text` in `gui.h` | `src/font8x16.h`, and `src/font8x16_more.h` for what is beyond ASCII |
+| Spleen 8x16 | The kernel's console, the terminal, `text` in `gui.h` | `kernel/drivers/console/font8x16.h`, and `kernel/drivers/console/font8x16_more.h` for what is beyond ASCII |
 
 `user/lib/font.h` draws a TrueType font at any size, with soft edges:
 

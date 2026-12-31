@@ -4,7 +4,7 @@
    window_draw. */
 #pragma once
 #include "libc.h"
-#include "../src/font8x16.h"        /* the same 8x16 font as the kernel (item 64) */
+#include "../kernel/drivers/console/font8x16.h"        /* the same 8x16 font as the kernel (item 64) */
 
 #define RGB(r, g, b) ((uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
 

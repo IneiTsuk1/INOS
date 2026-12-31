@@ -1,4 +1,4 @@
-/* The arithmetic of sound (src/mix.c). */
+/* The arithmetic of sound (kernel/drivers/audio/mix.c). */
 #include "unit.h"
 #include "mix.h"
 #include "string.h"
