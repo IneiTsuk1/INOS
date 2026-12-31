@@ -1,0 +1,7 @@
+# See docs/apps.md
+id = org.inos.skylands
+name = Skylands
+version = 1.0
+about = 3D benchmark: a flight over floating islands
+program = app.elf
+icon = icon.bmp

@@ -1520,6 +1520,61 @@ class Site(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def test_skylands(args):
+    """Skylands, the 3D benchmark: measuring without a window, and a flight that is stopped."""
+    m = Machine(args)
+    try:
+        if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
+            check("boots to the shell (Skylands test)", False, m)
+            return
+        def says(command, text, seconds):
+            start = len(m.out)
+            m.command(command, "root:")
+            return m.read_until(text, seconds, start + len(command))
+
+        def colours(at):                                # how many there are, along lines through a window
+            x, y, w, h = at[0] + 3, at[1] + TITLE, at[2], at[3]
+            return len({m.screen_pixel(x + w * i // 17, y + h * j // 9) for i in range(1, 17) for j in range(2, 9)})
+
+        check("Skylands is in the catalogue", says("run app install skylands", "Installed Skylands", 20), m)
+        check("one thread and four draw the same", says("run app run skylands check", "draw the same", 60), m)
+        check("it measures without a window", says("run app run skylands measure low 320x180", "Low, 320 x 180, 4 threads:", 60), m)
+        check("and says what is wrong", says("run app run skylands measure low 9x9", "the size is as", 20), m)
+        check("guest can log in (Skylands test)", m.log_in("guest"), m)
+        m.launch("skyl")
+        at = m.window("Skylands", 10)
+        check("Skylands opens", at is not None and at[2] == 700, m)
+        if at is None:
+            return
+        time.sleep(4)
+        check("with a picture of the islands", colours((at[0], at[1], 700, 240)) > 40, m)
+        snapshot(m, "skylands")
+        m.key("ret")                                    # Start has the keys
+        for _ in range(20):
+            at = m.window("Skylands", 1)
+            if at is not None and at[2] == 640:
+                break
+            time.sleep(0.5)
+        check("the flight has a window of its own", at is not None and at[2:4] == (640, 360), m)
+        time.sleep(5)
+        check("where the islands are drawn", colours(at) > 40, m)
+        snapshot(m, "skylands-flight")
+        m.key("esc")
+        for _ in range(20):
+            at = m.window("Skylands", 1)
+            if at is not None and at[2] == 700:
+                break
+            time.sleep(0.5)
+        check("Esc stops it", at is not None and at[2] == 700, m)
+        m.combo("alt", "f4")
+        time.sleep(1)
+        check("and it closes", m.window("Skylands", 1) is None, m)
+        m.command("run app remove skylands", "root:")   # the next tests have this disk too
+        m.command("sync", "root:")
+    finally:
+        m.stop()
+
+
 def test_browser(args):
     """The web browser, with a web server of our own on this machine."""
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
@@ -2833,6 +2888,7 @@ def main():
     test_disks_and_network(args)
     test_icons(args)
     test_app_manager(args)
+    test_skylands(args)
     test_browser(args)
     test_https(args)
     test_web_server(args)
