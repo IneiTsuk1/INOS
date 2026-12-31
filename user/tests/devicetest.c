@@ -92,6 +92,9 @@ static void machine(void) {
     kill(child, SIGKILL);
     waitpid(child, NULL, 0);
     check(found && busy && m.busy > 0 && m.busy <= 100, "who is busy since then");
+    uint64_t in = 0;
+    for (int i = 0; i < m.disk_count; i++) in += m.disks[i].in;
+    check(m.disk_count > 0 && in > 1 << 20 && m.has_net && m.net.in > 0 && m.net.out > 0, "what the disks and the network did");
 }
 
 static bool has(const char *path, const char *text) {

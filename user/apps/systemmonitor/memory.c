@@ -1,23 +1,31 @@
-/* System Monitor's page about memory: what all of RAM is used for, as the
+/* System Monitor: what all of RAM is used for, as the
    kernel counts it (/proc/memory, docs/memory.md). */
 #include "monitor.h"
 #include "canvas.h"
 #include "font.h"
 #include "theme.h"
 
-/* What the page shows, each made of one or more of the kernel's owners. */
+/* What it shows, each made of one or more of the kernel's owners. */
 static const struct {
-    const char *title, *about, *owners;     /* the owners between spaces */
+    const char *title, *owners;             /* the owners between spaces */
+    uint32_t colour;
 } kinds[MEMORY_KINDS] = {
-    { "Programs",      "their data, and what they changed",  " programs " },
-    { "Files",         "read before, and kept while there is room", " files " },
-    { "Shared memory", "windows, and what programs share",   " shared " },
-    { "Screen",        "the picture that is shown",          " graphics " },
-    { "Kernel data",   "what the kernel keeps track of",     " heap " },
-    { "Page tables",   "where each program's memory is",     " tables " },
-    { "Kernel stacks", "one for each thread, and some more", " stacks " },
-    { "Kernel itself", "its code, drivers and the firmware", " reserved kernel devices modules " },
+    { "Programs",      " programs ",                         RGB(136, 118, 217) },
+    { "Shared memory", " shared ",                           RGB(178, 160, 236) },
+    { "Screen",        " graphics ",                         RGB(71, 139, 222) },
+    { "Kernel data",   " heap ",                             RGB(64, 168, 190) },
+    { "Page tables",   " tables ",                           RGB(113, 214, 189) },
+    { "Kernel stacks", " stacks ",                           RGB(224, 156, 52) },
+    { "Kernel itself", " reserved kernel devices modules ",  RGB(143, 163, 194) },
+    { "Files kept",    " files ",                            RGB(200, 212, 232) },   /* there is always room for something else */
 };
+
+void size_words(char *out, size_t size, unsigned long kb) {
+    if (kb < 1000) snprintf(out, size, "%lu KB", kb);
+    else if (kb < 100000) snprintf(out, size, "%.1f MB", (double)kb / 1024);
+    else if (kb < 10000000) snprintf(out, size, "%lu MB", kb / 1024);
+    else snprintf(out, size, "%.1f GB", (double)kb / (1024 * 1024));
+}
 
 bool look_at_memory(struct memory *m) {
     char line[80], name[32], word[36];
@@ -37,22 +45,29 @@ bool look_at_memory(struct memory *m) {
     return true;
 }
 
-/* A line for each kind, with a bar: how much, next to the biggest. */
-void draw_memory_page(struct canvas *c, const struct memory *m) {
+void draw_memory_use(struct canvas *c, int x, int y, int w, const struct memory *m) {
     const struct theme *th = theme();
-    int size = th->text_size, line = (c->height - 12) / MEMORY_KINDS, bar = c->width / 2, room = c->width - bar - 96;
-    unsigned long most = 1;
-    for (int i = 0; i < MEMORY_KINDS; i++) if (m->kb[i] > most) most = m->kb[i];
-    canvas_round(c, 0, 0, c->width, c->height, 8, th->button, 255);
-    canvas_round(c, 1, 1, c->width - 2, c->height - 2, 7, th->field, 255);
+    int size = th->text_size, left = x + 1, wide = (w - 16) / 2;
+    font_draw_in(c, x, y, w, "Memory composition", th->dim, size - 1);
+    y += 18;
+    canvas_fill(c, x, y, w, 24, kinds[0].colour);
+    canvas_fill(c, x + 1, y + 1, w - 2, 22, th->card);
+    for (int i = 0; i < MEMORY_KINDS && machine.memory_kb; i++) {
+        int part = (int)((uint64_t)(w - 2) * m->kb[i] / machine.memory_kb);
+        if (part < 2 && m->kb[i]) part = 2;
+        if (left + part > x + w - 1) part = x + w - 1 - left;
+        if (part <= 0) continue;
+        canvas_fill(c, left, y + 1, part, 22, kinds[i].colour);
+        canvas_fill(c, left + part - 1, y + 1, 1, 22, th->card);
+        left += part;
+    }
+    y += 31;
     for (int i = 0; i < MEMORY_KINDS; i++) {
         char words[24];
-        int y = 6 + i * line, middle = y + line / 2, wide = (int)((unsigned long)room * m->kb[i] / most);
-        font_draw_in(c, 14, middle - size - 3, bar - 24, kinds[i].title, th->ink, size);
-        font_draw_in(c, 14, middle + 1, bar - 24, kinds[i].about, th->dim, size - 2);
-        canvas_fill_alpha(c, bar, middle - 6, 1, 12, th->edge, 255);
-        if (m->kb[i] > 0) canvas_round(c, bar + 1, middle - 5, wide < 3 ? 3 : wide, 10, wide < 8 ? 1 : 4, th->accent, 255);
+        int at = x + i / (MEMORY_KINDS / 2) * (wide + 16), row = y + i % (MEMORY_KINDS / 2) * 17;
         size_words(words, sizeof(words), m->kb[i]);
-        font_draw(c, c->width - 14 - font_width(words, size), middle - size / 2 - 2, words, th->ink, size);
+        canvas_round(c, at, row + 4, 9, 9, 3, kinds[i].colour, 255);
+        font_draw_in(c, at + 16, row, wide - 90, kinds[i].title, th->dim, size - 1);
+        font_draw(c, at + wide - font_width(words, size - 1), row, words, th->ink, size - 1);
     }
 }

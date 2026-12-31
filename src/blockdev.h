@@ -122,6 +122,8 @@ struct blockdev {
     struct mutex rmw_lock;          /* one writer of part of a disk sector at a time */
     /* Counters, and what error handling decided. */
     uint64_t sectors_read, sectors_written;
+    uint64_t moved_in, moved_out;   /* a whole disk: sectors that it really read and wrote, whoever
+                                       asked. What the block cache had is not in them */
     uint64_t retries, failures;
     uint64_t last_bad_sector;
     bool read_only;
@@ -210,3 +212,4 @@ struct blockdev *blockdev_disk(struct blockdev *d, uint64_t *offset);
 
 /* The shell's disk command: every device, its size and its error counts. */
 void blockdev_list(void);
+void blockdev_show_stat(void);

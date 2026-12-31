@@ -79,3 +79,6 @@ bool netdev_send(struct packet *p);
 int netdev_receive(int queue, void (*deliver)(struct packet *p));
 bool netdev_receive_done(int queue);
 void netdev_stats(struct netdev_stats *out);
+/* The bytes of all frames, whatever the card: they are counted here. */
+void netdev_received(const struct packet *p);       /* for whoever netdev_receive delivers to */
+void netdev_traffic(uint64_t *sent, uint64_t *received);

@@ -177,15 +177,31 @@ list takes an answer from there. It asks for no permission. `app run calculator 
 
 ## System Monitor
 
-`user/apps/systemmonitor`: how busy the processors and the memory were in the last two minutes, and the programs, kernel
-threads, services, memory, processors or messages, on six tabs. The drop-down beside them sorts the programs. The tab Memory shows what
-memory is used for; the tab CPUs has a line for each one, with the threads that wait for it and how often it switches.
-Percentages are of all processors together, except on that tab. The tab Messages has the newest
-warnings and errors of the [system log](logging.md); "Open log", or "What it said" on a program's menu, opens the Log Viewer. Delete ends a program, after a question; guest can only
-end its own.
-It reads `/proc/stat`, `/proc/tasks` and `/proc/memory`, which are made for programs:
+`user/apps/systemmonitor`: what runs, and how busy the machine is. It is laid out as the Task Manager of Windows 11: the pages
+at the left (the button above them leaves only their icons), a search at the top, and at the right of a page's title what can be done.
+
+| Page | What it has |
+| --- | --- |
+| Processes | The apps, the other programs and the kernel's threads, each kind under a title that opens and closes. The more of the processor or the memory one takes, the darker its cell |
+| Performance | A card for the processors, the memory, each disk and the network, and a large graph of the last two minutes with the facts of the chosen one. "Each processor" gives every one its own graph, with the threads that wait for it and how often it switches |
+| Users | What each user's programs take together. The arrow shows them |
+| Details | Every program and kernel thread by its real name, with its number, state, user, time and threads |
+| Services | What init looks after |
+| Messages | The newest warnings and errors of the [system log](logging.md) |
+
+- A click on a column's head sorts by it, and another click turns that round.
+- The search (Ctrl+F) looks for a name, a user or a number, on every page with a table. Escape ends it.
+- Ctrl+Tab goes to the next page. Left and Right close and open a row that has others under it.
+- "End task", or Delete, ends a program after a question; guest can only end its own. The right button has "End at once", "What it said",
+  which opens the Log Viewer, and "Go to details".
+- Percentages are of all processors together, except on the graphs of "Each processor".
+
+`table.c` is the table, `lists.c` what is in it, and `performance.c` the graphs.
+It reads these through `machine.h`, and `/proc/memory` itself. They are made for programs:
 
 - `stat`: `now` in microseconds, and lines `cpuN NAME VALUE` for each CPU ([architecture.md](architecture.md#seeing-what-the-scheduler-does)).
+  `disk NAME READ WRITTEN` for each whole disk, in kB: what it really did, not what was in memory already. `net SENT RECEIVED`, in bytes, if there
+  is a network card.
 - `tasks`: a line for each thread: id, process (0: the kernel's), parent, user, state, CPU, nice, CPU time in microseconds, memory in
   kB, and the name.
 - `memory`: `NAME VALUE` lines, in kB ([memory.md](memory.md#the-figures)).
@@ -262,7 +278,7 @@ N starts again.
 - `run apptest` (self-test): each right that `deny` takes, manifests, and installing,
   updating and removing as guest, with broken and hostile packages; which app opens what; reading PNG pictures. `run apptest desktop`: what the desktop refuses an app.
 - `tests/hwtest.py`, apps: Files and the Text Editor with the mouse and the keys, and an app installed while the
-  desktop runs. Small apps: the calculator, the image viewer and the system monitor. Logs: the Log Viewer and the tab Messages. App manager: installing a
+  desktop runs. Small apps: the calculator, the image viewer and the system monitor. Logs: the Log Viewer and System Monitor's page Messages. App manager: installing a
   game from the catalogue, playing it, and removing it. Disks and network: unmounting and mounting a USB stick with a
   wrong and the right password, the check, ping, and a new address. Browser: pages,
   pictures and links from a web server in the test itself.

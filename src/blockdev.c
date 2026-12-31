@@ -130,7 +130,7 @@ void blockdev_remove(struct blockdev *disk) {
         struct blockdev *d = devices[i];
         if (d == NULL || (d != disk && d->parent != disk)) continue;
         __atomic_store_n(&devices[i], NULL, __ATOMIC_RELEASE);
-        d->sectors_read = d->sectors_written = d->retries = d->failures = d->completed = 0;
+        d->sectors_read = d->sectors_written = d->moved_in = d->moved_out = d->retries = d->failures = d->completed = 0;
         d->last_bad_sector = 0;
         d->most_active = 0;
         d->fail_next = 0;
@@ -196,6 +196,21 @@ bool blockdev_write_raw(struct blockdev *d, uint64_t lba, uint32_t count, const 
     leave(disk);
     if (ok) __atomic_add_fetch(&d->sectors_written, count, __ATOMIC_RELAXED);
     return ok;
+}
+
+/* The disk did this much. */
+static void count_moved(struct blockdev *disk, bool write, uint32_t count) {
+    __atomic_add_fetch(write ? &disk->moved_out : &disk->moved_in, count, __ATOMIC_RELAXED);
+}
+
+/* For programs, /proc/stat: a line for each whole disk, in kB. */
+void blockdev_show_stat(void) {
+    for (int i = 0; i < blockdev_count(); i++) {
+        const struct blockdev *d = blockdev_get(i);
+        if (d == NULL || d->parent) continue;
+        kprintf("disk %s %lu %lu\n", d->name, __atomic_load_n(&d->moved_in, __ATOMIC_RELAXED) / 2,
+                __atomic_load_n(&d->moved_out, __ATOMIC_RELAXED) / 2);
+    }
 }
 
 /* ---- Requests (item 82) --------------------------------------------------- */
@@ -347,6 +362,7 @@ void blockdev_submit(struct blk_request *r) {
 void blockdev_complete(struct blk_request *r, bool ok) {
     struct blockdev *disk = r->disk;
     if (r->reachable) forbid_pieces(r);     /* before anyone uses the memory again */
+    if (ok && r->op != BLK_FLUSH) count_moved(disk, r->op == BLK_WRITE, r->count);
     lock_acquire(&disk->queue_lock);
     disk->active--;
     disk->completed++;
@@ -422,6 +438,7 @@ static bool try_transfer(struct blockdev *disk, bool write, uint64_t lba, uint32
         if (disk->ops->submit == NULL) {
             ok = !made_to_fail(disk) && (write ? disk->ops->write(disk, lba, count, buffer)
                                                : disk->ops->read(disk, lba, count, buffer));
+            if (ok) count_moved(disk, write, count);
         } else {
             struct blk_request *r = blockdev_request_get(disk, true);
             if (r == NULL) return false;

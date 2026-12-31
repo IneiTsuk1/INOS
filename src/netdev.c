@@ -4,6 +4,7 @@
 #include "string.h"
 
 static struct netdev *card;             /* set once */
+static uint64_t bytes_sent, bytes_received;
 
 /* NULL: none, or it was cut off. */
 static struct netdev *working(void) {
@@ -54,7 +55,12 @@ void netdev_accept_multicast(const uint8_t mac[6]) {
 
 bool netdev_send(struct packet *p) {
     struct netdev *n = working();
-    if (n && p->length <= FRAME_MAX) return n->ops->send(n, p);
+    if (n && p->length <= FRAME_MAX) {
+        uint32_t length = p->length;        /* the driver takes the packet */
+        bool ok = n->ops->send(n, p);
+        if (ok) __atomic_add_fetch(&bytes_sent, length, __ATOMIC_RELAXED);
+        return ok;
+    }
     packet_free(p);
     return false;
 }
@@ -63,6 +69,15 @@ bool netdev_send(struct packet *p) {
 int netdev_receive(int queue, void (*deliver)(struct packet *p)) {
     struct netdev *n = working();
     return n ? n->ops->receive(n, queue, deliver) : 0;
+}
+
+void netdev_received(const struct packet *p) {
+    __atomic_add_fetch(&bytes_received, p->length, __ATOMIC_RELAXED);
+}
+
+void netdev_traffic(uint64_t *sent, uint64_t *received) {
+    *sent = __atomic_load_n(&bytes_sent, __ATOMIC_RELAXED);
+    *received = __atomic_load_n(&bytes_received, __ATOMIC_RELAXED);
 }
 
 bool netdev_receive_done(int queue) {

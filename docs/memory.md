@@ -85,7 +85,7 @@ kernel stops. Before that, the exception goes to a stack of its own.
 - `refused-mappings`: how often the policy said no. Anything but 0 is a bug in
   the kernel (or `mappings test`).
 
-System Monitor shows them on its page Memory.
+System Monitor shows them on its page Performance, under Memory.
 
 ## Trying it
 
