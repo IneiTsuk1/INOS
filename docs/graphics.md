@@ -136,7 +136,16 @@ makes a driver safe to try: whatever goes wrong, there is a screen to say so on.
 `make run` has the card; `make VGA=std run` has none, and `make GL=1 run` has the one with 3D (Ubuntu: `qemu-system-gui`,
 `qemu-system-modules-opengl` and `libegl1`). `gfx info` says which one is used, how many frames it showed, and
 how long they took. With `nogpu` on the kernel's command line no card is used (the USB stick has a menu entry for it). `drivers` counts what it did wrong, and `drivers cut BB:DD.F` takes it away.
-Another size: `qemu-system-x86_64 ... -vga none -device virtio-vga,xres=1920,yres=1080`.
+
+A larger desktop, with or without `GL=1`:
+
+| | |
+| --- | --- |
+| `make FULL=1 run` | The whole monitor, in its own size. Ctrl+Alt+F leaves full screen, and Ctrl+Alt+G lets go of the mouse |
+| `make RES=1920x1080 run` | A window of that size |
+
+Both use QEMU's SDL window (Ubuntu: `qemu-system-gui`). The GTK window, which QEMU opens otherwise, tells the card its own
+small size when it opens, so there the desktop has 1024 x 768 and is only made larger with the window.
 
 How long it takes to show a whole screen of 1280 x 800 (`run displaytest`, with QEMU's emulated CPU):
 
