@@ -10,6 +10,7 @@ the pictures here come from. The host's processor does the drawing.
   cut      the card is cut off
   panic    the kernel panics, while another CPU has interrupts off
   same     what the card draws looks as what the CPU draws: windows, menus, glass, shadows
+  bench    `windows bench` measures both, and leaves the desktop as it was
 
     tests/gltest.py DIRECTORY QEMU-ARGUMENTS...
 
@@ -182,6 +183,24 @@ class Case:
         m.command("windows maximise wintest", "root:")
         self.compare("a window as large as the screen")
 
+    def bench(self):
+        m = self.m
+        m.command("start wintest serve 600", "Started")
+        time.sleep(2)
+        m.command("windows", "root:")
+        before, step = self.still()
+        listed = len(m.out)
+        self.check("windows bench", m.command("windows bench", "Whole frames shown in a second", 60))
+        m.settle()
+        found = m.out[listed:].decode(errors="replace")
+        self.lines = [line.strip() for line in found.splitlines() if "ms" in line or "second" in line]
+        self.check("four scenes, by the CPU and by the card", len(re.findall(r"times as fast", found)) == 4)
+        after, _ = self.still()
+        # From below the top bar on: its clock may have gone on.
+        rows = [y for y in range(60, len(before) // step) if before[y * step:(y + 1) * step] != after[y * step:(y + 1) * step]]
+        self.check("and all is as before (rows that are not: %s)" % rows, not rows)
+        self.check("the card still draws", m.command("gfx info", "Drawing: by the card"))
+
     def panic(self):
         m = self.m
         m.settle()
@@ -191,7 +210,7 @@ class Case:
         self.check("and shows it on the screen", self.comes("panic"))
 
 
-CASES = ["rounds", "kill", "cut", "panic", "same"]
+CASES = ["rounds", "kill", "cut", "panic", "same", "bench"]
 
 
 def main():
@@ -205,6 +224,8 @@ def main():
             for what, ok in case.seen:
                 print("  %s %s" % ("ok    " if ok else "FAILED", what))
                 failed += not ok
+            for line in getattr(case, "lines", []):
+                print("         " + line)
             if not all(ok for _, ok in case.seen):
                 print(case.m.out[-2000:].decode(errors="replace"))
     print("gltest: %s" % ("%d FAILED" % failed if failed else "all passed"))

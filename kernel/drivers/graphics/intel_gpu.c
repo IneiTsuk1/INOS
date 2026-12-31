@@ -1,4 +1,5 @@
 #include "intel_gpu.h"
+#include "intel_render.h"
 #include "dma.h"
 #include "gfx.h"
 #include "gpu.h"
@@ -12,7 +13,7 @@
 #include "thread.h"
 #include "tsc.h"
 
-/* The graphics in Intel's Bay Trail processors (Gen7; "Valley View" in Linux). Three
+/* The graphics in Intel's Bay Trail processors (Gen7; "Valley View" in Linux). Four
    parts of it are used, each on its own:
 
    The display engine reads a picture from memory, again and again, and sends it to the
@@ -25,7 +26,10 @@
 
    The blitter copies rectangles in memory. It takes commands from a ring.
 
-   All three use addresses of the card's own (its GTT, a table with an entry for each
+   The 3D engine ("render") draws, for display_draw. It has a ring too; intel_render.c is about
+   what goes in there.
+
+   All of them use addresses of the card's own (its GTT, a table with an entry for each
    4 KiB page), not physical ones. The firmware's framebuffer is at the beginning, and
    what is ours comes 64 MiB further. The display engine reaches only the first 512 MiB: past
    them it shows whatever memory it comes upon (as seen on a Celeron N2840; Linux keeps to the
@@ -45,23 +49,24 @@
 #define FORCEWAKE_MEDIA    0x1300B8     /* the blitter is in this one */
 #define GFX_FLSH_CNTL      0x101008     /* 1: look at the GTT again */
 #define GDRST              0x941C       /* resets a part, */
-#define GDRST_BLT          (1u << 3)    /*   the blitter; 0 again when it is done */
-#define BLT_HWS_PGA        0x4280       /* the page for MI_FLUSH_DW's numbers */
-#define BLT_TAIL           0x22030
-#define BLT_HEAD           0x22034
-#define BLT_START          0x22038
-#define BLT_CTL            0x2203C
-#define BLT_IPEHR          0x22068      /* the command it is at */
-#define BLT_ACTHD          0x22074      /* and where that is */
-#define BLT_MI_MODE        0x2209C
-#define BLT_MODE           0x2229C
+#define RENDER_HWS_PGA     0x4080       /* the page for each one's numbers */
+#define BLT_HWS_PGA        0x4280
+/* Of a ring, after the `registers` of its engine. */
+#define RING_TAIL          0x30
+#define RING_HEAD          0x34
+#define RING_START         0x38
+#define RING_CTL           0x3C
+#define RING_IPEHR         0x68         /* the command it is at */
+#define RING_ACTHD         0x74         /* and where that is */
+#define RING_MI_MODE       0x9C
+#define RING_MODE          0x29C
 #define RING_VALID         1u
 #define MODE_IDLE          (1u << 9)
 #define STOP_RING          (1u << 8)
 #define PPGTT_ENABLE       (1u << 9)
 /* Registers where each bit is written only if the bit 16 above it is set. */
-#define SET(bits)          ((bits) << 16 | (bits))
-#define CLEAR(bits)        ((bits) << 16)
+#define SET(bits)          INTEL_SET(bits)
+#define CLEAR(bits)        INTEL_CLEAR(bits)
 
 /* Of the first pipe. The second one's are `card.pipe` * PIPE_STEP further, or as said. */
 #define DISPLAY            0x180000
@@ -110,26 +115,41 @@
 #define XY_SRC_COPY_BLT    (2u << 29 | 0x53u << 22 | 3u << 20 | (BLIT_WORDS - 2))
 #define BLIT_WORDS         8
 #define BLIT_COPY_32       (3u << 24 | 0xCCu << 16)
+#define BLIT_LONGEST       32764                    /* bytes in a row: a signed number of 16 bits */
 
-#define RING_BYTES  (16 * PAGE_SIZE)
-#define RING_WORDS  (RING_BYTES / 4)
+#define BLIT_RING_PAGES   16
+#define RENDER_RING_PAGES 32
 #define NUMBER_AT   0x100                           /* the first ones in that page are the card's */
-#define NOTHING_AT  0x140                           /* for a number that nobody reads */
+#define NOTHING_AT  INTEL_SCRATCH                   /* for a number that nobody reads */
 #define MOST_WORDS  (4 + 2 * GFX_MAX_PARTS * BLIT_WORDS + 4)
-_Static_assert(2 * MOST_WORDS < RING_WORDS, "a frame's commands fit, wherever the last ones ended");
+_Static_assert(2 * MOST_WORDS < BLIT_RING_PAGES * PAGE_SIZE / 4, "a frame's commands fit, wherever the last ones ended");
+_Static_assert(2 * (INTEL_MOST_WORDS + 5) < RENDER_RING_PAGES * PAGE_SIZE / 4, "and so does a list of drawings");
 
 #define SMALLEST_W  1024                            /* the desktop needs so much */
 #define SMALLEST_H  768
 #define LARGEST     4096
 #define PITCH_STEP  64                              /* the plane's, in bytes */
-#define ROOM        (65 * MEGABYTE)                 /* for one picture, of the card's addresses */
-#define BASE        (64 * MEGABYTE)                 /* where ours begin */
+#define ROOM        INTEL_ROOM                      /* for one picture, of the card's addresses */
+#define BASE        INTEL_BASE                      /* where ours begin */
 #define SHOWN_END   (256 * MEGABYTE)                /* what the display engine reads is before this */
 #define SPARE_PAGES 64                              /* the display engine reads ahead */
 #define FRAME_MS    200                             /* a pipe that needs longer has stopped */
 #define BLIT_MS     500
 #define WAKE_US     5000
 _Static_assert((uint64_t)LARGEST * LARGEST * 4 + SPARE_PAGES * PAGE_SIZE <= ROOM, "a picture fits");
+
+/* What takes commands from a ring. */
+struct engine {
+    const char *name;
+    uint32_t registers, status_page;    /* where its registers are, and the one for the page `status` is in */
+    uint32_t reset;                     /* its bit in GDRST */
+    uint32_t ring_at, status_at;        /* the card's addresses */
+    uint32_t words;                     /* the ring's size */
+    uint32_t *ring;
+    volatile uint32_t *status;
+    uint32_t tail;                      /* in the ring, in words */
+    uint32_t number;                    /* the last one it was told to write */
+};
 
 struct plane { uint32_t control, offset, stride, surface, tiles, ddl, light; };
 
@@ -147,11 +167,7 @@ static struct {
     uint64_t frames_phys[2];
     uint64_t frame_pages;
     uint32_t *pointer;
-    uint32_t *ring;
-    uint64_t ring_phys;
-    volatile uint32_t *status;
-    uint32_t tail;                      /* in the ring, in words */
-    uint32_t number;                    /* the last one the blitter was told to write */
+    struct engine blitter, render;
     bool blits;                         /* it works; else the CPU copies */
     int front;                          /* the frame that shows */
     uint32_t flipped;                   /* PIPEFRAME when we last changed that */
@@ -211,7 +227,9 @@ static void write_back(const volatile void *at, uint64_t bytes) {
 #define AT_RING     (AT_POINTER + (uint32_t)MEGABYTE)
 #define AT_STATUS   (AT_RING + (uint32_t)MEGABYTE)
 #define AT_PICTURE  (AT_STATUS + (uint32_t)MEGABYTE)
-#define OURS        (AT_PICTURE + ROOM - BASE)
+#define AT_RENDER_RING (AT_PICTURE + (uint32_t)ROOM)
+#define OURS        (INTEL_RENDER_END - BASE)
+_Static_assert(AT_RENDER_RING + MEGABYTE == INTEL_RENDER_AT, "what intel_render.c has comes next");
 _Static_assert(AT_POINTER + MEGABYTE <= SHOWN_END, "the display engine reaches the frames and the pointer");
 
 /* Let the card reach these pages at `address`: phys 0: none. `spare` more entries lead
@@ -228,49 +246,116 @@ static void map(uint32_t address, uint64_t phys, uint64_t pages, uint32_t rights
     (void)rd(GFX_FLSH_CNTL);
 }
 
-/* ---- The blitter, with card.commands held ---------------------------------------- */
+void intel_map(uint32_t address, uint64_t phys, uint64_t pages, bool writes) {
+    map(address, phys, pages, writes ? GTT_WRITE : 0, 0);
+}
+void intel_write_back(const volatile void *at, uint64_t bytes) { write_back(at, bytes); }
+uint32_t intel_read(uint32_t reg) { return rd(reg); }
+void intel_write(uint32_t reg, uint32_t value) { wr(reg, value); }
+
+/* ---- The engines, with card.commands held ---------------------------------------- */
 
 /* As far as stopping it goes. Never sleeps. False: it did not even let itself be reset. */
-static bool blitter_off(void) {
-    wr(BLT_MI_MODE, SET(STOP_RING));
-    bool idle = becomes(BLT_MI_MODE, MODE_IDLE, MODE_IDLE, 1000);
-    wr(BLT_HEAD, rd(BLT_TAIL));                     /* nothing left to do */
-    wr(BLT_CTL, 0);
-    wr(BLT_HEAD, 0);
-    wr(BLT_TAIL, 0);
+static bool engine_off(const struct engine *e) {
+    uint32_t at = e->registers;
+    wr(at + RING_MI_MODE, SET(STOP_RING));
+    bool idle = becomes(at + RING_MI_MODE, MODE_IDLE, MODE_IDLE, 1000);
+    wr(at + RING_HEAD, rd(at + RING_TAIL));         /* nothing left to do */
+    wr(at + RING_CTL, 0);
+    wr(at + RING_HEAD, 0);
+    wr(at + RING_TAIL, 0);
     if (idle) return true;
-    wr(GDRST, GDRST_BLT);
-    return becomes(GDRST, GDRST_BLT, 0, 5000);
+    wr(GDRST, e->reset);
+    return becomes(GDRST, e->reset, 0, 5000);
 }
 
-static bool blitter_on(void) {
-    if (!blitter_off()) return false;
-    card.tail = 0;
-    wr(BLT_HWS_PGA, AT_STATUS);
-    (void)rd(BLT_HWS_PGA);
-    wr(BLT_MODE, CLEAR(PPGTT_ENABLE));              /* the GTT's addresses, not a program's */
-    wr(BLT_START, AT_RING);
-    wr(BLT_HEAD, 0);
-    wr(BLT_TAIL, 0);
-    wr(BLT_CTL, (RING_BYTES - PAGE_SIZE) | RING_VALID);
-    if (!becomes(BLT_CTL, RING_VALID, RING_VALID, 5000)) return false;
-    wr(BLT_MI_MODE, CLEAR(STOP_RING));
+static bool engine_on(struct engine *e) {
+    uint32_t at = e->registers;
+    if (!engine_off(e)) return false;
+    e->tail = 0;
+    wr(e->status_page, e->status_at);
+    (void)rd(e->status_page);
+    wr(at + RING_MODE, CLEAR(PPGTT_ENABLE));        /* the GTT's addresses, not a program's */
+    wr(at + RING_START, e->ring_at);
+    wr(at + RING_HEAD, 0);
+    wr(at + RING_TAIL, 0);
+    wr(at + RING_CTL, (e->words * 4 - PAGE_SIZE) | RING_VALID);
+    if (!becomes(at + RING_CTL, RING_VALID, RING_VALID, 5000)) return false;
+    wr(at + RING_MI_MODE, CLEAR(STOP_RING));
     return true;
 }
 
-static void word(uint32_t value) { card.ring[card.tail++] = value; }
+static void put(struct engine *e, uint32_t value) { e->ring[e->tail++] = value; }
 
-static void begin(void) {
-    if (card.tail + MOST_WORDS > RING_WORDS) {      /* on from the beginning: it does nothing at zeros */
-        uint32_t from = card.tail;
-        while (card.tail < RING_WORDS) word(0);
-        write_back(&card.ring[from], (RING_WORDS - from) * 4);
-        card.tail = 0;
+/* Room for `count` words, all in one piece. */
+static void make_room(struct engine *e, uint32_t count) {
+    if (e->tail + count <= e->words) return;
+    uint32_t from = e->tail;                        /* on from the beginning: it does nothing at zeros */
+    while (e->tail < e->words) put(e, 0);
+    write_back(&e->ring[from], (e->words - from) * 4);
+    e->tail = 0;
+}
+
+/* Have it do what was put in the ring after word `from`, which ends with writing e->number, and wait. */
+static bool finish(struct engine *e, uint32_t from) {
+    if (e->tail % 2) put(e, 0);                     /* the ring's end goes by two words; there are an even number in all */
+    write_back(&e->ring[from], (e->tail - from) * 4);
+    lock_acquire(&card.lock);
+    bool on = card.on;
+    if (on) wr(e->registers + RING_TAIL, e->tail % e->words * 4);
+    lock_release(&card.lock);
+    uint64_t start = tsc_now(), end = start + BLIT_MS * tsc_per_ms;
+    volatile uint32_t *number = &e->status[NUMBER_AT / 4];
+    while (on) {
+        uint64_t now = tsc_now();
+        write_back(number, 4);
+        if (*number == e->number) return true;
+        if (now >= end) break;
+        if (now - start < tsc_per_ms / 10) __asm__ volatile ("pause");
+        else thread_sleep_ns(100000);
+        on = __atomic_load_n(&card.on, __ATOMIC_ACQUIRE);
     }
+    if (on) {
+        kprintf_error("intel-gpu: the %s hangs: command 0x%x at 0x%x, head 0x%x, tail 0x%x\n", e->name,
+                      rd(e->registers + RING_IPEHR), rd(e->registers + RING_ACTHD), rd(e->registers + RING_HEAD),
+                      rd(e->registers + RING_TAIL));
+    }
+    return false;
+}
+
+/* ---- The render engine's ring, for intel_render.c ---- */
+
+static uint32_t render_from;                        /* where its present list begins */
+
+void intel_begin(void) {
+    make_room(&card.render, INTEL_MOST_WORDS + 5);
+    render_from = card.render.tail;
+}
+void intel_word(uint32_t value) { put(&card.render, value); }
+
+bool intel_finish(void) {
+    struct engine *e = &card.render;
+    put(e, PIPE_CONTROL);
+    put(e, PIPE_WAIT | PIPE_FLUSH_TARGET | PIPE_FLUSH_DEPTH | PIPE_FLUSH_DATA | PIPE_FLUSH | PIPE_WRITE_NUMBER | PIPE_USE_GTT);
+    put(e, e->status_at + NUMBER_AT);
+    put(e, ++e->number);
+    put(e, 0);
+    return finish(e, render_from);
+}
+
+/* ---- The blitter, with card.commands held ---------------------------------------- */
+
+static void word(uint32_t value) { put(&card.blitter, value); }
+
+/* Where its commands begin. */
+static uint32_t begin(void) {
+    make_room(&card.blitter, MOST_WORDS);
+    uint32_t from = card.blitter.tail;
     word(MI_FLUSH_DW | FLUSH_FORGET_TLB | FLUSH_WRITE_NUMBER);
     word(NOTHING_AT | FLUSH_USE_GTT);
     word(0);
     word(0);
+    return from;
 }
 
 static void blit(uint32_t to, uint32_t to_pitch, uint32_t from, uint32_t from_pitch, const struct gpu_rect *r) {
@@ -284,34 +369,29 @@ static void blit(uint32_t to, uint32_t to_pitch, uint32_t from, uint32_t from_pi
     word(from);
 }
 
-/* Have it do what was put in the ring after word `from`, and wait. */
-static bool finish(uint32_t from) {
-    card.number++;
+static bool blits_done(uint32_t from) {
     word(MI_FLUSH_DW | FLUSH_WRITE_NUMBER);
     word(NUMBER_AT | FLUSH_USE_GTT);
-    word(card.number);
+    word(++card.blitter.number);
     word(0);
-    write_back(&card.ring[from], (card.tail - from) * 4);
-    lock_acquire(&card.lock);
-    bool on = card.on;
-    if (on) wr(BLT_TAIL, card.tail * 4 % RING_BYTES);
-    lock_release(&card.lock);
-    uint64_t start = tsc_now(), end = start + BLIT_MS * tsc_per_ms;
-    volatile uint32_t *number = &card.status[NUMBER_AT / 4];
-    while (on) {
-        uint64_t now = tsc_now();
-        write_back(number, 4);
-        if (*number == card.number) return true;
-        if (now >= end) break;
-        if (now - start < tsc_per_ms / 10) __asm__ volatile ("pause");
-        else thread_sleep_ns(100000);
-        on = __atomic_load_n(&card.on, __ATOMIC_ACQUIRE);
+    return finish(&card.blitter, from);
+}
+
+bool intel_copy(uint32_t to, uint32_t to_pitch, uint32_t from, uint32_t from_pitch, int width, int height) {
+    uint32_t start = begin();
+    if (to_pitch <= BLIT_LONGEST && from_pitch <= BLIT_LONGEST) {
+        blit(to, to_pitch, from, from_pitch, &(struct gpu_rect){ 0, 0, width, height });
+        return blits_done(start);
     }
-    if (on) {
-        kprintf_error("intel-gpu: the blitter hangs: command 0x%x at 0x%x, head 0x%x, tail 0x%x\n",
-                      rd(BLT_IPEHR), rd(BLT_ACTHD), rd(BLT_HEAD), rd(BLT_TAIL));
+    for (int y = 0; y < height; y++) {              /* it does not know such long rows */
+        if (y && y % GFX_MAX_PARTS == 0) {
+            if (!blits_done(start)) return false;
+            start = begin();
+        }
+        blit(to + (uint32_t)y * to_pitch, PITCH_STEP, from + (uint32_t)y * from_pitch, PITCH_STEP,
+             &(struct gpu_rect){ 0, 0, width, 1 });
     }
-    return false;
+    return blits_done(start);
 }
 
 static bool inside(const struct gpu_rect *a, const struct gpu_rect *b) {
@@ -326,9 +406,10 @@ static void copy_by_cpu(int frame, const struct gpu_rect *r) {
     }
 }
 
-/* Bring a frame up to date: these parts, and those that only the other one got. False
-   only if the card was switched off. */
-static bool fill(int frame, const struct gpu_rect *parts, int count) {
+/* Bring a frame up to date: these parts, and those that only the other one got. They come from the
+   desktop's picture, or from what the 3D engine drew (`drawn`). False if the card was switched off, or
+   if there is only the CPU for what was drawn: it has no way to that. */
+static bool fill(int frame, const struct gpu_rect *parts, int count, bool drawn) {
     const struct gpu_rect *todo[2 * GFX_MAX_PARTS];
     int n = 0;
     for (int i = 0; i < card.last_count; i++) {
@@ -338,17 +419,18 @@ static bool fill(int frame, const struct gpu_rect *parts, int count) {
     }
     for (int i = 0; i < count; i++) todo[n++] = &parts[i];
     if (card.blits) {
-        begin();
-        uint32_t from = card.tail - 4;
+        uint32_t from = begin();
         for (int i = 0; i < n; i++) {
-            blit(AT_FRAME(frame), card.pitch, AT_PICTURE, (uint32_t)card.width * 4, todo[i]);
+            if (drawn) blit(AT_FRAME(frame), card.pitch, INTEL_CANVAS, card.pitch, todo[i]);
+            else blit(AT_FRAME(frame), card.pitch, AT_PICTURE, (uint32_t)card.width * 4, todo[i]);
         }
-        if (finish(from)) return true;
+        if (blits_done(from)) return true;
         if (!__atomic_load_n(&card.on, __ATOMIC_ACQUIRE)) return false;
         kprintf_error("intel-gpu: the CPU copies from now on\n");
-        card.blits = false;
-        blitter_off();
+        card.blits = card.gpu.draws = false;        /* nothing is drawn without it */
+        engine_off(&card.blitter);
     }
+    if (drawn) return false;
     for (int i = 0; i < n; i++) copy_by_cpu(frame, todo[i]);
     return __atomic_load_n(&card.on, __ATOMIC_ACQUIRE);
 }
@@ -362,10 +444,9 @@ static bool blitter_works(void) {
     write_back(to, bytes);
     map(AT_PICTURE, card.frames_phys[0], align_up(bytes) / PAGE_SIZE, GTT_SNOOP, 0);
     for (uint32_t i = 0; i < H * step; i++) from[i] = 0x01020304 * (i + 1);
-    begin();
-    uint32_t start = card.tail - 4;
+    uint32_t start = begin();
     blit(AT_FRAME(1), card.pitch, AT_PICTURE, card.pitch, &(struct gpu_rect){ 1, 1, W, H - 1 });
-    bool ok = finish(start);
+    bool ok = blits_done(start);
     map(AT_PICTURE, 0, align_up(bytes) / PAGE_SIZE, 0, 0);
     write_back(from, bytes);                        /* or it lands on the frame later */
     write_back(to, bytes);
@@ -375,6 +456,17 @@ static bool blitter_works(void) {
             ok = to[y * step + x] == (copied ? from[y * step + x] : 0);
         }
     }
+    return ok;
+}
+
+/* Does the 3D engine draw? The same way: frame 0 is where the pixels of its pictures come from. */
+static bool render_works(void) {
+    uint64_t pages = align_up((uint64_t)card.pitch * DRAWING_TRIAL_SIZE) / PAGE_SIZE;
+    if (!engine_on(&card.render) || !intel_render_start(card.width, card.height, card.pitch, AT_PICTURE)) return false;
+    map(AT_PICTURE, card.frames_phys[0], pages, GTT_SNOOP, 0);
+    bool ok = intel_render_trial(card.frames[0]);
+    map(AT_PICTURE, 0, pages, 0, 0);
+    write_back(card.frames[0], pages * PAGE_SIZE);
     return ok;
 }
 
@@ -485,7 +577,10 @@ static void give_back(void) {
         if (card.dark) light(true);
     }
     card.shows = card.dark = false;
-    if (!blitter_off()) kprintf_error("intel-gpu: the blitter could not be reset\n");
+    const struct engine *engines[] = { &card.blitter, &card.render };
+    for (int i = 0; i < 2; i++) {
+        if (!engine_off(engines[i])) kprintf_error("intel-gpu: the %s could not be reset\n", engines[i]->name);
+    }
     awake(false);
 }
 
@@ -535,13 +630,18 @@ static bool igpu_start(struct gpu *g, int *width, int *height) {
         awake(false);
     }
     if (why == NULL) {
-        card.blits = blitter_on();
+        card.blits = engine_on(&card.blitter);
         lock_acquire(&card.lock);
         card.cursor = card.cursor_at = 0;
         __atomic_store_n(&card.on, true, __ATOMIC_RELEASE);
         lock_release(&card.lock);
         if (card.blits && !blitter_works()) card.blits = false;
         if (!card.blits) kprintf_error("intel-gpu: the blitter does not work: the CPU copies\n");
+        g->draws = card.blits && render_works();
+        if (card.blits && !g->draws) {
+            kprintf_error("intel-gpu: the 3D engine does not work: the CPU draws\n");
+            engine_off(&card.render);
+        }
         *width = card.width;
         *height = card.height;
     } else {
@@ -576,11 +676,11 @@ static bool igpu_show(struct gpu *g, uint64_t phys, int width, int height, const
     card.last_count = 0;
     card.front = 0;
     struct gpu_rect all = { 0, 0, width, height };
-    ok = fill(0, &all, 1);
+    ok = fill(0, &all, 1, false);
     if (ok && card.blits && !same(0)) {             /* nobody draws yet, so it has to be */
         kprintf_error("intel-gpu: the CPU copies from now on\n");
-        card.blits = false;
-        ok = fill(0, &all, 1);
+        card.blits = g->draws = false;
+        ok = fill(0, &all, 1, false);
     }
     card.last[0] = all;
     card.last_count = 1;
@@ -623,26 +723,64 @@ static bool flip_done(void) {
     return false;
 }
 
+/* The other frame, with these parts new, shows from the next refresh on. card.commands is held. */
+static bool next_frame(const struct gpu_rect *parts, int count, bool drawn) {
+    int next = 1 - card.front;
+    bool ok = __atomic_load_n(&card.on, __ATOMIC_ACQUIRE) && card.picture && flip_done() && fill(next, parts, count, drawn);
+    if (!ok) return false;
+    memcpy(card.last, parts, (size_t)count * sizeof(parts[0]));
+    card.last_count = count;
+    card.front = next;
+    lock_acquire(&card.lock);
+    ok = card.on && card.shows;
+    if (ok) {
+        wr(of_pipe(DSPSURF), AT_FRAME(next));
+        /* Read after that: if a refresh came in between, we only wait for one more. */
+        (void)rd(of_pipe(DSPSURF));
+        card.flipped = rd(of_pipe(PIPEFRAME));
+    }
+    lock_release(&card.lock);
+    return ok;
+}
+
 static bool igpu_update(struct gpu *g, const struct gpu_rect *parts, int count) {
     (void)g;
     if (count > GFX_MAX_PARTS) return false;
     mutex_lock(&card.commands);
-    int next = 1 - card.front;
-    bool ok = __atomic_load_n(&card.on, __ATOMIC_ACQUIRE) && card.picture && flip_done() && fill(next, parts, count);
-    if (ok) {
-        memcpy(card.last, parts, (size_t)count * sizeof(parts[0]));
-        card.last_count = count;
-        card.front = next;
-        lock_acquire(&card.lock);
-        ok = card.on && card.shows;
-        if (ok) {
-            wr(of_pipe(DSPSURF), AT_FRAME(next));
-            /* Read after that: if a refresh came in between, we only wait for one more. */
-            (void)rd(of_pipe(DSPSURF));
-            card.flipped = rd(of_pipe(PIPEFRAME));
+    bool ok = next_frame(parts, count, false);
+    mutex_unlock(&card.commands);
+    return ok;
+}
+
+static bool igpu_draw(struct gpu *g, const struct display_draw *commands, int count) {
+    struct gpu_rect parts[GFX_MAX_PARTS];
+    int n = 0, drawings = count;
+    while (drawings > 0 && commands[drawings - 1].what == DRAW_SHOW) drawings--;
+    for (int i = drawings; i < count; i++) {
+        struct gpu_rect r = { commands[i].x, commands[i].y, commands[i].width, commands[i].height };
+        if (n < GFX_MAX_PARTS) {
+            parts[n++] = r;
+            continue;
         }
-        lock_release(&card.lock);
+        struct gpu_rect *last = &parts[n - 1];      /* too many: the last one takes in the others */
+        int right = last->x + last->w > r.x + r.w ? last->x + last->w : r.x + r.w;
+        int bottom = last->y + last->h > r.y + r.h ? last->y + last->h : r.y + r.h;
+        last->x = last->x < r.x ? last->x : r.x;
+        last->y = last->y < r.y ? last->y : r.y;
+        last->w = right - last->x;
+        last->h = bottom - last->y;
     }
+    mutex_lock(&card.commands);
+    bool ok = __atomic_load_n(&card.on, __ATOMIC_ACQUIRE) && card.picture && g->draws;
+    if (ok && !intel_render(commands, drawings)) {
+        ok = false;
+        if (__atomic_load_n(&card.on, __ATOMIC_ACQUIRE)) {
+            kprintf_error("intel-gpu: the CPU draws from now on\n");
+            g->draws = false;
+            engine_off(&card.render);
+        }
+    }
+    if (ok && n) ok = next_frame(parts, n, true);
     mutex_unlock(&card.commands);
     return ok;
 }
@@ -677,11 +815,24 @@ static void igpu_pointer(struct gpu *g, int x, int y, bool visible) {
 }
 
 static const struct gpu_ops ops = {
-    .start = igpu_start, .show = igpu_show, .update = igpu_update, .pointer = igpu_pointer,
+    .start = igpu_start, .show = igpu_show, .update = igpu_update, .draw = igpu_draw, .pointer = igpu_pointer,
     .blank = igpu_blank, .stop = igpu_stop, .halt = igpu_halt,
 };
 
 /* ---- The driver ------------------------------------------------------------------- */
+
+static bool make_ring(struct engine *e, uint32_t pages) {
+    uint64_t ring_phys, status_phys;
+    e->words = pages * PAGE_SIZE / 4;
+    e->ring = dma_alloc(card.device->guard, pages, PAGE_SIZE, &ring_phys);
+    e->status = dma_alloc(card.device->guard, 1, PAGE_SIZE, &status_phys);
+    if (!e->ring || !e->status) return false;
+    write_back(e->ring, pages * PAGE_SIZE);
+    write_back(e->status, PAGE_SIZE);
+    map(e->ring_at, ring_phys, pages, 0, 0);
+    map(e->status_at, status_phys, 1, GTT_WRITE | GTT_SNOOP, 0);
+    return true;
+}
 
 static bool setup(struct device *d) {
     uint64_t gtt_bytes = (pci_read32(d->pci.bus, d->pci.device, d->pci.function, GGC) >> 8 & 3) * MEGABYTE;
@@ -690,22 +841,21 @@ static bool setup(struct device *d) {
     card.gtt = device_map_bar(d, 0, GTT + BASE / PAGE_SIZE * 4, OURS / PAGE_SIZE * 4);
     if (card.registers == NULL || card.gtt == NULL) return false;
     device_enable(d);
-    uint64_t pointer_pages = GPU_POINTER * GPU_POINTER * 4 / PAGE_SIZE, pointer_phys, status_phys;
+    uint64_t pointer_pages = GPU_POINTER * GPU_POINTER * 4 / PAGE_SIZE, pointer_phys;
     card.pointer = dma_alloc(d->guard, pointer_pages, PAGE_SIZE, &pointer_phys);
-    card.ring = dma_alloc(d->guard, RING_BYTES / PAGE_SIZE, PAGE_SIZE, &card.ring_phys);
-    card.status = dma_alloc(d->guard, 1, PAGE_SIZE, &status_phys);
-    if (!card.pointer || !card.ring || !card.status) return false;
-    write_back(card.ring, RING_BYTES);
-    write_back(card.status, PAGE_SIZE);
+    if (card.pointer == NULL) return false;
     map(AT_POINTER, pointer_phys, pointer_pages, 0, 0);
-    map(AT_RING, card.ring_phys, RING_BYTES / PAGE_SIZE, 0, 0);
-    map(AT_STATUS, status_phys, 1, GTT_WRITE | GTT_SNOOP, 0);
+    card.blitter = (struct engine){ .name = "blitter", .registers = 0x22000, .status_page = BLT_HWS_PGA, .reset = 1u << 3,
+                                    .ring_at = AT_RING, .status_at = AT_STATUS };
+    card.render = (struct engine){ .name = "3D engine", .registers = 0x2000, .status_page = RENDER_HWS_PGA, .reset = 1u << 1,
+                                   .ring_at = AT_RENDER_RING, .status_at = INTEL_STATUS };
+    if (!make_ring(&card.blitter, BLIT_RING_PAGES) || !make_ring(&card.render, RENDER_RING_PAGES)) return false;
+    if (!intel_render_setup(d->guard)) return false;
     int width, height;
     if (!igpu_start(&card.gpu, &width, &height)) return false;
-    bool blits = card.blits;
+    const char *with = card.gpu.draws ? "with 3D" : card.blits ? "with the blitter" : "without the blitter";
     igpu_stop(&card.gpu);
-    kprintf("intel-gpu: Bay Trail graphics, %d x %d pixels on pipe %c, %s\n", width, height, 'A' + card.pipe,
-            blits ? "with the blitter" : "without the blitter");
+    kprintf("intel-gpu: Bay Trail graphics, %d x %d pixels on pipe %c, %s\n", width, height, 'A' + card.pipe, with);
     card.gpu.model = "Intel Bay Trail";
     card.gpu.ops = &ops;
     return gpu_add(&card.gpu);
@@ -718,6 +868,7 @@ static int probe(struct device *d) {
     if (setup(d)) return 0;
     if (card.gtt) map(BASE, 0, OURS / PAGE_SIZE, 0, 0);    /* it reaches nothing of ours */
     card.frames[0] = card.frames[1] = NULL;
+    intel_render_gone();
     card.device = NULL;
     device_quiet(d);
     return -EIO;

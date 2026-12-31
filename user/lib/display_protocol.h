@@ -73,7 +73,7 @@ enum display_message_type {
        desktop it is, without anything denied (EPERM). Each is
        answered with zero or more lines or windows, then DISPLAY_DONE. */
     DISPLAY_LIST       = 100,   /* gives a DISPLAY_WINDOW for each, bottom first  */
-    DISPLAY_STATS      = 101,   /* gives a few DISPLAY_LINEs                      */
+    DISPLAY_STATS      = 101,   /* gives a few DISPLAY_LINEs. key 1: measures first, some seconds */
     DISPLAY_MINIMISE   = 102,   /* id */
     DISPLAY_RESTORE    = 103,   /* id */
     DISPLAY_RAISE      = 104,   /* id */

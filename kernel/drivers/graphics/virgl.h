@@ -1,6 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "drawing.h"
 #include "gpu.h"
 
 /* Drawing with the 3D kind of virtio-gpu, in "virgl", the language that QEMU's host
@@ -39,4 +40,4 @@ bool vgpu_finish(void);
 void virgl_reset(uint32_t screen, int width, int height, uint64_t memory);
 /* As `draw` in gpu.h. *able: false if the host draws something wrong, or not at all. */
 bool virgl_draw(const struct display_draw *commands, int count, uint32_t *trial, uint64_t trial_phys, bool *able);
-#define VIRGL_TRIAL 32          /* `trial` is a square of so many pixels, which the card may write */
+#define VIRGL_TRIAL DRAWING_TRIAL_SIZE  /* `trial` is a square of so many pixels, which the card may write */

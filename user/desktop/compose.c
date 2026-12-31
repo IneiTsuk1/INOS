@@ -341,6 +341,15 @@ static void compose_damage(void) {
     for (int i = 0; i < glass_count; i++) if (glass_due[i]) compose(glass[i]);
 }
 
+int64_t compose_unseen(void) {
+    int64_t start = now_us();
+    compose_damage();
+    if (card_draws()) card_finish();
+    part_count = 0;
+    damage_count = 0;
+    return now_us() - start;
+}
+
 void compose_all(void) {
     int64_t start = now_us();
     next_second(start);

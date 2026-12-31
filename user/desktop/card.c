@@ -30,6 +30,13 @@ bool card_start(int display) {
     return draws;
 }
 
+void card_stop(void) {
+    draws = false;
+    start++;
+    count = 0;
+    used = 0;
+}
+
 bool card_draws(void) {
     return draws;
 }
