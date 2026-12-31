@@ -66,7 +66,7 @@ struct cpu {
     struct run_queue queue;     /* its ready threads (step 35)                 */
     uint64_t steals;            /* threads it took from busier CPUs (step 35)  */
     uint64_t moved_in;          /* threads the balancer or affinity moved here */
-    /* Statistics (sched.c), changed in schedule() under the queue's lock. A
+    /* Statistics (sched_stats.c), changed in schedule() under the queue's lock. A
        wait is the time from when a thread is ready until it gets the CPU. */
     uint64_t switches;          /* times it went from one thread to another    */
     uint64_t preempted;         /* of those, times the old one could have gone on */
@@ -98,7 +98,7 @@ struct cpu {
        how often it was found with interrupts off for too long. */
     volatile uint64_t heartbeat_tsc;
     uint64_t lockups;
-    /* Idle (thread.c): time its idle thread spent halted (hlt or mwait,
+    /* Idle (idle.c): time its idle thread spent halted (hlt or mwait,
        the C1 state), and how many times it halted. */
     uint64_t halted_tsc;
     volatile uint64_t halt_start;   /* when the halt going on now began, or 0 */

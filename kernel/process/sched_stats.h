@@ -1,6 +1,6 @@
 #pragma once
 
-/* What the scheduler (thread.c) does, in words and in numbers. */
+/* What the scheduler (scheduler.c) does, in words and in numbers. */
 
 /* Print a block of lines for each CPU: /proc/sched and the sched command. */
 void sched_show(void);

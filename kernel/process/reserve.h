@@ -4,7 +4,7 @@
 
 /* The arithmetic of CPU time that is promised to a thread (a reservation)
    and of time that a program may not exceed (a limit). No locks and no
-   clocks in here: thread.c calls these with its own. Times are TSC ticks. */
+   clocks in here: scheduler.c calls these with its own. Times are TSC ticks. */
 
 /* "At least `runtime` in every `period`", for one thread. While budget is
    left, the thread goes before all that have no reservation; among

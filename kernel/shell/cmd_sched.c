@@ -4,7 +4,7 @@
 #include "inos/errno.h"
 #include "mutex.h"
 #include "print.h"
-#include "sched.h"
+#include "sched_stats.h"
 #include "string.h"
 #include "thread.h"
 #include "tsc.h"

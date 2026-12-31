@@ -284,7 +284,7 @@ void lapic_timer_tick(void) {
             c->timer_subtick = 0;
             c->timer_ticks++;
             if (c->index == 0) timer_poll();
-            scheduler_tick_cpu();   /* this CPU's time slice (thread.c) */
+            scheduler_tick_cpu();   /* this CPU's time slice (scheduler.c) */
         }
     }
     uint64_t wake = c->queue.next_wake_tsc;
@@ -328,7 +328,7 @@ void lapic_send_nmi_now(uint32_t lapic_id) {
 
 void ipi_received(void) {
     /* A thread became ready while we were idle, or one more urgent than the
-       one that runs (poke_cpu in thread.c): look for it at the end of this
+       one that runs (poke_cpu in scheduler.c): look for it at the end of this
        interrupt. For the second kind need_switch is set already, or was, if
        we switched since: then nothing is left to do. */
     struct cpu *c = cpu_current();
