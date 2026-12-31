@@ -11,7 +11,7 @@ draws the pointer over it, and shows a whole frame at once.
  gfx.c                  |  the card, or else the CPU copies
                    gpu.h: start, show, update, pointer, blank, stop, halt
                         |                                   |
- virtio_gpu.c      QEMU's card                          (the next driver)
+ virtio_gpu.c      QEMU's card                          intel_gpu.c   Intel's Bay Trail
  virtio_pci.c      registers and queues of any modern virtio device
 ```
 
@@ -19,6 +19,7 @@ draws the pointer over it, and shows a whole frame at once.
 | --- | --- | --- |
 | QEMU's virtio-gpu, as a VGA card (`-vga virtio`) | `src/virtio_gpu.c` | works |
 | The same with 3D (`virtio-vga-gl`) | | not used yet: see below |
+| Intel's Bay Trail (Celeron N2800 to N2940, Pentium N3500, Atom Z3700, ...) | `src/intel_gpu.c` | tried only on a simulated card: see below |
 | Any other | | the firmware's framebuffer, as before |
 
 Programs still draw with the CPU, and so does the desktop when it puts their windows together. The card
@@ -59,6 +60,30 @@ is opened again.
 - **With 3D** the card is left alone. QEMU 8.2 ends with an OpenGL error when that card is reset while its window shows
   something. A driver for it must give the screen back in another way.
 
+## Intel's Bay Trail
+
+The graphics in the processor, PCI 8086:0f30 to 0f33. QEMU has no such card, so this driver was written from
+Intel's manual (Open Source PRM, Bay Trail) and with the register numbers checked against Linux's driver.
+
+- **The firmware's mode stays.** The panel, its clocks and its size are as the firmware left them. The driver only
+  changes which picture the display engine reads, so `stop` is a few register writes, and works in a panic.
+- **Two pictures of its own.** While one shows, the other gets the parts that changed, and those of the frame before.
+  Then the address changes, which counts from the next refresh on: no half-drawn frames, and at most one frame
+  for each refresh of the screen.
+- **The blitter copies**, from the desktop's picture to the card's. It is tried each time the display is opened. If
+  it copies something wrong, or does not finish within half a second, the CPU copies, and all the rest goes on.
+- **The pointer** is the card's cursor, which moves without anything being drawn again.
+- **Sleep:** the picture is off, and the panel's light too.
+- **Memory:** the card gets addresses of its own for each page (its GTT). Those of the desktop's picture are
+  read-only, and gone after `stop`. Bay Trail has no IOMMU, so nothing else holds the card back.
+- **The CPU's caches:** the display engine does not look in them, so the CPU writes back what it wrote (`clflush`).
+  Only the blitter's way to the desktop's picture sees the caches.
+- **No interrupts:** the driver looks whether the blitter is done, and counts the screen's refreshes.
+
+It leaves the card alone, and says why in the log, if two screens are on, if the framebuffer is not a plain one of 32 bits, or
+if the screen is smaller than 1024 x 768 or larger than 4096 x 4096. `drivers cut` takes the screen away with the card, because the
+firmware's framebuffer is read by the same device.
+
 ## Another card
 
 Fill in a `struct gpu` (`src/gpu.h`) and call `gpu_add` from the driver's `probe`; [drivers.md](drivers.md) has the
@@ -68,7 +93,7 @@ makes a driver safe to try: whatever goes wrong, there is a screen to say so on.
 ## Try it
 
 `make run` has the card; `make VGA=std run` has none. `gfx info` says which one is used, how many frames it showed, and
-how long they took. `drivers` counts what it did wrong, and `drivers cut BB:DD.F` takes it away.
+how long they took. With `nogpu` on the kernel's command line no card is used (the USB stick has a menu entry for it). `drivers` counts what it did wrong, and `drivers cut BB:DD.F` takes it away.
 Another size: `qemu-system-x86_64 ... -vga none -device virtio-vga,xres=1920,yres=1080`.
 
 How long it takes to show a whole screen of 1280 x 800 (`run displaytest`, with QEMU's emulated CPU):
@@ -83,6 +108,9 @@ difference is much smaller.
 
 ## Tests
 
+- **`make unit`, `intel_gpu_*`:** `tests/unit/test_intel_gpu.c` plays a Bay Trail card: it has the registers, follows the page
+  table, carries out the ring, and compares every pixel of what the monitor would show. It checks our side only: what
+  the real card does with caches and time it cannot say.
 - **Self-test:** runs with the card. `displaytest` shows many parts at once, and moves the pointer faster than
   the card can follow.
 - **`tests/hwtest.py`, `test_graphics_card`:** the desktop in the monitor's size, sleep, the console after the

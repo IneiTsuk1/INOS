@@ -73,6 +73,7 @@ A driver gets what it declares and nothing else:
 | `DRIVER_PORTS` | I/O ports stay off |
 | `DRIVER_DMA` | `dma_alloc` and `dma_allow` refuse. With an IOMMU the device then reaches no memory |
 | `DRIVER_INTERRUPTS` | `device_interrupts` refuses |
+| `DRIVER_SCREEN` | The device may read no memory any more when the driver gives it up. With it, it may: the firmware's screen needs that |
 
 This finds mistakes, and shows what a driver can do. It does not stop a driver that means harm: that
 one could call `pci.c` itself. Without an IOMMU, a device that may send interrupts can also write to
