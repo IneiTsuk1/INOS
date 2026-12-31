@@ -31,7 +31,7 @@ CFLAGS += -DINOS_DEMO_BUGS
 endif
 
 # `make UBSAN=1` builds a debug kernel that reports undefined behaviour
-# while it runs (item 79; src/ubsan.c). The self-test then fails if there
+# while it runs (item 79; kernel/debug/ubsan.c). The self-test then fails if there
 # was any. "function" is left out: it needs data in front of every function,
 # which those written in assembly do not have.
 UBSAN ?= 0
@@ -52,12 +52,12 @@ all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
 # KASLR) must not leave old objects behind that no longer link.
-build/obj/%.c.o: %.c $(KERNEL_HEADERS) user/lib/sha256.h $(wildcard include/inos/*.h) Makefile build/ubsan.flag | src/limine.h
+build/obj/%.c.o: %.c $(KERNEL_HEADERS) user/lib/sha256.h $(wildcard include/inos/*.h) Makefile build/ubsan.flag | kernel/core/limine.h
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # The Limine boot protocol, downloaded too (get-deps.sh).
-src/limine.h:
+kernel/core/limine.h:
 	curl -fL --retry 5 -o $@ https://raw.githubusercontent.com/Limine-Bootloader/limine-protocol/trunk/include/limine.h
 
 # The 8x16 font (item 64) is downloaded, not kept in git: made here when
@@ -114,7 +114,7 @@ $(KEYS)/db.key:
 
 # The public key that modules are checked with. Only written when it is
 # another one (KEYS=DIR), as the flag files above.
-src/module_key.h: $(KEYS)/module.key FORCE
+kernel/module/module_key.h: $(KEYS)/module.key FORCE
 	@mkdir -p build
 	@tools/sign_module.py header $< > build/module_key.h
 	@cmp -s build/module_key.h $@ || cp build/module_key.h $@
@@ -122,33 +122,33 @@ src/module_key.h: $(KEYS)/module.key FORCE
 # A module works with one kernel only: it knows the kernel's structs. So both
 # get a number made of the headers and the flags, and it has to be the same.
 MODULE_CFLAGS := $(filter-out -g -fsanitize=% -fno-sanitize=%,$(CFLAGS)) \
-                 -fno-asynchronous-unwind-tables -include src/module_hidden.h
-MODULE_HEADERS := $(sort $(filter-out src/module_key.h src/module_abi.h src/font8x16.h src/font8x16_more.h src/limine.h,$(KERNEL_HEADERS)) \
+                 -fno-asynchronous-unwind-tables -include kernel/module/module_hidden.h
+MODULE_HEADERS := $(sort $(filter-out kernel/module/module_key.h kernel/module/module_abi.h src/font8x16.h src/font8x16_more.h kernel/core/limine.h,$(KERNEL_HEADERS)) \
                   $(wildcard include/inos/*.h))
-src/module_abi.h: $(MODULE_HEADERS) Makefile FORCE
+kernel/module/module_abi.h: $(MODULE_HEADERS) Makefile FORCE
 	@mkdir -p build
 	@abi=$$( (echo "$(MODULE_CFLAGS)"; $(CC) --version | head -n 1; cat $(MODULE_HEADERS)) | sha256sum | cut -c1-16); \
 	printf '/* Made by the Makefile from the kernel headers and flags (module.h). */\n#pragma once\n#define MODULE_ABI "inos-%s"\n' $$abi > build/module_abi.h
 	@cmp -s build/module_abi.h $@ || cp build/module_abi.h $@
 
-build/obj/src/module.c.o build/obj/src/kexports.c.o build/obj/src/procfs.c.o build/obj/src/sys_security.c.o build/obj/src/main.c.o: src/module_abi.h
-build/obj/src/modsig.c.o: src/module_key.h
+build/obj/kernel/module/module.c.o build/obj/kernel/module/kexports.c.o build/obj/src/procfs.c.o build/obj/src/sys_security.c.o build/obj/kernel/core/main.c.o: kernel/module/module_abi.h
+build/obj/kernel/module/modsig.c.o: kernel/module/module_key.h
 
 # modules/NAME.c becomes /lib/modules/NAME.ko, and tests/modules/ is for moduletest.
 MODULES := $(patsubst modules/%.c,build/modules/%.ko,$(wildcard modules/*.c))
 TEST_MODULES := $(patsubst tests/modules/%.c,build/modules/tests/%.ko,$(wildcard tests/modules/*.c)) \
                 build/modules/tests/otherkey.ko
 
-build/modules/%.o: modules/%.c $(MODULE_HEADERS) src/module_abi.h Makefile
+build/modules/%.o: modules/%.c $(MODULE_HEADERS) kernel/module/module_abi.h Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(MODULE_CFLAGS) -c $< -o $@
 
-build/modules/tests/%.o: tests/modules/%.c $(MODULE_HEADERS) src/module_abi.h Makefile
+build/modules/tests/%.o: tests/modules/%.c $(MODULE_HEADERS) kernel/module/module_abi.h Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(MODULE_CFLAGS) -c $< -o $@
 
-# (src/module_key.h changes when the key is another one.)
-build/modules/%.ko: build/modules/%.o src/module_key.h tools/sign_module.py
+# (kernel/module/module_key.h changes when the key is another one.)
+build/modules/%.ko: build/modules/%.o kernel/module/module_key.h tools/sign_module.py
 	tools/sign_module.py sign $(KEYS)/module.key $< $@
 
 # The same module, signed by a stranger.
@@ -1007,7 +1007,7 @@ fstest: build/unit/fstool build/unit/lukstool
 	python3 tests/fstest.py $(FSTESTFLAGS)
 
 # Static analysis (item 79): what is new in it is an error.
-analyze: src/font8x16.h src/font8x16_more.h src/module_key.h src/module_abi.h $(MBEDTLS)/.fetched third_party/lua/.fetched
+analyze: src/font8x16.h src/font8x16_more.h kernel/module/module_key.h kernel/module/module_abi.h $(MBEDTLS)/.fetched third_party/lua/.fetched
 	ANALYZE_CFLAGS="$(CFLAGS)" ANALYZE_USER_CFLAGS="$(USER_CFLAGS) -Ithird_party/lua" ANALYZE_TLS_CFLAGS='$(subst ',,$(TLS_CFLAGS))' tests/analyze.sh $(ANALYZE_FILES)
 clean:
-	rm -rf build myos.iso test.iso secure.iso usb.img usb.zip user/build src/module_key.h src/module_abi.h
+	rm -rf build myos.iso test.iso secure.iso usb.img usb.zip user/build kernel/module/module_key.h kernel/module/module_abi.h

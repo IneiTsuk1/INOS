@@ -111,7 +111,7 @@ the server is reading, and crash it.
 and a keyboard. Between the two sits what a Unix terminal does: collecting a
 line, showing what is typed, and turning Ctrl+C into a signal.
 
-### Starting init (`src/init.c`)
+### Starting init (`kernel/core/init.c`)
 
 The kernel starts `/bin/init`, and asks it to end everything before the machine
 goes off. It knows nothing else about the desktop.

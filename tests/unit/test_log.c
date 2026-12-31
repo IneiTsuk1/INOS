@@ -1,4 +1,4 @@
-/* The kernel's side of the system log (src/log.c, and how print.c fills it). */
+/* The kernel's side of the system log (kernel/core/log.c, and how print.c fills it). */
 #include "unit.h"
 #include "kernel_stubs.h"
 #include "lock.h"

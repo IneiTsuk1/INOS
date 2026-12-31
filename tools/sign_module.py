@@ -2,10 +2,10 @@
 """Sign a kernel module, or show the kernel the key (docs/modules.md).
 
     tools/sign_module.py sign KEY MODULE.o OUT.ko
-    tools/sign_module.py header KEY         the public key as C, for src/module_key.h
+    tools/sign_module.py header KEY         the public key as C, for kernel/module/module_key.h
 
 A signed module is the ELF file, the signature, and a trailer of 16 bytes
-(struct modsig_trailer in src/modsig.h). The signature is over the ELF file and
+(struct modsig_trailer in kernel/module/modsig.h). The signature is over the ELF file and
 the trailer: RSA, PKCS #1 v1.5, SHA-256. OpenSSL does the signing.
 Python's standard library only."""
 import re, struct, subprocess, sys

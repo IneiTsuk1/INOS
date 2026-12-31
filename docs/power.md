@@ -36,7 +36,7 @@ speed of each CPU where it counts that (`MPERF` and `APERF`).
 
 ## Sleep
 
-`suspend` in `src/suspend.c`. "Sleep" in the launcher, `shutdown -s`, `power_request(POWER_SLEEP)` and the kernel shell's
+`suspend` in `kernel/core/suspend.c`. "Sleep" in the launcher, `shutdown -s`, `power_request(POWER_SLEEP)` and the kernel shell's
 `suspend` all end there, through `reboot(RB_SLEEP)`, which needs `CAP_POWER`.
 
 1. Every program stands still. Each stops on its way back to user mode, where it holds nothing; one that waits in the

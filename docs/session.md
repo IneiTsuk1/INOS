@@ -4,7 +4,7 @@ After the kernel has found the hardware and mounted the disks, programs run
 the machine:
 
 ```
- kernel            src/main.c, src/init.c: start /bin/init
+ kernel            kernel/core/main.c, kernel/core/init.c: start /bin/init
     |
  /bin/init         starts the services in /etc/services, starts crashed ones again,
     |              ends them all before the machine goes off

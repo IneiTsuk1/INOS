@@ -1,7 +1,7 @@
 #!/bin/sh
 # Download the seven things inos needs but does not keep in the repository:
 #   limine-binary/        the Limine bootloader (built tool + boot files)
-#   src/limine.h          the Limine boot protocol header
+#   kernel/core/limine.h          the Limine boot protocol header
 #   src/font8x16.h        the Spleen 8x16 font (BSD 2-clause, by Frederic
 #                         Cambus), turned into C by tools/bdf_to_c.py
 #   src/font8x16_more.h   the same font's characters beyond ASCII
@@ -19,7 +19,7 @@ if [ ! -d limine-binary ]; then
 fi
 make -C limine-binary
 
-[ -f src/limine.h ] || make src/limine.h          # the Makefile knows where they come from
+[ -f kernel/core/limine.h ] || make kernel/core/limine.h          # the Makefile knows where they come from
 [ -f src/font8x16.h ] || make src/font8x16.h
 [ -f src/font8x16_more.h ] || make src/font8x16_more.h
 [ -f third_party/dejavu/DejaVuSans.ttf ] || make third_party/dejavu/DejaVuSans.ttf
