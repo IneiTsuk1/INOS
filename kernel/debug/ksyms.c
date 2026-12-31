@@ -1,4 +1,5 @@
 #include "ksyms.h"
+#include "image.h"
 #include "elf.h"
 #include "heap.h"
 #include "module.h"
@@ -106,8 +107,6 @@ const char *ksyms_lookup(uint64_t address, uint64_t *start, uint64_t *offset) {
 }
 
 /* ---- Modules --------------------------------------------------------------- */
-
-extern char text_start[], text_end[];   /* linker.ld */
 
 #define MODULES_MAX 32
 

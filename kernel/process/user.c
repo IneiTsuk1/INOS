@@ -47,8 +47,10 @@ static void user_thread_entry(void *arg) {
 
 /* ---- Arguments and environment ------------------------------------------ */
 
-bool program_args_from_text(struct program_args *pa, const char *name, const char *args,
-                            const char *env) {
+/* Make program_args from a name, an argument line (split at spaces) and
+   "NAME=value\n" lines. False if out of memory or too long. */
+static bool program_args_from_text(struct program_args *pa, const char *name, const char *args,
+                                   const char *env) {
     size_t length = strlen(name) + 1 + strlen(args) + 1 + strlen(env) + 1;
     if (length > ARG_MAX) return false;
     char *out = kmalloc(length);
@@ -152,7 +154,9 @@ uint64_t user_memory_limit(void) {
     return memory_limit;
 }
 
-void user_process_defaults(struct thread *t) {
+/* The POSIX facts a new program starts with: root, umask 022, its own
+   session and group, the default limits. */
+static void user_process_defaults(struct thread *t) {
     t->uid = t->euid = t->gid = t->egid = 0;     /* root, unless user_run_program says otherwise */
     t->umask = 022;
     t->sid = t->id;

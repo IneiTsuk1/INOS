@@ -49,10 +49,6 @@ void parent_of(const char *path, char *parent);
 struct vfs_node;
 int64_t may_change_entry(const char *path, const struct vfs_node *entry);
 
-/* Read a program's struct net_address (sys_net.c). */
-struct net_addr;
-int64_t net_address_from_user(uint64_t address, struct net_addr *out, uint16_t *port);
-
 /* Processes (sys_proc.c). */
 int64_t sys_exit(struct interrupt_frame *f);
 int64_t sys_fork(struct interrupt_frame *f);

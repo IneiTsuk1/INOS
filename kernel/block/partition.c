@@ -1,3 +1,4 @@
+#include "partition.h"
 #include "blockdev.h"
 #include "heap.h"
 #include "print.h"

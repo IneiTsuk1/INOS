@@ -525,7 +525,9 @@ bool usb_finished(struct usb_endpoint *ep, const void **data, uint32_t *done) {
     return finished;
 }
 
-void usb_poll(void) {
+/* Look at every completion the controller reported (the HID thread
+   calls this). */
+static void usb_poll(void) {
     mutex_lock(&usb_lock);
     process_events();
     mutex_unlock(&usb_lock);
@@ -656,7 +658,7 @@ void usb_set_hub(struct usb_device *d, int ports, int think_time) {
     d->think_time = think_time;
 }
 
-const char *usb_speed_name(const struct usb_device *d) {
+static const char *usb_speed_name(const struct usb_device *d) {
     switch (d->speed) {
     case USB_FULL: return "full";
     case USB_LOW: return "low";

@@ -47,7 +47,7 @@ static bool nonblocking(const struct open_file *f) {
 }
 
 /* A program's struct net_address, and the kernel's form of it. */
-int64_t net_address_from_user(uint64_t address, struct net_addr *out, uint16_t *port) {
+static int64_t net_address_from_user(uint64_t address, struct net_addr *out, uint16_t *port) {
     struct net_address a;
     if (!copy_from_user(&a, address, sizeof(a))) return -EFAULT;
     if (a.family != 0 && a.family != NET_IPV6) return -EAFNOSUPPORT;

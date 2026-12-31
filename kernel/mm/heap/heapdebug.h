@@ -95,8 +95,5 @@ int heapdebug_sites(uint64_t since, struct heap_site *out, int max);
    if nothing is. */
 bool heapdebug_describe(uint64_t address);
 
-/* "function+0x12" for a return address, or the address (heaptest.c, commands). */
-void heap_print_caller(const char *label, uint64_t address);
-
 /* heaptest.c: make each mistake on purpose, and see that it is found. */
 bool heap_selftest(void);

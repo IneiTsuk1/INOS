@@ -1,5 +1,6 @@
 #include <stdbool.h>
 #include "vmm.h"
+#include "image.h"
 #include "mapping.h"
 #include "swap.h"
 #include "memory.h"
@@ -13,10 +14,6 @@
 
 /* Bits 12-51 of an entry hold the physical address of the next table or page. */
 #define PTE_ADDRESS_MASK 0x000FFFFFFFFFF000ull
-
-/* Section boundaries, defined in linker.ld. Only their addresses matter. */
-extern char kernel_start[], text_start[], text_end[];
-extern char rodata_start[], rodata_end[], data_start[], kernel_end[];
 
 static uint64_t *pml4;          /* the top-level table, reached through the HHDM */
 static uint64_t pml4_phys;      /* its physical address, for CR3                 */

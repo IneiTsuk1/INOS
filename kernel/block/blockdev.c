@@ -4,6 +4,7 @@
 #include "dma.h"
 #include "heap.h"
 #include "memory.h"
+#include "partition.h"
 #include "print.h"
 #include "string.h"
 #include "tsc.h"
@@ -12,8 +13,6 @@
 static struct blockdev *devices[BLOCKDEV_MAX];     /* NULL: free, or its disk was removed */
 static int device_count;                            /* entries that were ever used */
 static struct lock table_lock;                      /* for changing the two */
-
-void partition_scan(struct blockdev *disk);     /* partition.c */
 
 /* A whole disk's requests. */
 static bool make_requests(struct blockdev *d) {

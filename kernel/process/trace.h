@@ -57,16 +57,6 @@ static inline bool trace_halts(const struct thread *t) {
     return tr && tr->stopped && tr->only != t->id;
 }
 
-/* What trace_report says, but for a signal. */
-#define TRACE_NOT_WATCHED (-1)
-#define TRACE_AGAIN       (-2)      /* another thread's event stopped the program first, and it
-                                       went on meanwhile: look again at what happened */
-
-/* The running thread, on its way back to its program and holding nothing: tell
-   the debugger, stop the program, and wait until it goes on. Then the signal that
-   it goes on with (0: none), or one of the above. */
-int trace_report(int kind, int signal, uint64_t address);
-
 /* The same for a signal that is there anyway: the one that comes of it is sent
    to the running thread, and reported no more. */
 void trace_signal_self(int signal);
