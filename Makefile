@@ -884,7 +884,7 @@ abi:
 # programs, because the kernel and the C library both have a memcpy. Their
 # symbols get "inos_" in front, so they do not replace the host's own.
 UNIT_KERNEL := rsa path match vars string print partition manifest caps perm usercopy reserve klog log mix chacha driver devguard iommu cpupower aes intel_gpu
-UNIT_LIBC := printf strtod scanf malloc utf8 sha256 crypt string stdlib servicelist time inflate math getopt undo log
+UNIT_LIBC := printf strtod scanf stdio malloc utf8 sha256 crypt string stdlib servicelist time inflate math getopt undo log
 UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Iinclude \
                -ffunction-sections -fdata-sections -fno-omit-frame-pointer \
                -fsanitize=address,undefined -fno-sanitize-recover=undefined

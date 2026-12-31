@@ -28,9 +28,12 @@ struct __file {
     char one[1];                    /* the buffer of an unbuffered stream */
 };
 
+/* Not for programs: libinos.so keeps these names to itself. */
+#pragma GCC visibility push(hidden)
 void __stdio_lock(FILE *f);
 void __stdio_unlock(FILE *f);
 /* With the lock held: write n bytes through the buffer. Returns how many. */
 size_t __stdio_write(FILE *f, const char *data, size_t n);
 /* With the lock held: the next byte, or EOF. */
 int __stdio_getc(FILE *f);
+#pragma GCC visibility pop

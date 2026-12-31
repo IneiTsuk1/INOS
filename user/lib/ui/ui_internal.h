@@ -7,6 +7,8 @@
 #include "theme.h"
 #include "utf8.h"
 
+/* Not for programs: libinos.so keeps these names to itself. */
+#pragma GCC visibility push(hidden)
 /* Icons (ui_icons.c). */
 void ui_icons_draw(struct canvas *c, const struct ui_widget *w, bool focused);
 int ui_icons_rows(const struct ui_widget *w);           /* in all, */
@@ -45,3 +47,4 @@ void ui_text_paste(struct ui_widget *w, const char *text, size_t length);
 
 int ui_text_lines(const struct ui_widget *w);       /* a text area's */
 int ui_text_rows(const struct ui_widget *w);        /* how many it shows */
+#pragma GCC visibility pop

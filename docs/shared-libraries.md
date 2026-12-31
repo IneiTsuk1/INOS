@@ -79,6 +79,10 @@ A name is looked for in the program first, then in its libraries in the order in
 needed, and last in the library that `dlopen` loads and in what that needs. Calls inside
 `libinos.so` go straight to its own functions (`-Bsymbolic-functions`).
 
+`libinos.so` offers what the headers in `user/lib` declare. What only its own files share is in
+`stdio_impl.h` and `ui_internal.h`, which make those names hidden: a program cannot link with
+them. Do the same in a header of that kind.
+
 ## Safety
 
 - No memory is writable and executable, and the kernel refuses a library that asks for it.
