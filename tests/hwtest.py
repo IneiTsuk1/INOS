@@ -565,7 +565,8 @@ def test_user_display_server(args):
 def test_graphics_card(args):
     """The same desktop on a graphics card (docs/graphics.md): it gives the screen
     back to the text console, sleeps, and may go wrong."""
-    m = Machine(args + ["-vga", "virtio"])
+    # Noon: at dawn and dusk the wallpaper changes every few minutes, also behind the bar.
+    m = Machine(args + ["-vga", "virtio", "-rtc", "base=2026-12-25T12:00:00"])
     try:
         if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
             check("boots to the shell (graphics card test)", False, m)
