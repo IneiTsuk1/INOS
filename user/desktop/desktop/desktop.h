@@ -19,6 +19,7 @@
      drag.c      what is dragged from one window to another
      clipboard.c what was copied
      shell.c     starting programs, and the panels again when they end
+     bench.c     how fast all that is drawn
 
    One thread, which never waits for a program: a program that hangs only
    stops its own window. */
@@ -94,6 +95,7 @@ struct window {
     int shown;                      /* of 255: less while it fades in (animate.c) */
     int version;                    /* of the protocol its program speaks */
     bool swept;                     /* Win+D minimised it */
+    bool aside;                     /* only while bench draws: it was not minimised before */
     enum zone zone;
     struct rect free;               /* its frame before it went to that zone */
     /* A new size takes effect when the program has drawn it. Until then: */
@@ -210,6 +212,7 @@ void damage_outline(void);
 bool have_damage(void);
 void compose_all(void);             /* draw every damaged part, and show it */
 void compose_restart(void);         /* INPUT_SCREEN: the card draws now, or not any more */
+int64_t compose_unseen(void);       /* the same without showing it: how many us that took */
 int stats_line(int line, char *out, size_t size);   /* 0: there is no such line */
 
 /* ---- card.c ---------------------------------------------------------------------- */
@@ -218,6 +221,7 @@ int stats_line(int line, char *out, size_t size);   /* 0: there is no such line 
    collect, and card_finish has them done. False: it does not (any more), so draw in `screen`. */
 bool card_start(int display);
 bool card_draws(void);
+void card_stop(void);               /* the CPU draws, until the next card_start */
 bool card_finish(void);
 
 /* Make it a picture of this size. True: it is new, and clear. */
@@ -331,6 +335,7 @@ void place_menu(int x, int y);      /* where the pointer was: call it before sho
 void hide_popups(void);             /* the launcher, quick settings and the menu */
 bool popup_key(int key);            /* false: none is open, and the key is for a window */
 void icons_key(int key, int modifiers);         /* no window has the keys */
+bool panel_fade(int which, int shown);  /* for bench: this much of it shows. False: it is not there */
 bool panels_moving(void);           /* fading in or out: */
 void panels_move(int step);
 /* The panels' share of the mouse: true if no window may see it. `busy`: a
@@ -362,6 +367,11 @@ void start_command(char *line);     /* "program arguments"; it is changed */
 void start_terminal(void);
 void shell_tick(void);              /* programs that ended */
 bool part_runs(int which);          /* does the program of this panel run? */
+
+/* ---- bench.c ---------------------------------------------------------------------- */
+
+/* Measure, and `say` the result line by line. False if that could not be said. */
+bool bench(bool (*say)(void *to, const char *line), void *to);
 
 /* ---- main.c ------------------------------------------------------------------------ */
 

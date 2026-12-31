@@ -221,6 +221,12 @@ static int panel_request(struct client *c, struct display_message *m, struct dis
     return EINVAL;
 }
 
+static bool say_line(void *to, const char *text) {
+    struct display_message line = { .type = DISPLAY_LINE };
+    snprintf(line.text, sizeof(line.text), "%s", text);
+    return reply(to, &line);
+}
+
 /* The windows command, and the panels. */
 static bool manage(struct client *c, struct display_message *m) {
     struct display_message done = { .type = DISPLAY_DONE };
@@ -246,6 +252,9 @@ static bool manage(struct client *c, struct display_message *m) {
                      (notices_unseen() ? LIST_NEWS : 0);
     } else if (m->type >= DISPLAY_SCREEN) {
         done.error = panel_request(c, m, &done);
+    } else if (m->type == DISPLAY_STATS && m->key == 1) {
+        if (login_screen) done.error = EPERM;
+        else if (!bench(say_line, c)) return false;
     } else if (m->type == DISPLAY_STATS) {
         struct display_message line = { .type = DISPLAY_LINE };
         for (int i = 0; stats_line(i, line.text, sizeof(line.text)); i++) if (!reply(c, &line)) return false;

@@ -1,4 +1,6 @@
 #include "virgl.h"
+#include "drawing.h"
+#include "fraction.h"
 #include "print.h"
 #include "string.h"
 
@@ -8,8 +10,7 @@
    one whose shader rounds the corners.
 
    The commands are words in memory: a header, with the length, and the values. Most values are
-   floating point numbers. The kernel does not use the FPU, but all that we need
-   are fractions of whole numbers, whose bits ratio() works out.
+   floating point numbers (fraction.h).
 
    The screen's picture has its first row at the bottom, as OpenGL likes it (Y_0_TOP): `flip` says so. */
 
@@ -32,8 +33,7 @@ enum { O_OVER = 1, O_COPY, O_RASTERIZER, O_DEPTH, O_ELEMENTS, O_NEAREST, O_LINEA
 
 #define VERTEX_BYTES 65536              /* a ring of rectangles, */
 #define RECTANGLE 64                    /* each four corners of four numbers */
-#define STEP 4                          /* the glass as user/desktop/desktop/glass.c draws it: squares of STEP pixels, */
-#define REACH 3                         /* each mixed with REACH on every side, twice */
+#define STEP GLASS_STEP
 #define MARGIN 4                        /* clear cells around them, so that the blur finds nothing there */
 
 static struct {
@@ -49,22 +49,6 @@ static struct {
     int target_w, target_h;
     bool flip;
 } gl;
-
-/* ---- Numbers --------------------------------------------------------------------- */
-
-/* The bits of the floating point number over / under. */
-static uint32_t ratio(int64_t over, uint32_t under) {
-    if (over == 0) return 0;
-    uint32_t sign = over < 0 ? 1u << 31 : 0;
-    uint64_t n = over < 0 ? (uint64_t)-over : (uint64_t)over, q;
-    int exponent = 0;
-    while (n < (uint64_t)under << 24) { n <<= 1; exponent--; }
-    q = n / under;
-    while (q >= 1u << 24) { q >>= 1; exponent++; }      /* 24 bits: the first one is not written */
-    return sign | (uint32_t)(exponent + 23 + 127) << 23 | ((uint32_t)q & 0x7FFFFF);
-}
-#define ONE 0x3F800000u
-#define HALF 0x3F000000u
 
 /* ---- Commands ---------------------------------------------------------------------- */
 
@@ -178,7 +162,7 @@ static void target(uint32_t resource) {
     gl.flip = resource == gl.screen;
     uint32_t half_w = ratio(gl.target_w, 2), half_h = ratio(gl.target_h, 2);
     SAY(FRAMEBUFFER, 0, 1, 0, O_SURFACES + resource);
-    SAY(VIEWPORT, 0, 0, half_w, half_h, HALF, half_w, half_h, HALF);
+    SAY(VIEWPORT, 0, 0, half_w, half_h, FLOAT_HALF, half_w, half_h, FLOAT_HALF);
 }
 
 static void bind(uint32_t blend, uint32_t program, uint32_t sampler, uint32_t resource) {
@@ -223,19 +207,11 @@ static void copy(int x, int y, int w, int h, int from_x, int from_y, int tw, int
               ratio(from_x + w, across), ratio(flipped ? th - low : low, down));
 }
 
-/* Four numbers from 0 to 1: red, green, blue, alpha. */
-static void split(uint32_t colour, uint32_t *to) {
-    to[0] = ratio(colour >> 16 & 255, 255);
-    to[1] = ratio(colour >> 8 & 255, 255);
-    to[2] = ratio(colour & 255, 255);
-    to[3] = ratio(colour >> 24, 255);
-}
-
 /* ---- What can be drawn ----------------------------------------------------------------- */
 
 static void fill(int x, int y, int w, int h, uint32_t colour, uint32_t blend) {
     uint32_t c[8] = { 0 };
-    split(colour, c + 4);
+    split_colour(colour, c + 4);
     /* The shader looks at some texture in any case: not one that is drawn on now. */
     bind(blend, O_PICTURE, O_NEAREST, gl.target == KEPT ? CELLS : KEPT);
     constants(c, 8);
@@ -244,7 +220,7 @@ static void fill(int x, int y, int w, int h, uint32_t colour, uint32_t blend) {
 
 static void picture(const struct display_draw *d) {
     const struct display_rect *r = &(struct display_rect){ d->x, d->y, d->width, d->height };
-    const uint32_t c[8] = { ONE, ONE, ONE, ratio(d->colour >> 24, 255), 0, 0, 0, 0 };
+    const uint32_t c[8] = { FLOAT_ONE, FLOAT_ONE, FLOAT_ONE, ratio(d->colour >> 24, 255), 0, 0, 0, 0 };
     bind(O_OVER, O_PICTURE, O_NEAREST, PICTURES + d->picture);
     constants(c, 8);
     copy(r->x, r->y, r->width, r->height, d->from_x, d->from_y, gl.pictures[d->picture].w, gl.pictures[d->picture].h, false);
@@ -252,7 +228,7 @@ static void picture(const struct display_draw *d) {
 
 /* From the screen to KEPT, or back over it. */
 static void keep(const struct display_rect *r) {
-    const uint32_t c[8] = { ONE, ONE, ONE, 0, 0, 0, 0, ONE };
+    const uint32_t c[8] = { FLOAT_ONE, FLOAT_ONE, FLOAT_ONE, 0, 0, 0, 0, FLOAT_ONE };
     target(KEPT);
     bind(O_COPY, O_PICTURE, O_NEAREST, gl.screen);
     constants(c, 8);
@@ -260,7 +236,7 @@ static void keep(const struct display_rect *r) {
 }
 static void bring_back(const struct display_draw *d) {
     const struct display_rect *r = &(struct display_rect){ d->x, d->y, d->width, d->height };
-    const uint32_t c[8] = { ONE, ONE, ONE, 0, 0, 0, 0, ratio(d->colour >> 24, 255) };
+    const uint32_t c[8] = { FLOAT_ONE, FLOAT_ONE, FLOAT_ONE, 0, 0, 0, 0, ratio(d->colour >> 24, 255) };
     bind(O_OVER, O_PICTURE, O_NEAREST, KEPT);
     constants(c, 8);
     copy(r->x, r->y, r->width, r->height, r->x, r->y, gl.width, gl.height, false);
@@ -302,8 +278,8 @@ static void glass(const struct display_draw *d) {
         ratio(1, STEP * cw), ratio(1, STEP * ch), ratio(8 * MARGIN + 3, 8 * cw), ratio(8 * MARGIN + 3, 8 * ch),
         ratio(2 * (MARGIN + columns) - 1, 2 * cw), ratio(2 * (MARGIN + rows) - 1, 2 * ch), 0, 0,
     };
-    split(d->colour, c + 8);
-    split(d->light, c + 12);
+    split_colour(d->colour, c + 8);
+    split_colour(d->light, c + 12);
     c[16] = ratio(r.width, 1);
     c[17] = ratio(r.height, 1);
     c[18] = ratio(d->radius, 1);
@@ -345,7 +321,7 @@ static void make_objects(void) {
     blend(O_OVER, true);
     SAY(CREATE, DEPTH, O_DEPTH, 0, 0, 0, 0);
     SAY(BIND, DEPTH, O_DEPTH);
-    SAY(CREATE, RASTERIZER, O_RASTERIZER, 1u << 1 | 1u << 29, ONE, 0, 0, ONE, 0, 0, 0);     /* pixel centres are at .5 */
+    SAY(CREATE, RASTERIZER, O_RASTERIZER, 1u << 1 | 1u << 29, FLOAT_ONE, 0, 0, FLOAT_ONE, 0, 0, 0);     /* pixel centres are at .5 */
     SAY(BIND, RASTERIZER, O_RASTERIZER);
     SAY(CREATE, VERTEX_ELEMENTS, O_ELEMENTS, 0, 0, 0, FORMAT_FLOAT2, 8, 0, 0, FORMAT_FLOAT2);
     SAY(BIND, VERTEX_ELEMENTS, O_ELEMENTS);
@@ -399,41 +375,19 @@ static void draw(const struct display_draw *d) {
    which does not show before the next DRAW_SHOW, and then read. */
 static bool try_it(const uint32_t *trial, uint64_t trial_phys) {
     const struct display_rect all = { 0, 0, VIRGL_TRIAL, VIRGL_TRIAL };
-    const uint32_t half = 0x80000000;
     vgpu_make(TRIAL, 2, FORMAT_BGRA, VIRGL_TARGET | VIRGL_SAMPLED, VIRGL_TRIAL, VIRGL_TRIAL, trial_phys,
               VIRGL_TRIAL * VIRGL_TRIAL * 4);
     surface(TRIAL, FORMAT_BGRA);
-    draw(&(struct display_draw){ .what = DRAW_FILL, .width = VIRGL_TRIAL, .height = VIRGL_TRIAL, .colour = 0xFF204060 });
-    draw(&(struct display_draw){ .what = DRAW_GLASS, .width = VIRGL_TRIAL, .height = VIRGL_TRIAL, .colour = 0x80E0A060,
-                                 .radius = 4 });
-    draw(&(struct display_draw){ .what = DRAW_KEEP, .width = 8, .height = VIRGL_TRIAL });
-    draw(&(struct display_draw){ .what = DRAW_FILL, .width = 16, .height = 8, .colour = 0xFFC00000 });
-    draw(&(struct display_draw){ .what = DRAW_BACK, .width = 8, .height = VIRGL_TRIAL, .colour = half });
+    for (int i = 0; i < DRAWING_TRIAL; i++) draw(&drawing_trial[i]);
     /* The screen's corner, as a texture for the trial's picture. */
-    const uint32_t c[8] = { ONE, ONE, ONE, 0, 0, 0, 0, ONE };
+    const uint32_t c[8] = { FLOAT_ONE, FLOAT_ONE, FLOAT_ONE, 0, 0, 0, 0, FLOAT_ONE };
     target(TRIAL);
     bind(O_COPY, O_PICTURE, O_NEAREST, gl.screen);
     constants(c, 8);
     copy(0, 0, VIRGL_TRIAL, VIRGL_TRIAL, 0, 0, gl.width, gl.height, true);
     vgpu_transfer(TRIAL, &all, 0, VIRGL_TRIAL * 4, false);
     if (!vgpu_finish()) return false;
-    static const struct { int x, y; uint32_t colour; } expected[] = {
-        { 0, 31, 0x204060 },            /* outside the round corner */
-        { 20, 20, 0x807060 },           /* glass */
-        { 12, 4, 0xC00000 },            /* a colour over it */
-        { 4, 4, 0xA03830 },             /* and that, half as it was before */
-        { 4, 20, 0x807060 },
-    };
-    for (unsigned i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
-        uint32_t is = ((const volatile uint32_t *)trial)[expected[i].y * VIRGL_TRIAL + expected[i].x];
-        for (int shift = 0; shift < 24; shift += 8) {
-            int apart = (int)(is >> shift & 255) - (int)(expected[i].colour >> shift & 255);
-            if (apart >= -4 && apart <= 4) continue;
-            kprintf_error("virtio-gpu: the 3D card draws 0x%x where 0x%x should be (%d, %d): the CPU draws\n", is & 0xFFFFFF,
-                          expected[i].colour, expected[i].x, expected[i].y);
-            return false;
-        }
-    }
+    if (!drawing_trial_right((const uint32_t *)trial, VIRGL_TRIAL, "virtio-gpu")) return false;
     vgpu_unmake(TRIAL);
     return true;
 }

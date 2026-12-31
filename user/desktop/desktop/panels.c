@@ -230,6 +230,15 @@ void icons_key(int key, int modifiers) {
     if (p->there) send_event(&p->w, (struct window_event){ .type = EVENT_KEY, .key = key, .modifiers = modifiers });
 }
 
+bool panel_fade(int which, int shown) {
+    struct panel *p = &panels[which];
+    if (p->w.content.pixels == NULL) return false;
+    damage_panel(p);
+    p->shown = shown;                           /* panels_move goes on from there */
+    damage_panel(p);
+    return true;
+}
+
 bool panels_moving(void) {
     for (int i = 0; i < PANELS; i++) if (panels[i].shown != (panels[i].visible ? 255 : 0)) return true;
     return false;

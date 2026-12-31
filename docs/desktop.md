@@ -251,6 +251,7 @@ draws when something changed, and only the rectangles that changed:
 - A graphics card that can draw does all of this itself, for the same rectangles in the same order. The desktop then only
   draws what changed inside a window, a frame or a panel.
 
+`windows bench` measures how fast the CPU and the graphics card draw ([graphics.md](graphics.md#how-fast-is-it)).
 `windows stats` (or `gfx stats` in the kernel's shell) prints the frames and rectangles in the last second, the
 pixels composed, and the draw time per frame (average and worst, from the
 TSC), and how many rectangles took the one-copy path.
@@ -468,7 +469,9 @@ one of them, and is the example to copy from; to see it, `make run TESTS=1` and 
   widget gives `UI_DROPPED` for the kinds in its `drops`.
 - **Your loop:** `ui_wait` says what happened (clicked, entered, changed,
   selected, opened, menu item, dragged, dropped, right-clicked, pasted, resized, closed).
-- **Menus** can also open at the pointer: `ui_popup`.
+- **Menus** can also open at the pointer (`ui_popup`) or under a button (`ui_popup_under`). The arrows, Enter and
+  Esc work in every menu. A `roomy` one (`struct ui_menu` in `ui.h`) can have icons, ticks, the keys that do the same,
+  lines between items, a strip of icons at the top, and menus beside its items: Files has one.
 
 ### Dialogs
 

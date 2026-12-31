@@ -14,7 +14,7 @@ draws the pointer over it, and shows a whole frame at once.
                    gpu.h: start, show, update, draw, pointer, blank, stop, halt
                         |                                   |
  virtio_gpu.c      QEMU's card                          intel_gpu.c   Intel's Bay Trail
- virgl.c           drawing with its 3D kind
+ virgl.c           drawing with its 3D kind            intel_render.c  and drawing with it
  virtio_pci.c      registers and queues of any modern virtio device
 ```
 
@@ -22,11 +22,11 @@ draws the pointer over it, and shows a whole frame at once.
 | --- | --- | --- |
 | QEMU's virtio-gpu, as a VGA card (`-vga virtio`) | `kernel/drivers/graphics/virtio_gpu.c` | works |
 | The same with 3D (`virtio-vga-gl`) | `kernel/drivers/graphics/virtio_gpu.c`, `kernel/drivers/graphics/virgl.c` | works, and draws the desktop |
-| Intel's Bay Trail (Celeron N2800 to N2940, Pentium N3500, Atom Z3700, ...) | `kernel/drivers/graphics/intel_gpu.c` | tried on one laptop (Celeron N2840) and on a simulated card: see below |
+| Intel's Bay Trail (Celeron N2800 to N2940, Pentium N3500, Atom Z3700, ...) | `kernel/drivers/graphics/intel_gpu.c`, `kernel/drivers/graphics/intel_render.c` | shows pictures on one laptop (Celeron N2840). That it draws the desktop was checked only on a simulated card so far: see below |
 | Any other | | the firmware's framebuffer, as before |
 
 Programs always draw their windows with the CPU. The desktop puts them together, with shadows, fades and glass: with QEMU's 3D card
-the card does that, and with the others the CPU.
+or Intel's the card does that, and with the others the CPU.
 
 ## Who has the screen
 
@@ -125,6 +125,23 @@ It leaves the card alone, and says why in the log, if two screens are on, if the
 if the screen is smaller than 1024 x 768 or larger than 4096 x 4096. `drivers cut` takes the screen away with the card, because the
 firmware's framebuffer is read by the same device.
 
+### Drawing with it
+
+`intel_render.c` carries out the desktop's list ([above](#drawing-by-the-card)) with the chip's 3D engine.
+
+- **Everything is a rectangle with a small program for its pixels** (a shader): one copies a picture or fills, and glass needs three more,
+  which make the picture under it smaller, blur that, and put it on the screen with tint, light and round corners. They do
+  what `virgl.c`'s do, so when the look of the glass changes in `user/desktop/desktop/glass.c`, change both.
+- **The shaders are made in advance.** Their source is in `tools/intel_shaders/`; Mesa's compiler (Linux's graphics driver) made the
+  chip's own code of it, and `tools/intel_shaders.py` puts that in `intel_shaders.h`. `tools/intel_shaders/compile.c` says how. Building inos needs none of that.
+- **The commands are those that Mesa gives this chip** for its own rectangles, in the same order. Each list sets up
+  everything again, so nothing depends on what was there before.
+- **It draws on a picture of its own**, and the blitter copies the parts that changed to the frame that does not show. So
+  frames change as before, and without the blitter the card does not draw.
+- **A trial first.** Each time the display is opened it draws a small picture with everything in it, which the CPU looks at. If that is wrong, or a list is not
+  done in half a second, the log says so, the 3D engine is off, and the CPU draws. The rest goes on.
+- **Addresses:** what it draws on, and the desktop's pictures, are above the first 256 MiB of the card's addresses, which the display engine never reads.
+
 ## Another card
 
 Fill in a `struct gpu` (`kernel/drivers/graphics/gpu.h`) and call `gpu_add` from the driver's `probe`; [drivers.md](drivers.md) has the
@@ -165,14 +182,33 @@ one, and the card is a processor of the host:
 | The launcher, fading in and out over a window of 800 x 560 | 30 ms | 8 ms |
 | Moving that window | 8.8 ms | 6.4 ms |
 
+## How fast is it
+
+`windows bench`, in the desktop's Terminal, draws a few windows of its own for about ten seconds, first by the processor and then by the graphics card,
+and prints how long a frame took. The other windows are back afterwards. It draws with the desktop's own functions, and the same on every
+computer with a screen of that size, so two computers, or two versions of inos, can be compared.
+
+| | |
+| --- | --- |
+| The whole desktop, 3 windows | Everything drawn again, as when the workspace changes |
+| A window that moves | What changed, and what was under it |
+| A window with a new picture | 640 x 400 new pixels in each frame, as for a film. The card needs a copy of them |
+| The launcher, fading in | A large piece of glass, with its blur |
+| Whole frames shown in a second | The whole desktop with all that belongs to showing it. A real card shows no more than its monitor does, mostly 60 |
+
+The first four are without showing the frame, because a card waits for the monitor then. For the card, `-` stands for one that cannot draw,
+or was told not to (`gfx draw off`). In QEMU, `make GL=1 run` has a card that draws; its numbers say how fast the host is.
+
 ## Tests
 
 - **`make unit`, `intel_gpu_*`:** `tests/unit/test_intel_gpu.c` plays a Bay Trail card: it has the registers, follows the page
-  table, carries out the ring, and compares every pixel of what the monitor would show. It checks our side only: what
+  table, carries out the ring, and compares every pixel of what the monitor would show. `tests/unit/intel_3d.c` is its 3D engine: it knows the
+  commands that the driver uses and no others, runs the shaders' code, and notices what is read before it was written back. Lists of random
+  drawings have to look as if the CPU had drawn them (at most 3 of 255 apart). It checks our side only: what
   the real card does with caches and time it cannot say.
 - **Self-test:** runs with the card. `displaytest` shows many parts at once, and moves the pointer faster than
   the card can follow.
-- **`make gltest`:** the 3D card. It compares what the card draws with what the CPU draws, in seven scenes (`gfx draw off`), runs
+- **`make gltest`:** the 3D card. It compares what the card draws with what the CPU draws, in seven scenes (`gfx draw off`), runs `windows bench` and
   `displaytest` with every wrong command, and gives the screen back in all ways.
 - **`tests/hwtest.py`, `test_graphics_card`:** the desktop in the monitor's size, sleep, the console after the
   desktop, a killed display server, a card that is cut off, and a panic. The other tests there have no card.

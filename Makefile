@@ -883,12 +883,12 @@ abi:
 # computer with the address and undefined-behaviour sanitizers, and run. Two
 # programs, because the kernel and the C library both have a memcpy. Their
 # symbols get "inos_" in front, so they do not replace the host's own.
-UNIT_KERNEL := rsa path match vars string print partition manifest caps perm usercopy reserve klog log mix chacha driver devguard iommu cpupower aes intel_gpu
+UNIT_KERNEL := rsa path match vars string print partition manifest caps perm usercopy reserve klog log mix chacha driver devguard iommu cpupower aes intel_gpu intel_render drawing
 UNIT_LIBC := printf strtod scanf stdio malloc utf8 sha256 crypt string stdlib servicelist time inflate math getopt undo log
 UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Iinclude \
                -ffunction-sections -fdata-sections -fno-omit-frame-pointer \
                -fsanitize=address,undefined -fno-sanitize-recover=undefined
-UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_usercopy test_rsa test_reserve test_log test_mix test_random test_driver test_cpupower test_aes test_intel_gpu)
+UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_usercopy test_rsa test_reserve test_log test_mix test_random test_driver test_cpupower test_aes test_intel_gpu intel_3d)
 UNIT_LIBC_OBJECTS := $(patsubst %,build/unit/libc/%.o,$(UNIT_LIBC) test_libc test_url)
 UNIT_HEADERS := $(wildcard tests/unit/*.h user/lib/*/*.h user/lib/libc/sys/*.h include/inos/*.h) $(KERNEL_HEADERS) Makefile
 

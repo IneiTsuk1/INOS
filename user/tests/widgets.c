@@ -10,9 +10,9 @@ enum { OPEN = 1, SAVE, ABOUT, QUIT, UNDO, REDO };
 
 static struct ui ui;
 static struct ui_menu menus[] = {
-    { "File", { "Open...", "Save as...", "Quit" }, { OPEN, SAVE, QUIT }, 3 },
-    { "Edit", { "Undo", "Redo" }, { UNDO, REDO }, 2 },
-    { "Help", { "About" }, { ABOUT }, 1 },
+    { .title = "File", .items = { "Open...", "Save as...", "Quit" }, .ids = { OPEN, SAVE, QUIT }, .count = 3 },
+    { .title = "Edit", .items = { "Undo", "Redo" }, .ids = { UNDO, REDO }, .count = 2 },
+    { .title = "Help", .items = { "About" }, .ids = { ABOUT }, .count = 1 },
 };
 static struct ui_widget area = UI_TEXTAREA_INIT;
 static struct ui_widget read_only = UI_CHECKBOX_INIT("Read only", 0);

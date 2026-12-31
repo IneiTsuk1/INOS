@@ -1,5 +1,5 @@
 /* What the toolkit's files share: ui.c (windows, and most widgets) and
-   ui_text.c (text boxes and text areas). Programs include ui.h. */
+   ui_text.c (text boxes and text areas), ui_icons.c and ui_menu.c. Programs include ui.h. */
 #pragma once
 #include "ui.h"
 #include "canvas.h"
@@ -19,6 +19,17 @@ int ui_icons_at(const struct ui_widget *w, int x, int y);       /* the item ther
 bool ui_icons_press(struct ui_widget *w, int item, int modifiers);
 /* A key: false if it means nothing there. */
 bool ui_icons_key(struct ui_widget *w, int key, int modifiers);
+
+/* Menus (ui_menu.c). ui->open_menu is the number of one on the menu bar, or: */
+#define UI_MENU_POPUP  1000         /* one that ui_popup opened */
+#define UI_MENU_CHOICE 1001         /* no menu, but the list of a drop-down (ui.c) */
+void ui_menu_draw_bar(struct ui *ui);
+void ui_menu_draw(struct ui *ui);                   /* the open one */
+void ui_menu_close(struct ui *ui);                  /* the caller draws */
+struct ui_action ui_menu_mouse(struct ui *ui, int x, int y, bool pressed);
+void ui_menu_close_sub(struct ui *ui);              /* the one beside it; and draw */
+/* A key while a menu is open. False: it is not for menus, and this one has closed. */
+bool ui_menu_key(struct ui *ui, int key, struct ui_action *out);
 
 #define UI_BAR_W 12                 /* a scroll bar, inside a list or a text area */
 

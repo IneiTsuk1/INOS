@@ -77,7 +77,7 @@ On the desktop:
 - Drag windows by their title bars, resize
   them by any edge or corner, minimise them with `_` and bring them
   back from the dock at the bottom. `windows` lists them (and can move,
-  resize, minimise and raise them), `windows stats` shows the frame rate
+  resize, minimise and raise them), `windows bench` measures the graphics, `windows stats` shows the frame rate
   and draw time.
 - What you put in the `Desktop` folder of your home shows on the wallpaper, with your
   home and your trash. Double-click it, drag it, or use the right button.
