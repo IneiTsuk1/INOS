@@ -336,7 +336,7 @@ Actions runs too:
 
 | Path | What |
 | --- | --- |
-| `src/` | The kernel |
+| `kernel/` | The kernel, a directory for each part ([docs/architecture.md](docs/architecture.md#where-the-kernels-files-are)) |
 | `modules/` | Kernel modules; each `modules/NAME.c` becomes `/lib/modules/NAME.ko`, signed ([docs/modules.md](docs/modules.md)) |
 | `keys/` | Your private keys, made by `make` the first time. Not in git |
 | `user/` | User programs; each `user/NAME.c` becomes `/bin/NAME` |

@@ -1,7 +1,6 @@
 # Downloaded by get-deps.sh
 limine-binary/
 kernel/core/limine.h
-src/font8x8_basic.h
 kernel/drivers/console/font8x16.h
 kernel/drivers/console/font8x16_more.h
 third_party/

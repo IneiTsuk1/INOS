@@ -3,13 +3,13 @@
 # and the programs, each file with the flags it is built with. Any warning
 # that tests/analyze-known.txt does not list is a failure.
 #   tests/analyze.sh [FILE...]          (make analyze: everything)
-# The Makefile passes ANALYZE_CFLAGS (for src/), ANALYZE_USER_CFLAGS
+# The Makefile passes ANALYZE_CFLAGS (for kernel/), ANALYZE_USER_CFLAGS
 # and ANALYZE_TLS_CFLAGS (for user/tls/).
 cd "$(dirname "$0")/.." || exit 2
 if [ -z "$ANALYZE_CFLAGS" ] || [ -z "$ANALYZE_USER_CFLAGS" ]; then
     exec make -s analyze ANALYZE_FILES="$*"
 fi
-[ $# -gt 0 ] || set -- $(find src kernel modules user -name '*.c' | sort)
+[ $# -gt 0 ] || set -- $(find kernel modules user -name '*.c' | sort)
 out=$(mktemp -d) || exit 2
 trap 'rm -rf "$out"' EXIT
 
@@ -17,7 +17,7 @@ trap 'rm -rf "$out"' EXIT
 # run at once do not mix. clang's exit code says if it could read the file.
 export ANALYZE_CFLAGS ANALYZE_USER_CFLAGS ANALYZE_TLS_CFLAGS out
 printf '%s\n' "$@" | xargs -P "$(nproc)" -I{} sh -c '
-    case $1 in src/*|kernel/*|modules/*) flags=$ANALYZE_CFLAGS ;; user/tls/*) flags=$ANALYZE_TLS_CFLAGS ;; *) flags=$ANALYZE_USER_CFLAGS ;; esac
+    case $1 in kernel/*|modules/*) flags=$ANALYZE_CFLAGS ;; user/tls/*) flags=$ANALYZE_TLS_CFLAGS ;; *) flags=$ANALYZE_USER_CFLAGS ;; esac
     log=$out/$(echo "$1" | tr / _)
     clang --analyze --analyzer-output text $flags "$1" > "$log" 2>&1 || echo "$1: clang failed" >> "$log.failed"
 ' sh {}

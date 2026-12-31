@@ -7,7 +7,7 @@ AS     := nasm
 # Every directory below kernel/ that has a source file or a header, at most three
 # deep: a new one is found by itself. A header is included by its name alone,
 # whatever directory it is in, so no two may have the same name.
-KERNEL_DIRS := $(patsubst %/,%,$(sort $(dir $(wildcard src/*.[ch] kernel/*/*.[ch] kernel/*/*/*.[ch] kernel/*/*/*/*.[ch]))))
+KERNEL_DIRS := $(patsubst %/,%,$(sort $(dir $(wildcard kernel/*/*.[ch] kernel/*/*/*.[ch] kernel/*/*/*/*.[ch]))))
 KERNEL_SOURCES := $(wildcard $(addsuffix /*.c,$(KERNEL_DIRS)) $(addsuffix /*.asm,$(KERNEL_DIRS)))
 KERNEL_HEADERS := $(wildcard $(addsuffix /*.h,$(KERNEL_DIRS)))
 KERNEL_INCLUDES := $(addprefix -iquote ,$(KERNEL_DIRS))
@@ -994,7 +994,7 @@ build/unit/fstool: $(FSTOOL_OBJECTS) build/unit/fstool-host.o
 	$(call link_unit,$(FSTOOL_OBJECTS),$@,build/unit/fstool-host.o)
 
 LUKSTOOL_OBJECTS := $(patsubst %,build/unit/luks/%.o,tests/fs/lukstool user/cryptdisk/luks user/cryptdisk/hash \
-                    user/cryptdisk/argon2 user/cryptdisk/json user/lib/mkext user/lib/sha256 src/aes)
+                    user/cryptdisk/argon2 user/cryptdisk/json user/lib/mkext user/lib/sha256 kernel/security/crypto/aes)
 
 build/unit/luks/%.o: %.c tests/fs/fstool.h kernel/security/crypto/aes.h $(wildcard user/cryptdisk/*.h) $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)

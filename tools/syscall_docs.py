@@ -5,7 +5,7 @@
     tools/syscall_docs.py check    is it up to date, and is docs/syscalls.md?
                                    And does every call go through usercopy.c?
 
-The table is made from include/inos/syscalls.h (the numbers) and src/ (which
+The table is made from include/inos/syscalls.h (the numbers) and kernel/ (which
 function answers each, and what the comment above it says). docs/syscalls.md
 is written by hand: the check makes sure that it has every call that the
 kernel answers, once, under its right number, and calls none of them missing.
@@ -45,7 +45,7 @@ def answered():
 def functions():
     """{ "sys_read": (file, how many arguments it looks at) }"""
     found = {"syscall_dispatch": ("kernel/syscall/syscall.c", 0)}
-    for path in sorted(glob.glob("src/*.c") + glob.glob("kernel/**/*.c", recursive=True)):
+    for path in sorted(glob.glob("kernel/**/*.c", recursive=True)):
         for m in re.finditer(FUNCTION, read(path), flags=re.S | re.M):
             used = [int(n) for n in re.findall(r"\bARG(\d)\b", m[2])]
             found[m[1]] = (path, max(used, default=0))
@@ -96,7 +96,7 @@ def table(nr, calls, where, docs):
 def user_pointers():
     """What is wrong with how the kernel reaches programs' memory: a list."""
     wrong = []
-    for path in sorted(glob.glob("src/*.[ch]") + glob.glob("kernel/**/*.[ch]", recursive=True)):
+    for path in sorted(glob.glob("kernel/**/*.[ch]", recursive=True)):
         # Without comments, and without the calls that are wrong on purpose
         # (make DEMO_BUGS=1). Line numbers stay.
         blank = lambda m: re.sub(r"[^\n]", " ", m[0])
