@@ -3,8 +3,8 @@
 `make usb.img` makes the image of a USB stick that starts inos on a 64-bit PC, with a BIOS or with
 64-bit or 32-bit UEFI firmware. `make usb.zip` is the same, small enough to send.
 
-Tried on one real PC: an ASUS laptop with a Celeron N2840 (Bay Trail) starts from it up to the login screen, with
-its disk, sound and USB. All else that is said here was checked in QEMU (`make usbboottest`).
+Tried on one real PC: an ASUS laptop with a Celeron N2840 (Bay Trail) starts from it to the desktop, with
+its graphics, disk, sound and USB. All else that is said here was checked in QEMU (`make usbboottest`).
 
 ## Write the stick
 
