@@ -11,6 +11,7 @@
 #define SMALL   16
 #define INSET   4                   /* between the box and what is in it */
 #define NOTE_W  210                 /* rows: the room at the right for the notes */
+#define TINT    72                  /* of 255: how much of the accent, where it is only a tint */
 #define CTRL_A  1
 
 static int columns(const struct ui_widget *w) {
@@ -48,6 +49,17 @@ int ui_icons_at(const struct ui_widget *w, int x, int y) {
 
 /* ---- Drawing ------------------------------------------------------------------------ */
 
+/* The notes' part of a row this wide. */
+static int notes_room(const struct ui_widget *w, int wide) {
+    if (w->notes == NULL || w->view != UI_VIEW_ROWS) return 0;
+    return w->notes_w ? w->notes_w : wide > 2 * NOTE_W ? NOTE_W : 0;
+}
+
+int ui_icons_notes_x(const struct ui_widget *w) {
+    int wide = cell_width(w);
+    return w->x + INSET + wide - notes_room(w, wide);
+}
+
 static bool is_chosen(const struct ui_widget *w, int i) {
     return w->marks ? w->marks[i] : i == w->selected;
 }
@@ -58,14 +70,14 @@ static void write_text(struct canvas *c, int x, int y, int most, int h, const ch
 }
 
 /* The columns of a note, with a '\t' between them. */
-static void write_notes(struct canvas *c, int x, int y, int h, const char *note, uint32_t colour) {
+static void write_notes(struct canvas *c, int x, int y, int room, int h, const char *note, uint32_t colour) {
     int count = 1;
     for (const char *p = note; (p = strchr(p, '\t')) != NULL; p++) count++;
     for (int i = 0; i < count; i++) {
         char text[64];
         size_t n = strcspn(note, "\t");
         snprintf(text, sizeof(text), "%.*s", (int)n, note);
-        write_text(c, x + i * NOTE_W / count, y, NOTE_W / count - 8, h, text, colour);
+        write_text(c, x + i * room / count, y, room / count - 8, h, text, colour);
         note += n + (note[n] == '\t');
     }
 }
@@ -73,13 +85,13 @@ static void write_notes(struct canvas *c, int x, int y, int h, const char *note,
 static void draw_item(struct canvas *c, const struct ui_widget *w, int i, int x, int y, int wide, bool focused) {
     const struct theme *th = theme();
     bool chosen = is_chosen(w, i), target = w->drop_at == i + 1;
-    bool strong = (chosen && focused && w->view != UI_VIEW_SIDE) || target;
+    bool strong = (chosen && focused && w->view != UI_VIEW_SIDE && !w->bare) || target;
     uint32_t ink = strong ? th->accent_ink : w->disabled ? th->dim : th->ink;
     int high = row_height(w);
     if (chosen || target) {
         int gap = w->view == UI_VIEW_ROWS ? 0 : 2;
         canvas_round(c, x + gap, y + gap / 2, wide - 2 * gap, high - gap, w->view == UI_VIEW_ROWS ? 5 : 8,
-                     strong ? th->accent : th->pressed, 255);
+                     strong || (w->bare && focused) ? th->accent : th->pressed, w->bare && focused && !strong ? TINT : 255);
     }
     if (w->view == UI_VIEW_GRID) {
         int room = wide - 12, text = font_width(w->items[i], th->text_size);
@@ -88,15 +100,15 @@ static void draw_item(struct canvas *c, const struct ui_widget *w, int i, int x,
         write_text(c, x + (wide - text) / 2, y + 10 + BIG + 4, text + 1, 22, w->items[i], ink);
         return;
     }
-    int left = w->view == UI_VIEW_SIDE ? 12 : 8, note = w->notes && wide > 2 * NOTE_W ? NOTE_W : 0;
+    int left = w->view == UI_VIEW_SIDE ? 12 : 8, note = notes_room(w, wide);
     icon_draw(c, x + left, y + (high - SMALL) / 2, SMALL, w->icons[i]);
     write_text(c, x + left + SMALL + 9, y, wide - left - SMALL - 17 - note, high, w->items[i], ink);
-    if (note) write_notes(c, x + wide - note, y, high, w->notes[i], strong ? th->accent_ink : th->dim);
+    if (note) write_notes(c, x + wide - note, y, note, high, w->notes[i], strong ? th->accent_ink : th->dim);
 }
 
 void ui_icons_draw(struct canvas *c, const struct ui_widget *w, bool focused) {
     const struct theme *th = theme();
-    if (w->view != UI_VIEW_SIDE) {
+    if (w->view != UI_VIEW_SIDE && !w->bare) {
         canvas_round(c, w->x, w->y, w->w, w->h, 8, th->button, 255);
         canvas_round(c, w->x + 1, w->y + 1, w->w - 2, w->h - 2, 7, th->field, 255);
     }

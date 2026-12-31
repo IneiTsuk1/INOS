@@ -16,8 +16,8 @@ enum { NEW = 1, OPEN, SAVE, SAVE_AS, QUIT, UNDO, REDO, FIND };
 
 static struct ui ui;
 static struct ui_menu menus[] = {
-    { "File", { "New", "Open...", "Save", "Save as...", "Quit" }, { NEW, OPEN, SAVE, SAVE_AS, QUIT }, 5 },
-    { "Edit", { "Undo", "Redo", "Find and replace" }, { UNDO, REDO, FIND }, 3 },
+    { .title = "File", .items = { "New", "Open...", "Save", "Save as...", "Quit" }, .ids = { NEW, OPEN, SAVE, SAVE_AS, QUIT }, .count = 5 },
+    { .title = "Edit", .items = { "Undo", "Redo", "Find and replace" }, .ids = { UNDO, REDO, FIND }, .count = 3 },
 };
 static struct ui_widget area = UI_TEXTAREA_INIT, status = UI_LABEL_INIT("");
 static struct ui_widget find = UI_TEXTBOX_INIT, change = UI_TEXTBOX_INIT;

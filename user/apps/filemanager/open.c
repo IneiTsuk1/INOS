@@ -78,3 +78,22 @@ void size_text(char *out, size_t size, uint64_t bytes) {
     }
     snprintf(out, size, value < 9.95 ? "%.1f %s" : "%.0f %s", value, units[unit]);
 }
+
+void kind_text(char *out, size_t size, const char *name, const struct stat *st) {
+    static const struct { const char *end, *kind; } known[] = {
+        { ".txt", "Text file" }, { ".md", "Text file" }, { ".html", "Web page" }, { ".htm", "Web page" }, { ".bmp", "BMP picture" },
+        { ".png", "PNG picture" }, { ".wav", "WAV sound" }, { ".conf", "Settings file" }, { ".c", "C source" }, { ".h", "C header" },
+        { ".lua", "Lua script" }, { ".sh", "Shell script" }, { APP_PACKAGE, "App package" },
+    };
+    const char *base = strrchr(name, '/') ? strrchr(name, '/') + 1 : name, *dot = strrchr(base, '.');
+    snprintf(out, size, "%s", S_ISDIR(st->st_mode) ? "Folder" : !S_ISREG(st->st_mode) ? "Device" : st->st_mode & 0111 ? "Program" : "File");
+    if (!S_ISREG(st->st_mode) || dot == NULL || dot == base || dot[1] == '\0') return;
+    for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
+        if (strcasecmp(dot, known[i].end) != 0) continue;
+        snprintf(out, size, "%s", known[i].kind);
+        return;
+    }
+    if (strlen(dot) > 8) return;
+    int n = snprintf(out, size, "%s file", dot + 1);
+    for (int i = 0; i < n - 5; i++) out[i] = (char)toupper((unsigned char)out[i]);
+}
