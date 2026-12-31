@@ -22,6 +22,8 @@ kernel/drivers/console/font8x16_more.h:
 	python3 tools/bdf_to_c.py build/spleen-more.bdf $@ font8x16_more more
 	rm -f build/spleen-more.bdf
 
+DOWNLOADED_HEADERS := kernel/core/limine.h kernel/drivers/console/font8x16.h kernel/drivers/console/font8x16_more.h
+
 # DejaVu Sans, the desktop's smooth font (user/lib/ui/font.c), from its
 # authors' release.
 DEJAVU_URL := https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-sans-ttf-2.37.zip

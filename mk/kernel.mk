@@ -42,13 +42,11 @@ ASFLAGS := -f elf64 -g -F dwarf
 # C library's SHA-256, for the kernel too (modsig.c).
 OBJECTS := $(patsubst %,build/obj/%.o,$(KERNEL_SOURCES) user/lib/libc/sha256.c)
 
-# Objects depend on the Makefile too: a change of flags (such as -fPIE for
+# Objects depend on this file too: a change of flags (such as -fPIE for
 # KASLR) must not leave old objects behind that no longer link.
-build/obj/%.c.o: %.c $(KERNEL_HEADERS) user/lib/libc/sha256.h $(wildcard include/inos/*.h) Makefile mk/kernel.mk build/ubsan.flag | kernel/core/limine.h
+build/obj/%.c.o: %.c Makefile mk/kernel.mk build/ubsan.flag | $(DOWNLOADED_HEADERS) kernel/module/module_key.h kernel/module/module_abi.h
 	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-build/obj/kernel/drivers/console/font.c.o build/obj/kernel/drivers/console/console.c.o build/obj/kernel/drivers/graphics/gfx.c.o: kernel/drivers/console/font8x16.h
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
 build/demo_bugs.flag: FORCE
 	@mkdir -p build
@@ -84,7 +82,7 @@ kernel/module/module_key.h: $(KEYS)/module.key FORCE
 # get a number made of the headers and the flags, and it has to be the same.
 MODULE_CFLAGS := $(filter-out -g -fsanitize=% -fno-sanitize=%,$(CFLAGS)) \
                  -fno-asynchronous-unwind-tables -include kernel/module/module_hidden.h
-MODULE_HEADERS := $(sort $(filter-out kernel/module/module_key.h kernel/module/module_abi.h kernel/drivers/console/font8x16.h kernel/drivers/console/font8x16_more.h kernel/core/limine.h,$(KERNEL_HEADERS)) \
+MODULE_HEADERS := $(sort $(filter-out kernel/module/module_key.h kernel/module/module_abi.h $(DOWNLOADED_HEADERS),$(KERNEL_HEADERS)) \
                   $(wildcard include/inos/*.h))
 kernel/module/module_abi.h: $(MODULE_HEADERS) Makefile mk/kernel.mk FORCE
 	@mkdir -p build
@@ -92,21 +90,18 @@ kernel/module/module_abi.h: $(MODULE_HEADERS) Makefile mk/kernel.mk FORCE
 	printf '/* Made by the Makefile from the kernel headers and flags (module.h). */\n#pragma once\n#define MODULE_ABI "inos-%s"\n' $$abi > build/module_abi.h
 	@cmp -s build/module_abi.h $@ || cp build/module_abi.h $@
 
-build/obj/kernel/module/module.c.o build/obj/kernel/module/kexports.c.o build/obj/kernel/fs/devfs/procfs.c.o build/obj/kernel/syscall/sys_security.c.o build/obj/kernel/core/main.c.o: kernel/module/module_abi.h
-build/obj/kernel/module/modsig.c.o: kernel/module/module_key.h
-
 # modules/NAME.c becomes /lib/modules/NAME.ko, and tests/modules/ is for moduletest.
 MODULES := $(patsubst modules/%.c,build/modules/%.ko,$(wildcard modules/*.c))
 TEST_MODULES := $(patsubst tests/modules/%.c,build/modules/tests/%.ko,$(wildcard tests/modules/*.c)) \
                 build/modules/tests/otherkey.ko
 
-build/modules/%.o: modules/%.c $(MODULE_HEADERS) kernel/module/module_abi.h Makefile mk/kernel.mk
+build/modules/%.o: modules/%.c Makefile mk/kernel.mk | $(DOWNLOADED_HEADERS) kernel/module/module_abi.h
 	@mkdir -p $(dir $@)
-	$(CC) $(MODULE_CFLAGS) -c $< -o $@
+	$(CC) $(MODULE_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-build/modules/tests/%.o: tests/modules/%.c $(MODULE_HEADERS) kernel/module/module_abi.h Makefile mk/kernel.mk
+build/modules/tests/%.o: tests/modules/%.c Makefile mk/kernel.mk | $(DOWNLOADED_HEADERS) kernel/module/module_abi.h
 	@mkdir -p $(dir $@)
-	$(CC) $(MODULE_CFLAGS) -c $< -o $@
+	$(CC) $(MODULE_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
 # (kernel/module/module_key.h changes when the key is another one.)
 build/modules/%.ko: build/modules/%.o kernel/module/module_key.h tools/sign_module.py
@@ -117,8 +112,6 @@ build/modules/tests/otherkey.ko: build/modules/uuid.o tools/sign_module.py
 	@mkdir -p $(dir $@)
 	rm -rf build/other-keys && tools/make_keys.sh build/other-keys module
 	tools/sign_module.py sign build/other-keys/module.key $< $@
-
-.SECONDARY: $(MODULES:.ko=.o) $(TEST_MODULES:.ko=.o)
 
 build/obj/%.asm.o: %.asm Makefile mk/kernel.mk
 	@mkdir -p $(@D)

@@ -23,37 +23,37 @@ UNIT_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DINOS_UNIT_TEST -Itests/unit -Ii
                -fsanitize=address,undefined -fno-sanitize-recover=undefined
 UNIT_KERNEL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,$(UNIT_KERNEL) kernel_stubs test_kernel_text test_partition test_fat_names test_rights test_usercopy test_rsa test_reserve test_log test_mix test_random test_driver test_cpupower test_aes test_intel_gpu intel_3d)
 UNIT_LIBC_OBJECTS := $(patsubst %,build/unit/libc/%.o,$(UNIT_LIBC) test_libc test_url)
-UNIT_HEADERS := $(wildcard tests/unit/*.h user/lib/*/*.h user/lib/libc/sys/*.h include/inos/*.h) $(KERNEL_HEADERS) Makefile mk/checks.mk
+UNIT_MK := Makefile mk/checks.mk | $(DOWNLOADED_HEADERS)
 
 # $(call unit_kernel,DIRECTORY): how the kernel's files in it are built for this computer.
 define unit_kernel
-build/unit/kernel/%.o: $(1)/%.c $$(UNIT_HEADERS)
+build/unit/kernel/%.o: $(1)/%.c $(UNIT_MK)
 	@mkdir -p $$(dir $$@)
-	$$(CC) $$(UNIT_CFLAGS) -ffreestanding $$(KERNEL_INCLUDES) -c $$< -o $$@
+	$$(CC) $$(UNIT_CFLAGS) -ffreestanding $$(KERNEL_INCLUDES) $$(DEPFLAGS) -c $$< -o $$@
 
 endef
 $(foreach d,$(KERNEL_DIRS),$(eval $(call unit_kernel,$(d))))
 
-build/unit/kernel/%.o: tests/unit/%.c kernel/fs/fat/fat.c $(UNIT_HEADERS)
+build/unit/kernel/%.o: tests/unit/%.c $(UNIT_MK)
 	@mkdir -p $(dir $@)
-	$(CC) $(UNIT_CFLAGS) -ffreestanding $(KERNEL_INCLUDES) -c $< -o $@
+	$(CC) $(UNIT_CFLAGS) -ffreestanding $(KERNEL_INCLUDES) $(DEPFLAGS) -c $< -o $@
 
 # $(call unit_lib,DIRECTORY): the same for the programs' library.
 define unit_lib
-build/unit/libc/%.o: $(1)/%.c $$(UNIT_HEADERS)
+build/unit/libc/%.o: $(1)/%.c $(UNIT_MK)
 	@mkdir -p $$(dir $$@)
-	$$(CC) $$(UNIT_CFLAGS) -ffreestanding -nostdlibinc $$(USER_INCLUDES) -c $$< -o $$@
+	$$(CC) $$(UNIT_CFLAGS) -ffreestanding -nostdlibinc $$(USER_INCLUDES) $$(DEPFLAGS) -c $$< -o $$@
 
 endef
 $(foreach d,$(USER_LIB_DIRS),$(eval $(call unit_lib,$(d))))
 
-build/unit/libc/%.o: tests/unit/%.c user/apps/browser/url.c user/apps/browser/url.h $(UNIT_HEADERS)
+build/unit/libc/%.o: tests/unit/%.c $(UNIT_MK)
 	@mkdir -p $(dir $@)
-	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc $(USER_INCLUDES) -c $< -o $@
+	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc $(USER_INCLUDES) $(DEPFLAGS) -c $< -o $@
 
-build/unit/unit.o: tests/unit/unit.c tests/unit/unit.h Makefile mk/checks.mk
+build/unit/unit.o: tests/unit/unit.c Makefile mk/checks.mk
 	@mkdir -p $(dir $@)
-	$(CC) -std=gnu11 -O1 -g -Wall -Wextra -c $< -o $@
+	$(CC) -std=gnu11 -O1 -g -Wall -Wextra $(DEPFLAGS) -c $< -o $@
 
 # $(call link_unit,OBJECTS,PROGRAM[,HOST-OBJECT]): what the objects define gets the prefix,
 # also where they use it; what is left over comes from the host. What no
@@ -80,13 +80,13 @@ unit: build/unit/test-kernel build/unit/test-libc
 # (tests/fstest.py). It mounts those, so it asks for root's rights with sudo.
 FSTOOL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,fstool ext4 ntfs exfat fsprobe path string)
 
-build/unit/kernel/fstool.o: tests/fs/fstool.c tests/fs/fstool.h kernel/arch/x86_64/platform/rtc.c $(UNIT_HEADERS)
+build/unit/kernel/fstool.o: tests/fs/fstool.c $(UNIT_MK)
 	@mkdir -p $(dir $@)
-	$(CC) $(UNIT_CFLAGS) -ffreestanding $(KERNEL_INCLUDES) -c $< -o $@
+	$(CC) $(UNIT_CFLAGS) -ffreestanding $(KERNEL_INCLUDES) $(DEPFLAGS) -c $< -o $@
 
-build/unit/fstool-host.o: tests/fs/host.c tests/fs/fstool.h Makefile mk/checks.mk
+build/unit/fstool-host.o: tests/fs/host.c Makefile mk/checks.mk
 	@mkdir -p $(dir $@)
-	$(CC) -std=gnu11 -O1 -g -Wall -Wextra -c $< -o $@
+	$(CC) -std=gnu11 -O1 -g -Wall -Wextra $(DEPFLAGS) -c $< -o $@
 
 build/unit/fstool: $(FSTOOL_OBJECTS) build/unit/fstool-host.o
 	$(call link_unit,$(FSTOOL_OBJECTS),$@,build/unit/fstool-host.o)
@@ -94,9 +94,9 @@ build/unit/fstool: $(FSTOOL_OBJECTS) build/unit/fstool-host.o
 LUKSTOOL_OBJECTS := $(patsubst %,build/unit/luks/%.o,tests/fs/lukstool user/commands/cryptdisk/luks user/commands/cryptdisk/hash \
                     user/commands/cryptdisk/argon2 user/commands/cryptdisk/json user/lib/system/mkext user/lib/libc/sha256 kernel/security/crypto/aes)
 
-build/unit/luks/%.o: %.c tests/fs/fstool.h kernel/security/crypto/aes.h $(wildcard user/commands/cryptdisk/*.h) $(UNIT_HEADERS)
+build/unit/luks/%.o: %.c $(UNIT_MK)
 	@mkdir -p $(dir $@)
-	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc $(USER_INCLUDES) -c $< -o $@
+	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc $(USER_INCLUDES) $(DEPFLAGS) -c $< -o $@
 
 build/unit/lukstool: $(LUKSTOOL_OBJECTS) build/unit/fstool-host.o
 	$(call link_unit,$(LUKSTOOL_OBJECTS),$@,build/unit/fstool-host.o)
