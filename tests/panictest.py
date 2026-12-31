@@ -27,8 +27,9 @@ KINDS = {
     "smash": [r"stack smashing detected", r"Thread: +\d+ \(smash\)", AT + r"smash\+"],
     "printing": [r"the kernel read 0xffffd80000000000", AT + r"print_format\+\w+\n  (" + AT + r"kvprint\+\w+\n  )?" + AT + r"kprintf\+"],
     "gs": [r"GS: +was broken \(0x0{12}1000\)", AT + r"panic_test\+"],
-    # Each other CPU panics too, or is stopped just before it does: both are right.
-    "all": [r"(?s)(CPU \d: stopped, thread [^\n]*\n(  0x[^\n]*\n)?  " + AT + r"panic_together\+.*){2}",
+    # Each other CPU panics too, or is stopped just before it does or as it begins to
+    # (its two lines are then begin and panic): all are right.
+    "all": [r"(?s)(CPU \d: stopped, thread [^\n]*\n(  0x[^\n]*\n)?  " + AT + r"panic(_together)?\+.*){2}",
             AT + r"panic_together\+\w+\n  " + AT + r"smp_call_poll\+"],
     "stuck": [r"CPU \d: stopped, thread \d+ \(stuck\)\n  " + AT + r"spin_thread\+"],
     "module": [r"the kernel wrote to 0xffffd80000000000", AT + r"module faulty, 0x\w+ into its code\n  " + AT + "(start_module|module_load)"],
