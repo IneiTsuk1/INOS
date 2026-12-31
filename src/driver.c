@@ -52,7 +52,7 @@ void device_quiet(struct device *d) {
 
 /* The driver is done with it: nothing that it was given stays in use. */
 static void take_back(struct device *d) {
-    pci_disable(&d->pci);
+    if (!(d->driver->needs & DRIVER_SCREEN)) pci_disable(&d->pci);
     device_interrupts_off(d);
     uint64_t kept = dma_release(d->guard, d->quiet);
     if (kept) {

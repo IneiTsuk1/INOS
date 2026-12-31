@@ -8,6 +8,7 @@
 #include "e1000e.h"
 #include "edu.h"
 #include "hda.h"
+#include "intel_gpu.h"
 #include "nvme.h"
 #include "usb.h"
 #include "virtio_blk.h"
@@ -16,6 +17,7 @@
 const struct driver *const driver_table[] = {
     &edu_driver,
     &virtio_gpu_driver,
+    &intel_gpu_driver,
     &e1000e_driver,
     &hda_driver,
     &ata_driver,                        /* "ata0", "ata1" */

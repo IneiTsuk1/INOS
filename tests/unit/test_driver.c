@@ -22,7 +22,7 @@ static const struct pci_device machine[] = {
 };
 #define MACHINE (int)(sizeof(machine) / sizeof(machine[0]))
 
-static uint32_t enabled[4];             /* PCI_..., by device number */
+static uint32_t enabled[SIMULATED_GPU + 1];            /* PCI_..., by device number */
 static int vectors[4];
 static long pages_out;                  /* taken from the page allocator, not given back */
 
@@ -37,7 +37,7 @@ void pci_enable(const struct pci_device *d, uint32_t what) { enabled[d->device] 
 void pci_disable(const struct pci_device *d) { enabled[d->device] &= ~PCI_BUS_MASTER; }
 void *pci_map_bar(const struct pci_device *d, int n, uint64_t offset, uint64_t size) {
     static uint8_t registers[64];
-    (void)d; (void)n;
+    if (d->device == SIMULATED_GPU) return simulated_bar(n, offset, size);
     return offset + size <= sizeof(registers) ? registers + offset : NULL;
 }
 int msi_enable(const struct pci_device *d, int wanted, msi_handler handler, void *const *contexts) {
@@ -48,9 +48,9 @@ void msi_disable(const struct pci_device *d) { vectors[d->device] = 0; }
 int msi_vectors(const struct pci_device *d) { return vectors[d->device]; }
 
 static uint64_t take(uint64_t pages) {
-    static _Alignas(4096) uint8_t memory[512 * PAGE_SIZE];     /* used once: the run is short */
+    static _Alignas(4096) uint8_t memory[8192 * PAGE_SIZE];     /* used once: the run is short */
     static uint64_t used;
-    if (used + pages > 512) return 0;
+    if (used + pages > 8192) return 0;
     used += pages;
     pages_out += (long)pages;
     return (uint64_t)memory + (used - pages) * PAGE_SIZE;

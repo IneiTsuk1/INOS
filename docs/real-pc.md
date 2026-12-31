@@ -29,6 +29,7 @@ All that was on the stick is lost. It needs 400 MB.
 | INOS | From the stick. Changes are kept |
 | INOS from memory | From a copy that Limine reads into memory. Changes are lost, and nothing is written to the root file system |
 | INOS (recovery mode) | The messages and root's shell on the whole screen |
+| INOS without the graphics driver | For a PC whose screen stays black when the login screen should come: the CPU draws on the firmware's screen (`nogpu`) |
 
 If inos cannot read the stick, the first entry goes on with the copy in memory too, and says so. The firmware
 could read the stick, or inos would not be running.

@@ -27,6 +27,8 @@ enum driver_class { DRIVER_DISK, DRIVER_NETWORK, DRIVER_SOUND, DRIVER_USB, DRIVE
 #define DRIVER_PORTS      (1u << 1)     /* I/O ports */
 #define DRIVER_DMA        (1u << 2)     /* the device reads and writes memory (dma.h) */
 #define DRIVER_INTERRUPTS (1u << 3)     /* device_interrupts */
+#define DRIVER_SCREEN     (1u << 4)     /* the firmware's screen comes from the device's own reading of
+                                           memory: it goes on reading when the driver gives it up */
 
 /* Which devices a driver is for. A list of these ends with one of all zeros. */
 #define MATCH_ANY 0xFFFF
