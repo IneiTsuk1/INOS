@@ -630,8 +630,10 @@ def test_graphics_card(args):
         listed = len(m.out)
         m.command("drivers", "virtio-gpu: 0 strikes")
         where = re.search(r"(\w\w:\w\w\.\w)  1af4:1050", m.out[listed:].decode(errors="replace")).group(1)
-        check("cut the card off", m.command("drivers cut " + where, "going on without the graphics card"), m)
+        cut = m.command("drivers cut " + where, "is cut off")
         time.sleep(1)
+        # From the log: another CPU says it, maybe in the middle of the shell's prompt.
+        check("cut the card off", cut and m.command("run logs", "going on without the graphics card"), m)
         check("the desktop still shows", size() == plain and bar() == before, m)
         m.command("desktop", "The desktop has ended.")
         m.command("desktop root", "root:")
