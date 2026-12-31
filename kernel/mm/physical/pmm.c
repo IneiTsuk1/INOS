@@ -24,7 +24,7 @@
    and an 8 KiB bitmap.
 
    Single pages, by far the most common request, go through a small cache
-   on each CPU first (like the slab magazines in heap.c): most pmm_alloc_page
+   on each CPU first (like the slab magazines in slab.c): most pmm_alloc_page
    and pmm_free_page calls touch only their own CPU's cache, and the shared
    lock is taken once per batch of pages.
 

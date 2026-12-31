@@ -6,8 +6,11 @@ kernel/shell/cmd_process.c: The right operand of '-' is a garbage value [core.Un
 # exfat_open takes only clusters of 512 bytes or more.
 kernel/fs/fat/exfat.c: Division by zero [core.DivideZero]
 # The heap always has a first block, so the last one is never NULL.
-kernel/mm/heap/heap.c: Access to field 'free' results in a dereference of a null pointer (loaded from variable 'last') [core.NullDereference]
-kernel/mm/heap/heap.c: Access to field 'next' results in a dereference of a null pointer (loaded from variable 'last') [core.NullDereference]
+kernel/mm/heap/firstfit.c: Access to field 'free' results in a dereference of a null pointer (loaded from variable 'last') [core.NullDereference]
+kernel/mm/heap/firstfit.c: Access to field 'next' results in a dereference of a null pointer (loaded from variable 'last') [core.NullDereference]
+# The first page of a class's list has no page before it, and every page on the
+# list has a free object.
+kernel/mm/heap/slab.c: Access to field 'next' results in a dereference of a null pointer (loaded from variable 'o') [core.NullDereference]
 # The threads are a ring, with no NULL in it; CPU numbers are not negative.
 kernel/process/thread.c: Access to field 'next' results in a dereference of a null pointer (loaded from variable 't') [core.NullDereference]
 kernel/process/thread.c: Right operand is negative in right shift [core.BitwiseShift]
