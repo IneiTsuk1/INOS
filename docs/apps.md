@@ -290,7 +290,8 @@ afternoon to a night with northern lights, and at the end there is a score. The 
 draws more frames on the way.
 
 - **It measures the processor, not the graphics card.** Programs have no way yet to have the card draw in 3D
-  ([graphics.md](graphics.md)), so the app has a renderer of its own, which uses every processor. How fast the desktop itself is drawn is something else: `gfx info` says that.
+  ([graphics.md](graphics.md)), so the app has a renderer of its own, which uses every
+  processor. For the desktop's own drawing, by the card or not, there is `windows bench` ([graphics.md](graphics.md#how-fast-is-it)).
 - **The score** is ten times the frames a second, on average. Only compare scores with the same quality, size and number of
   processors: the result says them, and how it was the last time with the same ones. "Slowest 1%" is how fast the slowest hundredth
   of the frames were: far below the average means that it stutters.
