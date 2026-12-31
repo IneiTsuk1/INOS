@@ -281,14 +281,14 @@ static void meddle(void) {
 }
 
 /* The display server's process, and its memory in KiB: from /proc/tasks. */
-static int desktop_process(long *memory) {
+static int process_named(const char *wanted, long *memory) {
     char line[200], name[64];
     int id, process, parent, user, found = -1;
     FILE *f = fopen("/proc/tasks", "r");
     while (f && fgets(line, sizeof(line), f)) {
         long kb;
         if (sscanf(line, "%d %d %d %d %*s %*d %*d %*u %ld %63s", &id, &process, &parent, &user, &kb, name) == 6 &&
-            id == process && strcmp(name, "desktop") == 0) {
+            id == process && strcmp(name, wanted) == 0) {
             found = id;
             *memory = kb;
         }
@@ -417,7 +417,7 @@ int main(int argc, char **argv) {
     printf("winstress: %d seconds, seed %lu\n", seconds, (unsigned long)state);
     int windows_before = window_count;
     round_of(1000);                             /* what it makes once and keeps is not lost */
-    int process = desktop_process(&memory);
+    int process = process_named("desktop", &memory);
     asked = unanswered = killed = 0;
     slowest = 0;
     round_of((uint64_t)seconds * 1000);
@@ -426,7 +426,12 @@ int main(int argc, char **argv) {
     check("the desktop answers all the time", unanswered == 0 && asked > 0 && slowest < SLOW_MS);
     check("an app gets no more than it may", !got_too_much);
     check("no window stays behind", settled(windows_before));
-    check("the desktop did not crash", process > 0 && desktop_process(&memory_after) == process);
+    check("the desktop did not crash", process > 0 && process_named("desktop", &memory_after) == process);
+    /* Every program waits for it, so it goes first; what it starts does not. */
+    long dock_memory;
+    int dock = process_named("dock", &dock_memory);
+    check("the desktop goes before the programs", process > 0 && getpriority(PRIO_PROCESS, process) < 0 &&
+          dock > 0 && getpriority(PRIO_PROCESS, dock) == 0);
     printf("winstress: the desktop's memory: %ld KiB before, %ld after\n", memory, memory_after);
     if (memory_after >= memory + LEAK_LIMIT_KB) {
         /* On a slow machine many windows can fade out at once, so that it needs
@@ -434,7 +439,7 @@ int main(int argc, char **argv) {
         memory = memory_after;
         round_of((uint64_t)seconds * 1000);
         check("again no window stays behind", settled(windows_before));
-        check("and the desktop did not crash", desktop_process(&memory_after) == process);
+        check("and the desktop did not crash", process_named("desktop", &memory_after) == process);
         printf("winstress: once more: %ld KiB before, %ld after\n", memory, memory_after);
     }
     check("and gave all memory back", memory_after < memory + LEAK_LIMIT_KB);
