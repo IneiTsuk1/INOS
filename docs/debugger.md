@@ -78,7 +78,7 @@ on.
 ### Who may
 
 A debugger can make a program do anything. So it must have every right of that program
-already (`may_watch` in `src/sys_trace.c`):
+already (`may_watch` in `kernel/syscall/sys_trace.c`):
 
 - the same user and group, real and effective, or root with all of its capabilities;
 - no right given up with `deny` that the program still has, and no capability missing;
@@ -98,7 +98,7 @@ started cannot be watched, because `waitpid` could not tell about them.
 
 ## In the kernel
 
-`src/sys_trace.c` is the call: rights, breakpoints and access to memory. `kernel/process/trace.c` is what
+`kernel/syscall/sys_trace.c` is the call: rights, breakpoints and access to memory. `kernel/process/trace.c` is what
 the watched program does itself: it reports an event, stops, and goes on. An `int3` or a single
 step in a program reaches it through `kernel/arch/x86_64/interrupts/idt.c`, a signal through `kernel/process/signal.c`, and a new
 program through `kernel/process/user.c`. A thread that stops is on its way back to its own code, so it

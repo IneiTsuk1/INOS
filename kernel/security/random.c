@@ -1,5 +1,5 @@
 #include "random.h"
-#include "../user/lib/sha256.h"
+#include "../../user/lib/sha256.h"
 #include "chacha.h"
 #include "cpu.h"
 #include "cpu_features.h"

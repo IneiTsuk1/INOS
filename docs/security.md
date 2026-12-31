@@ -11,7 +11,7 @@ switch, and kernel address space layout randomisation (KASLR). And
 
 Every process has a real and an effective user id and group id. A file
 has an owner, a group and a mode: `rwx` bits for the owner, the group and
-everyone else, plus set-user-id, set-group-id and sticky. `src/perm.c`
+everyone else, plus set-user-id, set-group-id and sticky. `kernel/security/perm.c`
 holds the rules, and the system calls apply them:
 
 - To open a file, its mode must allow reading or writing (or both) for
@@ -162,7 +162,7 @@ the one capability (`CAP_` in `include/inos/abi.h`) that the action needs.
 `CAP_FILES` and `CAP_USERS` are each worth nearly all of root: who can change every file can change
 `/bin/su`, and who can become anyone can become root. Give them away only if you must.
 
-`src/caps.c` works out what a process has, `src/perm.c` applies it to files, and system call 118
+`kernel/security/caps.c` works out what a process has, `kernel/security/perm.c` applies it to files, and system call 118
 (`capabilities`) changes it.
 
 ### Who has less
@@ -290,7 +290,7 @@ is. Programs cannot learn it.
 
 ## Random numbers
 
-`src/random.c` makes every random number of the kernel and of programs (`getrandom`): addresses, stack canaries,
+`kernel/security/random.c` makes every random number of the kernel and of programs (`getrandom`): addresses, stack canaries,
 port numbers, password salts, and the keys of `https` ([tls.md](tls.md)).
 
 - **How:** ChaCha20 with a secret key of 32 bytes. Each request also replaces the key, so that who reads

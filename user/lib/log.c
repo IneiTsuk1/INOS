@@ -3,7 +3,7 @@
 #include "sys/syscall.h"
 
 #define NOBODY     65534
-#define FIRST_USER 1000                 /* as in the kernel's src/sys_log.c */
+#define FIRST_USER 1000                 /* as in the kernel's kernel/syscall/sys_log.c */
 
 static const char *const level_names[] = { "debug", "info", "warning", "error" };
 

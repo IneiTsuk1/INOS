@@ -36,7 +36,7 @@ def numbers():
 
 def answered():
     """{ "SYS_READ": ("sys_read", "read"), ... } from the kernel's table."""
-    text = read("src/syscall.c")
+    text = read("kernel/syscall/syscall.c")
     found = {n: (fn, name) for n, fn, name in
              re.findall(r"^\s+CALL\w*\((SYS_\w+), (\w+), \"(\w+)\"\)", text, flags=re.M)}
     return {**found, **DISPATCHER}
@@ -44,7 +44,7 @@ def answered():
 
 def functions():
     """{ "sys_read": (file, how many arguments it looks at) }"""
-    found = {"syscall_dispatch": ("src/syscall.c", 0)}
+    found = {"syscall_dispatch": ("kernel/syscall/syscall.c", 0)}
     for path in sorted(glob.glob("src/*.c") + glob.glob("kernel/**/*.c", recursive=True)):
         for m in re.finditer(FUNCTION, read(path), flags=re.S | re.M):
             used = [int(n) for n in re.findall(r"\bARG(\d)\b", m[2])]
@@ -76,7 +76,7 @@ def documented():
 def table(nr, calls, where, docs):
     lines = ["# System calls by number", "",
              "Made by `tools/syscall_docs.py` from `include/inos/syscalls.h`, the table in",
-             "`src/syscall.c` and [syscalls.md](syscalls.md), which says what each one does.",
+             "`kernel/syscall/syscall.c` and [syscalls.md](syscalls.md), which says what each one does.",
              "Do not edit it: run `make syscall-docs` after a change. `make check-docs`, and so",
              "GitHub Actions, fails when it is out of date.", "",
              "| # | Name in the header | Call | Arguments | Kernel function | In | Status |",

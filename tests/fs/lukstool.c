@@ -3,7 +3,7 @@
 #include "libc.h"
 #include "mkext.h"
 #include "../../user/cryptdisk/luks.h"
-#include "../../src/aes.h"
+#include "../../kernel/security/crypto/aes.h"
 #include "fstool.h"
 
 static uint8_t *image;

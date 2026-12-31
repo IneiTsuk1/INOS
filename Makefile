@@ -93,7 +93,7 @@ build/demo_bugs.flag: FORCE
 	@mkdir -p build
 	@echo $(DEMO_BUGS) | cmp -s - $@ || echo $(DEMO_BUGS) > $@
 
-build/obj/src/syscall.c.o: build/demo_bugs.flag
+build/obj/kernel/syscall/syscall.c.o: build/demo_bugs.flag
 
 # The same for the UBSan kernel, which every object is part of.
 build/ubsan.flag: FORCE
@@ -131,7 +131,7 @@ kernel/module/module_abi.h: $(MODULE_HEADERS) Makefile FORCE
 	printf '/* Made by the Makefile from the kernel headers and flags (module.h). */\n#pragma once\n#define MODULE_ABI "inos-%s"\n' $$abi > build/module_abi.h
 	@cmp -s build/module_abi.h $@ || cp build/module_abi.h $@
 
-build/obj/kernel/module/module.c.o build/obj/kernel/module/kexports.c.o build/obj/src/procfs.c.o build/obj/src/sys_security.c.o build/obj/kernel/core/main.c.o: kernel/module/module_abi.h
+build/obj/kernel/module/module.c.o build/obj/kernel/module/kexports.c.o build/obj/src/procfs.c.o build/obj/kernel/syscall/sys_security.c.o build/obj/kernel/core/main.c.o: kernel/module/module_abi.h
 build/obj/kernel/module/modsig.c.o: kernel/module/module_key.h
 
 # modules/NAME.c becomes /lib/modules/NAME.ko, and tests/modules/ is for moduletest.
@@ -383,7 +383,7 @@ user/build/shared/lib/%.o: user/lib/%.c $(USER_HEADERS) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(SHARED_CFLAGS) -c $< -o $@
 
-user/build/shared/lib/rsa.o: src/rsa.c src/rsa.h $(USER_HEADERS) Makefile
+user/build/shared/lib/rsa.o: kernel/security/crypto/rsa.c kernel/security/crypto/rsa.h $(USER_HEADERS) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(SHARED_CFLAGS) -c $< -o $@
 
@@ -439,11 +439,11 @@ user/build/lib/%.o: user/lib/%.c $(USER_HEADERS) Makefile
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 # The kernel's RSA, for programs too (user/lib/appsign.c).
-user/build/lib/rsa.o: src/rsa.c src/rsa.h $(USER_HEADERS) Makefile
+user/build/lib/rsa.o: kernel/security/crypto/rsa.c kernel/security/crypto/rsa.h $(USER_HEADERS) Makefile
 	@mkdir -p user/build/lib
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/build/cryptdisk/aes.o: src/aes.c src/aes.h Makefile
+user/build/cryptdisk/aes.o: kernel/security/crypto/aes.c kernel/security/crypto/aes.h Makefile
 	@mkdir -p user/build/cryptdisk
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
@@ -458,7 +458,7 @@ user/build/debug/%.o: user/debug/%.c user/debug/debug.h $(USER_HEADERS) Makefile
 	@mkdir -p user/build/debug
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/build/cryptdisk/%.o: user/cryptdisk/%.c $(wildcard user/cryptdisk/*.h) src/aes.h $(USER_HEADERS) Makefile
+user/build/cryptdisk/%.o: user/cryptdisk/%.c $(wildcard user/cryptdisk/*.h) kernel/security/crypto/aes.h $(USER_HEADERS) Makefile
 	@mkdir -p user/build/cryptdisk
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
@@ -915,7 +915,7 @@ check-docs:
 	python3 tools/syscall_docs.py check
 	python3 tools/abi.py check
 
-# Record what is new in the system call ABI (docs/abi.md), in src/abi_check.c.
+# Record what is new in the system call ABI (docs/abi.md), in kernel/syscall/abi_check.c.
 abi:
 	python3 tools/abi.py
 
@@ -996,7 +996,7 @@ build/unit/fstool: $(FSTOOL_OBJECTS) build/unit/fstool-host.o
 LUKSTOOL_OBJECTS := $(patsubst %,build/unit/luks/%.o,tests/fs/lukstool user/cryptdisk/luks user/cryptdisk/hash \
                     user/cryptdisk/argon2 user/cryptdisk/json user/lib/mkext user/lib/sha256 src/aes)
 
-build/unit/luks/%.o: %.c tests/fs/fstool.h src/aes.h $(wildcard user/cryptdisk/*.h) $(UNIT_HEADERS)
+build/unit/luks/%.o: %.c tests/fs/fstool.h kernel/security/crypto/aes.h $(wildcard user/cryptdisk/*.h) $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(UNIT_CFLAGS) -ffreestanding -nostdlibinc -Iuser -Iuser/lib -c $< -o $@
 

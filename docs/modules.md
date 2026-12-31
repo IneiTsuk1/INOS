@@ -78,7 +78,7 @@ through the direct map of all RAM either ([memory.md](memory.md)).
 
 A `.ko` is the compiler's ELF file, a signature, and a trailer of 16 bytes
 (`struct modsig_trailer`). The signature is RSA-3072 with SHA-256 (PKCS #1
-v1.5), over the ELF file and the trailer. `src/rsa.c` checks it by making the only
+v1.5), over the ELF file and the trailer. `kernel/security/crypto/rsa.c` checks it by making the only
 padding that is right and comparing all of it. `make unit` tests that with
 OpenSSL's signatures, and with forged ones.
 
