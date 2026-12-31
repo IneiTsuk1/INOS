@@ -1,13 +1,23 @@
 /* The shell's commands about memory: what every page is used for, what each
-   part of the address space may be, and the kernel's stacks. */
+   part of the address space may be, the kernel's stacks and heap, and swap. */
+#include "shell.h"
+#include "heap.h"
+#include "heapdebug.h"
+#include "inos/errno.h"
 #include "kstack.h"
+#include "ksyms.h"
 #include "mapping.h"
 #include "memory.h"
+#include "mmap.h"
+#include "path.h"
 #include "pmm.h"
 #include "print.h"
-#include "shell.h"
+#include "shm.h"
 #include "string.h"
+#include "swap.h"
 #include "thread.h"
+#include "timer.h"
+#include "tlb.h"
 #include "user.h"
 #include "vmm.h"
 
@@ -226,9 +236,228 @@ static void cmd_stacks(int argc, char **argv) {
             deepest, KSTACK_SIZE, name);
 }
 
+static void cmd_mem(int argc, char **argv) {
+    (void)argc; (void)argv;
+    uint64_t mapped, returned;
+    heap_stats(&mapped, &returned);
+    kprintf("%lu KiB of RAM free\n", pmm_free_frames() * 4);
+    kprintf("Heap: %lu KiB mapped, %lu pages given back, %lu TLB shootdowns\n",
+            mapped / 1024, returned, tlb_shootdown_count());
+    uint64_t areas, pages, whole;
+    vmalloc_stats(&areas, &pages, &whole);
+    kprintf("Big allocations: %lu single pages, %lu vmalloc areas of %lu pages in all\n",
+            whole, areas, pages);
+    if (swap_enabled()) {
+        struct swap_stats s;
+        swap_get_stats(&s);
+        kprintf("Swap: %lu of %lu KiB in use (%s)\n", s.used * 4, s.slots * 4, swap_path());
+    }
+}
+
+/* swapon [PATH [MiB]]: swap to a file (made, or grown, to MiB: 16 if not
+   given), or show how swap is doing. */
+static void cmd_swapon(int argc, char **argv) {
+    if (argc == 1) {
+        if (!swap_enabled()) {
+            kprintf("Swap is off. Turn it on with: swapon PATH [MiB]\n");
+            return;
+        }
+        struct swap_stats s;
+        swap_get_stats(&s);
+        kprintf("Swap file %s: %lu of %lu pages in use\n", swap_path(), s.used, s.slots);
+        kprintf("  %lu pages written out, %lu read back, %lu writes failed (full); "
+                "%lu times memory ran low\n", s.outs, s.ins, s.failed, vm_reclaim_runs());
+        return;
+    }
+    uint32_t mib = 16;
+    char path[PATH_MAX];
+    if (argc > 3 || (argc == 3 && !shell_parse_number(argv[2], &mib)) || !shell_path(argv[1], path)) {
+        shell_usage(argv[0]);
+        return;
+    }
+    int error = swap_enable(path, mib);
+    if (error == -EBUSY) shell_error("swapon: swap is on already (%s)\n", swap_path());
+    else if (error) shell_error("swapon: cannot use %s (error %d)\n", path, -error);
+    else kprintf("Swapping to %s: %u MiB\n", path, mib);
+}
+
+/* The heap demo (step 38): a big allocation makes the heap grow; freeing
+   it makes the heap shrink, which needs a TLB shootdown. */
+static void cmd_heapdemo(int argc, char **argv) {
+    (void)argc; (void)argv;
+    char *big = kmalloc(2 * 1024 * 1024);
+    if (big == NULL) {
+        shell_error("heapdemo: out of memory\n");
+        return;
+    }
+    memset(big, 1, 2 * 1024 * 1024);
+    cmd_mem(0, NULL);
+    kfree(big);
+    kprintf("Freed 2 MiB.\n");
+    cmd_mem(0, NULL);
+}
+
+/* tlb: what the TLB code has done (step 44). */
+static void cmd_tlb(int argc, char **argv) {
+    if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    tlb_stats();
+    kprintf("Kernel TLB shootdowns (step 38): %lu\n", tlb_shootdown_count());
+}
+
+/* loader [lazy|eager]: read programs' pages as they are touched (lazy,
+   the default), or all of them when they start (eager), to compare. */
+static void cmd_loader(int argc, char **argv) {
+    if (argc == 2 && (strcmp(argv[1], "lazy") == 0 || strcmp(argv[1], "eager") == 0)) {
+        vm_set_lazy_loading(argv[1][0] == 'l');
+    } else if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    kprintf("Programs are loaded %s.\n", vm_lazy_loading()
+            ? "lazily: each page is read from the file when first touched"
+            : "eagerly: every page is read when the program starts");
+}
+
+/* hugepages [never|madvise|always]: when programs' anonymous memory may
+   use 2 MiB pages (madvise: only where they ask, the default). */
+static void cmd_hugepages(int argc, char **argv) {
+    static const char *names[] = { "never", "madvise", "always" };
+    if (argc == 2) {
+        int mode = -1;
+        for (int i = 0; i < 3; i++) if (strcmp(argv[1], names[i]) == 0) mode = i;
+        if (mode < 0) {
+            shell_usage(argv[0]);
+            return;
+        }
+        vm_set_huge_mode((enum huge_mode)mode);
+    } else if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    static const char *what[] = {
+        "never: programs get 4 KiB pages only",
+        "madvise: 2 MiB pages where a program asks (MAP_HUGETLB, MADV_HUGEPAGE)",
+        "always: 2 MiB pages wherever a whole 2 MiB of anonymous memory is touched",
+    };
+    kprintf("Huge pages: %s\n", what[vm_huge_mode()]);
+}
+
+/* shm: the shared memory objects, and files mapped MAP_SHARED. */
+static void cmd_shm(int argc, char **argv) {
+    (void)argc; (void)argv;
+    shm_list();
+}
+
+/* slabs [on|off]: list the slab caches, or switch them. */
+static void cmd_slabs(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "flush") == 0) {
+        slab_flush();
+        kprintf("Every CPU's spare objects went back; empty pages went back to the PMM.\n");
+        return;
+    }
+    if (argc == 2 && (strcmp(argv[1], "on") == 0 || strcmp(argv[1], "off") == 0)) {
+        slab_enable(argv[1][1] == 'n');
+        kprintf("Slab caches %s.\n", argv[1]);
+        return;
+    }
+    if (argc != 1) {
+        shell_usage(argv[0]);
+        return;
+    }
+    slab_list();
+}
+
+#define HEAP_SITES 256
+
+/* `heap mark` notes the number the next allocation gets: `heap leaks` lists
+   those from then on that are still there. */
+static uint64_t heap_mark;
+
+static void heap_show(void) {
+    kprintf("Heap errors found: %lu\n", heap_error_count());
+    kprintf("First-fit heap: %lu requests since boot%s\n", heap_alloc_count(),
+            slab_enabled() ? " (the slab caches and vmalloc serve kmalloc)" : "");
+    if (!heapdebug_on) {
+        kprintf("Debug mode: off (boot with heapdebug on the kernel's command line)\n");
+        return;
+    }
+    struct heapdebug_stats s;
+    heapdebug_get_stats(&s);
+    kprintf("Debug mode: on, %lu KiB of records\n", s.record_pages * 4);
+    kprintf("  In use:     %lu allocations, %lu KiB (at most %lu KiB)\n", s.live,
+            s.live_bytes / 1024, s.peak_bytes / 1024);
+    kprintf("  Since boot: %lu allocations\n", s.made);
+    kprintf("  Quarantine: %lu freed objects, %lu KiB\n", s.quarantined, s.quarantined_bytes / 1024);
+}
+
+/* Who made the allocations from number `since` on that are still there. */
+static void heap_show_sites(uint64_t since, int most) {
+    /* Not from kmalloc: it would be in its own list. */
+    static struct heap_site sites[HEAP_SITES];
+    static struct mutex sites_mutex;
+    mutex_lock(&sites_mutex);
+    int n = heapdebug_sites(since, sites, HEAP_SITES);
+    kprintf("   count       bytes  oldest  allocated by\n");
+    for (int i = 0; i < n && i < most; i++) {
+        uint64_t offset;
+        const char *name = ksyms_lookup(sites[i].caller - 1, NULL, &offset);
+        kprintf("  %6lu  %10lu  %5lus  %s+0x%lx\n", sites[i].count, sites[i].bytes,
+                (timer_ticks() - sites[i].oldest_tick) / 100, name ? name : "?",
+                name ? offset + 1 : sites[i].caller);
+    }
+    if (n > most) kprintf("  ... and %d more places\n", n - most);
+    mutex_unlock(&sites_mutex);
+}
+
+static void cmd_heap(int argc, char **argv) {
+    const char *what = argc > 1 ? argv[1] : "";
+    int most = 20;
+    uint64_t address;
+    if (argc == 1) {
+        heap_show();
+    } else if (argc == 2 && strcmp(what, "check") == 0) {
+        uint64_t errors = heap_check();
+        if (errors) shell_error("heap: %lu new errors\n", errors);
+        else kprintf("The heap is whole%s.\n", heapdebug_on ? ", canaries and quarantine too" : "");
+    } else if (argc == 2 && strcmp(what, "test") == 0) {
+        if (!heap_selftest()) shell_error("heap: a mistake was not found\n");
+    } else if (strcmp(what, "top") != 0 && strcmp(what, "mark") != 0 &&
+               strcmp(what, "leaks") != 0 && strcmp(what, "info") != 0) {
+        shell_usage(argv[0]);
+    } else if (!heapdebug_on) {
+        shell_error("heap: %s needs the debug mode: boot with heapdebug\n", what);
+    } else if (strcmp(what, "top") == 0 && (argc == 2 ||
+               (argc == 3 && shell_parse_int(argv[2], &most) && most > 0))) {
+        heap_show_sites(0, most);
+    } else if (argc == 2 && strcmp(what, "mark") == 0) {
+        struct heapdebug_stats s;
+        heapdebug_get_stats(&s);
+        heap_mark = s.made;
+        kprintf("Marked. heap leaks shows what is allocated from now on and not freed.\n");
+    } else if (argc == 2 && strcmp(what, "leaks") == 0) {
+        heap_show_sites(heap_mark, HEAP_SITES);
+    } else if (argc == 3 && strcmp(what, "info") == 0 && shell_parse_address(argv[2], &address)) {
+        if (!heapdebug_describe(address)) shell_error("heap: nothing is known of %p\n", (void *)address);
+    } else {
+        shell_usage(argv[0]);
+    }
+}
+
 const struct command memory_commands[] = {
     { "pmm",   "pmm [owners|test]",  "the page allocator: its free blocks by size, or what every page is used for", NEEDS_NOTHING, cmd_pmm },
     { "mappings", "mappings [check|test]", "what each part of the address space may be; check that every page keeps to it", NEEDS_NOTHING, cmd_mappings },
     { "stacks", "stacks",            "the kernel's stacks, and how much of each was ever used", NEEDS_NOTHING, cmd_stacks },
+    { "mem",    "mem",               "how much RAM is free",                     NEEDS_NOTHING, cmd_mem },
+    { "heapdemo", "heapdemo",        "grow and shrink the heap",                 NEEDS_NOTHING, cmd_heapdemo },
+    { "swapon", "swapon [PATH [MiB]]", "swap to a file when RAM runs low, or show how swap is doing", NEEDS_NOTHING, cmd_swapon },
+    { "tlb",    "tlb",               "show PCID and TLB flush counts",           NEEDS_NOTHING, cmd_tlb },
+    { "shm",    "shm",               "list shared memory objects and shared file mappings", NEEDS_NOTHING, cmd_shm },
+    { "hugepages", "hugepages [never|madvise|always]", "when programs get 2 MiB pages", NEEDS_NOTHING, cmd_hugepages },
+    { "loader", "loader [lazy|eager]", "load programs page by page as they run, or all at once", NEEDS_NOTHING, cmd_loader },
+    { "slabs", "slabs [on|off|flush]", "list the kmalloc slab caches, switch them, or flush them", NEEDS_NOTHING, cmd_slabs },
+    { "heap",  "heap [check|top [N]|mark|leaks|info ADDRESS|test]", "find misuse of the kernel heap, and who holds its memory", NEEDS_NOTHING, cmd_heap },
     { NULL, NULL, NULL, NEEDS_NOTHING, NULL },
 };
