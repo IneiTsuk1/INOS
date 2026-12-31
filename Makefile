@@ -982,7 +982,7 @@ unit: build/unit/test-kernel build/unit/test-libc
 # (tests/fstest.py). It mounts those, so it asks for root's rights with sudo.
 FSTOOL_OBJECTS := $(patsubst %,build/unit/kernel/%.o,fstool ext4 ntfs exfat fsprobe path string)
 
-build/unit/kernel/fstool.o: tests/fs/fstool.c tests/fs/fstool.h src/rtc.c $(UNIT_HEADERS)
+build/unit/kernel/fstool.o: tests/fs/fstool.c tests/fs/fstool.h kernel/arch/x86_64/platform/rtc.c $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(UNIT_CFLAGS) -ffreestanding $(KERNEL_INCLUDES) -c $< -o $@
 

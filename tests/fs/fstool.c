@@ -14,7 +14,7 @@
 #include "fstool.h"
 /* The dates are the kernel's; the clock is this computer's. */
 #define rtc_read read_the_chip
-#include "../../src/rtc.c"
+#include "../../kernel/arch/x86_64/platform/rtc.c"
 #undef rtc_read
 
 /* ---- What the drivers call ---------------------------------------------------- */

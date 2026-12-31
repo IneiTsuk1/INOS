@@ -7,7 +7,7 @@ it. The review items it covers are 1, 11 and 66 to 70.
 ## Floating point in programs (item 66)
 
 The kernel is built with `-mno-sse`, so the x87, SSE and AVX registers belong to
-user programs only. `src/fpu.c` keeps them per thread:
+user programs only. `kernel/arch/x86_64/cpu/fpu.c` keeps them per thread:
 
 - Every CPU sets `CR4.OSFXSR` and `CR4.OSXMMEXCPT`, clears `CR0.EM` and
   sets `CR0.MP` and `CR0.NE` (`fpu_init_cpu`, from `main` and `ap_main`).

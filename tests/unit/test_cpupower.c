@@ -1,4 +1,4 @@
-/* How the CPUs' speed is set (src/cpupower.c), on CPUs made of paper: a few
+/* How the CPUs' speed is set (kernel/arch/x86_64/cpu/cpupower.c), on CPUs made of paper: a few
    registers each, and everything else faults. */
 #include "unit.h"
 #include "cpupower.h"

@@ -7,7 +7,7 @@ arithmetic (`tests/unit/test_cpupower.c`), and that a register that is not there
 
 ## How fast the CPUs run
 
-`src/cpupower.c`. A CPU that runs faster takes more power for the same work. There are three ways to set it, and
+`kernel/arch/x86_64/cpu/cpupower.c`. A CPU that runs faster takes more power for the same work. There are three ways to set it, and
 `cpupower_find` takes the first that fits:
 
 | `method` | Which CPUs | Who chooses |
@@ -30,7 +30,7 @@ speed of each CPU where it counts that (`MPERF` and `APERF`).
 
 - **In a virtual machine nothing is changed**: the host decides, and many do not have the registers.
 - **`nocpupower`** on the kernel's command line leaves everything as the firmware set it.
-- **A register may not be there**, whatever CPUID said. `msr_read_try` and `msr_write_try` (`src/msr.asm`) then give
+- **A register may not be there**, whatever CPUID said. `msr_read_try` and `msr_write_try` (`kernel/arch/x86_64/cpu/msr.asm`) then give
   false, and there is no panic: the handler of the general protection fault knows these two instructions.
 - **The voltage** is the CPU's own business in all three. inos never sets one, nor a speed that the CPU does not list.
 

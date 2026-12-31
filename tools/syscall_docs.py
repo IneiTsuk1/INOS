@@ -103,7 +103,7 @@ def user_pointers():
         text = re.sub(r"/\*.*?\*/", blank, read(path), flags=re.S)
         text = re.sub(r"^#ifdef INOS_DEMO_BUGS$.*?^#endif", blank, text, flags=re.S | re.M)
         line = lambda at: "%s:%d: " % (path, text.count("\n", 0, at) + 1)
-        if path not in ("src/usercopy.c", "src/protect.h"):
+        if path not in ("src/usercopy.c", "kernel/arch/x86_64/cpu/protect.h"):
             for m in re.finditer(r"\buser_access_begin\b|\bstac\b", text):
                 wrong.append(line(m.start()) + "only src/usercopy.c may open user memory")
         for f in re.finditer(r"^(?:static )?\w[\w ]*\*?\w+\(struct interrupt_frame \*\w+\) \{(.*?)(?:\}$|^\})", text,

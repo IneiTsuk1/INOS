@@ -100,7 +100,7 @@ started cannot be watched, because `waitpid` could not tell about them.
 
 `src/sys_trace.c` is the call: rights, breakpoints and access to memory. `src/trace.c` is what
 the watched program does itself: it reports an event, stops, and goes on. An `int3` or a single
-step in a program reaches it through `src/idt.c`, a signal through `src/signal.c`, and a new
+step in a program reaches it through `kernel/arch/x86_64/interrupts/idt.c`, a signal through `src/signal.c`, and a new
 program through `src/user.c`. A thread that stops is on its way back to its own code, so it
 holds no lock.
 
