@@ -5,6 +5,7 @@
    two apps, and the power is cut meanwhile. After that it looks: are both old or
    both new? */
 #include "libc.h"
+#include "check.h"
 #include "apps.h"
 #include "catalogue.h"
 #include "files.h"
@@ -14,14 +15,6 @@
 #define CHANGE APPS_DIR "/.change"
 #define BEGUN  "/tests/packages/begun"
 #define KEY    APPSIGN_KEYS "/test" APPSIGN_KEY_END
-
-static int passed, failed;
-
-static void check(bool ok, const char *what) {
-    printf("  %s  %s\n", ok ? "ok    " : "FAILED", what);
-    if (ok) passed++;
-    else failed++;
-}
 
 /* Run a shell command line: its exit code. */
 static int run(const char *format, ...) {

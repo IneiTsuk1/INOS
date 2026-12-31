@@ -5,6 +5,7 @@
    down shows as a failed group. `calltest stdin SIZE < FILE` is apart: several
    threads read standard input, and must get SIZE bytes in all. */
 #include "libc.h"
+#include "check.h"
 #include "pthread.h"
 #include "sys/mman.h"
 #include "sys/ptrace.h"
@@ -13,14 +14,6 @@
 
 #define PAGE 4096
 #define NOBODY 65534
-
-static int passed, failed;
-
-static void check(bool ok, const char *what) {
-    printf("  %s  %s\n", ok ? "ok    " : "FAILED", what);
-    if (ok) passed++;
-    else failed++;
-}
 
 static long call(long n, long a, long b, long c, long d, long e, long f) {
     return __syscall6(n, a, b, c, d, e, f);

@@ -70,7 +70,7 @@ is opened again.
 - **Pixels go through the display's memory**, the one that `mmap` gives. It is no picture while the card
   draws, so it needs no memory of its own, and the card can read nothing else of the program.
 - **When the card fails or is cut off**, the program gets `EIO` or `ENOTSUP`, and in any case an `INPUT_SCREEN` event. It then
-  draws everything again, in the display's memory. The desktop does (`user/desktop/card.c`).
+  draws everything again, in the display's memory. The desktop does (`user/desktop/desktop/card.c`).
 - **The desktop** keeps one picture for each window, with its frame and shadow on it, one for the wallpaper, and two for each panel. They
   are drawn by the same functions as without a card, but only when they change. Moving a window, or fading a menu,
   sends no pixels.
@@ -89,7 +89,7 @@ is opened again.
   its own pace of 60 frames a second.
 - **With 3D** (`virtio-vga-gl`) the driver sends commands of virgl, the language of QEMU's host library, which has the host's
   graphics card do them: rectangles with a picture on them, and small programs (shaders) for the blur and the glass. They do the same
-  sums as `user/desktop/glass.c`. The host says "done" also to what it could not do. So one of each kind is
+  sums as `user/desktop/desktop/glass.c`. The host says "done" also to what it could not do. So one of each kind is
   drawn first and read back; if a colour is wrong, the log says so and the CPU draws.
 - **If the 3D card is cut off** while it shows the desktop, its screen stays as it is.
 - **Before each reset the card is told to show nothing.** QEMU 8.2 needs that. While its window shows the VGA card, it now
@@ -131,7 +131,7 @@ firmware's framebuffer is read by the same device.
 
 - **Everything is a rectangle with a small program for its pixels** (a shader): one copies a picture or fills, and glass needs three more,
   which make the picture under it smaller, blur that, and put it on the screen with tint, light and round corners. They do
-  what `virgl.c`'s do, so when the look of the glass changes in `user/desktop/glass.c`, change both.
+  what `virgl.c`'s do, so when the look of the glass changes in `user/desktop/desktop/glass.c`, change both.
 - **The shaders are made in advance.** Their source is in `tools/intel_shaders/`; Mesa's compiler (Linux's graphics driver) made the
   chip's own code of it, and `tools/intel_shaders.py` puts that in `intel_shaders.h`. `tools/intel_shaders/compile.c` says how. Building inos needs none of that.
 - **The commands are those that Mesa gives this chip** for its own rectangles, in the same order. Each list sets up

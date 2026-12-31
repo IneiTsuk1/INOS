@@ -2,6 +2,7 @@
    netinfo.h, machine.h), and loading and saving files (files.h). Run as root on the
    self-test's machine. */
 #include "libc.h"
+#include "check.h"
 #include "device.h"
 #include "files.h"
 #include "machine.h"
@@ -12,14 +13,6 @@
 
 #define WORK "/home/devicetest"      /* ext2: /tmp has no links */
 #define MOST 64
-
-static int passed, failed;
-
-static void check(bool ok, const char *what) {
-    printf("  %s  %s\n", ok ? "ok    " : "FAILED", what);
-    if (ok) passed++;
-    else failed++;
-}
 
 static void devices(void) {
     static struct device all[MOST], disks[MOST];

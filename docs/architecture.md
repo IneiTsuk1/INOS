@@ -86,6 +86,29 @@ Some functions have no caller yet, and are kept for later: `ata_model`,
 `process_wait`, `ramdisk_there`, `vfree` and `vmm_split_user_range`. No test runs them
 either, so try one out before you rely on it.
 
+## Where the programs' files are
+
+| Directory in `user/` | What is in it |
+| --- | --- |
+| `commands` | What people type in a shell: `sh`, `ls`, `grep`, `ping`, `mount` ... `app` (packages), `debug` and `cryptdisk` have a folder each |
+| `desktop` | The display server (`desktop/`), its panels (`topbar.c`, `dock.c`, `launcher.c`, `icons.c`, `quick.c`, `toast.c`), the login screen, Terminal, Settings (`settings/`) |
+| `services` | What runs in the background: `init`, `session`, `logd`, `httpd` |
+| `apps` | A folder for each app in `/apps`, with its manifest. Terminal's and Settings' have only that: the programs are in `/bin` ([apps.md](apps.md)) |
+| `packages` | Apps that come as packages to install |
+| `lib/libc` | C and POSIX, and `inos.h` with the calls that only inos has |
+| `lib/system` | The rest that needs no window: accounts, apps, sound, devices, settings, the log, `net.h` ... |
+| `lib/ui` | Windows, the toolkit, drawing, fonts, pictures |
+| `tls`, `ld`, `lua` | Safe connections, the dynamic linker, modules for Lua |
+| `tests` | Tests and benchmarks, on the test disk only |
+
+In `commands`, `desktop` and `services`, `NAME.c` becomes `/bin/NAME`. One too big for a
+file is a folder `NAME` with a `main.c`. The Makefile finds both by itself. Headers of the
+library are included by their name alone, so two may not have the same one.
+
+Each part of the library builds on those before it: `libc` uses neither of the others, and
+`system` no window. The exceptions are `settings.c` and `power.c`: they tell the desktop
+what changed through `window.c`.
+
 ## From power-on to the desktop
 
 1. Limine loads `build/kernel` at a random address, sets up the screen, and
@@ -260,7 +283,7 @@ boot. `cpuid` and `/proc/cpuinfo` show the list.
 | --- | --- |
 | A system call | A number in `include/inos/syscalls.h`, `sys_x` and a `CALL` line in `kernel/syscall/`, a wrapper in `user/lib`, a line in [syscalls.md](syscalls.md), then `make syscall-docs` and `make abi`. Reach the program's memory only through `usercopy.h`, and follow the rules in [abi.md](abi.md). Test it in `posixtest` or `ipctest`; give it a line in `user/tests/fuzz.c` and, if it takes an address, in `user/tests/calltest.c` |
 | A command of the kernel's shell | A function and a line in its table in a `cmd_*.c` (with `READS_INPUT` if it reads what is piped into it: see `shell.h`); a page in `root/man/` if one line does not explain it |
-| A program | `user/NAME.c`; it becomes `/bin/NAME`. One that only tests or measures goes in `user/tests/`, and is on the test disk only ([testing.md](testing.md)) |
+| A program | `user/commands/NAME.c`, or `desktop` or `services`; it becomes `/bin/NAME`. One that only tests or measures goes in `user/tests/`, and is on the test disk only ([testing.md](testing.md)) |
 | A kernel module | `modules/NAME.c`; it becomes `/lib/modules/NAME.ko`, signed ([modules.md](modules.md)) |
 | A disk driver | A file that fills in `struct blockdev` and calls `blockdev_add`, and its line in `storage.c` |
 | A file system | A file that fills in `struct vfs_ops` (`vfs.h`), and its line in `storage.c` |

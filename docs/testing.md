@@ -56,6 +56,7 @@ check and end with 1 if one failed. To run only yours while you work on it, boot
 `/tests`. `testroot.img` is the same with `root/tests` as `/tests` and the programs of `user/tests`
 (tests, benchmarks, and the example `widgets`) in `/bin`. The tests boot that one, and so does `make run TESTS=1`.
 A new `user/tests/NAME.c` is there without another change.
+`check.h` beside them prints a line per check and counts, and `clocks.h` has clocks finer than `now_ms`.
 
 The two lines that need a second CPU ask `/tests/onecpu.sh` first.
 

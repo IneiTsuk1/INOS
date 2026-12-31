@@ -3,14 +3,7 @@
    the check at the end of the function must catch it before it returns,
    ending the child with SIGABRT. */
 #include "libc.h"
-
-static int passed, failed;
-
-static void check(bool ok, const char *what) {
-    printf("  %s  %s\n", ok ? "ok    " : "FAILED", what);
-    if (ok) passed++;
-    else failed++;
-}
+#include "check.h"
 
 extern uintptr_t __stack_chk_guard;
 

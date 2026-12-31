@@ -3,27 +3,14 @@
    and records (QEMU: hda-output and hda-micro). It plays tones of 1000 and 1540 Hz
    at once, which tests/check_audio.py looks for in what came out. */
 #include "libc.h"
+#include "check.h"
 #include "audio.h"
 
 #define PI   3.14159265358979323846
 #define FILE_NAME "/tmp/audiotest.wav"
 
-static int passed, failed;
-
-static void check(bool ok, const char *what) {
-    printf("  %s  %s\n", ok ? "ok    " : "FAILED", what);
-    if (ok) passed++;
-    else failed++;
-}
-
 static bool failed_with(int64_t result, int e) {
     return result < 0 && errno == e;
-}
-
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
 static short *tone(double hz, unsigned rate, unsigned channels, size_t frames) {

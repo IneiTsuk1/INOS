@@ -9,7 +9,7 @@
 #define MESSAGE_FIRST_SIZE 32           /* the first versions of struct log_message */
 #define QUERY_FIRST_SIZE   32           /* and struct log_query */
 #define READ_MAX   16384                /* the most that one log_read gives */
-#define FIRST_USER 1000                 /* people's accounts start here (user/adduser.c); */
+#define FIRST_USER 1000                 /* people's accounts start here (user/commands/adduser.c); */
 #define NOBODY     65534                /* and nobody is what services without rights run as */
 
 _Static_assert(READ_MAX >= LOG_RECORD_MAX, "one record always fits");

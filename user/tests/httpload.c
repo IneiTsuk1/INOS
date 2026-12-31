@@ -3,6 +3,7 @@
      httpload [-c CONNECTIONS] [-t SECONDS] [-1] HOST PORT PATH
    -1 opens a new connection for every request, instead of keeping them. */
 #include "libc.h"
+#include "clocks.h"
 #include "net.h"
 
 #define MAX_CONNECTIONS 56
@@ -31,12 +32,6 @@ static char request[512], buffer[65536];
 static size_t request_length;
 static struct net_address server;
 static bool keep = true;
-
-static uint64_t now_us(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000;
-}
 
 static void hang_up(struct client *c) {
     if (c->phase != CLOSED) close(c->fd);

@@ -338,7 +338,7 @@ cryptdisk close crypt0      unmount it and lock it again
 
 The work is split so that the kernel has little of it:
 
-- **`cryptdisk`** (`user/cryptdisk`) reads the header, LUKS1 or LUKS2, and makes the key
+- **`cryptdisk`** (`user/commands/cryptdisk`) reads the header, LUKS1 or LUKS2, and makes the key
   from the passphrase: Argon2id, Argon2i or PBKDF2. A new disk gets LUKS2 with
   Argon2id and an eighth of the computer's memory (32 to 256 MiB), and an ext3
   file system in it, marked `inos-data`. The passphrase never reaches the kernel.

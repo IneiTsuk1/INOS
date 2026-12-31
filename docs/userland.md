@@ -52,7 +52,7 @@ of the CPU, to test the other way.
 
 ## The C library (items 66, 67)
 
-The library in `user/lib` now has the standard headers a C program
+The library in `user/lib/libc` now has the standard headers a C program
 expects, each one usable on its own: `stdio.h`, `stdlib.h`, `string.h`,
 `ctype.h`, `math.h`, `setjmp.h`, `locale.h`, `assert.h`, `time.h`,
 `fnmatch.h`, next to the POSIX ones it had. `libc.h` still brings in all
@@ -95,7 +95,7 @@ Decisions worth knowing:
 
 ## Tools as programs (item 68)
 
-Each is `user/NAME.c`, so `/bin/NAME`, and takes its options with `getopt`:
+Each is `user/commands/NAME.c`, so `/bin/NAME`, and takes its options with `getopt`:
 
 | Program | Options |
 | --- | --- |
@@ -118,7 +118,7 @@ are the ones `/bin/sh` and other programs use.
 
 ## The shell, `/bin/sh` (items 1, 11, 69)
 
-`user/sh.c` reads a complete command (asking for more lines if it is not
+`user/commands/sh.c` reads a complete command (asking for more lines if it is not
 finished), parses it into a tree, and runs the tree. Words stay as written
 until they run; then they are expanded (parameters, `$(...)`, `$((...))`),
 split at `IFS`, matched against files, and their quotes removed.
