@@ -124,3 +124,4 @@ build, on the compiler's own word.
 | 1.7 | The auxiliary vector (`AT_PHDR` ...) after a new program's environment |
 | 1.8 | `mount_flags`, `disk_read`, `disk_write`, and `disk_crypt` with `struct disk_crypt` |
 | 1.9 | `display_show` with `struct display_rect` |
+| 1.10 | `display_draw` with `struct display_draw`, and `INPUT_SCREEN` |

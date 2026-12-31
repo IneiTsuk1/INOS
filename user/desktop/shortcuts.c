@@ -15,10 +15,16 @@ enum { KEY_1 = 0x1E, KEY_4 = 0x21, KEY_A = 0x04, KEY_D = 0x07, KEY_I = 0x0C, KEY
 
 static struct window *list[MAX_CLIENTS];    /* the one used last first */
 static int count, at;               /* count 0: it is closed */
+static bool list_old;               /* the graphics card has another one */
 
 static struct rect list_rect(void) {
     int rows = (screen.height - TOP_BAR - 2 * PAD) / ROW_H, h = (count < rows ? count : rows) * ROW_H + 2 * PAD;
     return (struct rect){ (screen.width - LIST_W) / 2, (screen.height - h) / 2, LIST_W, h };
+}
+
+static void damage_list(void) {
+    damage_rect(with_shadow(list_rect()));
+    list_old = true;
 }
 
 static void open_switcher(void) {
@@ -30,12 +36,12 @@ static void open_switcher(void) {
     for (int i = 0; i < n; i++) list[i] = pile[n - 1 - i];
     count = n;
     at = 0;
-    if (n > 0) damage_rect(with_shadow(list_rect()));
+    if (n > 0) damage_list();
 }
 
 static void close_switcher(bool choose) {
     if (count == 0) return;
-    damage_rect(with_shadow(list_rect()));
+    damage_list();
     count = 0;
     if (choose) show_window(list[at]);
 }
@@ -52,7 +58,7 @@ void switcher_close(void) {
 void switcher_forget(const struct window *w) {
     for (int i = 0; i < count; i++) {
         if (list[i] != w) continue;
-        damage_rect(with_shadow(list_rect()));
+        damage_list();
         memmove(&list[i], &list[i + 1], (size_t)(count - i - 1) * sizeof(list[0]));
         count--;
         if (at > i || at == count) at--;
@@ -61,14 +67,9 @@ void switcher_forget(const struct window *w) {
     }
 }
 
-void draw_switcher(struct canvas *on, int ox, int oy, struct rect r) {
-    struct rect l = list_rect();
-    if (count == 0 || !rect_overlaps(with_shadow(l), r)) return;
+static void draw_rows(struct canvas *on, struct rect l, int ox, int oy) {
     const struct theme *th = theme();
     int x = l.x - ox, y = l.y - oy, rows = (l.h - 2 * PAD) / ROW_H, first = at < rows ? 0 : at - rows + 1;
-    draw_shadow(on, l, ox, oy);
-    if (!rect_overlaps(l, r)) return;           /* only its shadow is there */
-    draw_glass(on, l, ox, oy, GLASS_RADIUS, TINT);
     draw_glass_edge(on, l, ox, oy, GLASS_RADIUS);
     for (int i = 0; i < rows && first + i < count; i++) {
         const struct window *w = list[first + i];
@@ -79,6 +80,32 @@ void draw_switcher(struct canvas *on, int ox, int oy, struct rect r) {
         draw_text(on, x + PAD + 50, row, l.w - 2 * PAD - 60, ROW_H, w->title,
                   chosen ? th->accent_ink : w->minimised ? th->panel_dim : th->panel_ink);
     }
+}
+
+void draw_switcher(struct canvas *on, int ox, int oy, struct rect r) {
+    struct rect l = list_rect();
+    if (count == 0 || !rect_overlaps(with_shadow(l), r)) return;
+    draw_shadow(on, l, ox, oy);
+    if (!rect_overlaps(l, r)) return;           /* only its shadow is there */
+    draw_glass(on, l, ox, oy, GLASS_RADIUS, TINT);
+    draw_rows(on, l, ox, oy);
+}
+
+static void paint_rows(struct canvas *on, int x, int y, const void *what) {
+    const struct rect *l = what;
+    draw_rows(on, *l, l->x + x, l->y + y);
+}
+
+void card_switcher(struct rect r) {
+    static struct layer shadow, rows;
+    struct rect l = list_rect();
+    if (count == 0 || !rect_overlaps(with_shadow(l), r)) return;
+    card_shadow(&shadow, l, r);
+    if (!rect_overlaps(l, r)) return;
+    card_glass(l, GLASS_RADIUS, TINT);
+    if (picture_size(&rows, l.w, l.h) || list_old) picture_paint(&rows, (struct rect){ 0, 0, l.w, l.h }, paint_rows, &l);
+    list_old = false;
+    card_picture(&rows, l.x, l.y, r, 255);
 }
 
 /* ---- Arranging windows ------------------------------------------------------------------- */
@@ -164,7 +191,7 @@ bool shortcut_key(const struct input_event *e) {
             close_switcher(true);
         } else if (down && e->code == KEY_TAB) {
             at = (at + (held & INPUT_SHIFT ? count - 1 : 1)) % count;
-            damage_rect(with_shadow(list_rect()));
+            damage_list();
         } else if (down && e->code == KEY_ESC) {
             close_switcher(false);
         }

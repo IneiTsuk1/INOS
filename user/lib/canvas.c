@@ -19,8 +19,12 @@ static uint32_t *at(const struct canvas *c, int x, int y) {
 
 static uint32_t solid;              /* 0, or the alpha of a solid pixel if we keep it */
 
+void canvas_set_alpha(bool keep) {
+    solid = keep ? 0xFF000000 : 0;
+}
+
 void canvas_keep_alpha(void) {
-    solid = 0xFF000000;
+    canvas_set_alpha(true);
 }
 
 void canvas_fill(struct canvas *c, int x, int y, int w, int h, uint32_t colour) {

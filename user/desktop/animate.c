@@ -24,7 +24,7 @@ void animate_open(struct window *w) {
     w->shown = fade_from();
 }
 
-void animate_close(const struct window *w) {
+void animate_close(struct window *w) {
     if (!on || hidden(w) || quitting() || ghost_count == MOST) return;
     struct window *g = malloc(sizeof(*g));
     size_t bytes = (size_t)w->content.width * (size_t)w->content.height * 4;
@@ -37,10 +37,12 @@ void animate_close(const struct window *w) {
     memcpy(pixels, w->content.pixels, bytes);
     *g = *w;
     g->content.pixels = pixels;
+    w->picture = (struct layer){ 0 };         /* the ghost has it now */
     ghosts[ghost_count++] = g;
 }
 
 static void drop_ghost(int i) {
+    picture_free(&ghosts[i]->picture);
     free(ghosts[i]->content.pixels);
     free(ghosts[i]);
     ghosts[i] = ghosts[--ghost_count];
@@ -70,7 +72,7 @@ void animate(int64_t now) {
     panels_move(step);
 }
 
-const struct window *ghost(int i) {
+struct window *ghost(int i) {
     return i < ghost_count ? ghosts[i] : NULL;
 }
 

@@ -75,6 +75,18 @@ int64_t sys_display_show(struct interrupt_frame *f) {
     return 0;
 }
 
+/* display_draw(display, commands, count): the graphics card draws. */
+int64_t sys_display_draw(struct interrupt_frame *f) {
+    if (!is_display(ARG1)) return -EBADF;
+    if (ARG3 < 1 || ARG3 > DISPLAY_DRAW_MAX) return -EINVAL;
+    uint64_t bytes = ARG3 * sizeof(struct display_draw);
+    struct display_draw *commands = kmalloc(bytes);
+    if (commands == NULL) return -ENOMEM;
+    int64_t result = copy_from_user(commands, ARG2, bytes) ? display_draw(commands, (int)ARG3) : -EFAULT;
+    kfree(commands);
+    return result;
+}
+
 int64_t sys_display_cursor(struct interrupt_frame *f) {
     if (!is_display(ARG1)) return -EBADF;
     display_cursor(small(ARG2), small(ARG3), ARG4 != 0);

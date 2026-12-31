@@ -9,7 +9,6 @@
 
 #define STEP  4                     /* the blur works on squares of this many pixels */
 #define REACH 3                     /* and mixes this many squares on each side, twice */
-#define SHEEN 34                    /* the reflection along the top, of 255 */
 
 struct sums { uint32_t red, green, blue; };
 
@@ -152,6 +151,10 @@ void draw_shadow(struct canvas *on, struct rect r, int ox, int oy) {
         for (int x = x0; x < x1; x++) {
             if (beside && x >= r.x + corner && x < r.x + r.w - corner) x = r.x + r.w - corner;
             if (x >= x1) break;
+            if (card_painting()) {              /* nothing is under it yet */
+                p[x - ox] = (uint32_t)row[outside(x, r.x + RADIUS, r.w - 2 * RADIUS)] << 24;
+                continue;
+            }
             /* Black over it: what is left of red and blue, and of green. */
             uint32_t left = 256 - row[outside(x, r.x + RADIUS, r.w - 2 * RADIUS)], under = p[x - ox];
             p[x - ox] = ((under & 0xFF00FF) * left >> 8 & 0xFF00FF) | ((under & 0xFF00) * left >> 8 & 0xFF00);

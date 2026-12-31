@@ -80,8 +80,9 @@ enum part part_at(int x, int y, struct window **found, int *edges) {
 
 /* ---- Drawing them -------------------------------------------------------------------- */
 
-void damage_frame(const struct window *w) {
+void damage_frame(struct window *w) {
     struct rect f = frame_rect(w);
+    w->frame_old = true;
     if (hidden(w)) return;
     add_damage(f.x, f.y, f.w, TITLE_H);
     add_damage(f.x, f.y + TITLE_H, BORDER, f.h - TITLE_H);
@@ -104,6 +105,11 @@ void light_box(const struct window *w, enum part box, bool held) {
     lit_box = box;
     lit_held = held;
     if (lit) damage_boxes(lit);
+}
+
+int frame_look(const struct window *w) {
+    int box = w == lit ? 2 * (int)lit_box + lit_held : 0;
+    return (int)w->zone | (w == focus) << 4 | (w->owner != NULL) << 5 | w->resizable << 6 | box << 8;
 }
 
 /* A colour, a quarter of the way to another. */

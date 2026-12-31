@@ -3,6 +3,8 @@
 struct canvas screen;
 struct rect outline;
 static struct canvas background;    /* wallpaper and top bar, made once */
+static struct layer background_picture;
+static bool background_old;         /* the card has the one before */
 static int display_fd;
 
 #define MAX_DAMAGE 32
@@ -132,17 +134,25 @@ static void drawn(struct rect r) {
     drawn_parts[part_count++] = (struct display_rect){ r.x, r.y, r.w, r.h };
 }
 
+static void compose_on_card(struct rect r, struct window *start);
+
 /* Draw the rectangle r again. The wallpaper and the windows
    wholly below a drawing area that covers r are skipped: a program that
    redraws its own window costs one copy. */
 static void compose(struct rect r) {
     drawn_rects++;
     drawn_pixels += (uint64_t)area(r);
-    struct canvas view = canvas_part(&screen, r.x, r.y, r.w, r.h);
     struct window *start = NULL;                /* the top window covering all of r */
     for (struct window *w = bottom; w; w = w->next) {
         if (!hidden(w) && w->shown == 255 && rect_contains(content_rect(w), r)) start = w;
     }
+    if (card_draws()) {
+        if (start) one_copy++;
+        compose_on_card(r, start);
+        drawn(r);
+        return;
+    }
+    struct canvas view = canvas_part(&screen, r.x, r.y, r.w, r.h);
     struct window *next = start ? start : bottom;       /* the first to draw whole */
     if (start == NULL) {
         struct canvas wallpaper = canvas_part(&background, r.x, r.y, r.w, r.h);
@@ -170,6 +180,83 @@ static void compose(struct rect r) {
     draw_switcher(&view, r.x, r.y, r);
     draw_drag(&view, r.x, r.y, r);
     drawn(r);
+}
+
+/* ---- The same by the graphics card ------------------------------------------------ */
+
+static void paint_background(struct canvas *on, int x, int y, const void *what) {
+    (void)what;
+    paint_solid(on, -x, -y, &background);
+}
+
+/* A window with everything around it. */
+static void paint_window(struct canvas *on, int x, int y, const void *what) {
+    const struct window *w = what;
+    struct rect all = with_shadow(frame_rect(w)), c = content_rect(w);
+    int ox = all.x + x, oy = all.y + y;
+    draw_frame(on, w, ox, oy);
+    paint_solid(on, c.x - ox, c.y - oy, &w->content);
+    draw_over_content(on, w, ox, oy);
+}
+
+/* Give the card what it does not have of the window yet. */
+static void update_window(struct window *w) {
+    struct rect all = with_shadow(frame_rect(w)), c = content_rect(w), old = w->content_old;
+    int look = frame_look(w), left = c.x - all.x, top = c.y - all.y;
+    if (picture_size(&w->picture, all.w, all.h)) {
+        picture_paint(&w->picture, (struct rect){ 0, 0, all.w, all.h }, paint_window, w);
+    } else {
+        if (w->frame_old || w->look != look) {
+            int low = top + c.h - GRIP;         /* here the frame reaches over the drawing area */
+            picture_paint(&w->picture, (struct rect){ 0, 0, all.w, top }, paint_window, w);
+            picture_paint(&w->picture, (struct rect){ 0, top, left, low - top }, paint_window, w);
+            picture_paint(&w->picture, (struct rect){ left + c.w, top, all.w - left - c.w, low - top }, paint_window, w);
+            picture_paint(&w->picture, (struct rect){ 0, low, all.w, all.h - low }, paint_window, w);
+        }
+        if (old.w) picture_paint(&w->picture, (struct rect){ left + old.x, top + old.y, old.w, old.h }, paint_window, w);
+    }
+    w->look = look;
+    w->frame_old = false;
+    w->content_old = (struct rect){ 0 };
+}
+
+static void card_window(struct window *w, struct rect r) {
+    struct rect all = with_shadow(frame_rect(w));
+    if (!rect_overlaps(all, r)) return;
+    update_window(w);
+    card_picture(&w->picture, all.x, all.y, r, w->shown);
+}
+
+static void card_outline(struct rect r) {
+    for (int i = 0; i < 2 && outline.w > 0; i++) {
+        uint32_t colour = i ? RGB(255, 255, 255) : RGB(0, 0, 0);
+        int x = outline.x + i, y = outline.y + i, w = outline.w - 2 * i, h = outline.h - 2 * i;
+        card_fill((struct rect){ x, y, w, 1 }, r, colour);
+        card_fill((struct rect){ x, y + h - 1, w, 1 }, r, colour);
+        card_fill((struct rect){ x, y, 1, h }, r, colour);
+        card_fill((struct rect){ x + w - 1, y, 1, h }, r, colour);
+    }
+}
+
+/* The rectangle r, from `start` up: see compose. */
+static void compose_on_card(struct rect r, struct window *start) {
+    if (start == NULL) {
+        const struct rect all = { 0, 0, background.width, background.height };
+        if (picture_size(&background_picture, all.w, all.h) || background_old) {
+            picture_paint(&background_picture, all, paint_background, NULL);
+        }
+        background_old = false;
+        card_picture(&background_picture, 0, 0, r, 255);
+        card_icons(r);
+        if (r.y < TOP_BAR) card_bar(r);
+    }
+    for (struct window *w = start ? start : bottom; w; w = w->next) if (!hidden(w)) card_window(w, r);
+    struct window *g;
+    for (int i = 0; (g = ghost(i)); i++) card_window(g, r);
+    card_outline(r);
+    card_panels(r);
+    card_switcher(r);
+    card_drag(r);
 }
 
 /* The glass that shows now, and which of it has to be drawn again. */
@@ -248,15 +335,30 @@ int stats_line(int line, char *out, size_t size) {
     return 0;
 }
 
+static void compose_damage(void) {
+    find_glass();
+    for (int i = 0; i < damage_count; i++) compose_around(damage[i]);
+    for (int i = 0; i < glass_count; i++) if (glass_due[i]) compose(glass[i]);
+}
+
 void compose_all(void) {
     int64_t start = now_us();
     next_second(start);
-    find_glass();
     drawn_rects = 0;
     drawn_pixels = 0;
-    for (int i = 0; i < damage_count; i++) compose_around(damage[i]);
-    for (int i = 0; i < glass_count; i++) if (glass_due[i]) compose(glass[i]);
-    if (part_count) display_show(display_fd, drawn_parts, part_count);
+    bool card = card_draws();
+    compose_damage();
+    if (card) {
+        for (int i = 0; i < part_count; i++) card_show(&drawn_parts[i]);
+        if (!card_finish()) {                   /* not any more: everything again, without it */
+            part_count = 0;
+            damage_count = 0;
+            add_damage(0, 0, screen.width, screen.height);
+            compose_damage();
+            card = false;
+        }
+    }
+    if (!card && part_count) display_show(display_fd, drawn_parts, part_count);
     part_count = 0;
     uint64_t took = (uint64_t)(now_us() - start);
     count(&total, drawn_rects, drawn_pixels, took);
@@ -276,6 +378,12 @@ static void make_background(void) {
 
 void background_changed(void) {
     make_background();
+    background_old = true;
+    add_damage(0, 0, screen.width, screen.height);
+}
+
+void compose_restart(void) {
+    card_start(display_fd);
     add_damage(0, 0, screen.width, screen.height);
 }
 
@@ -287,6 +395,7 @@ bool compose_start(int display, const struct display_info *info) {
                                   screen.width, screen.height, screen.width };
     if (screen.pixels == NULL || background.pixels == NULL) return false;
     second_start = now_us();
+    card_start(display);
     background_changed();
     return true;
 }

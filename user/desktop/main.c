@@ -48,7 +48,7 @@ void settings_reload(void) {
     animate_setting();
     /* The picture takes a while: only if it is another one. */
     if (wallpaper_setting_changed() || theme()->panel != glass) background_changed();
-    add_damage(0, 0, screen.width, screen.height);
+    compose_restart();                          /* everything has other colours */
     for (struct window *w = bottom; w; w = w->next) {
         if (w->version >= 3) send_event(w, (struct window_event){ .type = EVENT_THEME });
     }
@@ -61,7 +61,8 @@ static void read_input(void) {
     while ((n = read(display, events, sizeof(events))) > 0) {
         int count = (int)((size_t)n / sizeof(events[0]));
         for (int i = 0; i < count; i++) {
-            handle_input(&events[i]);
+            if (events[i].type == INPUT_SCREEN) compose_restart();
+            else handle_input(&events[i]);
             if (events[i].type == INPUT_MOUSE) display_cursor(display, events[i].x, events[i].y, true);
         }
     }

@@ -6,7 +6,7 @@
 #include <inos/errno.h>
 #include <inos/syscalls.h>
 
-/* Version 1.9 */
+/* Version 1.10 */
 _Static_assert(SYS_READ == 0, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_WRITE == 1, "the ABI changed (docs/abi.md)");
 _Static_assert(SYS_OPEN == 2, "the ABI changed (docs/abi.md)");
@@ -934,3 +934,44 @@ _Static_assert(offsetof(struct display_rect, width) == 8, "the ABI changed (docs
 _Static_assert(sizeof(((struct display_rect *)0)->width) == 4, "the ABI changed (docs/abi.md)");
 _Static_assert(offsetof(struct display_rect, height) == 12, "the ABI changed (docs/abi.md)");
 _Static_assert(sizeof(((struct display_rect *)0)->height) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(SYS_DISPLAY_DRAW == 221, "the ABI changed (docs/abi.md)");
+_Static_assert(DISPLAY_DRAW_MAX == 256, "the ABI changed (docs/abi.md)");
+_Static_assert(DRAW_PICTURES == 255, "the ABI changed (docs/abi.md)");
+_Static_assert(DRAW_FORGET == 1, "the ABI changed (docs/abi.md)");
+_Static_assert(DRAW_NEW == 2, "the ABI changed (docs/abi.md)");
+_Static_assert(DRAW_FREE == 3, "the ABI changed (docs/abi.md)");
+_Static_assert(DRAW_UPLOAD == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(DRAW_FILL == 5, "the ABI changed (docs/abi.md)");
+_Static_assert(DRAW_PICTURE == 6, "the ABI changed (docs/abi.md)");
+_Static_assert(DRAW_KEEP == 7, "the ABI changed (docs/abi.md)");
+_Static_assert(DRAW_BACK == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(DRAW_GLASS == 9, "the ABI changed (docs/abi.md)");
+_Static_assert(DRAW_SHOW == 10, "the ABI changed (docs/abi.md)");
+_Static_assert(INPUT_SCREEN == 3, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(struct display_draw) == 52, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_draw, what) == 0, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_draw *)0)->what) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_draw, picture) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_draw *)0)->picture) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_draw, x) == 8, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_draw *)0)->x) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_draw, y) == 12, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_draw *)0)->y) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_draw, width) == 16, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_draw *)0)->width) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_draw, height) == 20, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_draw *)0)->height) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_draw, from_x) == 24, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_draw *)0)->from_x) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_draw, from_y) == 28, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_draw *)0)->from_y) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_draw, from) == 32, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_draw *)0)->from) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_draw, pitch) == 36, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_draw *)0)->pitch) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_draw, colour) == 40, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_draw *)0)->colour) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_draw, light) == 44, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_draw *)0)->light) == 4, "the ABI changed (docs/abi.md)");
+_Static_assert(offsetof(struct display_draw, radius) == 48, "the ABI changed (docs/abi.md)");
+_Static_assert(sizeof(((struct display_draw *)0)->radius) == 4, "the ABI changed (docs/abi.md)");

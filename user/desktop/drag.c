@@ -130,11 +130,28 @@ void drag_forget(const struct window *w) {
     if (drag.from == w) drag.from = NULL;
 }
 
-void draw_drag(struct canvas *on, int ox, int oy, struct rect r) {
+static void draw_label(struct canvas *on, int ox, int oy) {
     struct rect l = label_rect();
-    if (!drag.on || !rect_overlaps(l, r)) return;
     const struct theme *th = theme();
     canvas_round(on, l.x - ox, l.y - oy, l.w, l.h, 8, drag.yes ? th->accent : th->panel_dim, 255);
     canvas_round(on, l.x - ox + 1, l.y - oy + 1, l.w - 2, l.h - 2, 7, drag.yes ? th->accent : th->panel, 255);
     draw_text(on, l.x - ox + 10, l.y - oy, l.w - 20, l.h, drag.label, drag.yes ? th->accent_ink : th->panel_dim);
+}
+
+void draw_drag(struct canvas *on, int ox, int oy, struct rect r) {
+    if (drag.on && rect_overlaps(label_rect(), r)) draw_label(on, ox, oy);
+}
+
+static void paint_label(struct canvas *on, int x, int y, const void *what) {
+    const struct rect *l = what;
+    draw_label(on, l->x + x, l->y + y);
+}
+
+void card_drag(struct rect r) {
+    static struct layer label;
+    struct rect l = label_rect();
+    if (!drag.on || !rect_overlaps(l, r)) return;
+    picture_size(&label, l.w, l.h);
+    picture_paint(&label, (struct rect){ 0, 0, l.w, l.h }, paint_label, &l);    /* it is small */
+    card_picture(&label, l.x, l.y, r, 255);
 }

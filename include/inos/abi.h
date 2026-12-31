@@ -11,7 +11,7 @@
    when something that programs use changes or goes: then those built for the
    old one do not start. */
 #define INOS_ABI_MAJOR 1
-#define INOS_ABI_MINOR 9
+#define INOS_ABI_MINOR 10
 #define INOS_ABI_VERSION ((INOS_ABI_MAJOR << 16) | INOS_ABI_MINOR)
 
 /* ---- open, fcntl, access, lseek -------------------------------------------- */
@@ -542,10 +542,42 @@ struct display_rect {
 };
 #define DISPLAY_SHOW_MAX 64
 
+/* For display_draw: what the graphics card shall draw, in this order. The card keeps
+   pictures of its own, each with a number that the program chooses, whose pixels are
+   0xAARRGGBB (the colours not multiplied by the alpha). Their pixels go there by way of
+   the display's memory, the one that mmap gives, which is no picture while the card
+   draws. What a command does not use is 0. */
+struct display_draw {
+    uint32_t what;              /* DRAW_... */
+    uint32_t picture;           /* 1 to DRAW_PICTURES */
+    int32_t x, y, width, height;    /* where on the screen, all inside it */
+    int32_t from_x, from_y;     /* DRAW_PICTURE: which part of it goes there */
+    uint32_t from, pitch;       /* DRAW_UPLOAD: where the first pixel is in the display's memory,
+                                   and how far it is to the next row: both in pixels */
+    uint32_t colour;            /* 0xAARRGGBB */
+    uint32_t light;             /* DRAW_GLASS */
+    uint32_t radius;            /* DRAW_GLASS: of its corners */
+};
+#define DISPLAY_DRAW_MAX 256    /* commands in one call */
+#define DRAW_PICTURES    255
+#define DRAW_FORGET  1          /* every picture: the first command of a program */
+#define DRAW_NEW     2          /* a picture of width x height pixels, not drawn yet */
+#define DRAW_FREE    3          /* the picture is not needed any more */
+#define DRAW_UPLOAD  4          /* new pixels for the part x, y, width, height of the picture */
+#define DRAW_FILL    5          /* the colour, over what is there */
+#define DRAW_PICTURE 6          /* the picture over what is there; its alpha times the colour's */
+#define DRAW_KEEP    7          /* remember what is there now, */
+#define DRAW_BACK    8          /* and draw that over it, with the colour's alpha */
+#define DRAW_GLASS   9          /* blur what is there, and put `colour` over it, then `light`, which
+                                   fades from the top to the middle. Some of it may be off the screen */
+#define DRAW_SHOW    10         /* the monitor shows this part from now on. The last commands: all of
+                                   them show together */
+
 /* What read gives on a display: whole events, as many as fit. */
 #define INPUT_KEY   1           /* a key went down or up: code, state, modifiers, key */
 #define INPUT_MOUSE 2           /* the pointer moved, a button changed, or the wheel
                                    turned: x, y, buttons, wheel */
+#define INPUT_SCREEN 3          /* display_draw works now, or not any more: draw everything again */
 struct input_event {
     int32_t type;
     uint32_t code;              /* which key: its USB HID usage number, whatever the layout */

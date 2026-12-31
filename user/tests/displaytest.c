@@ -53,6 +53,81 @@ static bool ready(int fd, int events, int ms) {
     return poll(&p, 1, ms) == 1 && (p.revents & events);
 }
 
+/* ---- Drawing by the graphics card ------------------------------------------------ */
+
+/* Does display_draw refuse this one, with that error? */
+static bool refused(int display, struct display_draw d, int error) {
+    return display_draw(display, &d, 1) == -1 && errno == error;
+}
+
+/* "": all is well. Without a card that can draw, only that it says so. */
+static const char *drawing(int display, const struct display_info *info) {
+    int w = (int)info->width, h = (int)info->height;
+    struct display_draw forget = { .what = DRAW_FORGET };
+    static struct display_draw many[DISPLAY_DRAW_MAX];
+    if (display_draw(display, &forget, 0) != -1 || errno != EINVAL) return "no commands";
+    if (display_draw(display, &forget, DISPLAY_DRAW_MAX + 1) != -1 || errno != EINVAL) return "too many commands";
+    if (display_draw(display, (const struct display_draw *)8, 1) != -1 || errno != EFAULT) return "commands that are not there";
+    if (display_draw(0, &forget, 1) != -1 || errno != EBADF) return "another descriptor";
+    if (display_draw(display, &forget, 1) < 0) return errno == ENOTSUP ? "" : "the answer without a card";
+    struct display_draw new = { .what = DRAW_NEW, .picture = 1, .x = 0, .y = 0, .width = 64, .height = 32 };
+    if (display_draw(display, &new, 1) < 0) return "a new picture";
+    const struct display_draw wrong[] = {
+        { .what = 0 }, { .what = DRAW_SHOW + 1 }, new,      /* that number is taken */
+        { .what = DRAW_NEW, .picture = 0, .x = 0, .y = 0, .width = 8, .height = 8 },
+        { .what = DRAW_NEW, .picture = DRAW_PICTURES + 1, .x = 0, .y = 0, .width = 8, .height = 8 },
+        { .what = DRAW_NEW, .picture = 2, .x = 0, .y = 0, .width = 0, .height = 8 },
+        { .what = DRAW_NEW, .picture = 2, .x = 0, .y = 0, .width = 1 << 30, .height = 1 << 30 },
+        { .what = DRAW_FREE, .picture = 2 },
+        { .what = DRAW_UPLOAD, .picture = 2, .x = 0, .y = 0, .width = 8, .height = 8, .pitch = 8 },
+        { .what = DRAW_UPLOAD, .picture = 1, .x = 60, .y = 0, .width = 8, .height = 8, .pitch = 8 },
+        { .what = DRAW_UPLOAD, .picture = 1, .x = 0, .y = -1, .width = 8, .height = 8, .pitch = 8 },
+        { .what = DRAW_UPLOAD, .picture = 1, .x = 0, .y = 0, .width = 8, .height = 8, .pitch = 7 },
+        { .what = DRAW_UPLOAD, .picture = 1, .x = 0, .y = 0, .width = 8, .height = 8, .pitch = 0xFFFFFFFF },
+        { .what = DRAW_UPLOAD, .picture = 1, .x = 0, .y = 0, .width = 8, .height = 8, .pitch = 8, .from = (uint32_t)(w * h - 63) },
+        { .what = DRAW_UPLOAD, .picture = 1, .x = 0, .y = 0, .width = 8, .height = 8, .pitch = 8, .from = 0xFFFFFFFF },
+        { .what = DRAW_PICTURE, .picture = 1, .x = w - 7, .y = 0, .width = 8, .height = 8 },
+        { .what = DRAW_PICTURE, .picture = 1, .x = 0, .y = 0, .width = 8, .height = 8, .from_x = 57 },
+        { .what = DRAW_PICTURE, .picture = 1, .x = 0, .y = 0, .width = 8, .height = 8, .from_y = -1 },
+        { .what = DRAW_PICTURE, .picture = 1, .x = 0, .y = 0, .width = 8, .height = 8, .from_y = 0x7FFFFFFF },
+        { .what = DRAW_FILL, .x = 0, .y = 0, .width = w, .height = h + 1 },
+        { .what = DRAW_KEEP, .x = -1, .y = 0, .width = 8, .height = 8 },
+        { .what = DRAW_BACK, .x = 0, .y = 0, .width = 8, .height = 0 },
+        { .what = DRAW_SHOW, .x = 0x7FFFFFFF, .y = 0, .width = 8, .height = 8 },
+        { .what = DRAW_GLASS, .x = w, .y = 0, .width = 40, .height = 40 },
+        { .what = DRAW_GLASS, .x = 0, .y = 0, .width = w + 1, .height = 40 },
+        { .what = DRAW_GLASS, .x = 0, .y = 0, .width = 40, .height = 40, .radius = 21 },
+        { .what = DRAW_GLASS, .x = 0, .y = 0, .width = 40, .height = 40, .radius = 0xFFFFFFFF },
+    };
+    for (size_t i = 0; i < sizeof(wrong) / sizeof(wrong[0]); i++) {
+        static char text[40];
+        snprintf(text, sizeof(text), "wrong command %zu", i);
+        if (!refused(display, wrong[i], EINVAL)) return text;
+    }
+    /* Pictures have a limit in all, and room comes back. */
+    int made = 0;
+    for (; made < 8; made++) {
+        many[made] = (struct display_draw){ .what = DRAW_NEW, .picture = (uint32_t)made + 2, .x = 0, .y = 0, .width = 4096, .height = 4096 };
+        if (display_draw(display, &many[made], 1) < 0) break;
+    }
+    if (made == 0 || made == 8 || errno != ENOMEM) return "the limit for all pictures";
+    if (display_draw(display, &forget, 1) < 0 || display_draw(display, &many[0], 1) < 0) return "room after DRAW_FORGET";
+    /* A full list, with glass that hangs over the edge, and pictures from the end of the memory. */
+    many[0] = forget;
+    many[1] = new;
+    many[2] = (struct display_draw){ .what = DRAW_UPLOAD, .picture = 1, .x = 56, .y = 24, .width = 8, .height = 8, .pitch = 8,
+                                     .from = (uint32_t)(w * h - 64) };
+    for (int i = 3; i < DISPLAY_DRAW_MAX - 1; i++) {
+        many[i] = i % 8 ? (struct display_draw){ .what = DRAW_PICTURE, .picture = 1, .x = i, .y = i, .width = 64, .height = 32,
+                                                  .colour = 0x80000000 }
+                        : (struct display_draw){ .what = DRAW_GLASS, .x = i % 16 ? -20 : w - 20, .y = h - 20, .width = 40,
+                                                  .height = 40, .colour = 0x80FFFFFF, .radius = 20 };
+    }
+    many[DISPLAY_DRAW_MAX - 1] = (struct display_draw){ .what = DRAW_SHOW, .x = 0, .y = 0, .width = w, .height = h };
+    for (int i = 0; i < 20; i++) if (display_draw(display, many, DISPLAY_DRAW_MAX) < 0) return "a full list";
+    return display_draw(display, &forget, 1) < 0 ? "forgetting it" : "";
+}
+
 /* ---- The checks --------------------------------------------------------------- */
 
 static void check_channels(void) {
@@ -173,6 +248,7 @@ static void check_display(void) {
                   display_show(display, parts, DISPLAY_SHOW_MAX + 1) == -1 && errno == EINVAL &&
                   display_show(display, (const struct display_rect *)8, 1) == -1 && errno == EFAULT &&
                   display_show(0, parts, 1) == -1 && errno == EBADF;
+    const char *wrong = drawing(display, &info);
     /* The pointer moves faster than any card can follow, and nothing is lost. */
     bool moves = true;
     for (int i = 0; i < 200; i++) moves = display_cursor(display, i, i, i % 50 != 0) == 0 && moves;
@@ -187,6 +263,7 @@ static void check_display(void) {
     close(display);                             /* only now can what we print be seen */
     check("nobody else can take it meanwhile", again == -1 && error == EBUSY);
     check("map its picture", pixels != NULL);
+    check(*wrong ? wrong : "have the graphics card draw, or be told that none can", *wrong == '\0');
     check("show it", drawn && fast);
     printf("displaytest: %u x %u pixels, a whole screen shown in %lu us\n", info.width, info.height, us);
     check("a rectangle off the screen is cut", cut && pointer);
