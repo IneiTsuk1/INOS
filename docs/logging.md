@@ -77,7 +77,7 @@ The kernel decides that in `sys_log.c`, for each record. The files follow the sa
 | | |
 | --- | --- |
 | **Log Viewer** | A window with search, level, source, and "Earlier too" for what was kept from before this start. It follows what is new ([apps.md](apps.md#log-viewer)) |
-| **System Monitor** | Its tab Messages has the newest 100 warnings and errors. "What it said", with the right button on a program, opens the Log Viewer with only that program |
+| **System Monitor** | Its page Messages has the newest 100 warnings and errors. "What it said", with the right button on a program, opens the Log Viewer with only that program |
 | `logs` | The same in a shell: `logs -l warning`, `logs -p httpd -f`, `logs -a disk` (`man logs`) |
 | `log_next` | For a program: gives one record after another. `log_kept` reads the files |
 

@@ -1340,26 +1340,44 @@ def test_small_apps(args):
         time.sleep(2.5)
         x, y = at[0] + 3, at[1] + TITLE
         clock = m.process("clock")
-        click(x + 660, y + 28 + 116 + 8 + 13)        # the drop-down,
+        page = lambda i: click(x + 60, y + 44 + 30 * i + 15)            # at the left
+        row = lambda i, top=146: (x + 186 + 60, y + top + 28 * i + 14)  # of a page's table
+        button = (x + 900 - 14 - 62, y + 44 + 26)
+        # The page Performance: a card for each part, and the chosen one in large.
+        page(1)
+        time.sleep(1.5)
+        graph = (x + 186 + 224 + 12, y + 96 + 52)
+        large = lambda: m.screen_part(graph[0], graph[1] - 52, 300, 28)
+        cpu = large()
+        cpus = int(args[args.index("-smp") + 1])
+        middle = lambda: m.screen_part(graph[0], graph[1] + 4, 120, 16)
+        one = middle()
+        click(*button)
+        time.sleep(1.2)
+        check("Performance has a graph for each processor", cpus == 1 or middle() != one, m)
+        click(*button)
+        click(x + 186 + 100, y + 96 + 64 + 32)
+        time.sleep(1.2)
+        check("Memory shows what memory is used for", large() != cpu and text_at(graph[0], y + 600 - 6 - 178, 300, 60), m)
+        m.key("end")                                 # the last card: the network
+        time.sleep(1.2)
+        check("End goes to the last card", large() != cpu and text_at(graph[0] + 260, y + 600 - 6 - 104, 150, 80), m)
+        # A click on a column's head sorts the table by it.
+        page(3)
         time.sleep(0.5)
-        click(x + 660, y + 28 + 116 + 8 + 26 + 2 + 2 + 18 * 2 + 9)      # by name
-        time.sleep(1.5)
-        # The page about memory: the list goes, and each kind has its line there.
-        rows = m.screen_part(x + 20, y + 190, 120, 200)
-        click(x + 322, y + 28 + 116 + 8 + 13)
-        time.sleep(1.5)
-        check("the Memory page shows what memory is used for",
-              m.screen_part(x + 20, y + 190, 120, 200) != rows and text_at(x + 620, y + 190, 100, 24), m)
-        click(x + 54, y + 28 + 116 + 8 + 13)             # the programs again
-        time.sleep(1.5)
-        # Guest may end the clock, which started as their program.
-        start = len(m.out)
-        m.command("cat /proc/tasks", "root:")
-        m.read_until("\nroot:", 5, start + 20)
-        names = sorted({(f[-1].lower(), int(f[1])) for f in (line.split() for line in
-                        m.out[start:].decode(errors="replace").split("\n")) if len(f) == 10 and f[1] != "0"})
-        line = [name for name, _ in names].index("clock")
-        click(x + 100, y + 28 + 116 + 8 + 28 + 6 + 22 + 4 + 26 * line + 13)
+        first = lambda: m.screen_part(x + 186 + 34, y + 126 + 4, 90, 20)
+        click(x + 186 + 30, y + 96 + 15)
+        down = first()
+        click(x + 186 + 30, y + 96 + 15)
+        check("a column's head sorts by it, and then the other way", first() != down, m)
+        # The search finds the clock. Guest may end it, because it started as their program.
+        page(0)
+        m.control("f")
+        m.keys("clock")
+        time.sleep(0.5)
+        check("the search leaves only what was asked for", text_at(row(1)[0], row(1)[1] - 8, 60, 16) and
+              not text_at(row(6)[0], row(6)[1] - 8, 60, 16), m)
+        click(*row(1))
         m.key("delete")
         time.sleep(0.7)
         check("Delete asks before it ends a program", m.window("End a program") is not None and clock is not None, m)
@@ -1367,13 +1385,13 @@ def test_small_apps(args):
         m.key("ret")
         time.sleep(1)
         check("and then ends the chosen one", m.process("clock") is None and m.process("calculator") is not None, m)
-        for _ in range(4):
-            m.combo("ctrl", "tab")
-            time.sleep(0.3)
-        time.sleep(1.5)
-        cpus = int(args[args.index("-smp") + 1])
-        row = lambda i: text_at(x + 40, y + 28 + 116 + 8 + 28 + 6 + 22 + 4 + 26 * i + 4, 500, 18)
-        check("the tab CPUs has a line for each processor", row(cpus - 1) and not row(cpus), m)
+        m.key("esc")
+        time.sleep(0.5)
+        total = lambda: text_at(x + 186 + 520, y + 96 + 2, 55, 20)       # of all processors: only the first page has it there
+        check("Escape shows all of them again", text_at(row(6)[0], row(6)[1] - 8, 60, 16) and total(), m)
+        m.combo("ctrl", "shift", "tab")              # from the first page to the last: Messages
+        time.sleep(1.2)
+        check("Ctrl+Shift+Tab goes to another page", not total(), m)
     finally:
         m.stop()
 
@@ -1426,18 +1444,18 @@ def test_logs(args):
         if at is None:
             return
         x, y = at[0] + 3, at[1] + TITLE
-        m.pointer(x + 470, y + 28 + 6 + 116 + 8 + 13, screen)
+        m.pointer(x + 60, y + 44 + 30 * 5 + 15, screen)
         for down in (True, False):
             m.qmp_command("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": "left"}}]})
             time.sleep(0.05)
         time.sleep(1.5)
-        part = lambda i: m.screen_part(x + 40, y + 28 + 6 + 116 + 8 + 28 + 6 + 22 + 4 + 26 * i + 4, 300, 18)
+        part = lambda i: m.screen_part(x + 186 + 34, y + 126 + 28 * i + 4, 300, 20)
         check("its page Messages has the warnings and errors", not blank(part(0)) and not blank(part(1)), m)
         before = part(0)
         m.command("run logs write -l error -t test One that is quite another", "root:")
         time.sleep(2)
         check("the newest comes first", part(0) != before and part(1) == before, m)
-        button = (x + 740 - 50, y + 554 - 20)
+        button = (x + 900 - 14 - 62, y + 44 + 26)
         m.pointer(*button, screen)
         for down in (True, False):
             m.qmp_command("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": "left"}}]})

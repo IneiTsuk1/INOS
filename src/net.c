@@ -99,6 +99,7 @@ static void arp_receive(const struct packet *p) {
 
 /* One frame from the card: look at its type and pass it on. */
 static void deliver(struct packet *p) {
+    netdev_received(p);
     if (p->length < ETHERNET_HEADER) {
         packet_free(p);
         return;

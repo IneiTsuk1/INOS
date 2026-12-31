@@ -38,13 +38,34 @@ struct processor {
     uint64_t idle_us;                   /* since the start */
 };
 
-struct machine_counters { uint64_t now, idle; int cpus; struct processor each[MOST_PROCESSORS]; };
+/* A whole disk (storage.h says what it is), or the network card: bytes since the start, and
+   a second since the last time. What the system had in memory already is not in them. */
+#define MOST_DISKS 16
+struct traffic {
+    char name[16];                      /* "sda"; "" for the network */
+    uint64_t in, out;                   /* read or received, written or sent */
+    double in_s, out_s;
+};
+
+struct machine_counters {
+    uint64_t now, idle;
+    int cpus;
+    struct processor each[MOST_PROCESSORS];
+    struct traffic disks[MOST_DISKS], net;
+    int disk_count;
+    bool has_net;
+};
 
 struct machine {
     int cpus;
     struct processor processors[MOST_PROCESSORS];
     double busy;                        /* percent of all, since the last time */
     unsigned long memory_kb, free_kb;
+    unsigned long swap_kb, swap_free_kb;
+    int mhz;                            /* how fast the processors run now, on average; 0: not known */
+    struct traffic disks[MOST_DISKS], net;
+    int disk_count;
+    bool has_net;                       /* there is a network card */
     double up_s;
     struct task tasks[MOST_TASKS];
     int task_count;
@@ -55,5 +76,5 @@ struct machine {
 
 /* Look again, about once a second: "since the last time" is since the last look
    into the same struct, and 0 after the first. That one begins with zeros. It has
-   some 50 KB: too much for a thread's stack. False: /proc is not there. */
+   some 60 KB: too much for a thread's stack. False: /proc is not there. */
 bool machine_look(struct machine *m);

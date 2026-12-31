@@ -198,6 +198,18 @@ ICONS.update({
     "mark-bad": [disc(8, 8, 6.4, ROSE), line(5.8, 5.8, 10.2, 10.2, 1.5, WHITE), line(10.2, 5.8, 5.8, 10.2, 1.5, WHITE)],
     "mark-warning": [disc(8, 8, 6.4, (224, 156, 52)), line(8, 4.6, 8, 8.8, 1.6, WHITE), disc(8, 11.5, 0.95, WHITE)],
     "mark-wait": [disc(4 + 4 * i, 8, 1.3, STEEL) for i in range(3)],
+    # The pages of System Monitor, and what opens and closes that list.
+    "nav-menu": [line(2.4, y, 13.6, y, 1.3, BLUE) for y in (4, 8, 12)],
+    "nav-processes": [line(2.2, 2.4, 13.8, 2.4, 1.3, BLUE), line(2.2, 13.6, 13.8, 13.6, 1.3, BLUE), line(2.2, 2.4, 2.2, 13.6, 1.3, BLUE),
+                      line(13.8, 2.4, 13.8, 13.6, 1.3, BLUE), line(2.2, 6.2, 13.8, 6.2, 1.2, BLUE), line(7, 6.2, 7, 13.6, 1.2, BLUE)],
+    "nav-performance": [line(1.6, 9, 4.4, 9, 1.4, BLUE), line(4.4, 9, 6.4, 3, 1.4, BLUE), line(6.4, 3, 9.4, 13, 1.4, BLUE),
+                        line(9.4, 13, 11.4, 9, 1.4, BLUE), line(11.4, 9, 14.4, 9, 1.4, BLUE)],
+    "nav-users": [disc(5.8, 5.2, 2.6, BLUE), box(1.4, 9, 8.8, 4.6, BLUE, 2.2), disc(11.2, 5.8, 2, BLUE), box(11, 9.4, 3.8, 4.2, BLUE, 1.6)],
+    "nav-details": [line(5.6, 3.6 + 4.4 * i, 13.8, 3.6 + 4.4 * i, 1.4, BLUE) for i in range(3)] + [box(1.8, 2.6 + 4.4 * i, 2, 2, BLUE, 0.5) for i in range(3)],
+    "nav-services": [arc(8, 8, 3.9, 1.7, 0, 360, BLUE)] + [line(8 + 4.6 * math.cos(a), 8 + 4.6 * math.sin(a), 8 + 6 * math.cos(a), 8 + 6 * math.sin(a), 2, BLUE)
+                                                          for a in (i * math.pi / 4 for i in range(8))],
+    "nav-messages": [line(2, 3, 14, 3, 1.3, BLUE), line(2, 11, 6.6, 11, 1.3, BLUE), line(9.4, 11, 14, 11, 1.3, BLUE), line(2, 3, 2, 11, 1.3, BLUE),
+                     line(14, 3, 14, 11, 1.3, BLUE), line(6.6, 11, 6.6, 14, 1.3, BLUE), line(6.6, 14, 9.4, 11, 1.3, BLUE), line(5, 7, 11, 7, 1.2, BLUE)],
     "place-disk": [box(1.8, 4.4, 12.4, 7.2, BLUE, 1.6), box(3.1, 5.7, 9.8, 4.6, FROST, 0.6), disc(10.8, 8, 1, BLUE)],
 })
 

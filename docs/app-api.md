@@ -161,8 +161,8 @@ belong in this header.
 ## System information
 
 `machine_describe` (`machine.h`) says what the machine is: the system's version, the processor, the memory, how
-long it runs. `machine_look` says what it does: how busy each processor is, and every program with its
-memory and its share. Call it about once a second on the same `struct machine`.
+long it runs. `machine_look` says what it does: how busy each processor is, how much each disk and
+the network move, and every program with its memory and its share. Call it about once a second on the same `struct machine`.
 
 What programs and services had to say is in the system's log, which is a subject of its own.
 

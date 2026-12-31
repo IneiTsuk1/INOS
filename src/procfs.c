@@ -175,13 +175,19 @@ static void show_status(int pid) {
 
 /* For programs that draw how busy the machine is: the time now in
    microseconds, a "cpuN NAME VALUE" line for each thing that is known of each
-   CPU (sched.c), and how many system calls ended their program because of a
-   mistake of the kernel's. */
+   CPU (sched.c), how many system calls ended their program because of a
+   mistake of the kernel's, a "disk NAME READ WRITTEN" line for each whole disk
+   (kB), and "net SENT RECEIVED" (bytes) if there is a network card. */
 static void show_stat(int pid) {
     (void)pid;
     kprintf("now %lu\n", tsc_to_us(tsc_now()));
     sched_show_stat();
     kprintf("kernel_faults %lu\n", idt_kernel_faults());
+    blockdev_show_stat();
+    if (!netdev_present()) return;
+    uint64_t sent, received;
+    netdev_traffic(&sent, &received);
+    kprintf("net %lu %lu\n", sent, received);
 }
 
 /* Every thread, for programs: id, process, parent, user, state, CPU, nice, CPU

@@ -702,6 +702,7 @@ static struct ui_action key_for(struct ui *ui, int key, int modifiers) {
         struct ui_widget *tabs = tabs_of(ui);
         int way = modifiers & INPUT_SHIFT ? -1 : 1;
         if (tabs) return choose_tab(ui, tabs, (tabs->selected + way + tabs->count) % tabs->count);
+        return (struct ui_action){ .kind = UI_KEY, .key = key, .modifiers = modifiers };     /* it may have pages of its own */
     }
     if (key == '\t') {                              /* the next widget that takes keys */
         int way = modifiers & INPUT_SHIFT ? -1 : 1, from = ui->focus < 0 ? 0 : ui->focus;
@@ -923,10 +924,12 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
 
     if (right && ui->held < 0) {
         struct ui_widget *w = NULL;
-        for (int i = 0; i < ui->count && w == NULL; i++) if (inside(ui->widgets[i], x, y)) w = ui->widgets[i];
+        for (int i = 0; i < ui->count && w == NULL; i++) {     /* a card may be under it */
+            if (inside(ui->widgets[i], x, y) && takes_keys(ui->widgets[i])) w = ui->widgets[i];
+        }
         ui->press_x = x;
         ui->press_y = y;
-        if (w == NULL || !takes_keys(w)) return act(UI_CONTEXT, NULL, -1);
+        if (w == NULL) return act(UI_CONTEXT, NULL, -1);
         ui_focus(ui, w);
         if (w->kind != UI_LIST && w->kind != UI_ICONS) return act_at(UI_CONTEXT, w, -1, x, y);
         int line = w->kind == UI_ICONS ? ui_icons_at(w, x, y) : w->top + (y - w->y - 2) / UI_LINE_H;

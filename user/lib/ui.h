@@ -31,7 +31,8 @@
    A drop-down (UI_CHOICE) shows the chosen one of its `items`; a click,
    Enter or Space drops the list down, and the arrows or a letter choose
    without that. Tabs (UI_TABS) choose a page with a click or the arrows,
-   and Ctrl+Tab and Ctrl+Shift+Tab do it from any widget of the window.
+   and Ctrl+Tab and Ctrl+Shift+Tab do it from any widget of the window (a
+   window without tabs gets them as UI_KEY).
    Which widgets are on a page: ui_page. Both give UI_SELECTED.
 
    A card (UI_CARD) is a part of the window for one thing: an icon, a title and a

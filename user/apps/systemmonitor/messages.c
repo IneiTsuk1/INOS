@@ -23,6 +23,10 @@ int look_at_messages(void) {
     return found < MOST_TROUBLES ? found : MOST_TROUBLES;
 }
 
+int messages_found(void) {
+    return found;
+}
+
 const struct trouble *trouble(int i) {
     return i >= 0 && i < found && i < MOST_TROUBLES ? &newest[(found - 1 - i) % MOST_TROUBLES] : NULL;
 }
