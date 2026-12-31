@@ -81,7 +81,7 @@ its packets and let 3 % overtake others; `badline` ends that.
 
 ## Sockets, for programs
 
-The calls keep their own shapes (`user/lib/inos.h`), with `struct net_address`
+The calls keep their own shapes (`user/lib/libc/inos.h`), with `struct net_address`
 for an address and a port. For IPv6, `family` is `NET_IPV6` and `ip6` has the address.
 
 - **Non-blocking:** `fcntl(s, F_SETFL, O_NONBLOCK)`. Calls that would wait

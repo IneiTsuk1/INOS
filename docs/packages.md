@@ -17,7 +17,7 @@ app info notes              what it is, what it may do, and who signed it
 ## Signatures
 
 A package (`NAME.app`) is still a tar archive of one folder. Behind it come a
-signature and a trailer of 24 bytes (`struct appsign_trailer` in `user/lib/appsign.h`).
+signature and a trailer of 24 bytes (`struct appsign_trailer` in `user/lib/system/appsign.h`).
 `tar` stops at the archive's end, so it does not notice them. The signature is
 RSA-3072 with SHA-256, over the archive and the trailer. The kernel's `kernel/security/crypto/rsa.c`
 checks it, as it does for [modules](modules.md).
@@ -104,7 +104,7 @@ the longer one is newer: 1.0, 1.0-beta, 1.0.1. An older version is never put ove
 ## All or nothing
 
 `app install`, `upgrade` and `remove` make one change, however many apps are in it. It happens completely or
-not at all, also when the power fails. `user/app/change.c` does it, in `/apps/.change`:
+not at all, also when the power fails. `user/commands/app/change.c` does it, in `/apps/.change`:
 
 1. Every new app is fetched, checked and unpacked in `new/`. Until here nothing has changed: whatever goes wrong, the folder is deleted.
 2. `sync`, so that they are on the disk. Then the file `plan` gets its name, and `sync` again. From here on the change counts.

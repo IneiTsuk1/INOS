@@ -19,7 +19,7 @@ BOOT_TIMEOUT = 90
 STEP_TIMEOUT = 30
 
 
-# The desktop's looks: user/desktop/desktop.h, user/lib/theme.c.
+# The desktop's looks: user/desktop/desktop/desktop.h, user/lib/ui/theme.c.
 TITLE = 30                                           # a title bar's height
 MIDNIGHT, FROST, ACCENT = (16, 24, 39), (237, 242, 250), (71, 139, 222)
 BAR_LINE = (16, 22)                                  # under the bar's INOS while the launcher is open

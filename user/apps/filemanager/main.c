@@ -153,12 +153,6 @@ static void add_item(const char *name) {
     count++;
 }
 
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 /* Add what is in the folder `under` ("": dir itself), and for a search also what is
    in its folders: that which has `words` in its name. Links are not followed. */
 static void look_in(const char *under, const char *words, int depth, int64_t until) {

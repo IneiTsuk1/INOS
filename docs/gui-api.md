@@ -17,7 +17,7 @@ there is besides windows: sound, files, devices, settings, power.
 
 ## A program
 
-Save this as `user/greet.c` and build: every `user/*.c` becomes a program in `/bin`.
+Save this as `user/commands/greet.c` and build: every file there becomes a program in `/bin`.
 
 ```c
 #include "libc.h"
@@ -47,7 +47,7 @@ Its icon is `/icons/greet-16.bmp` and `-32.bmp`, if there are such files
 (`tools/make_icons.py`).
 
 Without the toolkit: `window_create`, draw in what `window_map` gives,
-`window_update`, and wait with `window_event`. `user/clock.c` does that. Such a
+`window_update`, and wait with `window_event`. `user/desktop/clock.c` does that. Such a
 program draws everything again when `EVENT_THEME` comes: the user chose other colours.
 
 To tell the user something while they do something else:

@@ -2,7 +2,7 @@
 precision highp float;
 /* p is the pixel's place on the glass. c[0]: from there to its place in the cells (times xy, plus zw), at
    most c[1]. c[2]: the tint. c[3]: the light. c[4]: width, height, radius, 2 / height. The last part is
-   canvas_round_cover (user/lib/canvas.c): how much of the pixel is inside the round corners. */
+   canvas_round_cover (user/lib/ui/canvas.c): how much of the pixel is inside the round corners. */
 uniform vec4 c[5];
 uniform sampler2D s;
 in vec2 p;

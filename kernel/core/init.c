@@ -8,7 +8,7 @@
 #include "vfs.h"
 
 #define PROGRAM  "/bin/init"
-#define CHANNEL  "/display"         /* the session manager listens there (user/session.c) */
+#define CHANNEL  "/display"         /* the session manager listens there (user/services/session.c) */
 #define POWER_MS 20000              /* it gives each service a few seconds to end */
 
 static int init_id;                 /* 0 if it was never started */

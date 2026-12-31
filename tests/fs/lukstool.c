@@ -2,7 +2,7 @@
    for tests/fstest.py. */
 #include "libc.h"
 #include "mkext.h"
-#include "../../user/cryptdisk/luks.h"
+#include "../../user/commands/cryptdisk/luks.h"
 #include "../../kernel/security/crypto/aes.h"
 #include "fstool.h"
 

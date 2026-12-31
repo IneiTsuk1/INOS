@@ -2,6 +2,7 @@
    refuse, who sees which message, and the files that logd keeps. Run as root;
    the self-test does. */
 #include "libc.h"
+#include "check.h"
 #include "log.h"
 #include "sys/stat.h"
 #include "sys/syscall.h"
@@ -9,14 +10,6 @@
 #define GUEST 1000
 #define OTHER 1001
 #define WAIT_MS 8000                    /* logd looks once a second */
-
-static int passed, failed;
-
-static void check(bool ok, const char *what) {
-    printf("  %s  %s\n", ok ? "ok    " : "FAILED", what);
-    if (ok) passed++;
-    else failed++;
-}
 
 /* In a child of its own, as this user, without some rights. */
 static bool apart(bool (*test)(void), uid_t uid, int denied) {

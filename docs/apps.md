@@ -118,8 +118,8 @@ The catalogue `/packages` came with the system.
 3. For a line in the dock, add its short name to `root/etc/dock`.
 
 [app-api.md](app-api.md) is about sound, notifications, files, devices, settings and more, and
-[gui-api.md](gui-api.md) about windows and widgets. `user/lib/apps.h` finds apps and
-reads manifests, and `user/lib/files.h` copies, moves and deletes whole folders.
+[gui-api.md](gui-api.md) about windows and widgets. `user/lib/system/apps.h` finds apps and
+reads manifests, and `user/lib/system/files.h` copies, moves and deletes whole folders.
 
 ## Files
 
@@ -162,7 +162,7 @@ folder = filemanager
 ```
 
 `text` is for text whose ending no app names. If the chosen app is not there any more, or
-does not open such a file, it is as if there was no choice. `apps_for_file` in `user/lib/apps.h` answers for every program.
+does not open such a file, it is as if there was no choice. `apps_for_file` in `user/lib/system/apps.h` answers for every program.
 
 ## Applications
 
@@ -276,7 +276,7 @@ A thread asks the questions, so the window never waits. It reads `/proc/net` and
 
 ## What only root may do, from a window
 
-`user/lib/admin.h`: `admin_run` asks for root's password in a dialog and gives it to `/bin/su`, which checks it and runs one
+`user/lib/ui/admin.h`: `admin_run` asks for root's password in a dialog and gives it to `/bin/su`, which checks it and runs one
 command. The app itself never becomes root. As root there is no question. It needs the permission `all`, because a
 program that gave up rights gets none back from `su`. `admin_run_with` also gives the command its input (a new
 password, say) and tells what it said; `admin_program` runs a program as the user in the same way.

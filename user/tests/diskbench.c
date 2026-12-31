@@ -3,12 +3,7 @@
    given), reads it back twice checking every byte, and deletes it.
    Prints MB/s for each. Run "cache drop" first for a cold first read. */
 #include "libc.h"
-
-static int64_t now_ns(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000000000ll + t.tv_nsec;
-}
+#include "clocks.h"
 
 static unsigned char block[4096];
 

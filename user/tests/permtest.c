@@ -3,17 +3,10 @@
    may and may not do; then login, su and passwd are run as they would be
    from a terminal, with their input from a pipe. */
 #include "libc.h"
+#include "check.h"
 #include "sys/mman.h"
 #include "account.h"
 #include "files.h"
-
-static int passed, failed;
-
-static void check(bool ok, const char *what) {
-    printf("  %s  %s\n", ok ? "ok    " : "FAILED", what);
-    if (ok) passed++;
-    else failed++;
-}
 
 /* Did the last call fail with `e`? */
 static bool failed_with(int result, int e) {

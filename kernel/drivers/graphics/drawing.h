@@ -15,7 +15,7 @@ int64_t drawing_do(const struct display_draw *commands, int count);
 
 /* ---- For the drivers of cards that draw ---- */
 
-/* Glass as user/desktop/glass.c draws it: squares of so many pixels, each mixed with three on every side, twice. */
+/* Glass as user/desktop/desktop/glass.c draws it: squares of so many pixels, each mixed with three on every side, twice. */
 #define GLASS_STEP 4
 
 /* A card may say "done" and have drawn something else. So a driver has it do these first, in the top left corner of

@@ -6,18 +6,18 @@ The session manager starts it for each user who logs in, and as that user
 ([session.md](session.md)). [gui.md](gui.md) says why, and what comes next.
 
 ```
- programs         terminal, clock, files ...   +  user/lib/ui.c (toolkit)
+ programs         terminal, clock, files ...   +  user/lib/ui/ui.c (toolkit)
                         |  window_create, window_map, window_update, window_event
- library          user/lib/window.c
+ library          user/lib/ui/window.c
                         |  one channel for each window (display_protocol.h),
                         |  and the window's pixels in shared memory
- display server   /bin/desktop (user/desktop): windows, damage, focus,
+ display server   /bin/desktop (user/desktop/desktop): windows, damage, focus,
                         |  moving, resizing, minimising, the glass
                         |  display_show, display_cursor, struct input_event
  kernel           display.c -> gfx.c -> graphics card, or framebuffer
 ```
 
-| File in `user/desktop` | What it does |
+| File in `user/desktop/desktop` | What it does |
 | --- | --- |
 | `main.c` | Starts, waits for something to happen (`poll`), stops |
 | `clients.c` | The programs' channels, and what may be asked on them |
@@ -68,18 +68,18 @@ Programs that the desktop starts, as the user who logged in. If one ends,
 it is started again (unless it ends three times within 5 seconds of starting), and the
 windows and shortcuts work without it.
 
-- **The bar** (`user/topbar.c`), along the top: the INOS button for the launcher,
+- **The bar** (`user/desktop/topbar.c`), along the top: the INOS button for the launcher,
   the title of the window with the keys, the date and time, and the four
   workspaces. At the right is the button for quick settings, with a dot while
   there is a notification that you have not seen.
-- **The dock** (`user/dock.c`), at the bottom: a button for the launcher, the
+- **The dock** (`user/desktop/dock.c`), at the bottom: a button for the launcher, the
   programs in [`/etc/dock`](../root/etc/dock), and after a line the other open windows
   of this workspace. A mark shows what is open, a longer blue one what has the
   keys. A click starts the program, brings its window to the front, or minimises it;
   with several windows, each click shows the next. Windows that fill the screen or a
   part of it end above the dock, and so do new ones, also if they opened before the
   dock was there; others can go under it.
-- **The launcher** (`user/launcher.c`): the INOS button, the first button in the
+- **The launcher** (`user/desktop/launcher.c`): the INOS button, the first button in the
   dock or the Windows key (PS/2 or USB) opens it. Type to search, choose with the
   arrows or the mouse, Enter starts, Esc clears the search and then closes. At the
   left are Log out, Sleep, Restart, Shut down, and for root in recovery mode Text console; the search
@@ -98,7 +98,7 @@ The second form is the short name of an installed app.
 Programs that are not on the disk are left out. Terminal and Clock are always
 in the launcher; "Clock" brings back the one there is.
 
-**How they work:** a panel is a window without a frame (`user/lib/panel.h`), whose
+**How they work:** a panel is a window without a frame (`user/lib/ui/panel.h`), whose
 pixels have alpha. The server puts glass under them (not under the icons below, or their menu),
 because only it knows what is behind. When a window, the workspace or the notice changes, it sends `PANEL_CHANGED`,
 and the panel asks for the list again. It only takes panels, and their requests,
@@ -107,7 +107,7 @@ from root's programs and those of the user whose desktop it is.
 
 ## The icons on the wallpaper
 
-`user/icons.c`, one more of those programs. It shows your home, your trash, and what
+`user/desktop/icons.c`, one more of those programs. It shows your home, your trash, and what
 is in the `Desktop` folder in your home directory, which it makes if it is not there.
 They are in columns from the top left, folders first and then by name; if there is no
 room for them all, the last one opens the folder.
@@ -140,16 +140,16 @@ does not stop the icons.
 
 ## Quick settings, notifications and Settings
 
-- **Quick settings** (`user/quick.c`): the button at the right of the bar, or
+- **Quick settings** (`user/desktop/quick.c`): the button at the right of the bar, or
   Windows+A. Dark colours, quiet, and animations on or off; the volume; the
   machine's address; and the newest notifications. A click on one shows the window
   of the program that sent it, and forgets it.
-- **Notifications** (`user/toast.c`): a new one pops up at the top right for 6
+- **Notifications** (`user/desktop/toast.c`): a new one pops up at the top right for 6
   seconds, unless Quiet is on. The desktop says there when a program
   crashes or cannot start. Any program of the user's or root's can send one with
   `notify(title, text, icon)`, also without a window. The server keeps the newest 20.
   An app that does without some permission is shown under its own name, and has at most five.
-- **Settings** (`user/settings/`): in the launcher, in quick settings, or
+- **Settings** (`user/desktop/settings/`): in the launcher, in quick settings, or
   Windows+I. See [below](#the-settings-program).
 
 What you choose is saved in text files in your home directory, which can be
@@ -189,7 +189,7 @@ a switch or a button, or leads to another page or program.
   pages. A page is a `struct page` (`pages.h`): `add` its widgets, `show` them where they
   belong, `act` when something happens. A new one needs a line in `pages` and one in `index`.
 
-**How a change reaches everyone** (`user/lib/settings.h`): the program that changed
+**How a change reaches everyone** (`user/lib/system/settings.h`): the program that changed
 something writes the file and sends `DISPLAY_SETTINGS`. The server reads the files
 again and sends `EVENT_THEME` to every window. `window_event` reads the theme
 again when that comes, so a program only has to draw; `ui_wait` does that too.
@@ -220,7 +220,7 @@ window ends what runs in it (`SIGHUP`).
   (`ps`, `ping`, `edit`, `lspci`, `prof`, `shutdown` ...) are on the text
   console and the serial port, as before.
 - **Editing:** `/bin/sh` edits lines there as the kernel's shell does: arrows,
-  history, Ctrl+R, Tab for commands and files (`user/lib/lineedit.c`).
+  history, Ctrl+R, Tab for commands and files (`user/lib/ui/lineedit.c`).
 - **Copy and paste:** drag over text, or double-click a word, then
   Ctrl+Shift+C. Ctrl+Shift+V pastes. Without Shift, those keys go to the program.
 - **Drag and drop:** selected text can be dragged to another window. Text dropped
@@ -361,17 +361,17 @@ refreshed, so pictures can still tear.
 
 ## Text and fonts
 
-All text is UTF-8. `user/lib/utf8.h` reads and writes it for the toolkit, the
+All text is UTF-8. `user/lib/ui/utf8.h` reads and writes it for the toolkit, the
 terminal and the shell's line editor: a cursor moves over whole characters,
 Backspace takes one away, and a byte that is not UTF-8 shows as one unknown
 character.
 
 | Font | Used for | From |
 | --- | --- | --- |
-| DejaVu Sans, `/fonts/DejaVuSans.ttf` | Window titles, the bar, the dock, the launcher, the toolkit, the login screen | `user/lib/font.c` |
+| DejaVu Sans, `/fonts/DejaVuSans.ttf` | Window titles, the bar, the dock, the launcher, the toolkit, the login screen | `user/lib/ui/font.c` |
 | Spleen 8x16 | The kernel's console, the terminal, `text` in `gui.h` | `kernel/drivers/console/font8x16.h`, and `kernel/drivers/console/font8x16_more.h` for what is beyond ASCII |
 
-`user/lib/font.h` draws a TrueType font at any size, with soft edges:
+`user/lib/ui/font.h` draws a TrueType font at any size, with soft edges:
 
 - **Drawing:** `font_draw`, or `font_draw_in`, which ends text that does not
   fit with "…". **Measuring:** `font_width`, `font_height`, and `font_position`
@@ -401,7 +401,7 @@ files and programs, not from keys.
 | Ice | `#A9DDF5` | The light along the edge of glass |
 | Mint | `#71D6BD` | Icons and the wallpaper |
 
-- **Glass** (`user/desktop/glass.c`) is only for what floats above the windows:
+- **Glass** (`user/desktop/desktop/glass.c`) is only for what floats above the windows:
   the bar, the dock, the launcher and the switcher. It is a blur of what is behind it,
   with a tint, a faint reflection along the top, and light along the edge. What
   programs draw, and their frames, are solid: that must stay easy to read.
@@ -419,7 +419,7 @@ files and programs, not from keys.
 ## Themes
 
 The toolkit, window frames, bar, dock, launcher, clock and login screen take
-their colours and text size from one place, `user/lib/theme.h`. `/etc/theme` is for
+their colours and text size from one place, `user/lib/ui/theme.h`. `/etc/theme` is for
 everyone, and `.theme` in a home directory changes it for one user:
 
 ```
@@ -434,7 +434,7 @@ once; after one by hand, start programs again, or log out and in. The login scre
 
 ## The toolkit (item 65)
 
-`user/lib/ui.h` draws widgets into the window's shared pixels, and each change
+`user/lib/ui/ui.h` draws widgets into the window's shared pixels, and each change
 shows only that widget. `user/tests/widgets.c` has every
 one of them, and is the example to copy from; to see it, `make run TESTS=1` and type `widgets` in a terminal.
 
@@ -464,7 +464,7 @@ one of them, and is the example to copy from; to see it, `make run TESTS=1` and 
 - **Undo:** Ctrl+Z takes a change back, and Ctrl+Y or Ctrl+Shift+Z makes it again,
   in every text box and area. A word that was typed is one step, and so is text
   that was dragged. Each text remembers its last 1000 changes, up to 16 MiB
-  (`user/lib/undo.c`); `ui_text_set` starts again with none, `ui_text_replace`
+  (`user/lib/ui/undo.c`); `ui_text_set` starts again with none, `ui_text_replace`
   is a change like the user's, and `ui_text_undo` is for a menu. Nothing is
   remembered of a password.
 - **The wheel** scrolls the list or text under the pointer. Scroll bars can be
@@ -480,7 +480,7 @@ one of them, and is the example to copy from; to see it, `make run TESTS=1` and 
 
 ### Dialogs
 
-`user/lib/dialog.h` has ready-made ones. Each call returns when its dialog is
+`user/lib/ui/dialog.h` has ready-made ones. Each call returns when its dialog is
 closed:
 
 - `dialog_message`, `dialog_confirm` and `dialog_ask`: something to know, "are

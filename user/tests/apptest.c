@@ -2,6 +2,7 @@
    packages, and `app`. Run as root: a child becomes the guest user.
    `apptest desktop`: what the desktop refuses an app; the desktop must run. */
 #include "libc.h"
+#include "check.h"
 #include "apps.h"
 #include "audio.h"
 #include "display_protocol.h"
@@ -11,14 +12,6 @@
 #include "settings.h"
 
 #define WORK "/tmp/apptest"
-
-static int passed, failed;
-
-static void check(bool ok, const char *what) {
-    printf("  %s  %s\n", ok ? "ok    " : "FAILED", what);
-    if (ok) passed++;
-    else failed++;
-}
 
 static bool failed_with(int result, int e) {
     return result < 0 && errno == e;

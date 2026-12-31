@@ -87,7 +87,7 @@ waits, so a program that follows the log looks again now and then. Its structure
 
 ## What is kept
 
-The service `log` (`user/logd.c`) looks once a second for what is new and writes it to `/var/log`:
+The service `log` (`user/services/logd.c`) looks once a second for what is new and writes it to `/var/log`:
 
 | File | Has | Who may read it |
 | --- | --- | --- |
