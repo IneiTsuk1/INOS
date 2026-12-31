@@ -133,8 +133,8 @@ makes a driver safe to try: whatever goes wrong, there is a screen to say so on.
 
 ## Try it
 
-`make run` has the card; `make VGA=std run` has none, and `make GL=1 run` has the one with 3D (Ubuntu: `qemu-system-gui` and
-`qemu-system-modules-opengl`). `gfx info` says which one is used, how many frames it showed, and
+`make run` has the card; `make VGA=std run` has none, and `make GL=1 run` has the one with 3D (Ubuntu: `qemu-system-gui`,
+`qemu-system-modules-opengl` and `libegl1`). `gfx info` says which one is used, how many frames it showed, and
 how long they took. With `nogpu` on the kernel's command line no card is used (the USB stick has a menu entry for it). `drivers` counts what it did wrong, and `drivers cut BB:DD.F` takes it away.
 Another size: `qemu-system-x86_64 ... -vga none -device virtio-vga,xres=1920,yres=1080`.
 

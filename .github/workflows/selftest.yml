@@ -281,7 +281,7 @@ jobs:
       - name: The graphics card with 3D
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
-          sudo apt-get install -y --no-install-recommends xvfb qemu-system-gui qemu-system-modules-opengl libgl1-mesa-dri
+          sudo apt-get install -y --no-install-recommends xvfb qemu-system-gui qemu-system-modules-opengl libegl1 libgl1-mesa-dri
           make MKE2FS=$MKE2FS gltest
 
       - name: Keep the serial logs
