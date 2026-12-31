@@ -159,7 +159,7 @@ split at `IFS`, matched against files, and their quotes removed.
 - Not there yet: aliases, arrays, `printf`
   as a builtin, `trap`, `getopts`, tilde forms other than `~` and `~/`.
 
-The kernel shell (`src/shell.c`) has real pipes too, for its built-in
+The kernel shell (`kernel/shell/shell.c`) has real pipes too, for its built-in
 commands as well as for programs (`run PROGRAM ...`), in any mix. All the
 commands of `a | b | c` run at once, joined by kernel pipes (`run_stages`):
 

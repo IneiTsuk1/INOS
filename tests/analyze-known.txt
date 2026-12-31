@@ -2,7 +2,7 @@
 # "FILE: MESSAGE [checker]". Each has the reason above it.
 
 # cpu_count does not change between the two loops over the CPUs in top.
-src/cmd_perf.c: The right operand of '-' is a garbage value [core.UndefinedBinaryOperatorResult]
+kernel/shell/cmd_perf.c: The right operand of '-' is a garbage value [core.UndefinedBinaryOperatorResult]
 # exfat_open takes only clusters of 512 bytes or more.
 kernel/fs/fat/exfat.c: Division by zero [core.DivideZero]
 # The heap always has a first block, so the last one is never NULL.
