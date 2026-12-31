@@ -82,6 +82,14 @@ static int spinner(void) {
     return st.swap_ins > 0 ? 0 : 4;
 }
 
+/* Does more fit than is free? Which program's pages go to swap for it is the
+   kernel's choice, so none of its own may have to. */
+static bool fits_with_swap(void) {
+    int code = child("pressure");
+    if (code != 0 && code != 4) printf("  (pressure ended with %d)\n", code);
+    return code == 0 || code == 4;
+}
+
 static void test_swap_after_exec(void) {
     int ends[2], status = -1;
     char byte;
@@ -95,9 +103,7 @@ static void test_swap_after_exec(void) {
     close(ends[1]);
     bool ready = read(ends[0], &byte, 1) == 1;
     close(ends[0]);
-    int code = child("pressure");
-    if (code) printf("  (pressure ended with %d)\n", code);
-    check(ready && code == 0, "the same next to a program that only computes");
+    check(ready && fits_with_swap(), "the same next to a program that only computes");
     kill(pid, SIGUSR1);
     waitpid(pid, &status, 0);
     if (status) printf("  (status %x)\n", (unsigned)status);
@@ -141,7 +147,7 @@ static int test_swap(void) {
     vmstat(&after);
     check(after.swapped_pages == before.swapped_pages, "locked pages stay in RAM");
     munmap(q, 16 * 4096);
-    check(child("pressure") == 0, "8 MiB more than is free: it fits, with swap");
+    check(fits_with_swap(), "8 MiB more than is free: it fits, with swap");
     test_swap_after_exec();
     return failures;
 }
@@ -293,8 +299,9 @@ int main(void) {
         for (uint64_t i = 0; i < pages; i++) {
             if (p[i * 512] != i * 2654435761u) return 3;    /* came back wrong */
         }
+        if (pages + STEP > most) return 5;      /* all of the machine's memory, and it never ran low */
         vmstat(&st);
-        return st.swap_ins > 0 ? 0 : 4;
+        return st.swap_ins > 0 ? 0 : 4;         /* 4: other programs' pages were enough */
     }
     if (strcmp(arguments, "oom") == 0) {
         /* 1 GiB, more than the machine has: touch it all. */
