@@ -136,10 +136,13 @@ the places of the user, the trash, and the disks.
 - **Mouse:** a double click opens. Drag to another folder, a place or another window to move; with Ctrl, to copy.
 - **The right button** has a menu for what is chosen (Cut, Copy, Rename, Delete, Open, Open with, Copy as path,
   Properties), one for the folder (View, Sort by, Refresh, Paste, New, a terminal here), and one for a place at the left.
-- **Keys:** arrows and Enter; Ctrl+C, X and V; Ctrl+Shift+C copies the path; Ctrl+R renames; Ctrl+N makes a folder;
+- **Keys:** arrows and Enter; Ctrl+C, X and V; Ctrl+Shift+C copies the path; F2 renames; F5 reads the folder again; Ctrl+N makes a folder;
   Ctrl+F searches; Alt+Enter shows the properties; Delete puts in the trash, with Shift it deletes at once; Backspace
   or Alt+Up goes up; Alt+Left and Right go back and forward.
-- **Tabs:** Ctrl+T, Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab; at most 12.
+- **Renaming** is done over the name itself, also of a new folder or file: F2, Rename, or another click on the name of
+  what is chosen. Enter or a click beside it keeps the new name, Esc the old one. The ending is not selected.
+- **Tabs:** Ctrl+T, Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab; at most 12. Drag one along the strip to move it, to another
+  window of Files to put it there with where it has been, or beside them all to give it a window of its own.
 - **Trash:** `~/.trash`. Something on another disk cannot go there: it asks whether to delete it for good.
 - Copying runs in a thread of its own, with a window that can stop it.
 

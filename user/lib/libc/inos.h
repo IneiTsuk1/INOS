@@ -165,6 +165,9 @@ int window_close(int window);
 int clipboard_copy(int window, const char *text, size_t length);
 int clipboard_ask(int window);
 char *clipboard_take(int window, size_t *length);
+/* The same as clipboard_copy for files that are cut, not copied: a path on each line,
+   each ending with '\n'. Pasting them moves them: EVENT_PASTE has `key` 1 then. */
+int clipboard_cut(int window, const char *paths, size_t length);
 
 /* Drag and drop. While the mouse button that went down in our window is
    still held, drag_start hands the desktop what the pointer now carries,
@@ -176,6 +179,8 @@ char *clipboard_take(int window, size_t *length);
    clipboard_take does. */
 #define DRAG_TEXT  1                /* UTF-8, up to 1 MiB */
 #define DRAG_FILES 2                /* absolute paths, each ending with '\n' */
+#define DRAG_TAB   4                /* a tab of Files, for another window of Files. Only a
+                                       window that said yes to it gets it */
 int drag_start(int window, int kind, const char *data, size_t length, const char *label);
 int drag_accept(int window, bool yes);
 char *drag_take(int window, size_t *length);

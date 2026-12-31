@@ -50,6 +50,9 @@ void tabs_show(const char *const *titles, int count, int chosen);
 /* A tab, `close`: its cross; `count`: the plus after them; or -1. */
 int tabs_at(int x, bool *close);
 
+/* Which tab one that is let go there would be, from 0 to as many as there are. */
+int tabs_drop_at(int x);
+
 /* The address `dir`, whose first `root` bytes are called `label`. */
 void crumbs_show(const char *dir, size_t root, const char *label, const char *icon);
 /* How many bytes of the address are up to there; 0: beside the names. */

@@ -36,7 +36,7 @@ static void send_waiting(struct window *w) {
         struct display_message m = { .type = DISPLAY_EVENT, .event = e->type, .key = e->key,
                                      .x = e->x, .y = e->y, .buttons = e->buttons,
                                      .wheel = e->wheel, .modifiers = e->modifiers, .kind = e->kind };
-        if (e->type == EVENT_PASTE && w == focus) fd = clipboard_get(&m.width);
+        if (e->type == EVENT_PASTE && has_clipboard(w)) fd = clipboard_get(&m.width, &m.key);
         if (e->type == EVENT_DRAG) m.id = drag_step();
         if (e->type == EVENT_DROP) {
             fd = w->drop_fd;
@@ -290,6 +290,12 @@ static bool manage(struct client *c, struct display_message *m) {
     return reply(c, &done);
 }
 
+static bool clipboard_message(struct window *w, const struct display_message *m, int fd) {
+    if (m->type == DISPLAY_PASTE) send_event(w, (struct window_event){ .type = EVENT_PASTE });
+    else if (has_clipboard(w)) clipboard_put(fd, m->width, m->key == 1);
+    return true;
+}
+
 /* The few messages that a panel's window understands. */
 static bool panel_message(struct client *c, const struct display_message *m, int fd) {
     if (m->type == DISPLAY_UPDATE) {
@@ -304,6 +310,7 @@ static bool panel_message(struct client *c, const struct display_message *m, int
         drag_answer(c->window, m->id, m->key != 0);
         return true;
     }
+    if (m->type == DISPLAY_COPY || m->type == DISPLAY_PASTE) return clipboard_message(c->window, m, fd);
     if (m->type != DISPLAY_RESIZE) return false;
     uint32_t *pixels = map_pixels(fd, m->width, m->height);
     if (pixels && panel_pixels(c->window, pixels, m->width, m->height)) return true;
@@ -405,14 +412,7 @@ static bool handle_message(struct client *c, struct display_message *m, int fd) 
         if (pixels) replace_pixels(c->window, pixels, m->width, m->height);
         return pixels != NULL;
     }
-    if (m->type == DISPLAY_COPY) {
-        if (c->window == focus) clipboard_put(fd, m->width);
-        return true;
-    }
-    if (m->type == DISPLAY_PASTE) {
-        send_event(c->window, (struct window_event){ .type = EVENT_PASTE });
-        return true;
-    }
+    if (m->type == DISPLAY_COPY || m->type == DISPLAY_PASTE) return clipboard_message(c->window, m, fd);
     if (m->type == DISPLAY_TITLE) {
         set_title(c->window, m->text);
         return true;

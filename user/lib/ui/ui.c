@@ -232,6 +232,10 @@ static uint32_t behind(const struct ui *ui, const struct ui_widget *w) {
     return theme()->face;
 }
 
+static bool overlap(const struct ui_widget *a, const struct ui_widget *b) {
+    return a->x < b->x + b->w && b->x < a->x + a->w && a->y < b->y + b->h && b->y < a->y + a->h;
+}
+
 static void draw_widget(struct ui *ui, struct ui_widget *w, bool focused) {
     struct canvas p = canvas(ui);
     uint32_t outline = focused || w == ui->drop_on ? theme()->accent : theme()->edge;
@@ -388,11 +392,21 @@ static void draw_open_choice(struct ui *ui) {
     draw_widget(ui, list, true);
 }
 
+/* Those on top of others; or only what is on top of `w`, which was drawn again. */
+static void draw_over(struct ui *ui, const struct ui_widget *w) {
+    for (int i = 0; i < ui->count; i++) {
+        struct ui_widget *top = ui->widgets[i];
+        if (top->over && top != w && (w == NULL || overlap(top, w))) draw_widget(ui, top, i == ui->focus);
+    }
+}
+
 void ui_draw(struct ui *ui) {
     struct canvas p = canvas(ui);
-    canvas_fill(&p, 0, 0, ui->width, ui->height, theme()->face);
+    if (ui->clear) canvas_clear(&p, 0, 0, ui->width, ui->height);
+    else canvas_fill(&p, 0, 0, ui->width, ui->height, theme()->face);
     ui_menu_draw_bar(ui);
-    for (int i = 0; i < ui->count; i++) draw_widget(ui, ui->widgets[i], i == ui->focus);
+    for (int i = 0; i < ui->count; i++) if (!ui->widgets[i]->over) draw_widget(ui, ui->widgets[i], i == ui->focus);
+    draw_over(ui, NULL);
     ui_menu_draw(ui);
     draw_open_choice(ui);
     show(ui, 0, 0, ui->width, ui->height);
@@ -406,6 +420,7 @@ void ui_redraw(struct ui *ui, struct ui_widget *w) {
     for (int i = 0; i < ui->count; i++) {
         if (ui->widgets[i] != w) continue;
         draw_widget(ui, w, i == ui->focus);
+        if (!gone(w) && !w->over) draw_over(ui, w);
         show(ui, w->x, w->y, w->w, w->h);           /* only this widget (item 62) */
     }
 }
@@ -773,6 +788,10 @@ static struct ui_action dragged(struct ui *ui, int x, int y) {
         int room = w->w - KNOB, at = x - w->x - KNOB / 2;
         if (at < 0) at = 0;
         if (room > 0) return set_value(ui, w, w->min + (int)(((int64_t)at * (w->max - w->min) + room / 2) / room));
+    } else if (w->kind == UI_DRAWING && w->draggable) {
+        if (!far) return act(UI_NOTHING, w, 0);
+        ui->held = -1;
+        return act_at(UI_DRAGGED, w, 0, ui->press_x, ui->press_y);
     } else if (w->kind == UI_DRAWING) {
         struct ui_action a = act(UI_PULLED, w, 0);
         a.x = x - ui->press_x;
@@ -806,6 +825,7 @@ static bool double_click(struct ui *ui, int x, int y) {
 }
 
 static struct ui_action wheel_for(struct ui *ui, int x, int y, int steps) {
+    if (ui->focus >= 0 && ui->widgets[ui->focus]->over) return act(UI_NOTHING, NULL, 0);     /* what is under it stays there */
     if (ui->open_menu == UI_MENU_CHOICE && inside(&ui->drop_list, x, y)) {
         scroll_to_line(&ui->drop_list, ui->drop_list.top + steps * WHEEL_LINES);
         ui_draw(ui);
@@ -911,6 +931,7 @@ static struct ui_action mouse_for(struct ui *ui, int x, int y, int buttons, int 
             }
             return act(UI_NOTHING, w, 0);
         }
+        if (ui->focus >= 0 && ui->widgets[ui->focus]->over) set_focus(ui, -1);
     }
     if (!down && !up && ui->held >= 0 && (buttons & MOUSE_LEFT)) return dragged(ui, x, y);
     if (up && ui->held >= 0) {
@@ -949,8 +970,9 @@ static struct ui_widget *drop_target(struct ui *ui, int x, int y, int kind) {
     if (ui->open_menu >= 0) return NULL;
     for (int i = 0; i < ui->count; i++) {
         struct ui_widget *w = ui->widgets[i];
+        if ((w->drops & kind) && w->drop_anywhere && !gone(w)) return w;
         if (!inside(w, x, y) || w->disabled) continue;
-        if ((w->drops & kind) || (is_text(w) && ui_text_can_edit(w))) return w;
+        if ((w->drops & kind) || ((kind & (DRAG_TEXT | DRAG_FILES)) && is_text(w) && ui_text_can_edit(w))) return w;
     }
     return NULL;
 }
@@ -971,7 +993,7 @@ static struct ui_action dropped(struct ui *ui, const struct window_event *e) {
     show_drop(ui, NULL, 0);
     if (w == NULL) return act(UI_NOTHING, NULL, 0);
     if (w->drops & e->kind) {
-        struct ui_action a = act(UI_DROPPED, w, e->kind);
+        struct ui_action a = act_at(UI_DROPPED, w, e->kind, e->x, e->y);
         a.key = w->kind == UI_ICONS ? ui_icons_at(w, e->x, e->y) : -1;
         a.modifiers = e->modifiers;
         return a;
@@ -993,6 +1015,7 @@ struct ui_action ui_wait(struct ui *ui, uint64_t ms) {
         int64_t left = until - now_ms();
         if (left <= 0 || window_event(ui->window, &e, (uint64_t)left) != 1) return act(UI_NOTHING, NULL, 0);
         struct ui_action a = act(UI_NOTHING, NULL, 0);
+        struct ui_widget *over = ui->focus >= 0 && ui->widgets[ui->focus]->over ? ui->widgets[ui->focus] : NULL;
         if (e.type == EVENT_CLOSE) return act(UI_CLOSED, NULL, 0);
         if (e.type == EVENT_KEY) {
             if (ui->open_menu >= 0 && e.key == 27) {    /* Esc closes a menu, or first the one beside it */
@@ -1019,7 +1042,7 @@ struct ui_action ui_wait(struct ui *ui, uint64_t ms) {
         } else if (e.type == EVENT_PASTE) {
             size_t length;
             struct ui_widget *w = ui->focus >= 0 ? ui->widgets[ui->focus] : NULL;
-            if (w == NULL || !is_text(w)) return act(UI_PASTED, w, 0);
+            if (w == NULL || !is_text(w)) return act(UI_PASTED, w, e.key);
             char *pasted = clipboard_take(ui->window, &length);
             if (w && pasted && takes_keys(w) && (w->kind == UI_TEXTBOX || w->kind == UI_TEXTAREA)) {
                 ui_text_paste(w, pasted, length);
@@ -1042,7 +1065,8 @@ struct ui_action ui_wait(struct ui *ui, uint64_t ms) {
         } else if (e.type == EVENT_DRAG) {
             struct ui_widget *w = drop_target(ui, e.x, e.y, e.kind);
             int at = w && is_text(w) && !(w->drops & e.kind) ? ui_text_at(w, e.x, e.y) + 1
-                   : w && w->kind == UI_ICONS ? ui_icons_at(w, e.x, e.y) + 1 : 0;
+                   : w && w->kind == UI_ICONS ? ui_icons_at(w, e.x, e.y) + 1
+                   : w && w->kind == UI_DRAWING ? (inside(w, e.x, e.y) ? e.x - w->x : w->w) + 1 : 0;
             show_drop(ui, w, at);
             drag_accept(ui->window, w != NULL);
         } else if (e.type == EVENT_DRAG_LEAVE) {
@@ -1050,10 +1074,17 @@ struct ui_action ui_wait(struct ui *ui, uint64_t ms) {
         } else if (e.type == EVENT_DROP) {
             a = dropped(ui, &e);
         } else if (e.type == EVENT_DRAG_END) {
+            if (ui->dragged == NULL) {
+                a = act(UI_DRAG_ENDED, NULL, e.kind);
+                a.key = e.key;
+            }
             ui->dragged = NULL;
             ui->held = -1;
             ui->last_buttons = 0;                   /* the desktop saw it go up */
+        } else if (e.type == EVENT_FOCUS && e.key) {
+            ui->keys_since_ms = now_ms();
         }
+        if (a.kind == UI_NOTHING && over && (ui->focus < 0 || ui->widgets[ui->focus] != over)) return act(UI_LEFT, over, 0);
         if (a.kind != UI_NOTHING) return a;
     }
 }

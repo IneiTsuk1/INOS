@@ -87,6 +87,8 @@ static int key_of(uint8_t usage, uint8_t modifiers) {
     case 0x4C: return KEY_DELETE;
     case 0x4B: return KEY_PAGE_UP;
     case 0x4E: return KEY_PAGE_DOWN;
+    case 0x3B: return KEY_F2;
+    case 0x3E: return KEY_F5;
     default: break;
     }
     if (usage >= sizeof(plain)) return 0;

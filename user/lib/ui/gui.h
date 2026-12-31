@@ -19,8 +19,9 @@
 #define EVENT_WHEEL 6               /* the mouse wheel turned over our window, which may
                                        not have the keys: x, y, and `wheel` steps, positive
                                        towards the hand (down) */
-#define EVENT_PASTE 7               /* what clipboard_ask asked for: clipboard_take it */
-/* Something is dragged over our window (`kind`: DRAG_TEXT or DRAG_FILES),
+#define EVENT_PASTE 7               /* what clipboard_ask asked for: clipboard_take it.
+                                       key 1: files to move (clipboard_cut) */
+/* Something is dragged over our window (`kind`: DRAG_TEXT, DRAG_FILES ...),
    which need not have the keys. EVENT_DRAG: it is at x, y; answer with
    drag_accept. EVENT_DRAG_LEAVE: it is no longer over us. EVENT_DROP: it
    was let go at x, y; drag_take gives it. */
@@ -28,7 +29,8 @@
 #define EVENT_DRAG_LEAVE 9
 #define EVENT_DROP       10
 #define EVENT_DRAG_END   11         /* what we dragged (drag_start) has ended; key 1: a
-                                       window got it, 0: none did */
+                                       window got it, 0: none did. Then `kind` is what it was
+                                       if the button was let go, and 0 if Esc ended it */
 #define EVENT_FRAME      12         /* what window_frame asked for: time to draw */
 #define EVENT_THEME      13         /* the user chose other colours: theme() has them, so
                                        draw everything again */
@@ -48,6 +50,8 @@
 #define KEY_PAGE_UP   0x87
 #define KEY_PAGE_DOWN 0x88
 #define KEY_MENU      0x89        /* the Windows key: the desktop keeps it */
+#define KEY_F2        0x8A
+#define KEY_F5        0x8B
 
 struct window_event {
     int type;
@@ -56,7 +60,7 @@ struct window_event {
     int buttons;
     int wheel;
     int modifiers;                  /* held: INPUT_SHIFT, INPUT_CTRL, INPUT_ALT ... (inos/abi.h) */
-    int kind;                       /* EVENT_DRAG and EVENT_DROP: DRAG_TEXT or DRAG_FILES */
+    int kind;                       /* EVENT_DRAG, EVENT_DROP, EVENT_DRAG_END: DRAG_TEXT ... */
 };
 
 /* window_open(width, height, title), window_draw(window, pixels) and

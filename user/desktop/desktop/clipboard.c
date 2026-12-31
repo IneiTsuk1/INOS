@@ -9,6 +9,7 @@
 
 static int clip = -1;             /* our copy, open for reading only; -1: nothing copied */
 static int length;
+static bool is_cut;               /* files to move: whoever pastes them is told */
 
 /* A copy of what a program sent, which could change its own later. The copy
    can only be read: or one program could change what another gets. */
@@ -40,16 +41,18 @@ int copy_text(int fd, int bytes) {
     return shared;
 }
 
-bool clipboard_put(int fd, int bytes) {
+bool clipboard_put(int fd, int bytes, bool cut) {
     int copy = copy_text(fd, bytes);
     if (copy < 0) return false;
     if (clip >= 0) close(clip);
     clip = copy;
     length = bytes;
+    is_cut = cut;
     return true;
 }
 
-int clipboard_get(int *bytes) {
+int clipboard_get(int *bytes, int *cut) {
+    *cut = clip >= 0 && is_cut;
     *bytes = clip >= 0 ? length : 0;
     return clip;
 }

@@ -5,7 +5,7 @@
    We keep the data. The windows on the way are told that something of this
    kind is over them, but not what it is. They say whether they would take
    it, but nobody waits for them: each EVENT_DRAG has a number, and only a
-   "no" about the newest place stops the drop. */
+   "no" about the newest place stops the drop. (A tab needs a "yes".) */
 #include "desktop.h"
 
 #define LABEL_H    24
@@ -39,7 +39,7 @@ int drag_step(void) {
 
 void drag_begin(struct window *w, const struct display_message *m, int fd) {
     int x, y, copy = -1;
-    bool may = (m->kind == DRAG_TEXT || m->kind == DRAG_FILES) && !login_screen && !drag.on;
+    bool may = (m->kind == DRAG_TEXT || m->kind == DRAG_FILES || m->kind == DRAG_TAB) && !login_screen && !drag.on;
     /* The button may be up already. */
     if (may && take_press(w, &x, &y)) copy = copy_text(fd, m->width);
     if (copy < 0) {
@@ -54,7 +54,7 @@ void drag_begin(struct window *w, const struct display_message *m, int fd) {
     drag.length = m->width;
     drag.x = x;
     drag.y = y;
-    snprintf(drag.label, sizeof(drag.label), "%s", m->text[0] ? m->text : m->kind == DRAG_TEXT ? "Text" : "Files");
+    snprintf(drag.label, sizeof(drag.label), "%s", m->text[0] ? m->text : m->kind == DRAG_TEXT ? "Text" : m->kind == DRAG_TAB ? "Tab" : "Files");
     damage_rect(label_rect());
     drag_mouse(x, y, true, 0);
 }
@@ -71,6 +71,7 @@ static struct window *target_at(int x, int y) {
 
 void drag_mouse(int x, int y, bool held, int modifiers) {
     struct window *w = target_at(x, y);
+    if (w && drag.kind == DRAG_TAB && w->version < 5) w = NULL;     /* it does not know what that is */
     if (x != drag.x || y != drag.y) {
         damage_rect(label_rect());
         drag.x = x;
@@ -89,6 +90,7 @@ void drag_mouse(int x, int y, bool held, int modifiers) {
         struct window_event e = { .type = EVENT_DRAG, .x = x - c.x, .y = y - c.y, .modifiers = modifiers,
                                   .kind = drag.kind };
         bool refused = drag.answered == drag.step && !drag.yes;
+        if (drag.kind == DRAG_TAB) refused = !drag.yes;     /* or it would be lost, for its window closes it */
         if (held) {
             drag.step++;
             send_event(w, e);
@@ -100,20 +102,21 @@ void drag_mouse(int x, int y, bool held, int modifiers) {
             e.type = EVENT_DROP;
             if (!is_panel(w)) raise_window(w);
             send_event(w, e);
-            drag_end(true);
+            drag_end(true, true);
             return;
         }
     }
-    if (!held) drag_end(false);
+    if (!held) drag_end(false, true);
 }
 
-void drag_end(bool dropped) {
+void drag_end(bool dropped, bool let_go) {
     if (!drag.on) return;
     drag.on = false;
     damage_rect(label_rect());
     if (drag.fd >= 0) close(drag.fd);
     if (drag.over) send_event(drag.over, (struct window_event){ .type = EVENT_DRAG_LEAVE });
-    if (drag.from) send_event(drag.from, (struct window_event){ .type = EVENT_DRAG_END, .key = dropped });
+    if (drag.from) send_event(drag.from, (struct window_event){ .type = EVENT_DRAG_END, .key = dropped,
+                                                                   .kind = let_go ? drag.kind : 0 });
     drag.from = drag.over = NULL;
 }
 

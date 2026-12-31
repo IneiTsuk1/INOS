@@ -7,8 +7,10 @@
 
    `app run filemanager [FOLDER | FILE]`: with a file, it is chosen in its folder */
 #include "filemanager.h"
+#include "font.h"
 #include "icon.h"
 #include "settings.h"
+#include "theme.h"
 
 #define TABS_H    36
 #define GO_Y      42                    /* back, forward, up, the address, the search, */
@@ -26,6 +28,7 @@
 #define DEEPEST   12                    /* folders in folders that a search looks into */
 #define SEARCH_MS 1500                  /* and for how long, at most */
 #define TYPING_MS 300                   /* it waits for a pause this long */
+#define AGAIN_MS  500                   /* after a click on the name of what is chosen: if it was only one, rename */
 #define LOOK_MS   2000                  /* how often to see if something changed */
 #define CTRL(c)   ((c) & 0x1F)
 
@@ -58,6 +61,9 @@ static struct ui_widget restore = { .kind = UI_BUTTON, .icon = "do-back", .label
 static struct ui_widget as_rows = UI_ICON_BUTTON_INIT("view-rows", "Details"), as_icons = UI_ICON_BUTTON_INIT("view-grid", "Large icons");
 static struct ui_widget under_bar = UI_DRAWING_INIT(draw_line), beside_side = UI_DRAWING_INIT(draw_line), over_status = UI_DRAWING_INIT(draw_line);
 
+static struct ui_widget name_box = { .kind = UI_TEXTBOX, .over = true, .hidden = true };     /* a new name, over the old one, */
+static int renaming = -1;               /* that of this item; or -1 */
+
 static char dir[PATH_MAX];              /* the folder that shows, from the root */
 static struct item *items;
 static const char **names, **icons, **notes;    /* the same, as the toolkit wants it */
@@ -79,14 +85,11 @@ static struct tab {
 } tabs[TABS_MOST];
 static int tab_count, now;
 static bool done;                       /* the last tab was closed */
+static bool tab_dragged;                /* the one that shows */
 
 static struct place { char label[32], path[128]; const char *icon; } places[PLACES];
 static const char *place_names[PLACES], *place_icons[PLACES];
 static int place_count;
-
-/* What Ctrl+X took, as it went to the clipboard. If just that comes back, it
-   is moved. */
-static char *cut;
 
 /* ---- What is in a folder -------------------------------------------------------------- */
 
@@ -227,9 +230,18 @@ static void chosen_changed(void) {
     for (size_t i = 0; i < sizeof(about) / sizeof(about[0]); i++) ui_redraw(&ui, about[i]);
 }
 
+/* No name is changed any more. */
+static void stop_renaming(void) {
+    if (renaming < 0) return;
+    renaming = -1;
+    name_box.hidden = true;
+    if (ui.focus >= 0 && ui.widgets[ui.focus] == &name_box) ui_focus(&ui, &list);
+}
+
 /* Read the folder again. What was chosen stays chosen, by name; `choose` is
    chosen instead if it is not NULL. */
 static void read_folder(const char *choose) {
+    stop_renaming();                            /* its number may be another one's now */
     int was = count, top = list.top;
     char **chosen = calloc((size_t)was + 1, sizeof(*chosen));
     for (int i = 0, n = 0; i < was; i++) {
@@ -340,6 +352,9 @@ static void show_tabs(void) {
     const char *titles[TABS_MOST];
     for (int i = 0; i < tab_count; i++) titles[i] = place_name(i == now ? dir : tabs[i].trail[tabs[i].at]);
     tabs_show(titles, tab_count, now);
+    /* One from another window can be let go anywhere; ours only between the others. */
+    tab_strip.drops = tab_dragged || tab_count < TABS_MOST ? DRAG_TAB : 0;
+    tab_strip.drop_anywhere = !tab_dragged;
 }
 
 /* The address, as names to click on: from the user's home, or else from the place
@@ -489,6 +504,87 @@ static void close_tab(int i) {
     ui_redraw(&ui, &tab_strip);
 }
 
+/* Another window's tab, which was dragged here, becomes number `i`. */
+static void insert_tab(const struct tab *t, int i) {
+    leave_tab();
+    memmove(&tabs[i + 1], &tabs[i], (size_t)(tab_count - i) * sizeof(tabs[0]));
+    tabs[i] = *t;
+    tab_count++;
+    enter_tab(i);
+}
+
+/* A tab as text, for a drag: where in its history it is, and that, a folder on each line. */
+static char *tab_text(const struct tab *t) {
+    size_t size = 16, used;
+    for (int n = 0; n <= t->end; n++) size += strlen(t->trail[n]) + 1;
+    char *text = malloc(size);
+    if (text == NULL) return NULL;
+    used = (size_t)snprintf(text, size, "%d\n", t->at);
+    for (int n = 0; n <= t->end; n++) used += (size_t)snprintf(text + used, size - used, "%s\n", t->trail[n]);
+    return text;
+}
+
+/* The other way. It may come from any program: false if it is no tab. */
+static bool tab_from(char *text, struct tab *t) {
+    char *save, *line = strtok_r(text, "\n", &save);
+    int at = line ? atoi(line) : -1, n = 0;
+    *t = (struct tab){ 0 };
+    while ((line = strtok_r(NULL, "\n", &save)) != NULL && n < HISTORY) {
+        if (line[0] != '/' || strlen(line) >= PATH_MAX || (t->trail[n] = strdup(line)) == NULL) break;
+        n++;
+    }
+    t->at = at;
+    t->end = n - 1;
+    if (line == NULL && at >= 0 && at < n) return true;
+    while (n > 0) free(t->trail[--n]);
+    return false;
+}
+
+static void drag_tab(int x) {
+    bool close;
+    int i = tabs_at(x, &close);
+    if (i < 0 || i >= tab_count) return;
+    choose_tab(i);
+    char *text = tab_text(&tabs[now]);
+    tab_dragged = text && drag_start(ui.window, DRAG_TAB, text, strlen(text), place_name(dir)) == 0;
+    free(text);
+    show_tabs();
+}
+
+/* One of ours gets another place, or another window's comes here: it closes it there. */
+static void drop_tab(const struct ui_action *a) {
+    struct tab t;
+    int to = a->y < tab_strip.h ? tabs_drop_at(a->x) : tab_count;
+    char *text = drag_take(ui.window, NULL);
+    if (tab_dragged) {
+        tab_dragged = false;
+        if (to > now) to--;
+        t = tabs[now];
+        memmove(&tabs[now], &tabs[now + 1], (size_t)(tab_count - now - 1) * sizeof(tabs[0]));
+        memmove(&tabs[to + 1], &tabs[to], (size_t)(tab_count - to - 1) * sizeof(tabs[0]));
+        tabs[to] = t;
+        now = to;
+        show_tabs();
+        ui_redraw(&ui, &tab_strip);
+    } else if (text && tab_count < TABS_MOST && tab_from(text, &t)) {
+        insert_tab(&t, to);
+    }
+    free(text);
+}
+
+/* The drag of our tab ended somewhere else. Beside every window of ours it gets one of
+   its own, unless it has that already. */
+static void tab_drag_ended(bool taken, bool let_go) {
+    if (!tab_dragged) return;
+    tab_dragged = false;
+    if (!taken && let_go && tab_count > 1) {
+        open_window(dir);
+        taken = true;
+    }
+    if (taken) close_tab(now);
+    if (!done) show_tabs();
+}
+
 static void go_up(void) {
     char above[PATH_MAX], from[PATH_MAX];
     if (strcmp(dir, "/") == 0) return;
@@ -578,12 +674,9 @@ static void copy_paths(void) {
 static void take(bool moving) {
     int n;
     char **paths = chosen_paths(&n), *text = lines_of(paths);
-    free(cut);
-    cut = NULL;
-    if (n > 0 && text && clipboard_copy(ui.window, text, strlen(text)) == 0) {
+    if (n > 0 && text && (moving ? clipboard_cut : clipboard_copy)(ui.window, text, strlen(text)) == 0) {
         snprintf(said, sizeof(said), "%d item%s %s", n, n == 1 ? "" : "s", moving ? "to move: paste them somewhere" : "copied");
         ui_redraw(&ui, &status);
-        if (moving) cut = strdup(text);
     }
     free(text);
     free_paths(paths);
@@ -597,14 +690,10 @@ static void transfer(const char *text, const char *to, bool move) {
     refresh(NULL);
 }
 
-static void paste(void) {
+/* `move`: they were cut, here or in another window. */
+static void paste(bool move) {
     char *text = clipboard_take(ui.window, NULL);
     if (text == NULL) return;
-    bool move = cut && strcmp(cut, text) == 0;
-    if (move) {                                 /* it can be moved only once */
-        free(cut);
-        cut = NULL;
-    }
     transfer(text, dir, move);
     free(text);
 }
@@ -662,42 +751,94 @@ static void select_all(void) {
     ui_draw(&ui);
 }
 
-static bool good_name(const char *name) {
-    if (name[0] && !strchr(name, '/') && strcmp(name, ".") != 0 && strcmp(name, "..") != 0) return true;
-    dialog_message(&ui, "Not a name", "A name has at least one character, and no '/'.");
-    return false;
+/* ---- A new name, typed over the old one ---- */
+
+/* A search also shows what is in other folders: only the last part is its name. */
+static const char *own_name(int item) {
+    const char *slash = strrchr(items[item].name, '/');
+    return slash ? slash + 1 : items[item].name;
 }
 
+/* The box is where the name is, and among rows as wide as what is typed needs. */
+static void place_name_box(void) {
+    int x, y, w, h, text;
+    if (renaming < 0) return;
+    name_box.hidden = !ui_icons_name(&list, renaming, &x, &y, &w, &h, &text);
+    if (name_box.hidden) return;
+    if (list.view == UI_VIEW_GRID) {
+        ui_place(&name_box, x - 4, y, w + 8, h + 2);
+        return;
+    }
+    int wide = font_width(ui_text(&name_box), theme()->text_size) + 30;
+    if (wide < 130) wide = 130;
+    ui_place(&name_box, x - 6, y + 1, wide < w + 6 ? wide : w + 6, h - 2);
+}
+
+static void edit_name(int item, const char *text) {
+    renaming = item;
+    ui_text_set(&name_box, text);
+    name_box.hidden = false;
+    place_name_box();
+    ui_focus(&ui, &name_box);
+}
+
+/* What is before the ending is selected, so that typing leaves the kind of a file as it is. */
+static void start_rename(void) {
+    int i = list.selected;
+    if (i < 0 || marked() != 1 || !marks[i] || strcmp(dir, trash_dir()) == 0) return;    /* what is there is known by its name */
+    const char *old = own_name(i), *dot = items[i].folder ? NULL : strrchr(old, '.');
+    if (strlen(old) >= UI_TEXT_MAX) return;
+    ui_choose(&list, i);                        /* in view */
+    edit_name(i, old);
+    ui_text_select(&name_box, 0, (int)(dot && dot > old ? dot - old : (ptrdiff_t)strlen(old)));
+    ui_draw(&ui);
+}
+
+/* The new name counts, or (Esc) not. `stay`: if it cannot have that name, it can be typed again. */
+static void end_rename(bool save, bool stay) {
+    char name[UI_TEXT_MAX], from[PATH_MAX], to[PATH_MAX];
+    struct stat st;
+    int i = renaming;
+    if (i < 0) return;
+    strcpy(name, ui_text(&name_box));
+    stop_renaming();
+    ui_draw(&ui);
+    const char *old = own_name(i), *problem = NULL;
+    if (!save || name[0] == '\0' || strcmp(name, old) == 0 || !files_join(from, dir, items[i].name)) return;
+    int before = (int)(strlen(from) - strlen(old));
+    if (strchr(name, '/') || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) problem = "A name has no '/', and is not \".\" or \"..\".";
+    else if (snprintf(to, sizeof(to), "%.*s%s", before, from, name) >= (int)sizeof(to)) problem = strerror(ENAMETOOLONG);
+    else if (lstat(to, &st) == 0) problem = "There is something with that name already.";
+    else if (rename(from, to) < 0) problem = strerror(errno);
+    if (problem == NULL) {                      /* the click that ended this may have chosen another one */
+        refresh(marks[i] && marked() == 1 ? to + strlen(dir) + (dir[1] != '\0') : NULL);
+        return;
+    }
+    dialog_message(&ui, "Not renamed", problem);
+    if (stay) edit_name(i, name);
+    ui_draw(&ui);
+}
+
+/* It is there at once, with a name that is free, and then gets the one that is typed. */
 static void make_new(bool folder) {
-    char name[UI_TEXT_MAX], path[PATH_MAX];
-    if (!files_free_name(path, dir, folder ? "New folder" : "New file.txt")) return;
-    snprintf(name, sizeof(name), "%s", strrchr(path, '/') + 1);
-    if (!dialog_input(&ui, folder ? "New folder" : "New text file", "Its name:", name, sizeof(name)) || !good_name(name)) return;
+    char path[PATH_MAX];
     int fd = -1;
-    bool ok = files_join(path, dir, name) &&
+    bool ok = files_free_name(path, dir, folder ? "New folder" : "New text file.txt") &&
               (folder ? mkdir(path, 0777) : (fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666))) >= 0;
     if (!ok) dialog_message(&ui, folder ? "New folder" : "New text file", strerror(errno));
     if (fd >= 0) close(fd);
-    refresh(ok ? name : NULL);
+    if (ui_text(&search)[0]) ui_text_set(&search, "");      /* it would not show */
+    refresh(ok ? strrchr(path, '/') + 1 : NULL);
+    if (ok) start_rename();
 }
 
-static void rename_chosen(void) {
-    char name[UI_TEXT_MAX], from[PATH_MAX], to[PATH_MAX];
-    struct stat st;
-    int i = list.selected;
-    if (i < 0 || marked() != 1 || !files_join(from, dir, items[i].name)) return;
-    const char *old = strrchr(from, '/') + 1;               /* a search also shows what is in other folders */
-    if (strlen(old) >= sizeof(name)) return;
-    strcpy(name, old);
-    if (!dialog_input(&ui, "Rename", "A new name:", name, sizeof(name)) || strcmp(name, old) == 0 || !good_name(name)) return;
-    int before = (int)(old - from);
-    if (snprintf(to, sizeof(to), "%.*s%s", before, from, name) >= (int)sizeof(to)) errno = ENAMETOOLONG;
-    else if (lstat(to, &st) == 0) errno = EEXIST;
-    else if (rename(from, to) == 0) {
-        refresh(to + strlen(dir) + (dir[1] != '\0'));
-        return;
-    }
-    dialog_message(&ui, "Not renamed", strerror(errno));
+/* Was the mouse button on the name of the only chosen item, and not only to get to this window?
+   (After its press: ui_icons_press has not chosen another one.) */
+static bool on_chosen_name(void) {
+    int x, y, w, h, text;
+    return marked() == 1 && ui.press_x >= 0 && ui_icons_name(&list, list.selected, &x, &y, &w, &h, &text) &&
+           now_ms() - ui.keys_since_ms > AGAIN_MS && ui.press_y >= y && ui.press_y < y + h && ui.press_x >= x &&
+           ui.press_x < x + w && (list.view == UI_VIEW_GRID || ui.press_x < x + text + 8);
 }
 
 static void show_properties(void) {
@@ -867,7 +1008,7 @@ static void menu_for_folder(void) {
     new_to(&beside[2]);
     menu_beside("View", "view-grid", &beside[0]);
     menu_beside("Sort by", "do-sort", &beside[1]);
-    menu_add("Refresh", REFRESH, "do-refresh", NULL);
+    menu_add("Refresh", REFRESH, "do-refresh", "F5");
     menu_line();
     if (trash) {
         menu.dim[menu.count] = count == 0;
@@ -991,7 +1132,7 @@ static void do_it(int id) {
     case CUT:         take(true); break;
     case COPY:        take(false); break;
     case PASTE:       clipboard_ask(ui.window); break;      /* UI_PASTED comes */
-    case RENAME:      rename_chosen(); break;
+    case RENAME:      start_rename(); break;
     case TRASH:       remove_chosen(false); break;
     case DELETE:      remove_chosen(true); break;
     case PROPERTIES:  show_properties(); break;
@@ -1035,7 +1176,8 @@ static void press_key(int key, int modifiers) {
     else if (key == CTRL('C')) take(false);
     else if (key == CTRL('X')) take(true);
     else if (key == CTRL('V')) do_it(PASTE);
-    else if (key == CTRL('R')) rename_chosen();
+    else if (key == KEY_F2 || key == CTRL('R')) start_rename();
+    else if (key == KEY_F5) refresh(NULL);
     else if (key == CTRL('N')) make_new(true);
     else if (key == CTRL('T')) new_tab(dir);
     else if (key == CTRL('W')) close_tab(now);
@@ -1145,6 +1287,7 @@ static void place(void) {
     for (int i = 0; i < count; i++) write_note(&items[i]);
     list.top = 0;
     if (list.selected >= 0 && marked() == 1) ui_choose(&list, list.selected);
+    place_name_box();
     show_pane();
     ui_draw(&ui);
 }
@@ -1191,7 +1334,7 @@ static void click_button(const struct ui_widget *w) {
     else if (w == &b_cut) take(true);
     else if (w == &b_copy) take(false);
     else if (w == &b_paste) do_it(PASTE);
-    else if (w == &b_rename) rename_chosen();
+    else if (w == &b_rename) start_rename();
     else if (w == &b_trash) remove_chosen(false);
     else if (w == &restore) restore_chosen();
     else if (w == &empty) do_it(EMPTY_TRASH);
@@ -1208,11 +1351,11 @@ int main(int argc, char **argv) {
         fprintf(stderr, "filemanager: no desktop\n");
         return 1;
     }
-    struct ui_widget *all[] = { &list, &side, &tab_strip, &back, &forward, &up, &again, &crumbs, &where, &search, &add, &empty, &restore,
+    struct ui_widget *all[] = { &name_box, &list, &side, &tab_strip, &back, &forward, &up, &again, &crumbs, &where, &search, &add, &empty, &restore,
                                 &b_cut, &b_copy, &b_paste, &b_rename, &b_trash, &sort, &view, &more, &b_pane, &heads, &pane, &status,
                                 &as_rows, &as_icons, &under_bar, &beside_side, &over_status };
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) ui_add(&ui, all[i]);
-    list.draggable = list.bare = true;
+    list.draggable = list.bare = tab_strip.draggable = true;
     list.drops = side.drops = DRAG_FILES;
     where.hidden = true;
     pane.disabled = under_bar.disabled = beside_side.disabled = over_status.disabled = true;    /* only to look at */
@@ -1228,14 +1371,36 @@ int main(int argc, char **argv) {
     if (dir[0] == '\0') go_to("/", NULL);
 
     int64_t looked = now_ms(), typed = 0;       /* typed: when a search was, that still has to start; or 0 */
+    int64_t clicked = 0;                        /* the same for a click on the chosen one's name, */
+    bool may_rename = false;                    /* and its button is still down */
     while (!done) {
-        struct ui_action a = ui_wait(&ui, typed ? TYPING_MS : LOOK_MS);
+        struct ui_action a = ui_wait(&ui, clicked ? AGAIN_MS : typed ? TYPING_MS : LOOK_MS);
+        if (renaming >= 0 && (a.kind == UI_CLOSED || (a.kind == UI_KEY && a.widget != &name_box) || a.kind == UI_DROPPED ||
+                              ui.focus < 0 || ui.widgets[ui.focus] != &name_box)) {
+            end_rename(a.kind != UI_DROPPED, false);        /* what is dropped is for an item by its number */
+            if (a.widget == &list && a.id >= 0) a.id = list.selected;       /* it may be in another place now */
+        }
         if (a.kind == UI_CLOSED) break;
+        if (clicked && a.kind == UI_NOTHING && now_ms() - clicked >= AGAIN_MS - 20) {
+            clicked = 0;
+            start_rename();
+        }
+        if (a.kind != UI_NOTHING) {
+            bool down = a.kind == UI_SELECTED && a.widget == &list && ui.held >= 0;
+            clicked = a.kind == UI_SELECTED && a.widget == &list && ui.held < 0 && may_rename ? now_ms() : 0;
+            may_rename = down && ui.may_choose && on_chosen_name();
+        }
+        if (a.kind == UI_ENTERED && a.widget == &name_box) end_rename(true, true);
+        if (a.kind == UI_KEY && a.widget == &name_box && a.key == 27) end_rename(false, false);
+        if (a.kind == UI_CHANGED && a.widget == &name_box) {
+            place_name_box();
+            ui_draw(&ui);
+        }
         if (a.kind == UI_RESIZED) place();
         if (a.kind == UI_CLICKED && a.widget->kind == UI_DRAWING) click_drawing(&a);
         if (a.kind == UI_CLICKED && a.widget->kind == UI_BUTTON && !show_button_menu(a.widget)) click_button(a.widget);
         if (done) break;
-        if (a.kind == UI_CLICKED && ui.open_menu < 0 && where.hidden) ui_focus(&ui, &list);     /* the keys go on there */
+        if (a.kind == UI_CLICKED && ui.open_menu < 0 && where.hidden && renaming < 0) ui_focus(&ui, &list);     /* the keys go on there */
         if (a.kind == UI_ENTERED && a.widget == &where) {
             char to[PATH_MAX];
             snprintf(to, sizeof(to), "%s", ui_text(&where));
@@ -1271,12 +1436,15 @@ int main(int argc, char **argv) {
             show_menu(a.id);
         }
         if (a.kind == UI_MENU) do_it(a.id);
-        if (a.kind == UI_PASTED) paste();
-        if (a.kind == UI_KEY && a.widget != &where && a.widget != &search) press_key(a.key, a.modifiers);
-        if (a.kind == UI_DRAGGED) drag_out();
-        if (a.kind == UI_DROPPED) drop_in(&a);
+        if (a.kind == UI_PASTED) paste(a.id == 1);
+        if (a.kind == UI_KEY && a.widget != &where && a.widget != &search && a.widget != &name_box) press_key(a.key, a.modifiers);
+        if (a.kind == UI_DRAGGED && a.widget == &tab_strip) drag_tab(a.x);
+        else if (a.kind == UI_DRAGGED) drag_out();
+        if (a.kind == UI_DROPPED && a.id == DRAG_TAB) drop_tab(&a);
+        else if (a.kind == UI_DROPPED) drop_in(&a);
+        if (a.kind == UI_DRAG_ENDED) tab_drag_ended(a.key == 1, a.id != 0);
         while (waitpid(-1, NULL, WNOHANG) > 0) { }          /* what we started, and has ended */
-        if (!done && now_ms() - looked >= LOOK_MS && ui.open_menu < 0 && ui.held < 0) {
+        if (!done && now_ms() - looked >= LOOK_MS && ui.open_menu < 0 && ui.held < 0 && renaming < 0 && !tab_dragged) {
             look_again();
             looked = now_ms();
         }

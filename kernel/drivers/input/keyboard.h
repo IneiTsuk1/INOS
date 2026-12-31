@@ -19,6 +19,8 @@
 #define KEY_PAGE_DOWN 0x88
 #define KEY_MENU      0x89          /* the Windows key: the desktop's launcher. Only
                                        the desktop gets it, never keyboard_getchar */
+#define KEY_F2        0x8A          /* and so it is with these two: rename, */
+#define KEY_F5        0x8B          /* and look again */
 
 /* Ctrl + a letter gives the letter's control code, as on a real terminal:
    Ctrl+A is 1, Ctrl+C is 3, and so on. */

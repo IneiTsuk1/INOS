@@ -303,6 +303,11 @@ int clipboard_copy(int window, const char *text, size_t length) {
     return send_text(window, &m, text, length);
 }
 
+int clipboard_cut(int window, const char *paths, size_t length) {
+    struct display_message m = { .type = DISPLAY_COPY, .key = 1 };
+    return send_text(window, &m, paths, length);
+}
+
 int clipboard_ask(int window) {
     struct display_message m = { .type = DISPLAY_PASTE };
     return get(window) ? send_message(window, &m, -1) : -1;

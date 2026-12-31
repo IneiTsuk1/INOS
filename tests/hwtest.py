@@ -565,7 +565,8 @@ def test_user_display_server(args):
 def test_graphics_card(args):
     """The same desktop on a graphics card (docs/graphics.md): it gives the screen
     back to the text console, sleeps, and may go wrong."""
-    m = Machine(args + ["-vga", "virtio"])
+    # Noon: at dawn and dusk the wallpaper changes every few minutes, also behind the bar.
+    m = Machine(args + ["-vga", "virtio", "-rtc", "base=2026-12-25T12:00:00"])
     try:
         if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT):
             check("boots to the shell (graphics card test)", False, m)
@@ -2465,8 +2466,9 @@ def test_icons(args):
         return 6 + 50 + 100 * (i // 7), 28 + 6 + 31 + 100 * (i % 7)
 
     def menu_line(i):
+        # Its shadow is 6 pixels, and there is room at the left for the menu beside it.
         x, y, w, h = m.panel("menu")
-        return x + 60, y + 6 + 28 * i + 14
+        return x + w - 6 - 134, y + 6 + 5 + 30 * i + 9 * (i > 1) + 9 * (i > 3) + 9 * (i > 5) + 15
     try:
         if not m.read_until("Type help and press Enter.", BOOT_TIMEOUT) or not m.log_in("guest"):
             check("guest logs in (icons test)", False, m)
@@ -2504,15 +2506,35 @@ def test_icons(args):
         time.sleep(0.5)
         check("Esc closes it", m.panel("menu") is None, m)
         click(1180, 640, "right")
-        click(*menu_line(0))
+        new = menu_line(3)
+        click(*new)
+        click(new[0] - 265, new[1])                 # the first beside it: Folder
         check("New folder makes one", has("Desktop", "New folder"), m)
+        m.keys("fresh\n")
+        check("and its name is typed there", has("Desktop", "fresh") and not has("Desktop", "New folder"), m)
+        click(*icon(3))
+        m.key("f2")
+        m.keys("uno\n")
+        check("F2 renames, and leaves the ending", has("Desktop", "uno.txt"), m)
+        name = icon(3)[0], icon(3)[1] + 38
+        click(*name)                                # it is chosen already
+        time.sleep(0.8)
+        m.keys("one")
+        click(1180, 640)                            # that ends it too
+        check("so does another click on the name", has("Desktop", "one.txt"), m)
+        click(*icon(3))
+        m.key("f2")
+        m.keys("never")
+        m.key("esc")
+        time.sleep(0.4)
+        check("but not with Esc", has("Desktop", "one.txt") and not has("Desktop", "never.txt"), m)
         m.command("run mkdir /home/guest/Desktop/box", "root:")
         m.command("run chown guest:guest /home/guest/Desktop/box", "root:")
         time.sleep(3)
         drag(icon(4), icon(2))
         check("drag a file on a folder: it moves", has("Desktop/box", "one.txt") and not has("Desktop", "one.txt"), m)
         drag(icon(3), icon(1))
-        check("and the folder on the trash", has(".trash/files", "New folder") and not has("Desktop", "New folder"), m)
+        check("and the folder on the trash", has(".trash/files", "fresh") and not has("Desktop", "fresh"), m)
 
         # From Files and back: Pictures is in the user's home.
         m.command("windows minimise one.txt", "root:")
@@ -2524,15 +2546,27 @@ def test_icons(args):
         drag(icon(3), (inside[0] + 224, inside[1] + 120))
         check("and from there into the window", has(".", "Pictures") and not has("Desktop", "Pictures"), m)
 
+        click(*icon(2))                             # box: cut here, pasted there, and back
+        m.control("x")
+        click(130 + 3 + 500, 60 + TITLE + 420)
+        m.control("v")
+        check("cut on the wallpaper and paste in Files", has(".", "box") and not has("Desktop", "box"), m)
+        click(inside[0], 60 + TITLE + 150 + 13)
+        m.control("x")
+        click(1180, 640)
+        m.control("v")
+        check("and the other way", has("Desktop", "box") and not has(".", "box"), m)
+        time.sleep(2.5)
+
         click(1180, 640, "right")
-        click(*menu_line(3))
+        click(*menu_line(0))
         check("the icons can be hidden", m.panel("icons") == (0, 28, 1, 1) and
               m.command("cat /home/guest/.desktop", "\nicons = off", 5), m)
         click(1180, 640, "right")
-        click(*menu_line(3))
+        click(*menu_line(0))
         check("and shown again", m.panel("icons") == (0, 28, 112, 312), m)
         click(1180, 640, "right")
-        click(*menu_line(2))
+        click(*menu_line(6))
         check("Change the wallpaper opens Settings", m.window("Settings", 8) is not None, m)
         m.command("kill %s" % m.process("icons"), "root:")
         time.sleep(1.5)
@@ -2829,6 +2863,15 @@ def test_files(args):
                 time.sleep(0.05)
         time.sleep(0.6)
 
+    def drag(start, end):
+        m.pointer(*start, screen)
+        m.pointer(*start, screen, True)
+        for step in range(1, 11):
+            m.pointer(start[0] + (end[0] - start[0]) * step // 10, start[1] + (end[1] - start[1]) * step // 10, screen)
+        time.sleep(0.3)
+        m.pointer(*end, screen, False)
+        time.sleep(0.8)
+
     def says(line, expect):                          # what a command prints, not its echo
         for _ in range(4):
             m.settle()
@@ -2945,6 +2988,42 @@ def test_files(args):
         check("the details pane can be shown", says("cat /home/guest/.settings/filemanager", "pane = on"), m)
         click(x + 920 - 8 - 45, y + 95)
         check("and hidden", says("cat /home/guest/.settings/filemanager", "pane = off"), m)
+
+        # A name is changed where it is.
+        click(*row(2))                               # made, zoo, one.txt, two.txt
+        m.key("f2")
+        m.keys("uno\n")
+        check("F2 renames, and leaves the ending", says("run ls " + home, "uno.txt"), m)
+        click(*row(3))
+        time.sleep(0.8)
+        click(*row(3))
+        time.sleep(0.8)
+        m.keys("one")
+        click(*row(0))
+        check("so does another click on the name, until one beside it", says("run ls " + home, "one.txt"), m)
+        m.key("f2")
+        m.keys("zoo\n")
+        time.sleep(0.6)
+        m.key("ret")                                 # the message
+        time.sleep(0.4)
+        m.key("esc")
+        check("a name that is taken is not", says("run ls " + home, "made"), m)
+
+        # A tab to a window of its own, and back.
+        click(x + 6 + 190 + 17, y + 20)
+        drag((x + 6 + 190 + 60, y + 20), (1240, 90))
+        other = m.window("guest", 8)
+        check("a tab let go on the wallpaper gets a window", other is not None and other != files and
+              m.window("Documents") == files, m)
+        if other:
+            time.sleep(0.5)
+            drag((other[0] + 3 + 60, other[1] + TITLE + 20), (x + 20, y + 20))
+            check("and becomes the first tab of another", m.window("guest") == files and m.window("Documents", 1) is None, m)
+            m.combo("ctrl", "tab")
+            check("whose own is still there", m.window("Documents") == files, m)
+            drag((x + 6 + 190 + 60, y + 20), (x + 20, y + 20))
+            m.control("w")                           # the one that shows, now the first
+            check("tabs can change places", m.window("guest") == files, m)
         for name in ("zoo", "made", "one.txt", "two.txt"):      # the next test has the same disk
             m.command("run rm -r -f %s/%s" % (home, name), "root:")
         m.control("w")

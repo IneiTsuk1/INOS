@@ -195,8 +195,8 @@ bool frames_wanted(void);
 /* Our own copy of text that a program sent, for reading only; -1 if it may
    not be used. */
 int copy_text(int fd, int bytes);
-bool clipboard_put(int fd, int bytes);  /* what a program sent; false: it may not be used */
-int clipboard_get(int *bytes);          /* the memory to send (ours), or -1: it is empty */
+bool clipboard_put(int fd, int bytes, bool cut);        /* what a program sent; false: it may not be used */
+int clipboard_get(int *bytes, int *cut);        /* the memory to send (ours), or -1: it is empty */
 
 /* ---- compose.c ------------------------------------------------------------------- */
 
@@ -313,7 +313,7 @@ void notices_seen(void);
 void drag_begin(struct window *w, const struct display_message *m, int fd);
 bool drag_is_on(void);
 void drag_mouse(int x, int y, bool held, int modifiers);
-void drag_end(bool dropped);
+void drag_end(bool dropped, bool let_go);        /* let_go: not Esc, but the button */
 int drag_step(void);                            /* the number of the newest EVENT_DRAG */
 void drag_answer(const struct window *w, int step, bool yes);
 void drag_forget(const struct window *w);       /* it is going */
@@ -347,6 +347,8 @@ bool panel_take_press(const struct window *w);
 struct window *icons_at(int x, int y);          /* the icons' panel, if the wallpaper is there; or NULL */
 bool is_panel(const struct window *w);
 struct rect panel_rect(const struct window *w); /* where it is */
+void icons_focus(bool yes);         /* the keys are theirs now, or not any more: EVENT_FOCUS */
+bool has_clipboard(const struct window *w);     /* it may copy and paste: it has the keys */
 void windows_changed(void);         /* or what else the panels show: they will be told */
 void tell_panels(void);
 void tell_theme(void);              /* them too: EVENT_THEME */

@@ -59,6 +59,11 @@ int tabs_at(int x, bool *close) {
     return x / wide;
 }
 
+int tabs_drop_at(int x) {
+    int wide = tab_width(), i = wide > 0 ? (x - TAB_LEFT + wide / 2) / wide : 0;
+    return i < 0 ? 0 : i > tab_count ? tab_count : i;
+}
+
 static void draw_tabs(struct canvas *c, const struct ui_widget *w) {
     const struct theme *th = theme();
     int wide = tab_width(), high = w->h;
@@ -75,6 +80,7 @@ static void draw_tabs(struct canvas *c, const struct ui_widget *w) {
     int x = TAB_LEFT + tab_count * wide + PLUS_W / 2, y = high / 2 + 2;
     canvas_fill(c, x - 5, y, 11, 1, th->ink);
     canvas_fill(c, x, y - 5, 1, 11, th->ink);
+    if (w->drop_at) canvas_round(c, TAB_LEFT + tabs_drop_at(w->drop_at - 1) * wide - 3, 6, 4, high - 10, 2, th->accent, 255);
 }
 
 /* ---- The address ------------------------------------------------------------------------------ */

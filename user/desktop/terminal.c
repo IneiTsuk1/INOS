@@ -471,7 +471,9 @@ static void dropped(int kind) {
     size_t length;
     char *text = drag_take(window, &length);
     if (text == NULL) return;
-    if (kind == DRAG_TEXT) {
+    if (kind != DRAG_TEXT && kind != DRAG_FILES) {
+        free(text);
+    } else if (kind == DRAG_TEXT) {
         type_text(text, length);
     } else {
         type_files(text);
@@ -623,7 +625,7 @@ int main(int argc, char **argv) {
                 char *text = clipboard_take(window, &length);
                 type_text(text, length);
             }
-            if (e.type == EVENT_DRAG) drag_accept(window, true);
+            if (e.type == EVENT_DRAG) drag_accept(window, e.kind == DRAG_TEXT || e.kind == DRAG_FILES);
             if (e.type == EVENT_DROP) dropped(e.kind);
             if (e.type == EVENT_DRAG_END) last_buttons = 0;     /* the desktop saw it go up */
             if (e.type == EVENT_RESIZE) take_size(e.x, e.y);
