@@ -37,7 +37,7 @@ ASFLAGS := -f elf64 -g -F dwarf
 SOURCES := $(wildcard src/*.c) $(wildcard src/*.asm)
 OBJECTS := $(patsubst src/%,build/%.o,$(SOURCES)) build/sha256.c.o
 
-.PHONY: run-hw all run debug test testdisks crashtest upgradecrashtest usbtest usbboottest disktest fstest faultytest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs abi unit analyze clean
+.PHONY: run-hw all run debug test testdisks crashtest upgradecrashtest usbtest usbboottest gltest disktest fstest faultytest panictest selftest hwtest secureboottest stress bench bench-once storagetest syscall-docs check-docs abi unit analyze clean
 all: myos.iso
 
 # Objects depend on the Makefile too: a change of flags (such as -fPIE for
@@ -237,8 +237,10 @@ AVX ?= 1
 QEMUCPU := qemu64,+smep,+smap,+rdrand,+fsgsbase$(if $(filter 1,$(AVX)),$(comma)+xsave$(comma)+xsaveopt$(comma)+avx$(comma)+avx2)
 # The graphics card: virtio, which inos has a driver for (docs/graphics.md), or
 # std, a plain framebuffer that the CPU draws on.
+# GL=1: virtio's with 3D, which QEMU shows with OpenGL in a window.
 VGA ?= virtio
-QEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(QEMUCPU) -smp 4 -vga $(VGA) -device edu $(NIC) -m 256M -cdrom $(ISO) -serial stdio -no-reboot -boot d $(DISKFLAGS)
+VGAFLAGS := $(if $(filter 1,$(GL)),-vga none -device virtio-vga-gl -display gtk$(comma)gl=on,-vga $(VGA))
+QEMUFLAGS := -M q35 $(IOMMUFLAGS) -cpu $(QEMUCPU) -smp 4 $(VGAFLAGS) -device edu $(NIC) -m 256M -cdrom $(ISO) -serial stdio -no-reboot -boot d $(DISKFLAGS)
 
 # ---- User programs ----------------------------------------------------------
 # Each user/NAME.c becomes a separate program, user/build/NAME.elf, linked
@@ -868,6 +870,13 @@ disktest: myos.iso build/root-name.iso testroot.img build/unit/lukstool
 usbboottest: usb.img myos.iso
 	@mkdir -p $(TESTDIR)
 	python3 tests/usbboottest.py $(TESTDIR)
+
+# The graphics card with 3D. Its disks are only read: QEMU keeps the changes to itself.
+gltest: myos.iso testroot.img
+	@mkdir -p $(TESTDIR)
+	python3 tests/gltest.py $(TESTDIR) -M q35 -cpu $(TESTCPU) -smp $(TESTCPUS) -m 256M -cdrom myos.iso -boot d \
+	    -no-reboot -snapshot -nic none -device piix3-ide,id=piix \
+	    -drive id=root,file=testroot.img,format=raw,if=none -device ide-hd,drive=root,bus=piix.0,unit=0
 
 # Devices that lie: USB devices and disks played by a script (tests/faultytest.py).
 faultytest: myos.iso testroot.img disk.img $(TESTDISKIMAGES)
