@@ -251,6 +251,7 @@ draws when something changed, and only the rectangles that changed:
 - A graphics card that can draw does all of this itself, for the same rectangles in the same order. The desktop then only
   draws what changed inside a window, a frame or a panel.
 
+`windows bench` measures how fast the CPU and the graphics card draw ([graphics.md](graphics.md#how-fast-is-it)).
 `windows stats` (or `gfx stats` in the kernel's shell) prints the frames and rectangles in the last second, the
 pixels composed, and the draw time per frame (average and worst, from the
 TSC), and how many rectangles took the one-copy path.
