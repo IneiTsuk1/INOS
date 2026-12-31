@@ -252,6 +252,8 @@ APP_ICONS = {
     "mines": [tile(PAPER), disc(8, 8.6, 3.7, INK), disc(6.7, 7.3, 0.9, WHITE)] +
              [line(8 + 3.4 * x, 8.6 + 3.4 * y, 8 + 5.2 * x, 8.6 + 5.2 * y, 1.2, INK)
               for x, y in ((1, 0), (-1, 0), (0, 1), (0, -1), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7), (-0.7, -0.7))],
+    "skylands": [tile(DUSK), disc(11.6, 4.4, 1.5, WHITE), polygon([(2.4, 8.6), (13.6, 8.6), (9.6, 11.6), (8, 14), (5.6, 11.4)], STEEL),
+                 box(2.2, 7.4, 11.6, 1.8, MINT, 0.9), polygon([(4, 7.6), (6.6, 3.4), (9.2, 7.6)], ICE)],
     "imageviewer": ICONS["picture"],
     "browser": [tile(DUSK), disc(8, 8, 5.4, WHITE), arc(8, 8, 4.6, 0.9, 0, 360, BLUE), line(3.4, 8, 12.6, 8, 0.9, BLUE),
                 line(8, 3.4, 8, 12.6, 0.9, BLUE), arc(3.4, 8, 5.6, 0.9, 55, 125, BLUE), arc(12.6, 8, 5.6, 0.9, 235, 305, BLUE)],

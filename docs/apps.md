@@ -283,13 +283,37 @@ password, say) and tells what it said; `admin_program` runs a program as the use
 `user/packages/mines`, in the catalogue: a click opens a field, the right button puts a flag on it. Or the arrows, Space and F;
 N starts again.
 
+## Skylands
+
+`user/packages/skylands`, in the catalogue: a 3D benchmark. A camera flies for a minute over floating islands, from an
+afternoon to a night with northern lights, and at the end there is a score. The flight takes as long on every computer; a faster one
+draws more frames on the way.
+
+- **It measures the processor, not the graphics card.** Programs have no way yet to have the card draw in 3D
+  ([graphics.md](graphics.md)), so the app has a renderer of its own, which uses every
+  processor. For the desktop's own drawing, by the card or not, there is `windows bench` ([graphics.md](graphics.md#how-fast-is-it)).
+- **The score** is ten times the frames a second, on average. Only compare scores with the same quality, size and number of
+  processors: the result says them, and how it was the last time with the same ones. "Slowest 1%" is how fast the slowest hundredth
+  of the frames were: far below the average means that it stutters.
+- **Quality:** Low has no shadows. Medium has shadows, rough surfaces and northern lights. High has twice as fine shadows, more
+  triangles and trees, and four samples in each pixel, for smooth edges; it takes about 100 MB.
+- **Frames that are not shown count too.** The desktop shows at most 60 a second, so it gets the newest one whenever it is ready.
+- **Keys:** Esc stops the flight, H hides the figures. Copy puts the result on the clipboard.
+- **Without a window:** `app run skylands measure [QUALITY [WIDTHxHEIGHT [THREADS]]]` draws the same 30 frames each time, and says how long
+  they took. `app run skylands check` compares what one thread and four draw.
+
+How it works: `scene.c` has the islands and the camera, and `build.c` makes their shapes. `render.c` puts the triangles in lists, one
+for each tile of 64 x 64 samples, and the threads take a tile at a time: first which triangle is in front, then the light (`shade.c`), once for
+each sample that is seen. The shadows are a picture of the scene from where the sun is, drawn the same way. `render.h` does not say who draws,
+so a renderer on the graphics card can take its place.
+
 ## Tests
 
 - `run apptest` (self-test): each right that `deny` takes, manifests, and installing,
   updating and removing as guest, with broken and hostile packages; which app opens what; reading PNG pictures. `run apptest desktop`: what the desktop refuses an app.
 - `tests/hwtest.py`, apps: Files and the Text Editor with the mouse and the keys, and an app installed while the
   desktop runs. Small apps: the calculator, the image viewer and the system monitor. Logs: the Log Viewer and System Monitor's page Messages. App manager: installing a
-  game from the catalogue, playing it, and removing it. Disks and network: unmounting and mounting a USB stick with a
+  game from the catalogue, playing it, and removing it. Skylands: measuring, and a flight. Disks and network: unmounting and mounting a USB stick with a
   wrong and the right password, the check, ping, and a new address. Browser: pages,
   pictures and links from a web server in the test itself.
 - `run packagetest`, `make upgradecrashtest`: [packages.md](packages.md#tests).
