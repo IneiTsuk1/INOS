@@ -19,6 +19,7 @@
 #define TAKE_MS        10000        /* wait this long for whoever has the display */
 #define CRASH_MS       60000        /* this many crashes this close together, and it is hopeless */
 #define CRASHES        3
+#define DESKTOP_NICE   (-5)         /* every program waits for it, so it goes before them */
 #define LENT_DISPLAY   3            /* the desktop's descriptors for them */
 #define LENT_LISTENER  4
 
@@ -87,6 +88,10 @@ static pid_t start_desktop(const struct passwd *who, bool login, bool restarted)
     close(d);
     close(l);
     close(s);
+    /* While we are root: a user may not. The programs that it starts get 0 again (spawn). */
+    if (setpriority(PRIO_PROCESS, 0, DESKTOP_NICE) < 0) {
+        fprintf(stderr, "session: the desktop's priority: %s\n", strerror(errno));
+    }
     if (account_become(who) < 0) {
         fprintf(stderr, "session: cannot become %s: %s\n", who->pw_name, strerror(errno));
         _exit(1);

@@ -161,6 +161,11 @@ effects:
   then gives the screen back, the kernel leaves "Shutting down..." or
   "Restarting..." on it. If ACPI does not switch the machine off, or the
   kernel panics, the text shows after all.
+
+Every program waits for the desktop's answers, so the session manager starts it
+at nice -5: it goes before the programs, which may keep the CPUs busy. Only root
+may set that, so it does it before it becomes the user. What the desktop
+starts has the normal priority again.
 - No other program can take the name `/display` and pretend to be the desktop.
 - Programs that connect while a desktop restarts just wait a moment.
 
