@@ -175,7 +175,7 @@ void table_choose(struct ui_widget *w, struct table *t, int row) {
 }
 
 bool table_key(struct ui_widget *w, struct table *t, int key, int modifiers) {
-    int at = chosen_row(t), to = at, page = w->h / TABLE_ROW_H > 1 ? w->h / TABLE_ROW_H - 1 : 1;
+    int at = chosen_row(t), to, page = w->h / TABLE_ROW_H > 1 ? w->h / TABLE_ROW_H - 1 : 1;
     if (t->count == 0 || (modifiers & (INPUT_CTRL | INPUT_ALT))) return false;
     if (key == KEY_UP) to = at < 0 ? 0 : at - 1;
     else if (key == KEY_DOWN) to = at + 1;

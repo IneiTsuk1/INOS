@@ -72,8 +72,12 @@ struct elf_file {
 /* Only the headers are read now. */
 static bool read_headers(struct elf_file *e, const struct vfs_node *file) {
     e->file = file;
-    int64_t length;
-    if (vfs_read(file, 0, &e->h, sizeof(e->h)) != (int64_t)sizeof(e->h) || !header_ok(&e->h, file->size) ||
+    int64_t length = vfs_read(file, 0, &e->h, sizeof(e->h));
+    if (length < 0) {                       /* the disk, or no memory: nothing is wrong with the file */
+        kprintf("ELF: the file could not be read\n");
+        return false;
+    }
+    if (length != (int64_t)sizeof(e->h) || !header_ok(&e->h, file->size) ||
         e->h.phnum > MAX_PHNUM || (length = e->h.phnum * sizeof(e->ph[0]),
         vfs_read(file, e->h.phoff, e->ph, length) != length)) {
         kprintf("ELF: not an x86-64 executable\n");
