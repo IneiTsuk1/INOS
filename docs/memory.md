@@ -16,7 +16,7 @@ kept apart. How memory is laid out and handed out:
 | Shared memory, windows, the screen's picture | yes | only through a descriptor that may write | no |
 | The time page | yes | no | no |
 
-The table is `src/mapping.c`. `vmm_map`, `vmm_map_user`, `vmm_map_user_huge`,
+The table is `kernel/mm/virtual/mapping.c`. `vmm_map`, `vmm_map_user`, `vmm_map_user_huge`,
 `vmm_protect_user` and `vmm_make_writable` ask it every time, whoever calls
 them, and refuse what it does not allow. They return false, and the log says
 `VMM: refused to map`. So these hold even if a caller has a bug:

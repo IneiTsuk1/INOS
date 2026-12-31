@@ -205,7 +205,7 @@ IOMMUFLAGS := $(if $(IOMMU),-device intel-iommu$(if $(filter-out 1,$(IOMMU)),$(c
 
 # HEAPDEBUG=1 with run, selftest or stress boots the same kernel with
 # "heapdebug" on its command line: every kernel allocation is watched
-# (src/heapdebug.h).
+# (kernel/mm/heap/heapdebug.h).
 HEAPDEBUG ?= 0
 ISO := $(if $(filter 1,$(HEAPDEBUG)),myos-heapdebug.iso,myos.iso)
 TESTISO := $(if $(filter 1,$(HEAPDEBUG)),test-heapdebug.iso,test.iso)

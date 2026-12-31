@@ -79,7 +79,7 @@ program sets to `sizeof` it. Then:
    touches nothing after that.
 5. A `reserved` field that is not 0 gives `EINVAL`. So it can get a meaning later.
 
-`copy_struct_from_user` and `copy_struct_to_user` (`src/usercopy.h`) do rules 3 and 4.
+`copy_struct_from_user` and `copy_struct_to_user` (`kernel/mm/virtual/usercopy.h`) do rules 3 and 4.
 
 **The time page** may grow at its end. What a kernel does not know is 0 there, because the rest of the page is.
 

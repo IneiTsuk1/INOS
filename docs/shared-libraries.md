@@ -53,7 +53,7 @@ print(sys.pid(), sys.uname(), sys.now() - start)
 
 ## How a program starts
 
-1. The kernel (`src/elf.c`) sees that the file names a dynamic linker (`PT_INTERP`), and maps
+1. The kernel (`kernel/process/elf.c`) sees that the file names a dynamic linker (`PT_INTERP`), and maps
    both: the program from 4 MiB up, `/lib/ld-inos.so` from 160 MiB up, each at a random page.
    It starts the dynamic linker. Whoever starts the program must be allowed to run that file
    too.

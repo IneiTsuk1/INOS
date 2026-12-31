@@ -223,7 +223,7 @@ window ends what runs in it (`SIGHUP`).
 - **Output:** colours and cursor movement by ANSI escape sequences, and the
   mouse wheel, Page Up and Page Down for what scrolled away. Resizing the window tells the program
   the new size (`SIGWINCH`).
-- **Underneath** is a pseudo-terminal (`openpty`, `src/pty.c`): the shell sees
+- **Underneath** is a pseudo-terminal (`openpty`, `kernel/ipc/pty.c`): the shell sees
   a terminal, and Ctrl+C, Ctrl+D, Backspace and hidden passwords work as on any
   Unix. `ptytest` checks it.
 

@@ -11,7 +11,7 @@ is written by hand: the check makes sure that it has every call that the
 kernel answers, once, under its right number, and calls none of them missing.
 
 The check also looks for code that touches a program's memory by itself: only
-src/usercopy.c may, because it alone checks the address (docs/syscall-audit.md).
+kernel/mm/virtual/usercopy.c may, because it alone checks the address (docs/syscall-audit.md).
 
 Python's standard library only."""
 import glob, re, sys
@@ -103,9 +103,9 @@ def user_pointers():
         text = re.sub(r"/\*.*?\*/", blank, read(path), flags=re.S)
         text = re.sub(r"^#ifdef INOS_DEMO_BUGS$.*?^#endif", blank, text, flags=re.S | re.M)
         line = lambda at: "%s:%d: " % (path, text.count("\n", 0, at) + 1)
-        if path not in ("src/usercopy.c", "kernel/arch/x86_64/cpu/protect.h"):
+        if path not in ("kernel/mm/virtual/usercopy.c", "kernel/arch/x86_64/cpu/protect.h"):
             for m in re.finditer(r"\buser_access_begin\b|\bstac\b", text):
-                wrong.append(line(m.start()) + "only src/usercopy.c may open user memory")
+                wrong.append(line(m.start()) + "only kernel/mm/virtual/usercopy.c may open user memory")
         for f in re.finditer(r"^(?:static )?\w[\w ]*\*?\w+\(struct interrupt_frame \*\w+\) \{(.*?)(?:\}$|^\})", text,
                              flags=re.S | re.M):
             # The arguments, and the variables that hold one.

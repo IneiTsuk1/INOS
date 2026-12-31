@@ -1,4 +1,4 @@
-/* CPU time that is promised or limited (src/reserve.c), with clocks of our own. */
+/* CPU time that is promised or limited (kernel/process/reserve.c), with clocks of our own. */
 #include "unit.h"
 #include "reserve.h"
 

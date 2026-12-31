@@ -155,7 +155,7 @@ split at `IFS`, matched against files, and their quotes removed.
   job too, and the shell says when a background job is done. A program in the
   background that reads the terminal is stopped (`SIGTTIN`) until `fg`. All the
   threads of a stopped program stand still. The text console has no job
-  control: it is not a pseudo-terminal (`src/pty.c`).
+  control: it is not a pseudo-terminal (`kernel/ipc/pty.c`).
 - Not there yet: aliases, arrays, `printf`
   as a builtin, `trap`, `getopts`, tilde forms other than `~` and `~/`.
 

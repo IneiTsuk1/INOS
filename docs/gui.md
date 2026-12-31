@@ -87,7 +87,7 @@ session manager does to the desktop, which is not root.
 While a program has the display, every key goes to it, Ctrl+C too. The serial
 console still reaches the shell.
 
-### Channels (`src/channel.c`)
+### Channels (`kernel/ipc/channel.c`)
 
 A server listens on a name such as `/display`; clients connect. Messages
 arrive whole and in order, and one can carry an open file. That is how a
@@ -96,7 +96,7 @@ already removed, so nobody else can open it. `channel_peer` tells the server
 which process and user it talks to, on the kernel's word. A server should use
 `O_NONBLOCK`, so a client that stops reading cannot stop everyone.
 
-### Shared memory that cannot shrink (`src/shm.c`)
+### Shared memory that cannot shrink (`kernel/ipc/shm.c`)
 
 An object has an owner and a mode, as a file has, so a name that another user's program
 guesses does not give it the memory.
@@ -105,7 +105,7 @@ guesses does not give it the memory.
 will never get smaller. Without that, a client could cut off the memory that
 the server is reading, and crash it.
 
-### Pseudo-terminals (`src/pty.c`)
+### Pseudo-terminals (`kernel/ipc/pty.c`)
 
 `openpty` makes a terminal with a program at the other end instead of a screen
 and a keyboard. Between the two sits what a Unix terminal does: collecting a

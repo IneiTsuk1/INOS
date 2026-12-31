@@ -100,7 +100,7 @@ was one. The next `make` without it builds the ordinary kernel again.
 
 `HEAPDEBUG=1` with `run`, `debug`, `selftest` or `stress` boots the same kernel
 with `heapdebug` on its command line. (Or add the word to `cmdline:` in
-`limine.conf`.) `src/heapdebug.c` then watches every `kmalloc`:
+`limine.conf`.) `kernel/mm/heap/heapdebug.c` then watches every `kmalloc`:
 
 | Mistake | How it is found |
 | --- | --- |
