@@ -130,7 +130,7 @@ int main(void) {
         if (a.kind == UI_MENU && a.id == SAVE) save_file();
         if (a.kind == UI_MENU && a.id == ABOUT) {
             dialog_message(&ui, "About", "This window shows every widget there is, so that you can try them, and copy "
-                                         "from user/widgets.c when you write a program of your own.");
+                                         "from user/tests/widgets.c when you write a program of your own.");
         }
         if (a.kind == UI_MENU && (a.id == UNDO || a.id == REDO) && !ui_text_undo(&area, a.id == REDO)) {
             say(a.id == UNDO ? "Nothing to undo%s" : "Nothing to redo%s", "");
