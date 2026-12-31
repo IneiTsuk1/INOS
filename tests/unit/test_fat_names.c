@@ -1,6 +1,6 @@
 /* FAT32's 8.3 and long names. The functions are static, so this file takes
    in the driver itself. What they do not call needs a disk, and is not used. */
-#include "../../src/fat.c"
+#include "../../kernel/fs/fat/fat.c"
 #include "unit.h"
 
 static const char *short_name(const char *name) {

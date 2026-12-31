@@ -50,7 +50,7 @@ how far it got.
 | `usb/limine.conf` | The menu. `verbose` and `report` on a command line are what the first start on a new PC needs; take them out for a quiet one |
 | `tools/make_usb_image.py` | Partition 1: FAT32, `INOS-DATA`, so inos has it at `/fat`: Limine, the kernel, `root.img`. Partition 2: ext2, `inos-root`, 256 MB (`USB_ROOT_SIZE`) |
 | `src/ramdisk.c` | The copy in memory as the disk `ram0`. Its memory is given back when inos starts from a disk |
-| `src/storage.c` | Waits up to 5 seconds for a disk to start from, then takes `ram0` |
+| `kernel/fs/vfs/storage.c` | Waits up to 5 seconds for a disk to start from, then takes `ram0` |
 | `kernel/core/report.c` | The report, and the command `report [FILE]` |
 
 What a real PC has, or lacks, that QEMU's usual machine does not:

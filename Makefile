@@ -131,7 +131,7 @@ kernel/module/module_abi.h: $(MODULE_HEADERS) Makefile FORCE
 	printf '/* Made by the Makefile from the kernel headers and flags (module.h). */\n#pragma once\n#define MODULE_ABI "inos-%s"\n' $$abi > build/module_abi.h
 	@cmp -s build/module_abi.h $@ || cp build/module_abi.h $@
 
-build/obj/kernel/module/module.c.o build/obj/kernel/module/kexports.c.o build/obj/src/procfs.c.o build/obj/kernel/syscall/sys_security.c.o build/obj/kernel/core/main.c.o: kernel/module/module_abi.h
+build/obj/kernel/module/module.c.o build/obj/kernel/module/kexports.c.o build/obj/kernel/fs/devfs/procfs.c.o build/obj/kernel/syscall/sys_security.c.o build/obj/kernel/core/main.c.o: kernel/module/module_abi.h
 build/obj/kernel/module/modsig.c.o: kernel/module/module_key.h
 
 # modules/NAME.c becomes /lib/modules/NAME.ko, and tests/modules/ is for moduletest.
@@ -941,7 +941,7 @@ build/unit/kernel/%.o: $(1)/%.c $$(UNIT_HEADERS)
 endef
 $(foreach d,$(KERNEL_DIRS),$(eval $(call unit_kernel,$(d))))
 
-build/unit/kernel/%.o: tests/unit/%.c src/fat.c $(UNIT_HEADERS)
+build/unit/kernel/%.o: tests/unit/%.c kernel/fs/fat/fat.c $(UNIT_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(UNIT_CFLAGS) -ffreestanding $(KERNEL_INCLUDES) -c $< -o $@
 
